@@ -35,11 +35,14 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
-  mainWindow.webContents.on('will-navigate', (event, url) => {
+  const blockDisallowedNavigation = (event: Electron.Event, url: string): void => {
     if (!isAllowedRendererUrl(url, getDevRendererUrl())) {
       event.preventDefault()
     }
-  })
+  }
+
+  mainWindow.webContents.on('will-navigate', blockDisallowedNavigation)
+  mainWindow.webContents.on('will-redirect', blockDisallowedNavigation)
 
   loadRenderer(mainWindow)
 }

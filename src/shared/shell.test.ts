@@ -77,4 +77,10 @@ describe('isAllowedRendererUrl', () => {
     expect(isAllowedRendererUrl('http://localhost:5173')).toBe(false)
     expect(isAllowedRendererUrl('not a url', 'http://localhost:5173')).toBe(false)
   })
+
+  it('blocks a cross-origin redirect away from the Vite server', () => {
+    expect(isAllowedRendererUrl('https://evil.example/phish', 'http://localhost:5173')).toBe(
+      false
+    )
+  })
 })
