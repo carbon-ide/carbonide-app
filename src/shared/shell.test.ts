@@ -62,8 +62,15 @@ describe('resolveDevRendererUrl', () => {
 })
 
 describe('isAllowedRendererUrl', () => {
-  it('allows local file URLs', () => {
-    expect(isAllowedRendererUrl('file:///app/out/renderer/index.html')).toBe(true)
+  it('allows only the bundled renderer file URL', () => {
+    const bundled = 'file:///app/out/renderer/index.html'
+
+    expect(isAllowedRendererUrl(bundled, undefined, bundled)).toBe(true)
+    expect(isAllowedRendererUrl(`${bundled}#section`, undefined, bundled)).toBe(true)
+    expect(
+      isAllowedRendererUrl('file:///app/out/renderer/other.html', undefined, bundled)
+    ).toBe(false)
+    expect(isAllowedRendererUrl(bundled)).toBe(false)
   })
 
   it('allows the Vite dev server origin', () => {

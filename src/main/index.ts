@@ -1,5 +1,6 @@
 import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
   isAllowedRendererUrl,
   resolveDevRendererUrl,
@@ -11,6 +12,14 @@ function getDevRendererUrl(): string | undefined {
   return resolveDevRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
 }
 
+function getBundledRendererPath(): string {
+  return join(__dirname, '../renderer/index.html')
+}
+
+function getBundledRendererUrl(): string {
+  return pathToFileURL(getBundledRendererPath()).href
+}
+
 function loadRenderer(mainWindow: BrowserWindow): void {
   const rendererDevUrl = getDevRendererUrl()
 
@@ -19,7 +28,7 @@ function loadRenderer(mainWindow: BrowserWindow): void {
     return
   }
 
-  void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  void mainWindow.loadFile(getBundledRendererPath())
 }
 
 function createWindow(): void {
@@ -36,7 +45,7 @@ function createWindow(): void {
   })
 
   const blockDisallowedNavigation = (event: Electron.Event, url: string): void => {
-    if (!isAllowedRendererUrl(url, getDevRendererUrl())) {
+    if (!isAllowedRendererUrl(url, getDevRendererUrl(), getBundledRendererUrl())) {
       event.preventDefault()
     }
   }

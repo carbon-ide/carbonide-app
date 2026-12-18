@@ -48,17 +48,35 @@ export function resolveDevRendererUrl(
   return undefined
 }
 
-export function isAllowedRendererUrl(url: string, rendererDevUrl?: string): boolean {
-  if (url.startsWith('file:')) {
-    return true
-  }
+function isSameFileDocument(url: string, bundledRendererUrl: string): boolean {
+  const candidate = new URL(url)
+  const allowed = new URL(bundledRendererUrl)
 
-  if (!rendererDevUrl) {
-    return false
-  }
+  return (
+    candidate.protocol === 'file:' &&
+    allowed.protocol === 'file:' &&
+    candidate.hostname === allowed.hostname &&
+    decodeURIComponent(candidate.pathname) === decodeURIComponent(allowed.pathname)
+  )
+}
 
+export function isAllowedRendererUrl(
+  url: string,
+  rendererDevUrl?: string,
+  bundledRendererUrl?: string
+): boolean {
   try {
-    return new URL(url).origin === new URL(rendererDevUrl).origin
+    const parsed = new URL(url)
+
+    if (parsed.protocol === 'file:') {
+      return Boolean(bundledRendererUrl) && isSameFileDocument(url, bundledRendererUrl as string)
+    }
+
+    if (!rendererDevUrl) {
+      return false
+    }
+
+    return parsed.origin === new URL(rendererDevUrl).origin
   } catch {
     return false
   }
