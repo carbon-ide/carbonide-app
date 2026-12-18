@@ -3,6 +3,7 @@ import {
   APP_NAME,
   GRAPHITE_BACKGROUND,
   isAllowedRendererUrl,
+  resolveDevRendererUrl,
   resolvePreloadPath,
   shouldQuitOnAllWindowsClosed
 } from './shell'
@@ -38,6 +39,25 @@ describe('resolvePreloadPath', () => {
   it('rejects an empty preload path', () => {
     expect(() => resolvePreloadPath('')).toThrow('Preload path is required')
     expect(() => resolvePreloadPath('   ')).toThrow('Preload path is required')
+  })
+})
+
+describe('resolveDevRendererUrl', () => {
+  it('returns a local Vite URL during unpackaged development', () => {
+    expect(resolveDevRendererUrl('http://localhost:5173', false)).toBe('http://localhost:5173')
+    expect(resolveDevRendererUrl('http://127.0.0.1:5173/', false)).toBe('http://127.0.0.1:5173/')
+  })
+
+  it('ignores the override in packaged builds', () => {
+    expect(resolveDevRendererUrl('http://localhost:5173', true)).toBeUndefined()
+  })
+
+  it('rejects remote, empty, and malformed overrides', () => {
+    expect(resolveDevRendererUrl('https://example.com', false)).toBeUndefined()
+    expect(resolveDevRendererUrl('file:///tmp/index.html', false)).toBeUndefined()
+    expect(resolveDevRendererUrl('not a url', false)).toBeUndefined()
+    expect(resolveDevRendererUrl('', false)).toBeUndefined()
+    expect(resolveDevRendererUrl(undefined, false)).toBeUndefined()
   })
 })
 

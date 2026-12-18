@@ -6,7 +6,7 @@ This is a starter window, not the full IDE. Later work can add the editor, termi
 
 ## Requirements
 
-- Node.js 22.12+
+- Node.js `^22.12.0`, `^24.0.0`, or `>=26.0.0` (odd-numbered releases such as 23 and 25 are unsupported)
 - npm
 
 ## Install

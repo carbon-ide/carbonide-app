@@ -1,10 +1,18 @@
 import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
-import { isAllowedRendererUrl, shouldQuitOnAllWindowsClosed } from '../shared/shell'
+import {
+  isAllowedRendererUrl,
+  resolveDevRendererUrl,
+  shouldQuitOnAllWindowsClosed
+} from '../shared/shell'
 import { createMainWindowOptions } from './window'
 
+function getDevRendererUrl(): string | undefined {
+  return resolveDevRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
+}
+
 function loadRenderer(mainWindow: BrowserWindow): void {
-  const rendererDevUrl = process.env.ELECTRON_RENDERER_URL
+  const rendererDevUrl = getDevRendererUrl()
 
   if (rendererDevUrl) {
     void mainWindow.loadURL(rendererDevUrl)
@@ -28,7 +36,7 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedRendererUrl(url, process.env.ELECTRON_RENDERER_URL)) {
+    if (!isAllowedRendererUrl(url, getDevRendererUrl())) {
       event.preventDefault()
     }
   })
