@@ -1219,3 +1219,127 @@ body,
 .overlays-gallery__dialogs {
   flex-direction: column;
 }
+
+.ui-tree {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: 100%;
+  padding: 8px 4px;
+  border: 1px solid var(--color-stroke);
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+}
+
+.ui-tree__row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.ui-tree__indent {
+  flex-shrink: 0;
+  height: 12px;
+}
+
+.ui-tree-item {
+  display: flex;
+  flex: 1 0 auto;
+  gap: 6px;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: normal;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ui-tree-item:hover:not(:disabled),
+.ui-tree-item--hovered {
+  background: var(--color-raised);
+}
+
+.ui-tree-item--selected,
+.ui-tree-item--selected:hover:not(:disabled) {
+  background: var(--color-secondary);
+}
+
+.ui-tree-item__caret {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--color-text-weak);
+}
+
+.ui-tree-item__caret--spacer {
+  pointer-events: none;
+}
+
+.ui-tree-item__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-weak);
+}
+
+.ui-tree-item--selected .ui-tree-item__icon {
+  color: var(--color-text);
+}
+
+.ui-tree-item__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-tree-item:focus-visible {
+  outline: 1px solid var(--color-primary);
+  outline-offset: -1px;
+}
+
+.ui-tree-item:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.data-gallery__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+  box-sizing: border-box;
+  width: min(100%, 484px);
+  max-width: 100%;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--color-raised);
+}
+
+.data-gallery__states {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 280px;
+  max-width: 100%;
+}
