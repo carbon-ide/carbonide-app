@@ -177,7 +177,13 @@ export function CommandPalette({
           label="Search commands"
           placeholder={placeholder}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value
+            setQuery(next)
+            if (!next.trim()) {
+              setActiveId(items[0]?.id ?? null)
+            }
+          }}
           aria-controls={listId}
           aria-autocomplete="list"
         />

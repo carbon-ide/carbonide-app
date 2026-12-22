@@ -93,9 +93,11 @@ export function OverlaysGallery(): ReactElement {
         <div className="overlays-gallery__panel">
           <CommandPalette inline items={COMMANDS} onSelect={setCommand} />
         </div>
-        <Button kind="secondary" onClick={() => setPaletteOpen(true)}>
-          Open palette
-        </Button>
+        <div className="forms-gallery__row">
+          <Button kind="secondary" onClick={() => setPaletteOpen(true)}>
+            Open palette
+          </Button>
+        </div>
         <p className="forms-gallery__code">command = {command}</p>
       </section>
 

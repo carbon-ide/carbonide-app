@@ -1087,7 +1087,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 16px;
-  width: 400px;
+  width: min(400px, 100%);
   max-width: 100%;
   padding: 20px 20px 16px;
   border: 1px solid var(--color-stroke);
@@ -1137,7 +1137,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: 460px;
+  width: min(460px, 100%);
   max-width: 100%;
   padding: 10px;
   border: 1px solid var(--color-stroke);
@@ -1199,10 +1199,11 @@ body,
   display: flex;
   flex-direction: column;
   gap: 12px;
-  align-items: flex-start;
-  width: fit-content;
+  align-items: stretch;
+  box-sizing: border-box;
+  width: min(100%, 484px);
   max-width: 100%;
-  padding: 12px;
+  padding: 12px 12px 28px;
   border-radius: var(--radius-control);
   background: var(--color-raised);
 }

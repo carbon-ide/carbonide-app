@@ -200,6 +200,12 @@ describe('CommandPalette', () => {
 
     await user.keyboard('{Enter}')
     expect(onSelect).toHaveBeenCalledWith('merge')
+
+    await user.clear(search)
+    expect(within(palette).getByRole('option', { name: /Match route/ })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
   })
 
   it('shows an empty state and ignores Enter when nothing matches', async () => {
