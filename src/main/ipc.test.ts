@@ -124,4 +124,19 @@ describe('restoreLastProject', () => {
     await restore
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/mini-next')
   })
+
+  it('keeps the saved path when a newer open of the same folder is already live', async () => {
+    const { restoreLastProject } = await import('./ipc')
+    const { rememberOpenedProject } = await import('./persist')
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
+    rememberOpenedProject(dir, '/tmp/not-next')
+    const context = contextFor(dir, async () => ({
+      ok: false,
+      error: 'This folder is not a Next.js app.'
+    }))
+    context.host.getProject = async () => '/tmp/not-next'
+
+    await restoreLastProject(context)
+    expect(readSettings(dir).lastProjectPath).toBe('/tmp/not-next')
+  })
 })

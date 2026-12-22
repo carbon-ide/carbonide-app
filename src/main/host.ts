@@ -108,15 +108,9 @@ export function createHostRuntime(options: {
         spawn()
         const root = openRoot
         if (root) {
-          void openProject(root)
-            .then((result) => {
-              if (!result.ok) {
-                openRoot = null
-              }
-            })
-            .catch(() => {
-              // Keep the root so a later restart can retry a transient host failure.
-            })
+          void openProject(root).catch(() => {
+            // openProject already syncs openRoot with the host when it can.
+          })
         }
       }
     })
@@ -173,14 +167,10 @@ export function createHostRuntime(options: {
       if (!(error instanceof Error) || error.message !== 'Host request timed out') {
         throw error
       }
-      const previous = openRoot
-      const root = await readProject()
-      if (root === path && previous !== path) {
-        openRoot = root
-        return { ok: true, root }
-      }
-      if (root) {
-        openRoot = root
+      try {
+        openRoot = await readProject()
+      } catch {
+        // Keep the remembered root if the follow-up lookup also fails.
       }
       throw error
     }

@@ -114,7 +114,7 @@ describe('createHostRuntime', () => {
     })
   })
 
-  it('reports success when a timed-out open already finished on the host', async () => {
+  it('does not report a timed-out open as successful', async () => {
     vi.useFakeTimers()
     try {
       const port2 = new FakePort()
@@ -138,7 +138,7 @@ describe('createHostRuntime', () => {
         data: { id: lookup?.request.id, type: 'project.state', root: '/tmp/mini-next' }
       })
 
-      await expect(opened).resolves.toEqual({ ok: true, root: '/tmp/mini-next' })
+      await expect(opened).rejects.toThrow('Host request timed out')
     } finally {
       vi.useRealTimers()
     }

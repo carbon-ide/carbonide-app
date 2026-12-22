@@ -131,7 +131,10 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
           latest.lastProjectPath === settings.lastProjectPath &&
           opened.error.includes('not a Next.js app')
         ) {
-          updateSettings(context.userDataDir, { lastProjectPath: null })
+          const live = await context.host.getProject().catch(() => undefined)
+          if (live !== settings.lastProjectPath) {
+            updateSettings(context.userDataDir, { lastProjectPath: null })
+          }
         }
         return readSettings(context.userDataDir)
       }
