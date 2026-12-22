@@ -23,7 +23,7 @@ npm install
 npm run dev
 ```
 
-The app opens a graphite window (`#101114`) with the A4.F1 forms and inputs gallery.
+The app opens a graphite window (`#101114`) with the A4.F1 forms gallery and the A4.F2 feedback and status gallery.
 
 ## Scripts
 
@@ -39,6 +39,6 @@ The app opens a graphite window (`#101114`) with the A4.F1 forms and inputs gall
 
 - `src/main` — Electron main process
 - `src/preload` — isolated preload bridge
-- `src/renderer` — Vite + React UI, including A4.C1 form controls under `src/renderer/src/ui`
+- `src/renderer` — Vite + React UI, including A4.C1 form controls and A4.C2 feedback components under `src/renderer/src/ui`
 
 The renderer runs with context isolation on and Node integration off.
