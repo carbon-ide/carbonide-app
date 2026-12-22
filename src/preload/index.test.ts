@@ -4,6 +4,11 @@ import { APP_NAME } from '../shared/shell'
 vi.mock('electron', () => ({
   contextBridge: {
     exposeInMainWorld: vi.fn()
+  },
+  ipcRenderer: {
+    invoke: vi.fn(),
+    on: vi.fn(),
+    removeListener: vi.fn()
   }
 }))
 
@@ -14,7 +19,14 @@ describe('exposeCarbonideApi', () => {
 
     exposeCarbonideApi(true, expose)
 
-    expect(expose).toHaveBeenCalledWith('carbonide', { appName: APP_NAME })
+    expect(expose).toHaveBeenCalledTimes(1)
+    const payload = expose.mock.calls[0]?.[1] as { appName: string; host: unknown; project: unknown }
+    expect(expose.mock.calls[0]?.[0]).toBe('carbonide')
+    expect(payload.appName).toBe(APP_NAME)
+    expect(payload.host).toBeTruthy()
+    expect(payload.project).toBeTruthy()
+    expect(payload).not.toHaveProperty('require')
+    expect(payload).not.toHaveProperty('ipcRenderer')
   })
 
   it('refuses to attach APIs when context isolation is off', async () => {

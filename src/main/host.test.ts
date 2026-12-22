@@ -1,0 +1,104 @@
+import { EventEmitter } from 'node:events'
+import { describe, expect, it, vi } from 'vitest'
+import { HOST_MESSAGE } from '../shared/ipc'
+import { createHostRuntime, type HostChild } from './host'
+
+class FakePort extends EventEmitter {
+  readonly sent: unknown[] = []
+  start(): void {}
+  postMessage(message: unknown): void {
+    this.sent.push(message)
+  }
+}
+
+class FakeChild extends EventEmitter implements HostChild {
+  killed = false
+  posted: Array<{ message: unknown; transfer?: unknown }> = []
+
+  postMessage(message: unknown, transfer?: unknown[]): void {
+    this.posted.push({ message, transfer })
+  }
+
+  kill(): boolean {
+    this.killed = true
+    this.emit('exit', 0)
+    return true
+  }
+}
+
+describe('createHostRuntime', () => {
+  it('round-trips a heartbeat through a fake child port', async () => {
+    const child = new FakeChild()
+    const port1 = new FakePort()
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({
+        port1: port1 as never,
+        port2: port2 as never
+      })
+    })
+
+    runtime.start()
+    const pending = runtime.heartbeat()
+    const request = port2.sent[0] as { request: { id: string } }
+    port2.emit('message', {
+      data: { id: request.request.id, type: 'heartbeat', payload: { at: 42, count: 3 } }
+    })
+
+    await expect(pending).resolves.toEqual({ at: 42, count: 3 })
+    expect(child.posted[0]?.message).toEqual({ type: 'carbonide.host.port' })
+  })
+
+  it('restarts the host after an unexpected exit', () => {
+    const children: FakeChild[] = []
+    const runtime = createHostRuntime({
+      fork: () => {
+        const child = new FakeChild()
+        children.push(child)
+        return child
+      },
+      createChannel: () => ({
+        port1: new FakePort() as never,
+        port2: new FakePort() as never
+      })
+    })
+
+    runtime.start()
+    expect(children).toHaveLength(1)
+    children[0]?.emit('exit', 1)
+    expect(children).toHaveLength(2)
+  })
+
+  it('forwards heartbeat and project.changed events', () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({
+        port1: new FakePort() as never,
+        port2: port2 as never
+      })
+    })
+    const onHeartbeat = vi.fn()
+    const onChanged = vi.fn()
+    runtime.onHeartbeat(onHeartbeat)
+    runtime.onProjectChanged(onChanged)
+    runtime.start()
+
+    port2.emit('message', {
+      data: {
+        type: HOST_MESSAGE.event,
+        event: { type: 'heartbeat', payload: { at: 9, count: 1 } }
+      }
+    })
+    port2.emit('message', {
+      data: {
+        type: HOST_MESSAGE.event,
+        event: { type: 'project.changed', payload: { root: '/tmp/app', paths: ['page.tsx'] } }
+      }
+    })
+
+    expect(onHeartbeat).toHaveBeenCalledWith({ at: 9, count: 1 })
+    expect(onChanged).toHaveBeenCalledWith({ root: '/tmp/app', paths: ['page.tsx'] })
+  })
+})

@@ -1,0 +1,187 @@
+import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess } from 'electron'
+import { randomUUID } from 'node:crypto'
+import {
+  HOST_MESSAGE,
+  isHeartbeatPayload,
+  isProjectChangedEvent,
+  type HeartbeatPayload,
+  type HostEvent,
+  type HostRequest,
+  type HostResponse,
+  type ProjectChangedEvent
+} from '../shared/ipc'
+
+export type HostChild = {
+  postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
+  on: (event: 'exit', listener: (code: number) => void) => void
+  kill: () => boolean
+}
+
+export type HostRuntime = {
+  start: () => void
+  stop: () => void
+  heartbeat: () => Promise<HeartbeatPayload>
+  openProject: (path: string) => Promise<{ ok: true; root: string } | { ok: false; error: string }>
+  getProject: () => Promise<string | null>
+  onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
+  onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
+}
+
+type Pending = {
+  resolve: (value: HostResponse) => void
+  reject: (error: Error) => void
+}
+
+const REQUEST_TIMEOUT_MS = 5000
+
+export function createHostRuntime(options: {
+  fork: () => HostChild
+  createChannel?: () => { port1: MessagePortMain; port2: MessagePortMain }
+}): HostRuntime {
+  let child: HostChild | null = null
+  let port: MessagePortMain | null = null
+  let stopped = false
+  const pending = new Map<string, Pending>()
+  const heartbeatListeners = new Set<(payload: HeartbeatPayload) => void>()
+  const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
+
+  const createChannel =
+    options.createChannel ??
+    (() => {
+      const channel = new MessageChannelMain()
+      return { port1: channel.port1, port2: channel.port2 }
+    })
+
+  function rejectPending(error: Error): void {
+    for (const waiter of pending.values()) {
+      waiter.reject(error)
+    }
+    pending.clear()
+  }
+
+  function handleHostMessage(message: unknown): void {
+    if (!message || typeof message !== 'object') {
+      return
+    }
+
+    const envelope = message as Record<string, unknown>
+    if (envelope.type === HOST_MESSAGE.event) {
+      const event = envelope.event as HostEvent | undefined
+      if (event?.type === 'heartbeat' && isHeartbeatPayload(event.payload)) {
+        for (const listener of heartbeatListeners) {
+          listener(event.payload)
+        }
+      }
+      if (event?.type === 'project.changed' && isProjectChangedEvent(event.payload)) {
+        for (const listener of changedListeners) {
+          listener(event.payload)
+        }
+      }
+      return
+    }
+
+    if (typeof envelope.id === 'string') {
+      const waiter = pending.get(envelope.id)
+      if (waiter) {
+        pending.delete(envelope.id)
+        waiter.resolve(envelope as HostResponse)
+      }
+    }
+  }
+
+  function spawn(): void {
+    const nextChild = options.fork()
+    const channel = createChannel()
+    child = nextChild
+    port = channel.port2
+    port.on('message', (event) => {
+      handleHostMessage(event.data)
+    })
+    port.start()
+    nextChild.postMessage({ type: 'carbonide.host.port' }, [channel.port1])
+    nextChild.on('exit', () => {
+      child = null
+      port = null
+      rejectPending(new Error('Host process exited'))
+      if (!stopped) {
+        spawn()
+      }
+    })
+  }
+
+  function request(payload: HostRequest): Promise<HostResponse> {
+    if (!port) {
+      return Promise.reject(new Error('Host process is not running'))
+    }
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(payload.id)
+        reject(new Error('Host request timed out'))
+      }, REQUEST_TIMEOUT_MS)
+
+      pending.set(payload.id, {
+        resolve: (value) => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        }
+      })
+
+      port?.postMessage({ type: HOST_MESSAGE.request, request: payload })
+    })
+  }
+
+  return {
+    start: () => {
+      stopped = false
+      if (!child) {
+        spawn()
+      }
+    },
+    stop: () => {
+      stopped = true
+      child?.kill()
+      child = null
+      port = null
+      rejectPending(new Error('Host process stopped'))
+    },
+    heartbeat: async () => {
+      const response = await request({ id: randomUUID(), type: 'heartbeat' })
+      if (response.type !== 'heartbeat') {
+        throw new Error('Host heartbeat returned an unexpected response')
+      }
+      return response.payload
+    },
+    openProject: async (path: string) => {
+      const response = await request({ id: randomUUID(), type: 'project.open', path })
+      if (response.type === 'project.opened') {
+        return { ok: true, root: response.root }
+      }
+      if (response.type === 'project.rejected') {
+        return { ok: false, error: response.error }
+      }
+      return { ok: false, error: 'Host could not open the project' }
+    },
+    getProject: async () => {
+      const response = await request({ id: randomUUID(), type: 'project.get' })
+      return response.type === 'project.state' ? response.root : null
+    },
+    onHeartbeat: (listener) => {
+      heartbeatListeners.add(listener)
+    },
+    onProjectChanged: (listener) => {
+      changedListeners.add(listener)
+    }
+  }
+}
+
+export function forkUtilityHost(modulePath: string): UtilityProcess {
+  return utilityProcess.fork(modulePath, [], {
+    serviceName: 'Carbonide Host',
+    stdio: 'pipe'
+  })
+}

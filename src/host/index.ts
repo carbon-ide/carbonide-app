@@ -1,0 +1,113 @@
+import {
+  HOST_MESSAGE,
+  type HeartbeatPayload,
+  type HostEvent,
+  type HostRequest,
+  type HostResponse
+} from '../shared/ipc'
+
+type HostPort = {
+  on(event: 'message', listener: (event: { data: unknown }) => void): void
+  start(): void
+  postMessage(message: unknown): void
+}
+import { inspectNextProject } from './project'
+import { watchProject, type ProjectWatcher } from './watch'
+
+const HEARTBEAT_INTERVAL_MS = 1000
+
+let count = 0
+let currentRoot: string | null = null
+let watcher: ProjectWatcher | null = null
+let port: HostPort | null = null
+
+function nowHeartbeat(): HeartbeatPayload {
+  return { at: Date.now(), count }
+}
+
+function send(message: HostResponse | { type: typeof HOST_MESSAGE.event; event: HostEvent }): void {
+  port?.postMessage(message)
+}
+
+async function closeWatcher(): Promise<void> {
+  if (watcher) {
+    await watcher.close()
+    watcher = null
+  }
+  currentRoot = null
+}
+
+async function handleRequest(request: HostRequest): Promise<void> {
+  if (request.type === 'heartbeat') {
+    send({ id: request.id, type: 'heartbeat', payload: nowHeartbeat() })
+    return
+  }
+
+  if (request.type === 'project.get') {
+    send({ id: request.id, type: 'project.state', root: currentRoot })
+    return
+  }
+
+  if (request.type === 'project.close') {
+    await closeWatcher()
+    send({ id: request.id, type: 'project.closed' })
+    return
+  }
+
+  const check = inspectNextProject(request.path)
+  if (!check.ok) {
+    send({ id: request.id, type: 'project.rejected', error: check.error })
+    return
+  }
+
+  await closeWatcher()
+  currentRoot = request.path
+  watcher = watchProject(request.path, (paths) => {
+    send({
+      type: HOST_MESSAGE.event,
+      event: { type: 'project.changed', payload: { root: request.path, paths } }
+    })
+  })
+  send({ id: request.id, type: 'project.opened', root: request.path })
+}
+
+function isHostRequest(value: unknown): value is HostRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as HostRequest
+  if (typeof request.id !== 'string' || request.id.length === 0) {
+    return false
+  }
+  if (request.type === 'heartbeat' || request.type === 'project.get' || request.type === 'project.close') {
+    return true
+  }
+  return request.type === 'project.open' && typeof request.path === 'string' && request.path.length > 0
+}
+
+function attachPort(nextPort: HostPort): void {
+  port = nextPort
+  port.on('message', (event) => {
+    const data = event.data as { type?: string; request?: unknown }
+    if (data?.type !== HOST_MESSAGE.request || !isHostRequest(data.request)) {
+      return
+    }
+    void handleRequest(data.request)
+  })
+  port.start()
+}
+
+process.parentPort?.on('message', (event) => {
+  const [nextPort] = event.ports
+  if (nextPort) {
+    attachPort(nextPort as HostPort)
+  }
+})
+
+setInterval(() => {
+  count += 1
+  send({
+    type: HOST_MESSAGE.event,
+    event: { type: 'heartbeat', payload: nowHeartbeat() }
+  })
+}, HEARTBEAT_INTERVAL_MS)

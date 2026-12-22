@@ -1,14 +1,12 @@
 export const APP_NAME = 'Carbonide'
 
-export type CarbonideApi = {
-  appName: typeof APP_NAME
-}
+export type { CarbonideApi } from './ipc'
 
 export const GRAPHITE_BACKGROUND = '#101114'
-export const DEFAULT_WINDOW_WIDTH = 1100
-export const DEFAULT_WINDOW_HEIGHT = 720
-export const MIN_WINDOW_WIDTH = 640
-export const MIN_WINDOW_HEIGHT = 480
+export const DEFAULT_WINDOW_WIDTH = 1440
+export const DEFAULT_WINDOW_HEIGHT = 900
+export const MIN_WINDOW_WIDTH = 960
+export const MIN_WINDOW_HEIGHT = 640
 
 export function shouldQuitOnAllWindowsClosed(platform: string): boolean {
   return platform !== 'darwin'

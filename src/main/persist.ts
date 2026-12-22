@@ -1,0 +1,59 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import {
+  DEFAULT_SETTINGS,
+  parseSettings,
+  rememberRecentProject,
+  type CarbonideSettings,
+  type SettingsPatch,
+  type ThemeName,
+  type WindowBounds
+} from '../shared/ipc'
+
+export function settingsPath(userDataDir: string): string {
+  return join(userDataDir, 'carbonide-state.json')
+}
+
+export function readSettings(userDataDir: string): CarbonideSettings {
+  try {
+    const text = readFileSync(settingsPath(userDataDir), 'utf8')
+    return parseSettings(JSON.parse(text) as unknown)
+  } catch {
+    return { ...DEFAULT_SETTINGS, recentProjects: [] }
+  }
+}
+
+export function writeSettings(userDataDir: string, settings: CarbonideSettings): void {
+  const filePath = settingsPath(userDataDir)
+  mkdirSync(dirname(filePath), { recursive: true })
+  writeFileSync(filePath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8')
+}
+
+export function updateSettings(
+  userDataDir: string,
+  patch: SettingsPatch & {
+    lastProjectPath?: string | null
+    recentProjects?: string[]
+    windowBounds?: WindowBounds | null
+    theme?: ThemeName
+  }
+): CarbonideSettings {
+  const current = readSettings(userDataDir)
+  const next: CarbonideSettings = {
+    theme: patch.theme ?? current.theme,
+    lastProjectPath:
+      patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
+    recentProjects: patch.recentProjects ?? current.recentProjects,
+    windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds
+  }
+  writeSettings(userDataDir, next)
+  return next
+}
+
+export function rememberOpenedProject(userDataDir: string, path: string): CarbonideSettings {
+  const current = readSettings(userDataDir)
+  return updateSettings(userDataDir, {
+    lastProjectPath: path,
+    recentProjects: rememberRecentProject(current.recentProjects, path)
+  })
+}

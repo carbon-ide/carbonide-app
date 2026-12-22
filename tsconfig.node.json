@@ -21,6 +21,7 @@
     "vitest.setup.ts",
     "src/main/**/*",
     "src/preload/**/*",
+    "src/host/**/*",
     "src/shared/**/*"
   ]
 }

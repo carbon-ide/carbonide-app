@@ -1,4 +1,4 @@
-import type { CarbonideApi } from '../shared/shell'
+import type { CarbonideApi } from '../shared/ipc'
 
 declare global {
   interface Window {
