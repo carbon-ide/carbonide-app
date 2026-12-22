@@ -95,11 +95,9 @@ export function ProductWindow(): ReactElement {
     void refreshProject()
 
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
-      if (heartbeatCount.current !== null && payload.count < heartbeatCount.current) {
-        void refreshProject()
-      }
       heartbeatCount.current = payload.count
       setHeartbeat(payload)
+      void refreshProject()
     })
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
       const paths = event.paths.join(', ')

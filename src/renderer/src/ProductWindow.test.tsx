@@ -125,6 +125,32 @@ describe('ProductWindow', () => {
     expect(screen.queryByText('/tmp/mini-next')).not.toBeInTheDocument()
   })
 
+  it('clears the open project when a heartbeat finds no live root', async () => {
+    let root: string | null = null
+    const api = stubApi({
+      open: vi.fn().mockImplementation(async () => {
+        root = '/tmp/mini-next'
+        return { ok: true, root }
+      }),
+      get: vi.fn().mockImplementation(async () => ({ root }))
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+    })
+
+    root = null
+    act(() => {
+      api.emitHeartbeat(3)
+    })
+    await waitFor(() => {
+      expect(screen.getByText('No project')).toBeInTheDocument()
+    })
+  })
+
   it('shows a readable error when a non-Next folder is rejected', async () => {
     stubApi({
       open: vi.fn().mockResolvedValue({

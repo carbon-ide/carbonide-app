@@ -62,15 +62,45 @@ async function handleRequest(request: HostRequest): Promise<void> {
     return
   }
 
+  let nextWatcher: ProjectWatcher
+  try {
+    nextWatcher = await startWatch(request.path)
+  } catch (error) {
+    send({
+      id: request.id,
+      type: 'project.rejected',
+      error: error instanceof Error ? error.message : 'The project could not be watched.'
+    })
+    return
+  }
+
+  const previousRoot = currentRoot
+  await closeWatcher()
+  if (nextWatcher.failed()) {
+    await nextWatcher.close()
+    await restoreWatch(previousRoot)
+    send({
+      id: request.id,
+      type: 'project.rejected',
+      error: 'The project could not be watched.'
+    })
+    return
+  }
+  currentRoot = request.path
+  watcher = nextWatcher
+  send({ id: request.id, type: 'project.opened', root: request.path })
+}
+
+async function startWatch(path: string): Promise<ProjectWatcher> {
   const nextWatcher = watchProject(
-    request.path,
+    path,
     (paths) => {
-      if (currentRoot !== request.path) {
+      if (watcher !== nextWatcher || currentRoot !== path) {
         return
       }
       send({
         type: HOST_MESSAGE.event,
-        event: { type: 'project.changed', payload: { root: request.path, paths } }
+        event: { type: 'project.changed', payload: { root: path, paths } }
       })
     },
     undefined,
@@ -82,37 +112,32 @@ async function handleRequest(request: HostRequest): Promise<void> {
   )
   try {
     await waitForWatcher(nextWatcher)
+    if (nextWatcher.failed()) {
+      throw new Error('The project could not be watched.')
+    }
+    return nextWatcher
   } catch (error) {
     await nextWatcher.close()
-    send({
-      id: request.id,
-      type: 'project.rejected',
-      error: error instanceof Error ? error.message : 'The project could not be watched.'
-    })
+    throw error
+  }
+}
+
+async function restoreWatch(path: string | null): Promise<void> {
+  if (!path) {
     return
   }
-  if (nextWatcher.failed()) {
-    await nextWatcher.close()
-    send({
-      id: request.id,
-      type: 'project.rejected',
-      error: 'The project could not be watched.'
-    })
-    return
+  try {
+    const restored = await startWatch(path)
+    if (restored.failed()) {
+      await restored.close()
+      return
+    }
+    currentRoot = path
+    watcher = restored
+  } catch {
+    currentRoot = null
+    watcher = null
   }
-  await closeWatcher()
-  if (nextWatcher.failed()) {
-    await nextWatcher.close()
-    send({
-      id: request.id,
-      type: 'project.rejected',
-      error: 'The project could not be watched.'
-    })
-    return
-  }
-  currentRoot = request.path
-  watcher = nextWatcher
-  send({ id: request.id, type: 'project.opened', root: request.path })
 }
 
 async function waitForWatcher(nextWatcher: ProjectWatcher): Promise<void> {

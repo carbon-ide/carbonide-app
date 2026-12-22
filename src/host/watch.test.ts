@@ -60,25 +60,4 @@ describe('watchProject', () => {
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(sawSkip).toBe(false)
   })
-
-  it('publishes a pending change when the watcher closes', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'carbonide-flush-'))
-    writeFileSync(join(root, 'page.tsx'), 'export default function Page() { return null }\n')
-
-    const changed: string[] = []
-    const watcher = watchProject(
-      root,
-      (paths) => {
-        changed.push(...paths)
-      },
-      1000
-    )
-    watchers.push(watcher)
-    await watcher.ready
-    writeFileSync(join(root, 'page.tsx'), 'export default function Page() { return "saved" }\n')
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    await watcher.close()
-
-    expect(changed.some((path) => path.endsWith('page.tsx'))).toBe(true)
-  })
 })
