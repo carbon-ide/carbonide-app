@@ -29,7 +29,7 @@ async function download(url, dest) {
     throw new Error(`Fontshare did not return a WOFF2 file for ${url}`)
   }
 
-  const temp = `${dest}.tmp`
+  const temp = `${dest}.${process.pid}.tmp`
   try {
     await writeFile(temp, bytes)
     await rename(temp, dest)
