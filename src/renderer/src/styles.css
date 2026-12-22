@@ -1,3 +1,5 @@
+@import './tokens.css';
+
 @font-face {
   font-family: 'Switzer';
   src: url('./fonts/switzer/Switzer-Regular.woff2') format('woff2');
@@ -31,26 +33,10 @@
 }
 
 :root {
-  --color-bg: #101114;
-  --color-panel: #181a1e;
-  --color-raised: #202228;
-  --color-sunken: #0e0f12;
-  --color-stroke: #3a3e48;
-  --color-stroke-strong: #6e7686;
-  --color-text: #e2e4ea;
-  --color-text-weak: #949aa8;
   --color-label: #a2a8b0;
-  --color-primary: #f4f5f7;
-  --color-on-primary: #121316;
   --color-primary-hover: #c7c9cf;
   --color-primary-pressed: #8c8f94;
-  --color-secondary: #3a3e48;
-  --color-on-secondary: #e2e4ea;
-  --color-danger: #c45454;
-  --color-on-danger: #ffffff;
-  --color-success: #6eb082;
   --color-on-success: #ffffff;
-  --color-warning: #d6a448;
   --flow-if-fill: #48301c;
   --flow-if-stroke: #e89448;
   --flow-loop-fill: #342448;
@@ -67,12 +53,7 @@
   --flow-other-stroke: #788090;
   --color-field-hover: #2b2c2e;
   --color-toggle-pressed: #0c0d0f;
-  --radius-button: 6px;
-  --radius-control: 8px;
   --radius-toggle: 10px;
-  --control-height: 28px;
-  --font-ui: 'Switzer', sans-serif;
-  --font-code: 'JetBrains Mono', monospace;
 }
 
 html,
