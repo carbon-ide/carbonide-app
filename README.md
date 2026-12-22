@@ -42,3 +42,5 @@ The app opens a graphite window (`#101114`) with the A4.F1 forms gallery, the A4
 - `src/renderer` — Vite + React UI, including A4.C1 form controls, A4.C2 feedback components, A4.C3 navigation and layout chrome, A4.C4 overlays, A4.C5 Tree, and A4.C6 graph / IDE components under `src/renderer/src/ui`
 
 The renderer runs with context isolation on and Node integration off.
+
+Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Component-only values such as labels, hover colors, and NodeCard flow colors stay in `styles.css`.
