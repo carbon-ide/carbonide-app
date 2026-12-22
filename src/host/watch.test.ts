@@ -28,9 +28,9 @@ describe('watchProject', () => {
         50
       )
       watchers.push(watcher)
-      setTimeout(() => {
+      void watcher.ready.then(() => {
         writeFileSync(join(root, 'page.tsx'), 'export default function Page() { return "saved" }\n')
-      }, 200)
+      })
     })
 
     expect(changed.some((path) => path.endsWith('page.tsx'))).toBe(true)
@@ -51,6 +51,7 @@ describe('watchProject', () => {
       50
     )
     watchers.push(watcher)
+    await watcher.ready
 
     const { mkdirSync } = await import('node:fs')
     mkdirSync(join(root, 'node_modules'))

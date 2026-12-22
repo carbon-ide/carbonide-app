@@ -70,6 +70,42 @@ describe('createHostRuntime', () => {
     expect(children).toHaveLength(2)
   })
 
+  it('reopens the active project after the host restarts', async () => {
+    const children: FakeChild[] = []
+    const ports: FakePort[] = []
+    const runtime = createHostRuntime({
+      fork: () => {
+        const child = new FakeChild()
+        children.push(child)
+        return child
+      },
+      createChannel: () => {
+        const port2 = new FakePort()
+        ports.push(port2)
+        return {
+          port1: new FakePort() as never,
+          port2: port2 as never
+        }
+      }
+    })
+
+    runtime.start()
+    const opened = runtime.openProject('/tmp/mini-next')
+    const first = ports[0]?.sent[0] as { request: { id: string } }
+    ports[0]?.emit('message', {
+      data: { id: first.request.id, type: 'project.opened', root: '/tmp/mini-next' }
+    })
+    await expect(opened).resolves.toEqual({ ok: true, root: '/tmp/mini-next' })
+
+    children[0]?.emit('exit', 1)
+    await vi.waitFor(() => {
+      expect(ports[1]?.sent.some((message) => {
+        const envelope = message as { request?: { type?: string; path?: string } }
+        return envelope.request?.type === 'project.open' && envelope.request.path === '/tmp/mini-next'
+      })).toBe(true)
+    })
+  })
+
   it('forwards heartbeat and project.changed events', () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({

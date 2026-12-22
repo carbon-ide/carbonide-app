@@ -34,7 +34,11 @@ export async function openProjectPath(
     if (!result.ok) {
       return fail(result.error)
     }
-    rememberOpenedProject(context.userDataDir, result.root)
+    try {
+      rememberOpenedProject(context.userDataDir, result.root)
+    } catch {
+      // The host already opened the project. A settings write failure is separate.
+    }
     return { ok: true, root: result.root }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
@@ -64,6 +68,9 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.projectOpenPath, async (_event, path: unknown) => {
+    if (typeof path !== 'string' || !readSettings(context.userDataDir).recentProjects.includes(path)) {
+      return fail('Choose a recent project.')
+    }
     return openProjectPath(context, path)
   })
 
@@ -116,9 +123,21 @@ export function broadcastToWindows(channel: string, payload: unknown): void {
 export async function restoreLastProject(context: IpcContext): Promise<CarbonideSettings> {
   const settings = readSettings(context.userDataDir)
   if (settings.lastProjectPath) {
-    const opened = await openProjectPath(context, settings.lastProjectPath)
-    if (!opened.ok) {
-      updateSettings(context.userDataDir, { lastProjectPath: null })
+    try {
+      const opened = await context.host.openProject(settings.lastProjectPath)
+      if (!opened.ok) {
+        const latest = readSettings(context.userDataDir)
+        if (latest.lastProjectPath === settings.lastProjectPath) {
+          updateSettings(context.userDataDir, { lastProjectPath: null })
+        }
+        return readSettings(context.userDataDir)
+      }
+      try {
+        rememberOpenedProject(context.userDataDir, opened.root)
+      } catch {
+        // Keep the live project even if recents cannot be saved.
+      }
+    } catch {
       return readSettings(context.userDataDir)
     }
   }

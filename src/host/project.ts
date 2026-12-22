@@ -68,10 +68,14 @@ export function isNextProject(root: string): boolean {
 
 export function isSkippedWatchPath(root: string, filePath: string): boolean {
   const normalizedRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
-  const normalizedPath = filePath.replace(/\\/g, '/')
-  const relative = normalizedPath.startsWith(`${normalizedRoot}/`)
-    ? normalizedPath.slice(normalizedRoot.length + 1)
-    : normalizedPath
+  const normalizedPath = filePath.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (normalizedPath === normalizedRoot) {
+    return false
+  }
+  if (!normalizedPath.startsWith(`${normalizedRoot}/`)) {
+    return true
+  }
+  const relative = normalizedPath.slice(normalizedRoot.length + 1)
   const segments = relative.split('/').filter(Boolean)
   return segments.some((segment) => (SKIP_DIRS as readonly string[]).includes(segment))
 }

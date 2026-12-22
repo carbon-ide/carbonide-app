@@ -1,22 +1,29 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProductWindow } from './ProductWindow'
 
-function stubApi(overrides?: Partial<Window['carbonide']['project']>): void {
+function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
+  emitHeartbeat: (count: number) => void
+} {
+  let heartbeatListener: ((payload: { at: number; count: number }) => void) | undefined
+  let openRoot: string | null = null
   window.carbonide = {
     appName: 'Carbonide',
     host: {
       heartbeat: vi.fn().mockResolvedValue({ at: 10, count: 2 }),
       onHeartbeat: vi.fn().mockImplementation((listener) => {
-        listener({ at: 11, count: 3 })
+        heartbeatListener = listener
         return () => undefined
       })
     },
     project: {
-      open: vi.fn().mockResolvedValue({ ok: true, root: '/tmp/mini-next' }),
+      open: vi.fn().mockImplementation(async () => {
+        openRoot = '/tmp/mini-next'
+        return { ok: true, root: openRoot }
+      }),
       openPath: vi.fn(),
-      get: vi.fn().mockResolvedValue({ root: null }),
+      get: vi.fn().mockImplementation(async () => ({ root: openRoot })),
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined),
       ...overrides
@@ -39,6 +46,12 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): void {
       about: vi.fn()
     }
   }
+
+  return {
+    emitHeartbeat: (count: number) => {
+      heartbeatListener?.({ at: 11, count })
+    }
+  }
 }
 
 afterEach(() => {
@@ -47,7 +60,7 @@ afterEach(() => {
 
 describe('ProductWindow', () => {
   it('shows A5 empty copy, chat chrome, and a live host heartbeat', async () => {
-    stubApi()
+    const api = stubApi()
     render(<ProductWindow />)
 
     expect(screen.getByText('No graph yet')).toBeInTheDocument()
@@ -58,8 +71,23 @@ describe('ProductWindow', () => {
     expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
 
     await waitFor(() => {
-      expect(screen.getByText('Host 3')).toBeInTheDocument()
+      expect(screen.getByText('Host 2')).toBeInTheDocument()
     })
+    act(() => {
+      api.emitHeartbeat(3)
+    })
+    expect(screen.getByText('Host 3')).toBeInTheDocument()
+  })
+
+  it('closes the command palette after it was opened from Find a node', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByPlaceholderText('Find a node'))
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
   })
 
   it('opens a project from the empty state and shows the path', async () => {
@@ -73,6 +101,26 @@ describe('ProductWindow', () => {
       expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
     })
     expect(screen.getByText('Opened /tmp/mini-next')).toBeInTheDocument()
+  })
+
+  it('returns to the empty state when a restarted host no longer has the project', async () => {
+    const api = stubApi({
+      get: vi.fn().mockResolvedValue({ root: null })
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+    })
+
+    act(() => {
+      api.emitHeartbeat(1)
+    })
+    await waitFor(() => {
+      expect(screen.getByText('No graph yet')).toBeInTheDocument()
+    })
   })
 
   it('shows a readable error when a non-Next folder is rejected', async () => {

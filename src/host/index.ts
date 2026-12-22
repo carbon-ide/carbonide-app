@@ -20,6 +20,7 @@ let count = 0
 let currentRoot: string | null = null
 let watcher: ProjectWatcher | null = null
 let port: HostPort | null = null
+let projectQueue: Promise<void> = Promise.resolve()
 
 function nowHeartbeat(): HeartbeatPayload {
   return { at: Date.now(), count }
@@ -61,14 +62,42 @@ async function handleRequest(request: HostRequest): Promise<void> {
   }
 
   await closeWatcher()
-  currentRoot = request.path
-  watcher = watchProject(request.path, (paths) => {
+  const nextWatcher = watchProject(
+    request.path,
+    (paths) => {
+      if (currentRoot !== request.path) {
+        return
+      }
+      send({
+        type: HOST_MESSAGE.event,
+        event: { type: 'project.changed', payload: { root: request.path, paths } }
+      })
+    },
+    undefined,
+    () => {
+      if (watcher === nextWatcher) {
+        void closeWatcher()
+      }
+    }
+  )
+  try {
+    await nextWatcher.ready
+  } catch (error) {
+    await nextWatcher.close()
     send({
-      type: HOST_MESSAGE.event,
-      event: { type: 'project.changed', payload: { root: request.path, paths } }
+      id: request.id,
+      type: 'project.rejected',
+      error: error instanceof Error ? error.message : 'The project could not be watched.'
     })
-  })
+    return
+  }
+  currentRoot = request.path
+  watcher = nextWatcher
   send({ id: request.id, type: 'project.opened', root: request.path })
+}
+
+function enqueueProjectWork(work: () => Promise<void>): void {
+  projectQueue = projectQueue.then(work, work)
 }
 
 function isHostRequest(value: unknown): value is HostRequest {
@@ -92,7 +121,12 @@ function attachPort(nextPort: HostPort): void {
     if (data?.type !== HOST_MESSAGE.request || !isHostRequest(data.request)) {
       return
     }
-    void handleRequest(data.request)
+    const request = data.request
+    if (request.type === 'project.open' || request.type === 'project.close') {
+      enqueueProjectWork(() => handleRequest(request))
+      return
+    }
+    void handleRequest(request)
   })
   port.start()
 }

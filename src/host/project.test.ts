@@ -56,6 +56,13 @@ describe('isSkippedWatchPath', () => {
     expect(isSkippedWatchPath(root, '/tmp/mini-next/.next/server.js')).toBe(true)
     expect(isSkippedWatchPath(root, '/tmp/mini-next/.git/HEAD')).toBe(true)
   })
+
+  it('does not skip the selected root because an ancestor matches a skipped name', () => {
+    const root = '/tmp/out/mini-next'
+    expect(isSkippedWatchPath(root, root)).toBe(false)
+    expect(isSkippedWatchPath(root, '/tmp/out/mini-next/app/page.tsx')).toBe(false)
+    expect(isSkippedWatchPath(root, '/tmp/out/mini-next/out/bundle.js')).toBe(true)
+  })
 })
 
 describe('inspectNextProject fixture layout', () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   DEFAULT_SETTINGS,
@@ -26,7 +26,9 @@ export function readSettings(userDataDir: string): CarbonideSettings {
 export function writeSettings(userDataDir: string, settings: CarbonideSettings): void {
   const filePath = settingsPath(userDataDir)
   mkdirSync(dirname(filePath), { recursive: true })
-  writeFileSync(filePath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8')
+  const tempPath = `${filePath}.${process.pid}.tmp`
+  writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8')
+  renameSync(tempPath, filePath)
 }
 
 export function updateSettings(

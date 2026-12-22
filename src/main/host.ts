@@ -41,6 +41,7 @@ export function createHostRuntime(options: {
   let child: HostChild | null = null
   let port: MessagePortMain | null = null
   let stopped = false
+  let openRoot: string | null = null
   const pending = new Map<string, Pending>()
   const heartbeatListeners = new Set<(payload: HeartbeatPayload) => void>()
   const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
@@ -105,6 +106,14 @@ export function createHostRuntime(options: {
       rejectPending(new Error('Host process exited'))
       if (!stopped) {
         spawn()
+        const root = openRoot
+        if (root) {
+          void openProject(root).then((result) => {
+            if (!result.ok) {
+              openRoot = null
+            }
+          })
+        }
       }
     })
   }
@@ -135,6 +144,21 @@ export function createHostRuntime(options: {
     })
   }
 
+  async function openProject(path: string): Promise<{ ok: true; root: string } | { ok: false; error: string }> {
+    const response = await request({ id: randomUUID(), type: 'project.open', path })
+    if (response.type === 'project.opened') {
+      openRoot = response.root
+      return { ok: true, root: response.root }
+    }
+    if (openRoot === path) {
+      openRoot = null
+    }
+    if (response.type === 'project.rejected') {
+      return { ok: false, error: response.error }
+    }
+    return { ok: false, error: 'Host could not open the project' }
+  }
+
   return {
     start: () => {
       stopped = false
@@ -156,16 +180,7 @@ export function createHostRuntime(options: {
       }
       return response.payload
     },
-    openProject: async (path: string) => {
-      const response = await request({ id: randomUUID(), type: 'project.open', path })
-      if (response.type === 'project.opened') {
-        return { ok: true, root: response.root }
-      }
-      if (response.type === 'project.rejected') {
-        return { ok: false, error: response.error }
-      }
-      return { ok: false, error: 'Host could not open the project' }
-    },
+    openProject,
     getProject: async () => {
       const response = await request({ id: randomUUID(), type: 'project.get' })
       return response.type === 'project.state' ? response.root : null

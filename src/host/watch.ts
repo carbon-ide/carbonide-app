@@ -4,16 +4,19 @@ import { WATCH_DEBOUNCE_MS, isSkippedWatchPath } from './project'
 export type ProjectChangeListener = (paths: string[]) => void
 
 export type ProjectWatcher = {
+  ready: Promise<void>
   close: () => Promise<void>
 }
 
 export function watchProject(
   root: string,
   onChange: ProjectChangeListener,
-  debounceMs = WATCH_DEBOUNCE_MS
+  debounceMs = WATCH_DEBOUNCE_MS,
+  onError?: (error: Error) => void
 ): ProjectWatcher {
   const pending = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | null = null
+  let settled = false
 
   const flush = (): void => {
     timer = null
@@ -26,11 +29,27 @@ export function watchProject(
 
   const watcher: FSWatcher = watch(root, {
     ignoreInitial: true,
+    followSymlinks: false,
     ignored: (filePath: string) => isSkippedWatchPath(root, filePath),
     awaitWriteFinish: {
       stabilityThreshold: 50,
       pollInterval: 20
     }
+  })
+
+  const ready = new Promise<void>((resolve, reject) => {
+    watcher.once('ready', () => {
+      settled = true
+      resolve()
+    })
+    watcher.on('error', (error: unknown) => {
+      const failure = error instanceof Error ? error : new Error('Project watch failed')
+      if (!settled) {
+        settled = true
+        reject(failure)
+      }
+      onError?.(failure)
+    })
   })
 
   const enqueue = (filePath: string): void => {
@@ -49,6 +68,7 @@ export function watchProject(
   watcher.on('unlink', enqueue)
 
   return {
+    ready,
     close: async () => {
       if (timer) {
         clearTimeout(timer)

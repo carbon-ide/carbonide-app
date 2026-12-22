@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type {
   CarbonideSettings,
   HeartbeatPayload,
@@ -53,6 +53,7 @@ export function ProductWindow(): ReactElement {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [recents, setRecents] = useState<string[]>([])
+  const heartbeatCount = useRef<number | null>(null)
 
   const applyTheme = useCallback((theme: ThemeName) => {
     document.documentElement.dataset.theme = theme
@@ -84,10 +85,20 @@ export function ProductWindow(): ReactElement {
       setSettings(next)
       applyTheme(next.theme)
     })
-    void api.host.heartbeat().then(setHeartbeat).catch(() => undefined)
+    void api.host
+      .heartbeat()
+      .then((payload) => {
+        heartbeatCount.current = payload.count
+        setHeartbeat(payload)
+      })
+      .catch(() => undefined)
     void refreshProject()
 
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
+      if (heartbeatCount.current !== null && payload.count < heartbeatCount.current) {
+        void refreshProject()
+      }
+      heartbeatCount.current = payload.count
       setHeartbeat(payload)
     })
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
@@ -207,7 +218,7 @@ export function ProductWindow(): ReactElement {
               label="Find a node"
               placeholder="Find a node"
               readOnly
-              onFocus={() => setPaletteOpen(true)}
+              onClick={() => setPaletteOpen(true)}
             />
             <Kbd>Cmd K</Kbd>
           </label>

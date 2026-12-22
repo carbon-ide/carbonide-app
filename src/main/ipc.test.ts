@@ -49,4 +49,65 @@ describe('openProjectPath', () => {
     expect(rejected.ok).toBe(false)
     expect(readSettings(dir).lastProjectPath).toBe(root)
   })
+
+  it('still reports a successful open when settings cannot be saved', async () => {
+    const blocked = mkdtempSync(join(tmpdir(), 'carbonide-ipc-file-'))
+    const filePath = join(blocked, 'not-a-directory')
+    writeFileSync(filePath, 'nope')
+    const openProject = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/mini-next' })
+
+    await expect(openProjectPath(contextFor(filePath, openProject), '/tmp/mini-next')).resolves.toEqual({
+      ok: true,
+      root: '/tmp/mini-next'
+    })
+  })
+})
+
+describe('restoreLastProject', () => {
+  it('keeps the saved path when the host is unavailable', async () => {
+    const { restoreLastProject } = await import('./ipc')
+    const { rememberOpenedProject } = await import('./persist')
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
+    rememberOpenedProject(dir, '/tmp/mini-next')
+    const context = contextFor(dir, async () => {
+      throw new Error('Host process exited')
+    })
+
+    await restoreLastProject(context)
+    expect(readSettings(dir).lastProjectPath).toBe('/tmp/mini-next')
+  })
+
+  it('clears the saved path when the folder is no longer a Next project', async () => {
+    const { restoreLastProject } = await import('./ipc')
+    const { rememberOpenedProject } = await import('./persist')
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
+    rememberOpenedProject(dir, '/tmp/not-next')
+    const context = contextFor(dir, async () => ({
+      ok: false,
+      error: 'This folder is not a Next.js app.'
+    }))
+
+    await restoreLastProject(context)
+    expect(readSettings(dir).lastProjectPath).toBeNull()
+  })
+
+  it('does not clear a newer saved project after a stale restore rejection', async () => {
+    const { restoreLastProject } = await import('./ipc')
+    const { rememberOpenedProject } = await import('./persist')
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
+    rememberOpenedProject(dir, '/tmp/not-next')
+
+    let finish: ((value: { ok: false; error: string }) => void) | undefined
+    const pending = new Promise<{ ok: false; error: string }>((resolve) => {
+      finish = resolve
+    })
+    const restore = restoreLastProject(
+      contextFor(dir, async () => pending)
+    )
+
+    rememberOpenedProject(dir, '/tmp/mini-next')
+    finish?.({ ok: false, error: 'This folder is not a Next.js app.' })
+    await restore
+    expect(readSettings(dir).lastProjectPath).toBe('/tmp/mini-next')
+  })
 })
