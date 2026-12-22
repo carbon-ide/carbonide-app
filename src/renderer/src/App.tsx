@@ -1,5 +1,11 @@
+import { FeedbackGallery } from './ui/FeedbackGallery'
 import { FormsGallery } from './ui/FormsGallery'
 
 export function App(): React.JSX.Element {
-  return <FormsGallery />
+  return (
+    <div className="app-shell">
+      <FormsGallery />
+      <FeedbackGallery />
+    </div>
+  )
 }

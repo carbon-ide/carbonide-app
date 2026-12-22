@@ -20,4 +20,13 @@ describe('App', () => {
     expect(screen.getByRole('checkbox', { name: 'Accept' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Theme' })).toBeInTheDocument()
   })
+
+  it('shows the A4.F2 feedback gallery', () => {
+    render(<App />)
+
+    expect(screen.getByRole('heading', { name: 'A4.F2 — Feedback & status' })).toBeInTheDocument()
+    expect(screen.getByText('Neutral')).toBeInTheDocument()
+    expect(screen.getByText('No nodes yet')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New node' })).toBeInTheDocument()
+  })
 })
