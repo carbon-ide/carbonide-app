@@ -1,0 +1,199 @@
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactElement
+} from 'react'
+import { CaretDownIcon } from './icons/Icon'
+
+export type SelectOption = {
+  value: string
+  label: string
+  disabled?: boolean
+}
+
+export type SelectProps = {
+  label: string
+  options: SelectOption[]
+  value: string
+  onValueChange?: (value: string) => void
+  disabled?: boolean
+  id?: string
+  className?: string
+  placeholder?: string
+}
+
+export function Select({
+  label,
+  options,
+  value,
+  onValueChange,
+  disabled = false,
+  id,
+  className,
+  placeholder = 'Select'
+}: SelectProps): ReactElement {
+  const generatedId = useId()
+  const triggerId = id ?? generatedId
+  const listId = `${triggerId}-list`
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const selectedIndex = options.findIndex((option) => option.value === value)
+  const [activeIndex, setActiveIndex] = useState(Math.max(selectedIndex, 0))
+
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
+  const enabledIndexes = useMemo(
+    () => options.map((option, index) => (option.disabled ? -1 : index)).filter((index) => index >= 0),
+    [options]
+  )
+
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+
+    function handlePointer(event: MouseEvent): void {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        setOpen(false)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointer)
+    return () => document.removeEventListener('mousedown', handlePointer)
+  }, [open])
+
+  function firstEnabledIndex(): number {
+    if (selectedIndex >= 0 && !options[selectedIndex]?.disabled) {
+      return selectedIndex
+    }
+    return enabledIndexes[0] ?? 0
+  }
+
+  function moveActive(delta: number): void {
+    if (enabledIndexes.length === 0) {
+      return
+    }
+    const current = enabledIndexes.indexOf(activeIndex)
+    const next = current === -1 ? 0 : (current + delta + enabledIndexes.length) % enabledIndexes.length
+    const nextIndex = enabledIndexes[next]
+    if (nextIndex !== undefined) {
+      setActiveIndex(nextIndex)
+    }
+  }
+
+  function choose(index: number): void {
+    const option = options[index]
+    if (!option || option.disabled || disabled) {
+      return
+    }
+    onValueChange?.(option.value)
+    setOpen(false)
+  }
+
+  function onTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
+    if (disabled) {
+      return
+    }
+
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      if (!open) {
+        setOpen(true)
+        setActiveIndex(firstEnabledIndex())
+        return
+      }
+      moveActive(event.key === 'ArrowDown' ? 1 : -1)
+      return
+    }
+
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      if (!open) {
+        setOpen(true)
+        setActiveIndex(firstEnabledIndex())
+        return
+      }
+      choose(activeIndex)
+      return
+    }
+
+    if (event.key === 'Escape' && open) {
+      event.preventDefault()
+      setOpen(false)
+    }
+  }
+
+  function onRootBlur(event: FocusEvent<HTMLDivElement>): void {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setOpen(false)
+    }
+  }
+
+  const classes = ['ui-select', open ? 'ui-select--open' : '', className].filter(Boolean).join(' ')
+  const activeOptionId = open ? `${listId}-${activeIndex}` : undefined
+
+  return (
+    <div className={classes} ref={rootRef} onBlur={onRootBlur}>
+      <label className="ui-select__label" htmlFor={triggerId}>
+        {label}
+      </label>
+      <button
+        id={triggerId}
+        type="button"
+        className="ui-select__trigger"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={activeOptionId}
+        onClick={() => {
+          if (!disabled) {
+            setOpen((current) => !current)
+            setActiveIndex(firstEnabledIndex())
+          }
+        }}
+        onKeyDown={onTriggerKeyDown}
+      >
+        <span className={selected ? 'ui-select__value' : 'ui-select__placeholder'}>
+          {selected?.label ?? placeholder}
+        </span>
+        <span className="ui-select__caret">
+          <CaretDownIcon size={12} />
+        </span>
+      </button>
+      {open ? (
+        <ul id={listId} className="ui-select__list" role="listbox" aria-labelledby={triggerId}>
+          {options.map((option, index) => (
+            <li
+              key={option.value}
+              id={`${listId}-${index}`}
+              role="option"
+              aria-selected={option.value === value}
+              aria-disabled={option.disabled || undefined}
+              className={[
+                'ui-select__option',
+                option.value === value ? 'ui-select__option--selected' : '',
+                index === activeIndex ? 'ui-select__option--active' : ''
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              onMouseEnter={() => {
+                if (!option.disabled) {
+                  setActiveIndex(index)
+                }
+              }}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(index)}
+            >
+              {option.label}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}

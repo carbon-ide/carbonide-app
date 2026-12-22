@@ -36,3 +36,6 @@ Thumbs.db
 
 # TypeScript
 *.tsbuildinfo
+
+# Switzer is fetched from Fontshare; do not commit the font files
+src/renderer/src/fonts/switzer/*.woff2

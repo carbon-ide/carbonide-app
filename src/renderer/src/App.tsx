@@ -1,9 +1,5 @@
-import { APP_NAME } from '../../shared/shell'
+import { FormsGallery } from './ui/FormsGallery'
 
 export function App(): React.JSX.Element {
-  return (
-    <main className="shell">
-      <h1>{APP_NAME}</h1>
-    </main>
-  )
+  return <FormsGallery />
 }
