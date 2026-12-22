@@ -18,6 +18,8 @@ describe('App', () => {
     expect(
       screen.getByRole('region', { name: 'A4.F3 — Navigation & layout chrome' })
     ).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'A4.F4 — Overlays' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'A4.F5 — Data display' })).toBeInTheDocument()
   })
 
   it('renders the seven F1 form controls', () => {
@@ -25,7 +27,7 @@ describe('App', () => {
 
     expect(screen.getAllByRole('button', { name: 'Run' }).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
-    expect(screen.getByLabelText('Name')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('carbon-ui')).toBeInTheDocument()
     expect(screen.getByRole('searchbox', { name: 'Search' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Accept' })).toBeInTheDocument()
@@ -49,5 +51,22 @@ describe('App', () => {
     ).toBeInTheDocument()
     expect(screen.getByRole('toolbar')).toBeInTheDocument()
     expect(screen.getByText('Carbonide')).toBeInTheDocument()
+  })
+
+  it('shows the A4.F4 overlays gallery', () => {
+    render(<App />)
+
+    expect(screen.getByRole('heading', { name: 'A4.F4 — Overlays' })).toBeInTheDocument()
+    expect(screen.getByText('Open in graph')).toBeInTheDocument()
+    expect(screen.getAllByRole('dialog', { name: 'Delete this node?' }).length).toBeGreaterThan(0)
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+  })
+
+  it('shows the A4.F5 data display gallery', () => {
+    render(<App />)
+
+    expect(screen.getByRole('heading', { name: 'A4.F5 — Data display' })).toBeInTheDocument()
+    expect(screen.getByRole('tree', { name: 'carbon-ui files' })).toBeInTheDocument()
+    expect(screen.getByRole('treeitem', { name: 'Tree.tsx' })).toHaveAttribute('aria-selected', 'true')
   })
 })
