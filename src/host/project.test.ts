@@ -27,6 +27,15 @@ describe('isNextProject', () => {
     expect(isNextProject(root)).toBe(true)
   })
 
+  it('rejects a package.json that is not a regular file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-manifest-dir-'))
+    mkdirSync(join(root, 'package.json'))
+    expect(inspectNextProject(root)).toEqual({
+      ok: false,
+      error: 'This folder has no package.json. Open a Next.js app.'
+    })
+  })
+
   it('rejects a missing package.json, invalid JSON, and a folder without next', () => {
     const missing = mkdtempSync(join(tmpdir(), 'carbonide-missing-'))
     expect(inspectNextProject(missing)).toEqual({

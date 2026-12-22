@@ -5,6 +5,7 @@ export type ProjectChangeListener = (paths: string[]) => void
 
 export type ProjectWatcher = {
   ready: Promise<void>
+  failed: () => boolean
   close: () => Promise<void>
 }
 
@@ -17,6 +18,7 @@ export function watchProject(
   const pending = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let settled = false
+  let failed = false
 
   const flush = (): void => {
     timer = null
@@ -44,6 +46,7 @@ export function watchProject(
     })
     watcher.on('error', (error: unknown) => {
       const failure = error instanceof Error ? error : new Error('Project watch failed')
+      failed = true
       if (!settled) {
         settled = true
         reject(failure)
@@ -69,12 +72,13 @@ export function watchProject(
 
   return {
     ready,
+    failed: () => failed,
     close: async () => {
       if (timer) {
         clearTimeout(timer)
         timer = null
       }
-      pending.clear()
+      flush()
       await watcher.close()
     }
   }

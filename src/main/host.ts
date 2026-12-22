@@ -160,10 +160,12 @@ export function createHostRuntime(options: {
         openRoot = response.root
         return { ok: true, root: response.root }
       }
-      if (openRoot === path) {
-        openRoot = null
-      }
       if (response.type === 'project.rejected') {
+        try {
+          openRoot = await readProject()
+        } catch {
+          // Keep the remembered root if the host cannot say what is still open.
+        }
         return { ok: false, error: response.error }
       }
       return { ok: false, error: 'Host could not open the project' }
@@ -171,10 +173,14 @@ export function createHostRuntime(options: {
       if (!(error instanceof Error) || error.message !== 'Host request timed out') {
         throw error
       }
+      const previous = openRoot
       const root = await readProject()
-      if (root === path) {
+      if (root === path && previous !== path) {
         openRoot = root
         return { ok: true, root }
+      }
+      if (root) {
+        openRoot = root
       }
       throw error
     }

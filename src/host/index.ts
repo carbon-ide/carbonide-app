@@ -91,7 +91,25 @@ async function handleRequest(request: HostRequest): Promise<void> {
     })
     return
   }
+  if (nextWatcher.failed()) {
+    await nextWatcher.close()
+    send({
+      id: request.id,
+      type: 'project.rejected',
+      error: 'The project could not be watched.'
+    })
+    return
+  }
   await closeWatcher()
+  if (nextWatcher.failed()) {
+    await nextWatcher.close()
+    send({
+      id: request.id,
+      type: 'project.rejected',
+      error: 'The project could not be watched.'
+    })
+    return
+  }
   currentRoot = request.path
   watcher = nextWatcher
   send({ id: request.id, type: 'project.opened', root: request.path })

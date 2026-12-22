@@ -144,6 +144,105 @@ describe('createHostRuntime', () => {
     }
   })
 
+  it('does not treat a timed-out same-path reopen as success', async () => {
+    vi.useFakeTimers()
+    try {
+      const port2 = new FakePort()
+      const runtime = createHostRuntime({
+        fork: () => new FakeChild(),
+        createChannel: () => ({
+          port1: new FakePort() as never,
+          port2: port2 as never
+        })
+      })
+
+      runtime.start()
+      const first = runtime.openProject('/tmp/mini-next')
+      const opened = port2.sent[0] as { request: { id: string } }
+      port2.emit('message', {
+        data: { id: opened.request.id, type: 'project.opened', root: '/tmp/mini-next' }
+      })
+      await expect(first).resolves.toEqual({ ok: true, root: '/tmp/mini-next' })
+
+      const reopen = runtime.openProject('/tmp/mini-next')
+      await vi.advanceTimersByTimeAsync(5000)
+      const lookup = [...port2.sent].reverse().find((message) => {
+        const envelope = message as { request?: { type?: string } }
+        return envelope.request?.type === 'project.get'
+      }) as { request: { id: string } } | undefined
+      port2.emit('message', {
+        data: { id: lookup?.request.id, type: 'project.state', root: '/tmp/mini-next' }
+      })
+
+      await expect(reopen).rejects.toThrow('Host request timed out')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the remembered root when a rejected reopen leaves the project open', async () => {
+    const children: FakeChild[] = []
+    const ports: FakePort[] = []
+    const runtime = createHostRuntime({
+      fork: () => {
+        const child = new FakeChild()
+        children.push(child)
+        return child
+      },
+      createChannel: () => {
+        const port2 = new FakePort()
+        ports.push(port2)
+        return {
+          port1: new FakePort() as never,
+          port2: port2 as never
+        }
+      }
+    })
+
+    runtime.start()
+    const first = runtime.openProject('/tmp/mini-next')
+    const opened = ports[0]?.sent[0] as { request: { id: string } }
+    ports[0]?.emit('message', {
+      data: { id: opened.request.id, type: 'project.opened', root: '/tmp/mini-next' }
+    })
+    await expect(first).resolves.toEqual({ ok: true, root: '/tmp/mini-next' })
+
+    const reopen = runtime.openProject('/tmp/mini-next')
+    const reopenRequest = ports[0]?.sent[1] as { request: { id: string } }
+    ports[0]?.emit('message', {
+      data: {
+        id: reopenRequest.request.id,
+        type: 'project.rejected',
+        error: 'The project watch did not start in time.'
+      }
+    })
+    await vi.waitFor(() => {
+      expect(ports[0]?.sent.some((message) => {
+        const envelope = message as { request?: { type?: string } }
+        return envelope.request?.type === 'project.get'
+      })).toBe(true)
+    })
+    const lookup = ports[0]?.sent.find((message) => {
+      const envelope = message as { request?: { type?: string } }
+      return envelope.request?.type === 'project.get'
+    }) as { request: { id: string } }
+    ports[0]?.emit('message', {
+      data: { id: lookup.request.id, type: 'project.state', root: '/tmp/mini-next' }
+    })
+    await expect(reopen).resolves.toEqual({
+      ok: false,
+      error: 'The project watch did not start in time.'
+    })
+
+    children[0]?.emit('exit', 1)
+    await vi.waitFor(() => {
+      expect(ports[1]?.sent.some((message) => {
+        const envelope = message as { request?: { type?: string; path?: string } }
+        return envelope.request?.type === 'project.open' && envelope.request.path === '/tmp/mini-next'
+      })).toBe(true)
+    })
+  })
+
   it('forwards heartbeat and project.changed events', () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({

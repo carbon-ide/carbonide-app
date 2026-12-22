@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const SKIP_DIRS = [
@@ -37,10 +37,22 @@ function hasNextDependency(json: unknown): boolean {
   return false
 }
 
+const MAX_MANIFEST_BYTES = 1_000_000
+
 export function inspectNextProject(root: string): NextProjectCheck {
+  const manifest = join(root, 'package.json')
+  try {
+    const stat = statSync(manifest)
+    if (!stat.isFile() || stat.size > MAX_MANIFEST_BYTES) {
+      return { ok: false, error: 'This folder has no package.json. Open a Next.js app.' }
+    }
+  } catch {
+    return { ok: false, error: 'This folder has no package.json. Open a Next.js app.' }
+  }
+
   let text: string
   try {
-    text = readFileSync(join(root, 'package.json'), 'utf8')
+    text = readFileSync(manifest, 'utf8')
   } catch {
     return { ok: false, error: 'This folder has no package.json. Open a Next.js app.' }
   }
