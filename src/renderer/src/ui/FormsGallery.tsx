@@ -21,8 +21,8 @@ export function FormsGallery(): ReactElement {
   const [theme, setTheme] = useState('graphite')
 
   return (
-    <main className="forms-gallery">
-      <h1>A4.F1 — Forms & inputs</h1>
+    <section className="forms-gallery" aria-labelledby="forms-gallery-title">
+      <h1 id="forms-gallery-title">A4.F1 — Forms & inputs</h1>
       <p className="forms-gallery__lead">
         Button · IconButton · Field · SearchField · Toggle · Checkbox · Select — Phosphor 12/16 ·
         Switzer · graphite
@@ -103,6 +103,6 @@ export function FormsGallery(): ReactElement {
         </div>
         <p className="forms-gallery__code">theme = {theme}</p>
       </section>
-    </main>
+    </section>
   )
 }

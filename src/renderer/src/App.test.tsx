@@ -9,6 +9,17 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'A4.F1 — Forms & inputs' })).toBeInTheDocument()
   })
 
+  it('keeps a single main landmark around the galleries', () => {
+    render(<App />)
+
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByRole('region', { name: 'A4.F1 — Forms & inputs' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'A4.F2 — Feedback & status' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('region', { name: 'A4.F3 — Navigation & layout chrome' })
+    ).toBeInTheDocument()
+  })
+
   it('renders the seven F1 form controls', () => {
     render(<App />)
 

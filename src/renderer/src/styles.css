@@ -503,6 +503,11 @@ body,
   font-size: 12px;
 }
 
+.forms-gallery__code:empty {
+  height: 0;
+  overflow: hidden;
+}
+
 .app-shell {
   background: var(--color-sunken);
 }

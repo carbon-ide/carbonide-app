@@ -35,8 +35,8 @@ export function ChromeGallery(): ReactElement {
   const [cardOpen, setCardOpen] = useState(false)
 
   return (
-    <main className="forms-gallery chrome-gallery">
-      <h1>A4.F3 — Navigation & layout chrome</h1>
+    <section className="forms-gallery chrome-gallery" aria-labelledby="chrome-gallery-title">
+      <h1 id="chrome-gallery-title">A4.F3 — Navigation & layout chrome</h1>
       <p className="forms-gallery__lead">
         Tabs · Breadcrumbs · Toolbar · ListItem · Card · Shell — Phosphor 12/16 · Switzer · graphite
       </p>
@@ -130,6 +130,6 @@ export function ChromeGallery(): ReactElement {
           bottom="Console"
         />
       </section>
-    </main>
+    </section>
   )
 }

@@ -4,10 +4,10 @@ import { FormsGallery } from './ui/FormsGallery'
 
 export function App(): React.JSX.Element {
   return (
-    <div className="app-shell">
+    <main className="app-shell">
       <FormsGallery />
       <FeedbackGallery />
       <ChromeGallery />
-    </div>
+    </main>
   )
 }

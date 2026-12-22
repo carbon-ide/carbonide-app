@@ -8,8 +8,8 @@ export function FeedbackGallery(): ReactElement {
   const [created, setCreated] = useState(false)
 
   return (
-    <main className="forms-gallery feedback-gallery">
-      <h1>A4.F2 — Feedback & status</h1>
+    <section className="forms-gallery feedback-gallery" aria-labelledby="feedback-gallery-title">
+      <h1 id="feedback-gallery-title">A4.F2 — Feedback & status</h1>
       <p className="forms-gallery__lead">
         Badge · Spinner · Status · EmptyState — Phosphor 12/16/20 · Loader2 · Switzer · graphite
       </p>
@@ -61,8 +61,10 @@ export function FeedbackGallery(): ReactElement {
             onAction={() => setCreated(true)}
           />
         </div>
-        {created ? <p className="forms-gallery__code">node created</p> : null}
+        <p className="forms-gallery__code" role="status">
+          {created ? 'node created' : ''}
+        </p>
       </section>
-    </main>
+    </section>
   )
 }

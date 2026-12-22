@@ -47,7 +47,7 @@ export function Status({
   const label = children ?? DEFAULT_LABEL[kind]
 
   return (
-    <span className={classes} {...rest}>
+    <span className={classes} role="status" {...rest}>
       <span className="ui-status__icon" aria-hidden="true">
         <StatusIcon kind={kind} />
       </span>

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile, rename, unlink, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,7 +30,7 @@ async function download(url, dest) {
     throw new Error(`Fontshare did not return a WOFF2 file for ${url}`)
   }
 
-  const temp = `${dest}.${process.pid}.tmp`
+  const temp = `${dest}.${process.pid}.${randomUUID()}.tmp`
   try {
     await writeFile(temp, bytes)
     await rename(temp, dest)

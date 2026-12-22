@@ -69,6 +69,18 @@ describe('Status', () => {
 
     expect(screen.getByText('Compile failed').closest('.ui-status')).toHaveClass('ui-status--error')
   })
+
+  it('announces status updates politely and lets callers override the role', () => {
+    const { rerender } = render(<Status kind="running" />)
+    expect(screen.getByRole('status')).toHaveTextContent('Running')
+
+    rerender(<Status kind="ready" />)
+    expect(screen.getByRole('status')).toHaveTextContent('Ready · synced')
+
+    rerender(<Status kind="ready" role="presentation" />)
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByText('Ready · synced')).toBeInTheDocument()
+  })
 })
 
 describe('EmptyState', () => {
@@ -125,6 +137,6 @@ describe('FeedbackGallery', () => {
     expect(screen.getByText('No nodes yet')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'New node' }))
-    expect(screen.getByText('node created')).toBeInTheDocument()
+    expect(screen.getByText('node created')).toHaveAttribute('role', 'status')
   })
 })
