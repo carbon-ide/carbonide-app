@@ -91,6 +91,20 @@ describe('restoreLastProject', () => {
     expect(readSettings(dir).lastProjectPath).toBeNull()
   })
 
+  it('keeps the saved path when the host cannot start the watch', async () => {
+    const { restoreLastProject } = await import('./ipc')
+    const { rememberOpenedProject } = await import('./persist')
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
+    rememberOpenedProject(dir, '/tmp/mini-next')
+    const context = contextFor(dir, async () => ({
+      ok: false,
+      error: 'The project watch did not start in time.'
+    }))
+
+    await restoreLastProject(context)
+    expect(readSettings(dir).lastProjectPath).toBe('/tmp/mini-next')
+  })
+
   it('does not clear a newer saved project after a stale restore rejection', async () => {
     const { restoreLastProject } = await import('./ipc')
     const { rememberOpenedProject } = await import('./persist')

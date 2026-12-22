@@ -119,8 +119,10 @@ describe('ProductWindow', () => {
       api.emitHeartbeat(1)
     })
     await waitFor(() => {
-      expect(screen.getByText('No graph yet')).toBeInTheDocument()
+      expect(screen.getByText('No project')).toBeInTheDocument()
     })
+    expect(screen.getByRole('button', { name: 'Open project' })).toBeInTheDocument()
+    expect(screen.queryByText('/tmp/mini-next')).not.toBeInTheDocument()
   })
 
   it('shows a readable error when a non-Next folder is rejected', async () => {

@@ -78,7 +78,7 @@ export function registerIpc(context: IpcContext): void {
     try {
       return { root: await context.host.getProject() }
     } catch {
-      return { root: readSettings(context.userDataDir).lastProjectPath }
+      return { root: null }
     }
   })
 
@@ -127,7 +127,10 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
       const opened = await context.host.openProject(settings.lastProjectPath)
       if (!opened.ok) {
         const latest = readSettings(context.userDataDir)
-        if (latest.lastProjectPath === settings.lastProjectPath) {
+        if (
+          latest.lastProjectPath === settings.lastProjectPath &&
+          opened.error.includes('not a Next.js app')
+        ) {
           updateSettings(context.userDataDir, { lastProjectPath: null })
         }
         return readSettings(context.userDataDir)

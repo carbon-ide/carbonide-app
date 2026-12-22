@@ -108,11 +108,15 @@ export function createHostRuntime(options: {
         spawn()
         const root = openRoot
         if (root) {
-          void openProject(root).then((result) => {
-            if (!result.ok) {
-              openRoot = null
-            }
-          })
+          void openProject(root)
+            .then((result) => {
+              if (!result.ok) {
+                openRoot = null
+              }
+            })
+            .catch(() => {
+              // Keep the root so a later restart can retry a transient host failure.
+            })
         }
       }
     })
@@ -144,19 +148,36 @@ export function createHostRuntime(options: {
     })
   }
 
+  async function readProject(): Promise<string | null> {
+    const response = await request({ id: randomUUID(), type: 'project.get' })
+    return response.type === 'project.state' ? response.root : null
+  }
+
   async function openProject(path: string): Promise<{ ok: true; root: string } | { ok: false; error: string }> {
-    const response = await request({ id: randomUUID(), type: 'project.open', path })
-    if (response.type === 'project.opened') {
-      openRoot = response.root
-      return { ok: true, root: response.root }
+    try {
+      const response = await request({ id: randomUUID(), type: 'project.open', path })
+      if (response.type === 'project.opened') {
+        openRoot = response.root
+        return { ok: true, root: response.root }
+      }
+      if (openRoot === path) {
+        openRoot = null
+      }
+      if (response.type === 'project.rejected') {
+        return { ok: false, error: response.error }
+      }
+      return { ok: false, error: 'Host could not open the project' }
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'Host request timed out') {
+        throw error
+      }
+      const root = await readProject()
+      if (root === path) {
+        openRoot = root
+        return { ok: true, root }
+      }
+      throw error
     }
-    if (openRoot === path) {
-      openRoot = null
-    }
-    if (response.type === 'project.rejected') {
-      return { ok: false, error: response.error }
-    }
-    return { ok: false, error: 'Host could not open the project' }
   }
 
   return {
@@ -181,10 +202,7 @@ export function createHostRuntime(options: {
       return response.payload
     },
     openProject,
-    getProject: async () => {
-      const response = await request({ id: randomUUID(), type: 'project.get' })
-      return response.type === 'project.state' ? response.root : null
-    },
+    getProject: readProject,
     onHeartbeat: (listener) => {
       heartbeatListeners.add(listener)
     },

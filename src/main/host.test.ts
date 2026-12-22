@@ -104,6 +104,44 @@ describe('createHostRuntime', () => {
         return envelope.request?.type === 'project.open' && envelope.request.path === '/tmp/mini-next'
       })).toBe(true)
     })
+
+    children[1]?.emit('exit', 1)
+    await vi.waitFor(() => {
+      expect(ports[2]?.sent.some((message) => {
+        const envelope = message as { request?: { type?: string; path?: string } }
+        return envelope.request?.type === 'project.open' && envelope.request.path === '/tmp/mini-next'
+      })).toBe(true)
+    })
+  })
+
+  it('reports success when a timed-out open already finished on the host', async () => {
+    vi.useFakeTimers()
+    try {
+      const port2 = new FakePort()
+      const runtime = createHostRuntime({
+        fork: () => new FakeChild(),
+        createChannel: () => ({
+          port1: new FakePort() as never,
+          port2: port2 as never
+        })
+      })
+
+      runtime.start()
+      const opened = runtime.openProject('/tmp/mini-next')
+      await vi.advanceTimersByTimeAsync(5000)
+      const lookup = port2.sent.find((message) => {
+        const envelope = message as { request?: { type?: string } }
+        return envelope.request?.type === 'project.get'
+      }) as { request: { id: string } } | undefined
+      expect(lookup).toBeDefined()
+      port2.emit('message', {
+        data: { id: lookup?.request.id, type: 'project.state', root: '/tmp/mini-next' }
+      })
+
+      await expect(opened).resolves.toEqual({ ok: true, root: '/tmp/mini-next' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('forwards heartbeat and project.changed events', () => {

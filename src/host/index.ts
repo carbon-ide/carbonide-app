@@ -15,6 +15,7 @@ import { inspectNextProject } from './project'
 import { watchProject, type ProjectWatcher } from './watch'
 
 const HEARTBEAT_INTERVAL_MS = 1000
+const WATCH_READY_TIMEOUT_MS = 4000
 
 let count = 0
 let currentRoot: string | null = null
@@ -61,7 +62,6 @@ async function handleRequest(request: HostRequest): Promise<void> {
     return
   }
 
-  await closeWatcher()
   const nextWatcher = watchProject(
     request.path,
     (paths) => {
@@ -81,7 +81,7 @@ async function handleRequest(request: HostRequest): Promise<void> {
     }
   )
   try {
-    await nextWatcher.ready
+    await waitForWatcher(nextWatcher)
   } catch (error) {
     await nextWatcher.close()
     send({
@@ -91,9 +91,29 @@ async function handleRequest(request: HostRequest): Promise<void> {
     })
     return
   }
+  await closeWatcher()
   currentRoot = request.path
   watcher = nextWatcher
   send({ id: request.id, type: 'project.opened', root: request.path })
+}
+
+async function waitForWatcher(nextWatcher: ProjectWatcher): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  void nextWatcher.ready.catch(() => undefined)
+  try {
+    await Promise.race([
+      nextWatcher.ready,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('The project watch did not start in time.'))
+        }, WATCH_READY_TIMEOUT_MS)
+      })
+    ])
+  } finally {
+    if (timer) {
+      clearTimeout(timer)
+    }
+  }
 }
 
 function enqueueProjectWork(work: () => Promise<void>): void {
@@ -122,7 +142,11 @@ function attachPort(nextPort: HostPort): void {
       return
     }
     const request = data.request
-    if (request.type === 'project.open' || request.type === 'project.close') {
+    if (
+      request.type === 'project.open' ||
+      request.type === 'project.close' ||
+      request.type === 'project.get'
+    ) {
       enqueueProjectWork(() => handleRequest(request))
       return
     }
