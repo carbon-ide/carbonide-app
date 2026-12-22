@@ -201,7 +201,7 @@ describe('Select', () => {
       <Select label="Theme" options={options} value="graphite" onValueChange={onValueChange} />
     )
 
-    await user.click(screen.getByRole('button', { name: 'Theme' }))
+    await user.click(screen.getByRole('combobox', { name: 'Theme' }))
     await user.click(screen.getByRole('option', { name: 'Docs' }))
 
     expect(onValueChange).toHaveBeenCalledWith('docs')
@@ -214,7 +214,7 @@ describe('Select', () => {
       <Select label="Theme" options={options} value="graphite" onValueChange={onValueChange} />
     )
 
-    const trigger = screen.getByRole('button', { name: 'Theme' })
+    const trigger = screen.getByRole('combobox', { name: 'Theme' })
     trigger.focus()
     await user.keyboard('{ArrowDown}')
     expect(screen.getByRole('listbox')).toBeInTheDocument()
@@ -231,7 +231,7 @@ describe('Select', () => {
     const user = userEvent.setup()
     render(<Select label="Theme" options={options} value="graphite" disabled />)
 
-    await user.click(screen.getByRole('button', { name: 'Theme' }))
+    await user.click(screen.getByRole('combobox', { name: 'Theme' }))
 
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
@@ -245,7 +245,7 @@ describe('Select', () => {
       </>
     )
 
-    const trigger = screen.getByRole('button', { name: 'Theme' })
+    const trigger = screen.getByRole('combobox', { name: 'Theme' })
     await user.click(trigger)
 
     const list = screen.getByRole('listbox')
@@ -259,6 +259,26 @@ describe('Select', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
   })
+
+  it('does not point at a missing option when none are enabled', async () => {
+    const user = userEvent.setup()
+    const empty = render(<Select label="Theme" options={[]} value="" />)
+
+    await user.click(screen.getByRole('combobox', { name: 'Theme' }))
+    expect(screen.getByRole('combobox', { name: 'Theme' })).not.toHaveAttribute('aria-activedescendant')
+    empty.unmount()
+
+    render(
+      <Select
+        label="Theme"
+        options={[{ value: 'legacy', label: 'Legacy', disabled: true }]}
+        value=""
+      />
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Theme' }))
+    expect(screen.getByRole('combobox', { name: 'Theme' })).not.toHaveAttribute('aria-activedescendant')
+    expect(screen.getByRole('option', { name: 'Legacy' })).not.toHaveClass('ui-select__option--active')
+  })
 })
 
 describe('FormsGallery', () => {
@@ -270,6 +290,6 @@ describe('FormsGallery', () => {
     expect(screen.getByRole('searchbox', { name: 'Search' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Accept' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Theme' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Theme' })).toBeInTheDocument()
   })
 })

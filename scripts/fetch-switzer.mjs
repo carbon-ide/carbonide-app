@@ -1,4 +1,4 @@
-import { mkdir, writeFile, access } from 'node:fs/promises'
+import { mkdir, writeFile, rename, unlink, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -10,10 +10,10 @@ const weights = [
   { weight: 600, file: 'Switzer-Semibold.woff2' }
 ]
 
-async function exists(path) {
+async function isWoff2(path) {
   try {
-    await access(path)
-    return true
+    const bytes = await readFile(path)
+    return bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === 'wOF2'
   } catch {
     return false
   }
@@ -24,12 +24,24 @@ async function download(url, dest) {
   if (!response.ok) {
     throw new Error(`Failed to download ${url}: ${response.status}`)
   }
-  await writeFile(dest, Buffer.from(await response.arrayBuffer()))
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (bytes.length < 4 || bytes.subarray(0, 4).toString('ascii') !== 'wOF2') {
+    throw new Error(`Fontshare did not return a WOFF2 file for ${url}`)
+  }
+
+  const temp = `${dest}.tmp`
+  try {
+    await writeFile(temp, bytes)
+    await rename(temp, dest)
+  } catch (error) {
+    await unlink(temp).catch(() => undefined)
+    throw error
+  }
 }
 
 const missing = []
 for (const item of weights) {
-  if (!(await exists(join(outDir, item.file)))) {
+  if (!(await isWoff2(join(outDir, item.file)))) {
     missing.push(item)
   }
 }

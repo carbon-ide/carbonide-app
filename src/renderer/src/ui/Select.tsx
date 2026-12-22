@@ -43,13 +43,13 @@ export function Select({
   const rootRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const selectedIndex = options.findIndex((option) => option.value === value)
-  const [activeIndex, setActiveIndex] = useState(Math.max(selectedIndex, 0))
-
-  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
   const enabledIndexes = useMemo(
     () => options.map((option, index) => (option.disabled ? -1 : index)).filter((index) => index >= 0),
     [options]
   )
+  const [activeIndex, setActiveIndex] = useState<number | null>(() => firstEnabled(options, value))
+
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
 
   useEffect(() => {
     if (!open) {
@@ -66,18 +66,15 @@ export function Select({
     return () => document.removeEventListener('mousedown', handlePointer)
   }, [open])
 
-  function firstEnabledIndex(): number {
-    if (selectedIndex >= 0 && !options[selectedIndex]?.disabled) {
-      return selectedIndex
-    }
-    return enabledIndexes[0] ?? 0
+  function firstEnabledIndex(): number | null {
+    return firstEnabled(options, value)
   }
 
   function moveActive(delta: number): void {
     if (enabledIndexes.length === 0) {
       return
     }
-    const current = enabledIndexes.indexOf(activeIndex)
+    const current = activeIndex === null ? -1 : enabledIndexes.indexOf(activeIndex)
     const next = current === -1 ? 0 : (current + delta + enabledIndexes.length) % enabledIndexes.length
     const nextIndex = enabledIndexes[next]
     if (nextIndex !== undefined) {
@@ -85,7 +82,10 @@ export function Select({
     }
   }
 
-  function choose(index: number): void {
+  function choose(index: number | null): void {
+    if (index === null) {
+      return
+    }
     const option = options[index]
     if (!option || option.disabled || disabled) {
       return
@@ -134,7 +134,8 @@ export function Select({
   }
 
   const classes = ['ui-select', open ? 'ui-select--open' : '', className].filter(Boolean).join(' ')
-  const activeOptionId = open ? `${listId}-${activeIndex}` : undefined
+  const activeOptionId =
+    open && activeIndex !== null && options[activeIndex] ? `${listId}-${activeIndex}` : undefined
 
   return (
     <div className={classes} ref={rootRef} onBlur={onRootBlur}>
@@ -144,11 +145,12 @@ export function Select({
       <button
         id={triggerId}
         type="button"
+        role="combobox"
         className="ui-select__trigger"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={open ? listId : undefined}
+        aria-controls={listId}
         aria-activedescendant={activeOptionId}
         onClick={() => {
           if (!disabled) {
@@ -165,35 +167,48 @@ export function Select({
           <CaretDownIcon size={12} />
         </span>
       </button>
-      {open ? (
-        <ul id={listId} className="ui-select__list" role="listbox" aria-labelledby={triggerId}>
-          {options.map((option, index) => (
-            <li
-              key={option.value}
-              id={`${listId}-${index}`}
-              role="option"
-              aria-selected={option.value === value}
-              aria-disabled={option.disabled || undefined}
-              className={[
-                'ui-select__option',
-                option.value === value ? 'ui-select__option--selected' : '',
-                index === activeIndex ? 'ui-select__option--active' : ''
-              ]
-                .filter(Boolean)
-                .join(' ')}
-              onMouseEnter={() => {
-                if (!option.disabled) {
-                  setActiveIndex(index)
-                }
-              }}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => choose(index)}
-            >
-              {option.label}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <ul
+        id={listId}
+        className="ui-select__list"
+        role="listbox"
+        aria-labelledby={triggerId}
+        hidden={!open}
+      >
+        {options.map((option, index) => (
+          <li
+            key={option.value}
+            id={`${listId}-${index}`}
+            role="option"
+            aria-selected={option.value === value}
+            aria-disabled={option.disabled || undefined}
+            className={[
+              'ui-select__option',
+              option.value === value ? 'ui-select__option--selected' : '',
+              activeIndex !== null && index === activeIndex ? 'ui-select__option--active' : ''
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            onMouseEnter={() => {
+              if (!option.disabled) {
+                setActiveIndex(index)
+              }
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => choose(index)}
+          >
+            {option.label}
+          </li>
+        ))}
+      </ul>
     </div>
   )
+}
+
+function firstEnabled(options: SelectOption[], value: string): number | null {
+  const selectedIndex = options.findIndex((option) => option.value === value)
+  if (selectedIndex >= 0 && !options[selectedIndex]?.disabled) {
+    return selectedIndex
+  }
+  const first = options.findIndex((option) => !option.disabled)
+  return first >= 0 ? first : null
 }

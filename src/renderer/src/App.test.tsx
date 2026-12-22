@@ -18,6 +18,6 @@ describe('App', () => {
     expect(screen.getByRole('searchbox', { name: 'Search' })).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Accept' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Theme' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Theme' })).toBeInTheDocument()
   })
 })
