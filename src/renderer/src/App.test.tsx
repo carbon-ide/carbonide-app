@@ -20,6 +20,7 @@ describe('App', () => {
     ).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'A4.F4 — Overlays' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'A4.F5 — Data display' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'A4.F6 — Graph / IDE' })).toBeInTheDocument()
   })
 
   it('renders the seven F1 form controls', () => {
@@ -68,5 +69,13 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'A4.F5 — Data display' })).toBeInTheDocument()
     expect(screen.getByRole('tree', { name: 'carbon-ui files' })).toBeInTheDocument()
     expect(screen.getByRole('treeitem', { name: 'Tree.tsx' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('shows the A4.F6 graph and IDE gallery', () => {
+    render(<App />)
+
+    expect(screen.getByRole('heading', { name: 'A4.F6 — Graph / IDE' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Graph canvas' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Inspector' })).toBeInTheDocument()
   })
 })
