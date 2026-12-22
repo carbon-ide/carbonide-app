@@ -1,9 +1,13 @@
-import { APP_NAME } from '../../shared/shell'
+import { ChromeGallery } from './ui/ChromeGallery'
+import { FeedbackGallery } from './ui/FeedbackGallery'
+import { FormsGallery } from './ui/FormsGallery'
 
 export function App(): React.JSX.Element {
   return (
-    <main className="shell">
-      <h1>{APP_NAME}</h1>
+    <main className="app-shell">
+      <FormsGallery />
+      <FeedbackGallery />
+      <ChromeGallery />
     </main>
   )
 }
