@@ -1,6 +1,7 @@
 import { ChromeGallery } from './ui/ChromeGallery'
 import { FeedbackGallery } from './ui/FeedbackGallery'
 import { FormsGallery } from './ui/FormsGallery'
+import { OverlaysGallery } from './ui/OverlaysGallery'
 
 export function App(): React.JSX.Element {
   return (
@@ -8,6 +9,7 @@ export function App(): React.JSX.Element {
       <FormsGallery />
       <FeedbackGallery />
       <ChromeGallery />
+      <OverlaysGallery />
     </main>
   )
 }
