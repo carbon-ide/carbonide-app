@@ -29,4 +29,14 @@ describe('App', () => {
     expect(screen.getByText('No nodes yet')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New node' })).toBeInTheDocument()
   })
+
+  it('shows the A4.F3 navigation and layout gallery', () => {
+    render(<App />)
+
+    expect(
+      screen.getByRole('heading', { name: 'A4.F3 — Navigation & layout chrome' })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('toolbar')).toBeInTheDocument()
+    expect(screen.getByText('Carbonide')).toBeInTheDocument()
+  })
 })
