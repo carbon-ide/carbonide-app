@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { relativeInventoryPath } from './discover'
 import { loadProject } from './load'
 import { structuralNodes } from './routes'
 
@@ -291,6 +292,76 @@ describe('loadProject', () => {
     }
     expect(loaded.graph.nodes.some((node) => node.label === 'leaked')).toBe(false)
     expect(loaded.graph.nodes.some((node) => node.file === sneaky)).toBe(true)
+  })
+
+  it('keeps a nested coverage route and reads aliases from jsconfig.json', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-jsconfig-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(
+      join(root, 'jsconfig.json'),
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['*'] } } })
+    )
+    mkdirSync(join(root, 'app/coverage'), { recursive: true })
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import { greet } from "@/lib/greet"\nexport default function Page() { greet(); return null }\n'
+    )
+    writeFileSync(
+      join(root, 'app/coverage/page.tsx'),
+      'export default function Coverage() { return null }\n'
+    )
+    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 1 }\n')
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.graph.nodes.some((node) => node.id === 'route:/coverage')).toBe(true)
+    expect(
+      loaded.graph.edges.some(
+        (edge) => edge.kind === 'imports' && edge.from === 'route:/' && edge.to === 'file:lib/greet.ts'
+      )
+    ).toBe(true)
+    expect(loaded.graph.nodes.find((node) => node.id === 'file:lib/greet.ts')?.showOnApp).toBe(true)
+  })
+
+  it('does not follow a linked tsconfig.json outside the project', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-tsconfig-link-'))
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-tsconfig-out-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app'), { recursive: true })
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import { greet } from "@/lib/greet"\nexport default function Page() { return null }\n'
+    )
+    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 1 }\n')
+    writeFileSync(
+      join(outside, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['*'] } } })
+    )
+    symlinkSync(join(outside, 'tsconfig.json'), join(root, 'tsconfig.json'))
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(
+      loaded.graph.edges.some(
+        (edge) => edge.kind === 'imports' && edge.from === 'route:/' && edge.to === 'file:lib/greet.ts'
+      )
+    ).toBe(false)
+  })
+})
+
+describe('relativeInventoryPath', () => {
+  it('strips a Windows leading slash after converting separators', () => {
+    expect(relativeInventoryPath('C:\\proj', 'C:\\proj\\app\\page.tsx', 'win32')).toBe('app/page.tsx')
+  })
+
+  it('keeps a POSIX backslash as part of the file name', () => {
+    expect(relativeInventoryPath('/proj', '/proj/app\\page.tsx', 'linux')).toBe('app\\page.tsx')
   })
 })
 

@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Graph } from '../../shared/graph'
 import { inspectNextProject } from '../project'
@@ -18,7 +19,7 @@ export function loadProject(root: string): LoadProjectResult {
     const sources: Array<[string, string]> = files
       .filter(isCode)
       .map((path) => [path, readText(join(root, path)) ?? ''])
-    const tsconfig = readText(join(root, 'tsconfig.json')) ?? ''
+    const tsconfig = readConfig(root)
     return { ok: true, graph: assemble(files, sources, tsconfig) }
   } catch (error) {
     return {
@@ -26,4 +27,20 @@ export function loadProject(root: string): LoadProjectResult {
       error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
     }
   }
+}
+
+function readConfig(root: string): string {
+  return readRegularText(join(root, 'tsconfig.json')) ?? readRegularText(join(root, 'jsconfig.json')) ?? ''
+}
+
+function readRegularText(path: string): string | null {
+  try {
+    const stat = lstatSync(path)
+    if (!stat.isFile()) {
+      return null
+    }
+  } catch {
+    return null
+  }
+  return readText(path)
 }

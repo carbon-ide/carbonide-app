@@ -20,7 +20,7 @@ function walk(root: string, dir: string, files: string[]): void {
   for (const entry of entries) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
-      if ((SKIP_DIRS as readonly string[]).includes(entry.name)) {
+      if (shouldSkipDirectory(entry.name, dir === root)) {
         continue
       }
       walk(root, full, files)
@@ -29,15 +29,33 @@ function walk(root: string, dir: string, files: string[]): void {
     if (!entry.isFile()) {
       continue
     }
-    let rel = full.slice(root.length).replace(/^\//, '')
-    if (process.platform === 'win32') {
-      rel = rel.replace(/\\/g, '/')
-    }
+    const rel = relativeInventoryPath(root, full)
     if (!rel || rel.startsWith('.env') || rel.includes('/.env')) {
       continue
     }
     files.push(rel)
   }
+}
+
+const ROOT_OUTPUT_DIRS = new Set(['dist', 'coverage', 'out'])
+
+export function shouldSkipDirectory(name: string, atRoot: boolean): boolean {
+  if (ROOT_OUTPUT_DIRS.has(name)) {
+    return atRoot
+  }
+  return (SKIP_DIRS as readonly string[]).includes(name)
+}
+
+export function relativeInventoryPath(
+  root: string,
+  full: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  let rel = full.slice(root.length)
+  if (platform === 'win32') {
+    rel = rel.replace(/\\/g, '/')
+  }
+  return rel.replace(/^\//, '')
 }
 
 export function readText(path: string): string | null {
