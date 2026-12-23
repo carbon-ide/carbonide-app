@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Graph } from '../../shared/graph'
 import { inspectNextProject } from '../project'
 import { assemble } from './assemble'
-import { inventory, isCode, readTextResult } from './discover'
+import { inventory, isCode, probeReadable, readTextResult } from './discover'
 
 export type LoadProjectResult =
   | { ok: true; graph: Graph; unreadable: string[] }
@@ -20,21 +20,29 @@ export function loadProject(root: string): LoadProjectResult {
     const files: string[] = []
     const sources: Array<[string, string]> = []
     for (const path of listed.files) {
-      const read = readTextResult(join(root, path))
+      const full = join(root, path)
+      if (!isCode(path)) {
+        const probe = probeReadable(full)
+        if (probe.status === 'missing') {
+          continue
+        }
+        files.push(path)
+        if (probe.status === 'unreadable') {
+          unreadable.add(path)
+        }
+        continue
+      }
+      const read = readTextResult(full)
       if (read.status === 'missing') {
         continue
       }
       files.push(path)
       if (read.status === 'unreadable') {
         unreadable.add(path)
-        if (isCode(path)) {
-          sources.push([path, ''])
-        }
+        sources.push([path, ''])
         continue
       }
-      if (isCode(path)) {
-        sources.push([path, read.text])
-      }
+      sources.push([path, read.text])
     }
     const tsconfig = readConfig(root, unreadable)
     return {

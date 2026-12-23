@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
   isLayoutPositions,
@@ -30,6 +31,7 @@ let port: HostPort | null = null
 let projectQueue: Promise<void> = Promise.resolve()
 let graphSnapshot: GraphSnapshot | null = null
 let generation = 0
+const hostId = randomUUID()
 
 function nowHeartbeat(): HeartbeatPayload {
   return { at: Date.now(), count }
@@ -56,7 +58,7 @@ function publishGraph(root: string, keepLastOnFailure: boolean): boolean {
     return false
   }
   generation += 1
-  graphSnapshot = { root, generation, graph: loaded.graph, unreadable: loaded.unreadable }
+  graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
   send({
     type: HOST_MESSAGE.event,
     event: { type: 'graph.updated', payload: graphSnapshot }

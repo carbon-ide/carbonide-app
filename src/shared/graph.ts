@@ -61,6 +61,7 @@ export type Graph = {
 export type GraphSnapshot = {
   root: string
   generation: number
+  hostId: string
   graph: Graph
   unreadable: string[]
 }
@@ -141,6 +142,8 @@ export function isGraphSnapshot(value: unknown): value is GraphSnapshot {
     typeof snapshot.generation === 'number' &&
     Number.isInteger(snapshot.generation) &&
     snapshot.generation >= 0 &&
+    typeof snapshot.hostId === 'string' &&
+    snapshot.hostId.length > 0 &&
     isGraph(snapshot.graph) &&
     Array.isArray(snapshot.unreadable) &&
     snapshot.unreadable.every((path) => typeof path === 'string')

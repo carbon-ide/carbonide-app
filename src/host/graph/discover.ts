@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { closeSync, openSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SKIP_DIRS } from '../project'
 
@@ -9,6 +9,11 @@ export type Inventory = {
 
 export type ReadTextResult =
   | { status: 'ok'; text: string }
+  | { status: 'missing' }
+  | { status: 'unreadable' }
+
+export type ProbeReadableResult =
+  | { status: 'ok' }
   | { status: 'missing' }
   | { status: 'unreadable' }
 
@@ -87,6 +92,23 @@ export function readTextResult(path: string): ReadTextResult {
       return { status: 'missing' }
     }
     return { status: 'unreadable' }
+  }
+}
+
+export function probeReadable(path: string): ProbeReadableResult {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    return { status: 'ok' }
+  } catch (error) {
+    if (isMissingError(error)) {
+      return { status: 'missing' }
+    }
+    return { status: 'unreadable' }
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
   }
 }
 

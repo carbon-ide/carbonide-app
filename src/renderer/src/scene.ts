@@ -59,14 +59,6 @@ export class Scene {
     while (this.stack.length > 1 && !this.focusExists(this.focus())) {
       this.stack.pop()
     }
-    const keep = (id: string): boolean => Boolean(nodeById(this.graph, id) || isGroupId(id))
-    this.positions = filterPositions(this.positions, keep)
-    for (const key of Object.keys(this.canvases)) {
-      const canvas = this.canvases[key]
-      if (canvas) {
-        this.canvases[key] = filterPositions(canvas, keep)
-      }
-    }
     this.activateCanvas(this.canvasKey())
   }
 
@@ -561,15 +553,3 @@ function kindColumn(kind: NodeKind): number {
   return 5
 }
 
-function filterPositions(
-  positions: LayoutPositions,
-  keep: (id: string) => boolean
-): LayoutPositions {
-  const next: LayoutPositions = {}
-  for (const [id, pos] of Object.entries(positions)) {
-    if (keep(id)) {
-      next[id] = pos
-    }
-  }
-  return next
-}

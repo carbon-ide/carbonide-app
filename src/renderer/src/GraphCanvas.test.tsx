@@ -6,6 +6,7 @@ import { GraphCanvas } from './GraphCanvas'
 const SNAPSHOT: GraphSnapshot = {
   root: '/tmp/mini-next',
   generation: 1,
+  hostId: 'host-a',
   graph: {
     nodes: [
       {
@@ -163,5 +164,36 @@ describe('GraphCanvas', () => {
       expect(screen.getByText('(root)')).toBeInTheDocument()
     })
     expect(screen.queryByText('API')).not.toBeInTheDocument()
+  })
+
+  it('adopts a replacement graph when the host lifetime changes at the same generation', async () => {
+    const { rerender } = render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Pages')).toBeInTheDocument()
+    })
+
+    const replacement: GraphSnapshot = {
+      ...SNAPSHOT,
+      hostId: 'host-b',
+      graph: {
+        nodes: SNAPSHOT.graph.nodes.filter((node) => node.kind !== 'endpoint'),
+        edges: []
+      }
+    }
+    rerender(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas snapshot={replacement} layout={LAYOUT} onLayoutChange={vi.fn()} />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByText('API')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('Pages')).toBeInTheDocument()
   })
 })

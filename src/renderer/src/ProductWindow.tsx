@@ -86,7 +86,7 @@ export function ProductWindow(): ReactElement {
 
   const reportUnreadable = useCallback(
     (snapshot: GraphSnapshot) => {
-      const key = `${snapshot.root}:${snapshot.generation}:${snapshot.unreadable.join('\0')}`
+      const key = `${snapshot.hostId}:${snapshot.root}:${snapshot.generation}:${snapshot.unreadable.join('\0')}`
       if (reportedUnreadable.current === key) {
         return
       }
@@ -182,6 +182,7 @@ export function ProductWindow(): ReactElement {
       current &&
       nextGraph &&
       current.root === nextGraph.root &&
+      current.hostId === nextGraph.hostId &&
       current.generation === nextGraph.generation &&
       layoutRootRef.current === nextGraph.root &&
       layoutReadyRef.current

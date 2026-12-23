@@ -14,6 +14,12 @@ vi.mock('./discover', async (importOriginal) => {
         return { status: 'missing' as const }
       }
       return actual.readTextResult(path)
+    },
+    probeReadable: (path: string) => {
+      if ([...vanished].some((name) => path.endsWith(name))) {
+        return { status: 'missing' as const }
+      }
+      return actual.probeReadable(path)
     }
   }
 })

@@ -144,6 +144,22 @@ describe('Scene', () => {
     expect(scene.visibleIds()).toContain('feat:shared:lib')
   })
 
+  it('keeps a saved position when a node disappears and returns', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    scene.commitDrag('route:/', [40, 80])
+    const graph = fixtureGraph()
+    scene.replaceGraph({
+      nodes: graph.nodes.filter((item) => item.id !== 'route:/'),
+      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/')
+    })
+    scene.replaceGraph(graph)
+    scene.ensureLayout()
+    expect(scene.positions['route:/']).toEqual([40, 80])
+  })
+
   it('pops focus when a focused file disappears', () => {
     const scene = new Scene(fixtureGraph())
     scene.drill('cap:pages')

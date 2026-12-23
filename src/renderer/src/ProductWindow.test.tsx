@@ -32,6 +32,7 @@ vi.mock('./GraphCanvas', () => ({
 const SAMPLE_GRAPH: GraphSnapshot = {
   root: '/tmp/mini-next',
   generation: 1,
+  hostId: 'host-a',
   graph: {
     nodes: [
       {
@@ -365,6 +366,33 @@ describe('ProductWindow', () => {
       ).toBeGreaterThan(0)
     })
     expect(screen.getByText('No graph yet')).toBeInTheDocument()
+  })
+
+  it('reloads the map when a restarted host reuses the same generation', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      hostId: 'host-b',
+      unreadable: ['lib/secret.ts']
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, hostId: 'host-b', unreadable: ['lib/secret.ts'] })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+    expect(window.carbonide.graph.get).toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
   })
 
   it('lists unreadable paths in the console and still shows the map', async () => {

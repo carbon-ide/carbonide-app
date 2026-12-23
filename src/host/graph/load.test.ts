@@ -196,6 +196,20 @@ describe('loadProject', () => {
     }
   })
 
+  it('keeps a readable non-code file without requiring its contents as text', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-noncode-probe-'))
+    writeMiniProject(root, ['package.json', 'app/page.tsx', 'lib/greet.ts'])
+    mkdirSync(join(root, 'public'), { recursive: true })
+    writeFileSync(join(root, 'public/blob.bin'), Buffer.from([0xff, 0xfe, 0x00, 0x80]))
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.unreadable).toEqual([])
+    expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
+  })
+
   it('reports an unreadable non-code file and still loads the rest of the project', () => {
     if (!canTestPermissions()) {
       return
