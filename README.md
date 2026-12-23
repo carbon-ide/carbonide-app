@@ -2,7 +2,7 @@
 
 TypeScript + Electron shell for Carbonide.
 
-This is the Stage 1 product window: a branded Carbonide app that talks to a local Node host, opens a Next.js folder, and shows A5 chrome. The graph map, agents, editor, and terminal come later.
+This is the Stage 2 product window: a branded Carbonide app that talks to a local Node host, opens a Next.js folder, and draws the project graph on the center canvas. Agents, the editor, and the terminal come later.
 
 ## Requirements
 
@@ -23,7 +23,7 @@ npm install
 npm run dev
 ```
 
-The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. Saving a file in that folder writes `project.changed` to the console.
+The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Dragged node positions are stored in `.carbonide/layout.json`.
 
 The Stage 0 component galleries stay available in development at `?gallery=1`.
 
@@ -40,11 +40,12 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 ## Project layout
 
 - `src/main` — Electron main process: window, dialogs, persistence, IPC broker
-- `src/host` — utility process: heartbeat, Next.js detection, file watch
+- `src/host` — utility process: heartbeat, Next.js detection, file watch, graph load, layout file
 - `src/preload` — isolated preload bridge (`window.carbonide`)
-- `src/shared` — channel names, payloads, and `CarbonideApi`
-- `src/renderer` — Vite + React UI
-- `fixtures/mini-next` — small Next.js folder used to check project open and watch
+- `src/shared` — channel names, payloads, graph types, and `CarbonideApi`
+- `src/renderer` — Vite + React UI, scene focus, and XYFlow canvas
+- `fixtures/mini-next` — Next.js sample with Pages, API, Shared, and a function call
+- `fixtures/not-next` — folder used to check the non-Next reject path
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 

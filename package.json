@@ -19,9 +19,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@xyflow/react": "^13.1.0",
     "chokidar": "^4.0.3",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.9.1",
@@ -34,7 +36,6 @@
     "electron": "^45.8.2",
     "electron-vite": "^6.0.0",
     "jsdom": "^27.4.0",
-    "typescript": "^5.9.3",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
