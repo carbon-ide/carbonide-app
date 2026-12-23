@@ -346,19 +346,17 @@ export class Scene {
         return la.localeCompare(lb)
       })
 
-    let nextRow = 0
     for (const id of [...groups, ...leaves]) {
       if (this.positions[id]) {
         continue
       }
       const column = isGroupId(id) ? 0 : 1
-      this.positions[id] = [column * 320, nextRow * 130]
-      nextRow += 1
+      const row = this.freeRow(column * 320, 130)
+      this.positions[id] = [column * 320, row * 130]
     }
   }
 
   private ensureKindLayout(ids: string[]): void {
-    const rows = new Map<number, number>()
     for (const id of ids) {
       if (this.positions[id]) {
         continue
@@ -368,10 +366,23 @@ export class Scene {
         continue
       }
       const column = kindColumn(node.kind)
-      const row = rows.get(column) ?? 0
+      const row = this.freeRow(column * 300, 130)
       this.positions[id] = [column * 300, row * 130]
-      rows.set(column, row + 1)
     }
+  }
+
+  private freeRow(columnX: number, step: number): number {
+    const used = new Set<number>()
+    for (const pos of Object.values(this.positions)) {
+      if (pos[0] === columnX) {
+        used.add(Math.round(pos[1] / step))
+      }
+    }
+    let row = 0
+    while (used.has(row)) {
+      row += 1
+    }
+    return row
   }
 }
 

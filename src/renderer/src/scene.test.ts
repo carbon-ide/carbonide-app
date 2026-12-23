@@ -166,4 +166,14 @@ describe('Scene', () => {
     scene.ensureLayout()
     expect(scene.positions['cap:pages']).toEqual([12, 34])
   })
+
+  it('places a new node on a free row when an earlier node already occupies the origin', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.ensureLayout()
+    scene.positions['cap:pages'] = [0, 0]
+    delete scene.positions['cap:api']
+    scene.ensureLayout()
+    expect(scene.positions['cap:api']).not.toEqual([0, 0])
+    expect(scene.positions['cap:pages']).toEqual([0, 0])
+  })
 })

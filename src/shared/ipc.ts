@@ -91,7 +91,7 @@ export type CarbonideApi = {
   }
   layout: {
     get: () => Promise<LayoutFile>
-    set: (canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
+    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
   }
   settings: {
     get: () => Promise<CarbonideSettings>
@@ -115,7 +115,7 @@ export type HostRequest =
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
   | { id: string; type: 'layout.get' }
-  | { id: string; type: 'layout.set'; canvas: string; positions: LayoutPositions }
+  | { id: string; type: 'layout.set'; root: string; canvas: string; positions: LayoutPositions }
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
