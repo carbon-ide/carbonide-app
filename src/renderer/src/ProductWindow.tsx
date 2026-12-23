@@ -64,6 +64,7 @@ export function ProductWindow(): ReactElement {
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
   const [layout, setLayout] = useState<LayoutFile>(EMPTY_LAYOUT)
   const [layoutRoot, setLayoutRoot] = useState<string | null>(null)
+  const [layoutEpoch, setLayoutEpoch] = useState(0)
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const heartbeatCount = useRef<number | null>(null)
@@ -111,8 +112,11 @@ export function ProductWindow(): ReactElement {
         layoutReadyRef.current = layoutError === null
         if (layoutError) {
           setGraphError(`Saved positions could not be read. ${layoutError}`)
-        } else if (nextGraph) {
-          setGraphError(null)
+        } else {
+          setLayoutEpoch((value) => value + 1)
+          if (nextGraph) {
+            setGraphError(null)
+          }
         }
       } catch (loadError) {
         if (seq !== loadSeq.current) {
@@ -273,7 +277,7 @@ export function ProductWindow(): ReactElement {
   const saveLayout = useCallback(
     (canvas: string, positions: LayoutPositions) => {
       const root = layoutRootRef.current
-      if (!root) {
+      if (!root || !layoutReadyRef.current) {
         return
       }
       void api?.layout
@@ -377,7 +381,12 @@ export function ProductWindow(): ReactElement {
         <section className="product-shell__center" aria-label="Canvas">
           {projectRoot ? (
             graph && layoutRoot === graph.root && projectRoot === graph.root ? (
-              <GraphCanvas snapshot={graph} layout={layout} onLayoutChange={saveLayout} />
+              <GraphCanvas
+                snapshot={graph}
+                layout={layout}
+                layoutEpoch={layoutEpoch}
+                onLayoutChange={saveLayout}
+              />
             ) : (
               <EmptyState
                 title={graphLoading ? 'Loading map' : 'Map unavailable'}

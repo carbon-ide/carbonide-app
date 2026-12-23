@@ -23,6 +23,7 @@ const NODE_HEIGHT = 92
 type GraphCanvasProps = {
   snapshot: GraphSnapshot
   layout: LayoutFile
+  layoutEpoch?: number
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void
 }
 
@@ -65,7 +66,12 @@ function sceneEdges(scene: Scene): Edge[] {
   }))
 }
 
-function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps): ReactElement {
+function GraphCanvasInner({
+  snapshot,
+  layout,
+  layoutEpoch = 0,
+  onLayoutChange
+}: GraphCanvasProps): ReactElement {
   const sceneRef = useRef(new Scene(snapshot.graph))
   const [nodes, setNodes] = useState<CarbonFlowNode[]>([])
   const [edges, setEdges] = useState<Edge[]>([])
@@ -74,6 +80,7 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
   const { fitView } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
   const loadedRoot = useRef<string | null>(null)
+  const loadedEpoch = useRef(-1)
   const lastGeneration = useRef(0)
   const lastFit = useRef(-1)
   const selectedIdRef = useRef<string | null>(null)
@@ -108,15 +115,19 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
 
   useEffect(() => {
     const scene = sceneRef.current
-    if (loadedRoot.current !== snapshot.root) {
-      scene.stack = [{ type: 'app' }]
+    const rootChanged = loadedRoot.current !== snapshot.root
+    if (rootChanged || loadedEpoch.current !== layoutEpoch) {
+      if (rootChanged) {
+        scene.stack = [{ type: 'app' }]
+        setSelectedId(null)
+      }
       scene.loadCanvases(layout.canvases)
       scene.replaceGraph(snapshot.graph)
       loadedRoot.current = snapshot.root
+      loadedEpoch.current = layoutEpoch
       lastGeneration.current = snapshot.generation
       scene.ensureLayout()
-      setSelectedId(null)
-      syncFlow(null)
+      syncFlow(rootChanged ? null : selectedIdRef.current)
       requestFit()
       return
     }
@@ -127,7 +138,7 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
       syncFlow(selectedIdRef.current)
       requestFit()
     }
-  }, [layout.canvases, requestFit, snapshot.generation, snapshot.graph, snapshot.root, syncFlow])
+  }, [layout.canvases, layoutEpoch, requestFit, snapshot.generation, snapshot.graph, snapshot.root, syncFlow])
 
   useEffect(() => {
     if (!nodesInitialized || fitToken === 0 || fitToken === lastFit.current) {

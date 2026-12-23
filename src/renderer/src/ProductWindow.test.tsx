@@ -6,7 +6,13 @@ import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 
 vi.mock('./GraphCanvas', () => ({
-  GraphCanvas: ({ snapshot }: { snapshot: GraphSnapshot }) => {
+  GraphCanvas: ({
+    snapshot,
+    onLayoutChange
+  }: {
+    snapshot: GraphSnapshot
+    onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void
+  }) => {
     const scene = new Scene(snapshot.graph)
     return (
       <div>
@@ -15,6 +21,9 @@ vi.mock('./GraphCanvas', () => ({
             {scene.groupInfo(id)?.label ?? scene.node(id)?.label ?? id}
           </button>
         ))}
+        <button type="button" onClick={() => onLayoutChange('app', { 'cap:pages': [1, 2] })}>
+          Save layout
+        </button>
       </div>
     )
   }
@@ -260,6 +269,8 @@ describe('ProductWindow', () => {
       expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     })
     expect(screen.getByText('Saved positions could not be read. The layout file could not be read.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).not.toHaveBeenCalled()
   })
 
   it('shows Map unavailable when a project switch cannot load the layout', async () => {
