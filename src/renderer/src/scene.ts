@@ -374,7 +374,10 @@ export class Scene {
   private overlapsCard(x: number, y: number): boolean {
     const width = 200
     const height = 92
-    for (const pos of Object.values(this.positions)) {
+    for (const [id, pos] of Object.entries(this.positions)) {
+      if (!isGroupId(id) && !nodeById(this.graph, id)) {
+        continue
+      }
       if (x < pos[0] + width && x + width > pos[0] && y < pos[1] + height && y + height > pos[1]) {
         return true
       }
