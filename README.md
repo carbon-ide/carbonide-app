@@ -23,11 +23,13 @@ npm install
 npm run dev
 ```
 
-From the WSL checkout, start native Windows Electron:
+Or use the launcher. It detects the current OS, prepares Electron for that OS, and starts the app:
 
 ```bash
-./scripts/run-wsl.sh
+npm run launch
 ```
+
+On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--linux` or `--windows` to skip the prompt. `./scripts/run-wsl.sh` runs the same launcher.
 
 The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Dragged node positions are stored in `.carbonide/layout.json`.
 
@@ -38,7 +40,8 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start the Electron app with hot reload |
-| `./scripts/run-wsl.sh` | Start native Windows Electron from the WSL checkout |
+| `npm run launch` | Detect the OS, prepare Electron, and launch the app. On WSL, choose Linux or Windows |
+| `./scripts/run-wsl.sh` | Same launcher as `npm run launch` |
 | `npm run build` | Compile main, host, preload, and renderer to `out/` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests |
