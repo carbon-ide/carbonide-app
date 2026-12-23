@@ -2,12 +2,18 @@ import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityP
 import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
+  isGraphFailedEvent,
+  isGraphSnapshot,
   isHeartbeatPayload,
   isProjectChangedEvent,
+  type GraphFailedEvent,
+  type GraphSnapshot,
   type HeartbeatPayload,
   type HostEvent,
   type HostRequest,
   type HostResponse,
+  type LayoutFile,
+  type LayoutPositions,
   type ProjectChangedEvent
 } from '../shared/ipc'
 
@@ -25,6 +31,11 @@ export type HostRuntime = {
   getProject: () => Promise<string | null>
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
+  getGraph: () => Promise<GraphSnapshot | null>
+  getLayout: () => Promise<LayoutFile>
+  setLayout: (canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
+  onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
+  onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
 }
 
 type Pending = {
@@ -33,6 +44,7 @@ type Pending = {
 }
 
 const REQUEST_TIMEOUT_MS = 5000
+const GRAPH_TIMEOUT_MS = 30000
 
 export function createHostRuntime(options: {
   fork: () => HostChild
@@ -45,6 +57,8 @@ export function createHostRuntime(options: {
   const pending = new Map<string, Pending>()
   const heartbeatListeners = new Set<(payload: HeartbeatPayload) => void>()
   const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
+  const graphUpdatedListeners = new Set<(snapshot: GraphSnapshot) => void>()
+  const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
 
   const createChannel =
     options.createChannel ??
@@ -75,6 +89,16 @@ export function createHostRuntime(options: {
       }
       if (event?.type === 'project.changed' && isProjectChangedEvent(event.payload)) {
         for (const listener of changedListeners) {
+          listener(event.payload)
+        }
+      }
+      if (event?.type === 'graph.updated' && isGraphSnapshot(event.payload)) {
+        for (const listener of graphUpdatedListeners) {
+          listener(event.payload)
+        }
+      }
+      if (event?.type === 'graph.failed' && isGraphFailedEvent(event.payload)) {
+        for (const listener of graphFailedListeners) {
           listener(event.payload)
         }
       }
@@ -116,6 +140,13 @@ export function createHostRuntime(options: {
     })
   }
 
+  function timeoutFor(type: HostRequest['type']): number {
+    if (type === 'project.open' || type === 'graph.get') {
+      return GRAPH_TIMEOUT_MS
+    }
+    return REQUEST_TIMEOUT_MS
+  }
+
   function request(payload: HostRequest): Promise<HostResponse> {
     if (!port) {
       return Promise.reject(new Error('Host process is not running'))
@@ -125,7 +156,7 @@ export function createHostRuntime(options: {
       const timer = setTimeout(() => {
         pending.delete(payload.id)
         reject(new Error('Host request timed out'))
-      }, REQUEST_TIMEOUT_MS)
+      }, timeoutFor(payload.type))
 
       pending.set(payload.id, {
         resolve: (value) => {
@@ -204,6 +235,33 @@ export function createHostRuntime(options: {
     },
     onProjectChanged: (listener) => {
       changedListeners.add(listener)
+    },
+    getGraph: async () => {
+      const response = await request({ id: randomUUID(), type: 'graph.get' })
+      return response.type === 'graph.state' ? response.snapshot : null
+    },
+    getLayout: async () => {
+      const response = await request({ id: randomUUID(), type: 'layout.get' })
+      if (response.type !== 'layout.state') {
+        throw new Error('Host layout lookup returned an unexpected response')
+      }
+      return response.layout
+    },
+    setLayout: async (canvas, positions) => {
+      const response = await request({ id: randomUUID(), type: 'layout.set', canvas, positions })
+      if (response.type === 'layout.rejected') {
+        throw new Error(response.error)
+      }
+      if (response.type !== 'layout.saved') {
+        throw new Error('Host layout save returned an unexpected response')
+      }
+      return response.layout
+    },
+    onGraphUpdated: (listener) => {
+      graphUpdatedListeners.add(listener)
+    },
+    onGraphFailed: (listener) => {
+      graphFailedListeners.add(listener)
     }
   }
 }

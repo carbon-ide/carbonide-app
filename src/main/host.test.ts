@@ -128,7 +128,7 @@ describe('createHostRuntime', () => {
 
       runtime.start()
       const opened = runtime.openProject('/tmp/mini-next')
-      await vi.advanceTimersByTimeAsync(5000)
+      await vi.advanceTimersByTimeAsync(30000)
       const lookup = port2.sent.find((message) => {
         const envelope = message as { request?: { type?: string } }
         return envelope.request?.type === 'project.get'
@@ -165,7 +165,7 @@ describe('createHostRuntime', () => {
       await expect(first).resolves.toEqual({ ok: true, root: '/tmp/mini-next' })
 
       const reopen = runtime.openProject('/tmp/mini-next')
-      await vi.advanceTimersByTimeAsync(5000)
+      await vi.advanceTimersByTimeAsync(30000)
       const lookup = [...port2.sent].reverse().find((message) => {
         const envelope = message as { request?: { type?: string } }
         return envelope.request?.type === 'project.get'
