@@ -4,6 +4,8 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 
+document.documentElement.dataset.theme = 'graphite'
+
 const root = document.getElementById('root')
 
 if (!root) {

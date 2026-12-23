@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest'
+import {
+  isAbsoluteProjectPath,
+  isHeartbeatPayload,
+  isProjectChangedEvent,
+  isThemeName,
+  parseSettings,
+  rememberRecentProject
+} from './ipc'
+
+describe('isHeartbeatPayload', () => {
+  it('accepts a finite timestamp and a non-negative count', () => {
+    expect(isHeartbeatPayload({ at: 1, count: 0 })).toBe(true)
+    expect(isHeartbeatPayload({ at: Date.now(), count: 4 })).toBe(true)
+  })
+
+  it('rejects incomplete or invalid heartbeats', () => {
+    expect(isHeartbeatPayload(null)).toBe(false)
+    expect(isHeartbeatPayload({ at: 1 })).toBe(false)
+    expect(isHeartbeatPayload({ at: Number.NaN, count: 1 })).toBe(false)
+    expect(isHeartbeatPayload({ at: 1, count: -1 })).toBe(false)
+    expect(isHeartbeatPayload({ at: 1, count: 1.5 })).toBe(false)
+  })
+})
+
+describe('isProjectChangedEvent', () => {
+  it('accepts a root and a list of changed paths', () => {
+    expect(isProjectChangedEvent({ root: '/tmp/app', paths: ['app/page.tsx'] })).toBe(true)
+    expect(isProjectChangedEvent({ root: '/tmp/app', paths: [] })).toBe(true)
+  })
+
+  it('rejects a missing root or non-string paths', () => {
+    expect(isProjectChangedEvent({ root: '', paths: [] })).toBe(false)
+    expect(isProjectChangedEvent({ root: '/tmp/app', paths: [1] })).toBe(false)
+    expect(isProjectChangedEvent({ paths: [] })).toBe(false)
+  })
+})
+
+describe('isAbsoluteProjectPath', () => {
+  it('accepts a non-empty absolute path', () => {
+    expect(isAbsoluteProjectPath('/tmp/mini-next')).toBe(true)
+  })
+
+  it('rejects empty, relative, and non-string values', () => {
+    expect(isAbsoluteProjectPath('')).toBe(false)
+    expect(isAbsoluteProjectPath('mini-next')).toBe(false)
+    expect(isAbsoluteProjectPath(12)).toBe(false)
+    expect(isAbsoluteProjectPath('   ')).toBe(false)
+  })
+})
+
+describe('theme and settings', () => {
+  it('accepts graphite and docs themes only', () => {
+    expect(isThemeName('graphite')).toBe(true)
+    expect(isThemeName('docs')).toBe(true)
+    expect(isThemeName('dark')).toBe(false)
+  })
+
+  it('falls back to defaults for malformed persisted settings', () => {
+    expect(parseSettings(null).theme).toBe('graphite')
+    expect(parseSettings({ theme: 'neon' }).theme).toBe('graphite')
+    expect(parseSettings({ lastProjectPath: 3 }).lastProjectPath).toBeNull()
+  })
+
+  it('keeps a valid last path, recents, and window bounds', () => {
+    const parsed = parseSettings({
+      theme: 'docs',
+      lastProjectPath: '/tmp/mini-next',
+      recentProjects: ['/tmp/mini-next', 2, ''],
+      windowBounds: { x: 10, y: 20, width: 1280, height: 800 }
+    })
+
+    expect(parsed).toEqual({
+      theme: 'docs',
+      lastProjectPath: '/tmp/mini-next',
+      recentProjects: ['/tmp/mini-next'],
+      windowBounds: { x: 10, y: 20, width: 1280, height: 800 }
+    })
+  })
+})
+
+describe('rememberRecentProject', () => {
+  it('moves a path to the front and caps the list', () => {
+    const recents = ['/a', '/b', '/c']
+    expect(rememberRecentProject(recents, '/b')).toEqual(['/b', '/a', '/c'])
+    expect(rememberRecentProject(['/1', '/2', '/3', '/4', '/5', '/6', '/7', '/8'], '/9')).toHaveLength(
+      8
+    )
+    expect(rememberRecentProject(['/1', '/2', '/3', '/4', '/5', '/6', '/7', '/8'], '/9')[0]).toBe(
+      '/9'
+    )
+  })
+})

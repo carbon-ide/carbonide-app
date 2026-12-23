@@ -1,12 +1,23 @@
 import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import hostModulePath from '../host/index?modulePath'
+import { IPC_CHANNELS } from '../shared/ipc'
 import {
   isAllowedRendererUrl,
   resolveDevRendererUrl,
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
+import { createHostRuntime, forkUtilityHost } from './host'
+import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
+import { readSettings, updateSettings } from './persist'
 import { createMainWindowOptions } from './window'
+
+let mainWindow: BrowserWindow | null = null
+
+const host = createHostRuntime({
+  fork: () => forkUtilityHost(hostModulePath)
+})
 
 function getDevRendererUrl(): string | undefined {
   return resolveDevRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
@@ -20,24 +31,59 @@ function getBundledRendererUrl(): string {
   return pathToFileURL(getBundledRendererPath()).href
 }
 
-function loadRenderer(mainWindow: BrowserWindow): void {
+function iconPath(): string {
+  return join(app.getAppPath(), 'resources/icon.png')
+}
+
+function persistBounds(window: BrowserWindow): void {
+  if (window.isDestroyed() || window.isMinimized()) {
+    return
+  }
+  const bounds = window.getBounds()
+  const content = window.getContentBounds()
+  updateSettings(app.getPath('userData'), {
+    windowBounds: {
+      x: bounds.x,
+      y: bounds.y,
+      width: content.width,
+      height: content.height
+    }
+  })
+}
+
+function loadRenderer(window: BrowserWindow): void {
   const rendererDevUrl = getDevRendererUrl()
 
   if (rendererDevUrl) {
-    void mainWindow.loadURL(rendererDevUrl)
+    void window.loadURL(rendererDevUrl)
     return
   }
 
-  void mainWindow.loadFile(getBundledRendererPath())
+  void window.loadFile(getBundledRendererPath())
 }
 
 function createWindow(): void {
-  const mainWindow = new BrowserWindow(
-    createMainWindowOptions(join(__dirname, '../preload/index.js'))
+  const settings = readSettings(app.getPath('userData'))
+  mainWindow = new BrowserWindow(
+    createMainWindowOptions(
+      join(__dirname, '../preload/index.js'),
+      settings.windowBounds,
+      iconPath()
+    )
   )
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+    mainWindow?.show()
+  })
+
+  mainWindow.on('close', () => {
+    if (mainWindow) {
+      persistBounds(mainWindow)
+    }
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
   })
 
   mainWindow.webContents.setWindowOpenHandler(() => {
@@ -57,7 +103,26 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  host.start()
+  host.onHeartbeat((payload) => {
+    broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
+  })
+  host.onProjectChanged((event) => {
+    broadcastToWindows(IPC_CHANNELS.projectChanged, event)
+  })
+
+  registerIpc({
+    userDataDir: app.getPath('userData'),
+    host,
+    getWindow: () => mainWindow
+  })
+
   createWindow()
+  void restoreLastProject({
+    userDataDir: app.getPath('userData'),
+    host,
+    getWindow: () => mainWindow
+  })
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -70,4 +135,8 @@ app.on('window-all-closed', () => {
   if (shouldQuitOnAllWindowsClosed(process.platform)) {
     app.quit()
   }
+})
+
+app.on('before-quit', () => {
+  host.stop()
 })

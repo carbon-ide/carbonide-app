@@ -1,15 +1,53 @@
-import { contextBridge } from 'electron'
-import { APP_NAME, type CarbonideApi } from '../shared/shell'
+import { contextBridge, ipcRenderer } from 'electron'
+import {
+  IPC_CHANNELS,
+  type CarbonideApi,
+  type HeartbeatPayload,
+  type ProjectChangedEvent,
+  type SettingsPatch
+} from '../shared/ipc'
+import { APP_NAME } from '../shared/shell'
 
 export type { CarbonideApi }
 
-const api: CarbonideApi = {
-  appName: APP_NAME
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const wrapped = (_event: unknown, payload: T): void => {
+    listener(payload)
+  }
+  ipcRenderer.on(channel, wrapped)
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped)
+  }
+}
+
+export function createCarbonideApi(): CarbonideApi {
+  return {
+    appName: APP_NAME,
+    host: {
+      heartbeat: () => ipcRenderer.invoke(IPC_CHANNELS.hostHeartbeat) as Promise<HeartbeatPayload>,
+      onHeartbeat: (listener) => subscribe(IPC_CHANNELS.hostHeartbeatEvent, listener)
+    },
+    project: {
+      open: () => ipcRenderer.invoke(IPC_CHANNELS.projectOpen),
+      openPath: (path: string) => ipcRenderer.invoke(IPC_CHANNELS.projectOpenPath, path),
+      get: () => ipcRenderer.invoke(IPC_CHANNELS.projectGet),
+      recents: () => ipcRenderer.invoke(IPC_CHANNELS.recentsGet),
+      onChanged: (listener) => subscribe<ProjectChangedEvent>(IPC_CHANNELS.projectChanged, listener)
+    },
+    settings: {
+      get: () => ipcRenderer.invoke(IPC_CHANNELS.settingsGet),
+      set: (patch: SettingsPatch) => ipcRenderer.invoke(IPC_CHANNELS.settingsSet, patch)
+    },
+    app: {
+      about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)
+    }
+  }
 }
 
 export function exposeCarbonideApi(
   contextIsolated: boolean,
-  expose: typeof contextBridge.exposeInMainWorld = contextBridge.exposeInMainWorld
+  expose: typeof contextBridge.exposeInMainWorld = contextBridge.exposeInMainWorld,
+  api: CarbonideApi = createCarbonideApi()
 ): void {
   if (!contextIsolated) {
     throw new Error('Carbonide requires context isolation')

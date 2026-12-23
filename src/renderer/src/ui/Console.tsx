@@ -23,6 +23,7 @@ export type ConsoleProps = {
   emptyLabel?: string
   className?: string
   label?: string
+  showPlay?: boolean
 }
 
 const CONSOLE_TABS = [
@@ -46,7 +47,8 @@ export function Console({
   onClear,
   emptyLabel = 'No output yet.',
   className,
-  label = 'Console'
+  label = 'Console',
+  showPlay = true
 }: ConsoleProps): ReactElement {
   const [uncontrolledTab, setUncontrolledTab] = useState<ConsoleTab>(defaultTab)
   const currentTab = tab ?? uncontrolledTab
@@ -110,9 +112,11 @@ export function Console({
           label={`${label} views`}
         />
         <div className="ui-console__actions">
-          <IconButton label="Run" onClick={onPlay}>
-            <PlayIcon size={16} />
-          </IconButton>
+          {showPlay ? (
+            <IconButton label="Run" onClick={onPlay}>
+              <PlayIcon size={16} />
+            </IconButton>
+          ) : null}
           <IconButton label="Copy" onClick={() => void copy()}>
             <CopyIcon size={16} />
           </IconButton>

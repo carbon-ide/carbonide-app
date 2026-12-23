@@ -1,0 +1,194 @@
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ProductWindow } from './ProductWindow'
+
+function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
+  emitHeartbeat: (count: number) => void
+} {
+  let heartbeatListener: ((payload: { at: number; count: number }) => void) | undefined
+  let openRoot: string | null = null
+  window.carbonide = {
+    appName: 'Carbonide',
+    host: {
+      heartbeat: vi.fn().mockResolvedValue({ at: 10, count: 2 }),
+      onHeartbeat: vi.fn().mockImplementation((listener) => {
+        heartbeatListener = listener
+        return () => undefined
+      })
+    },
+    project: {
+      open: vi.fn().mockImplementation(async () => {
+        openRoot = '/tmp/mini-next'
+        return { ok: true, root: openRoot }
+      }),
+      openPath: vi.fn(),
+      get: vi.fn().mockImplementation(async () => ({ root: openRoot })),
+      recents: vi.fn().mockResolvedValue([]),
+      onChanged: vi.fn().mockReturnValue(() => undefined),
+      ...overrides
+    },
+    settings: {
+      get: vi.fn().mockResolvedValue({
+        theme: 'graphite',
+        lastProjectPath: null,
+        recentProjects: [],
+        windowBounds: null
+      }),
+      set: vi.fn().mockImplementation(async (patch) => ({
+        theme: patch.theme ?? 'graphite',
+        lastProjectPath: null,
+        recentProjects: [],
+        windowBounds: null
+      }))
+    },
+    app: {
+      about: vi.fn()
+    }
+  }
+
+  return {
+    emitHeartbeat: (count: number) => {
+      heartbeatListener?.({ at: 11, count })
+    }
+  }
+}
+
+afterEach(() => {
+  delete (window as { carbonide?: unknown }).carbonide
+})
+
+describe('ProductWindow', () => {
+  it('shows A5 empty copy, chat chrome, and a live host heartbeat', async () => {
+    const api = stubApi()
+    render(<ProductWindow />)
+
+    expect(screen.getByText('No graph yet')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open project' })).toBeInTheDocument()
+    expect(screen.getByText('The folder must be a Next.js app.')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Find a node')).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Chat' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(screen.getByText('Host 2')).toBeInTheDocument()
+    })
+    act(() => {
+      api.emitHeartbeat(3)
+    })
+    expect(screen.getByText('Host 3')).toBeInTheDocument()
+  })
+
+  it('closes the command palette after it was opened from Find a node', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByPlaceholderText('Find a node'))
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
+  })
+
+  it('opens a project from the empty state and shows the path', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Opened /tmp/mini-next')).toBeInTheDocument()
+  })
+
+  it('returns to the empty state when a restarted host no longer has the project', async () => {
+    const api = stubApi({
+      get: vi.fn().mockResolvedValue({ root: null })
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+    })
+
+    act(() => {
+      api.emitHeartbeat(1)
+    })
+    await waitFor(() => {
+      expect(screen.getByText('No project')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Open project' })).toBeInTheDocument()
+    expect(screen.queryByText('/tmp/mini-next')).not.toBeInTheDocument()
+  })
+
+  it('clears the open project when a heartbeat finds no live root', async () => {
+    let root: string | null = null
+    const api = stubApi({
+      open: vi.fn().mockImplementation(async () => {
+        root = '/tmp/mini-next'
+        return { ok: true, root }
+      }),
+      get: vi.fn().mockImplementation(async () => ({ root }))
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+    })
+
+    root = null
+    act(() => {
+      api.emitHeartbeat(3)
+    })
+    await waitFor(() => {
+      expect(screen.getByText('No project')).toBeInTheDocument()
+    })
+  })
+
+  it('shows a readable error when a non-Next folder is rejected', async () => {
+    stubApi({
+      open: vi.fn().mockResolvedValue({
+        ok: false,
+        canceled: false,
+        error: 'This folder is not a Next.js app. The folder must list next in package.json.'
+      })
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(
+          'This folder is not a Next.js app. The folder must list next in package.json.'
+        ).length
+      ).toBeGreaterThan(0)
+    })
+    expect(screen.getByText('No graph yet')).toBeInTheDocument()
+  })
+
+  it('writes project.changed lines into the debug console', async () => {
+    stubApi()
+    let changed: ((event: { root: string; paths: string[] }) => void) | undefined
+    window.carbonide.project.onChanged = vi.fn().mockImplementation((listener) => {
+      changed = listener
+      return () => undefined
+    })
+
+    render(<ProductWindow />)
+    changed?.({ root: '/tmp/mini-next', paths: ['/tmp/mini-next/app/page.tsx'] })
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('project.changed /tmp/mini-next /tmp/mini-next/app/page.tsx')
+      ).toBeInTheDocument()
+    })
+  })
+})

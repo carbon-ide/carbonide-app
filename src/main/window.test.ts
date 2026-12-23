@@ -19,6 +19,7 @@ describe('createMainWindowOptions', () => {
     expect(options.height).toBe(DEFAULT_WINDOW_HEIGHT)
     expect(options.minWidth).toBe(MIN_WINDOW_WIDTH)
     expect(options.minHeight).toBe(MIN_WINDOW_HEIGHT)
+    expect(options.useContentSize).toBe(true)
     expect(options.show).toBe(false)
     expect(options.webPreferences).toMatchObject({
       preload: '/app/out/preload/index.js',
@@ -31,6 +32,21 @@ describe('createMainWindowOptions', () => {
       allowRunningInsecureContent: false,
       webviewTag: false
     })
+  })
+
+  it('restores persisted window bounds', () => {
+    const options = createMainWindowOptions('/app/out/preload/index.js', {
+      x: 40,
+      y: 50,
+      width: 1280,
+      height: 800
+    })
+
+    expect(options.x).toBe(40)
+    expect(options.y).toBe(50)
+    expect(options.width).toBe(1280)
+    expect(options.height).toBe(800)
+    expect(options.useContentSize).toBe(true)
   })
 
   it('rejects a missing preload path instead of launching an insecure window', () => {

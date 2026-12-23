@@ -1,0 +1,214 @@
+import {
+  HOST_MESSAGE,
+  type HeartbeatPayload,
+  type HostEvent,
+  type HostRequest,
+  type HostResponse
+} from '../shared/ipc'
+
+type HostPort = {
+  on(event: 'message', listener: (event: { data: unknown }) => void): void
+  start(): void
+  postMessage(message: unknown): void
+}
+import { inspectNextProject } from './project'
+import { watchProject, type ProjectWatcher } from './watch'
+
+const HEARTBEAT_INTERVAL_MS = 1000
+const WATCH_READY_TIMEOUT_MS = 4000
+
+let count = 0
+let currentRoot: string | null = null
+let watcher: ProjectWatcher | null = null
+let port: HostPort | null = null
+let projectQueue: Promise<void> = Promise.resolve()
+
+function nowHeartbeat(): HeartbeatPayload {
+  return { at: Date.now(), count }
+}
+
+function send(message: HostResponse | { type: typeof HOST_MESSAGE.event; event: HostEvent }): void {
+  port?.postMessage(message)
+}
+
+async function closeWatcher(): Promise<void> {
+  if (watcher) {
+    await watcher.close()
+    watcher = null
+  }
+  currentRoot = null
+}
+
+async function handleRequest(request: HostRequest): Promise<void> {
+  if (request.type === 'heartbeat') {
+    send({ id: request.id, type: 'heartbeat', payload: nowHeartbeat() })
+    return
+  }
+
+  if (request.type === 'project.get') {
+    send({ id: request.id, type: 'project.state', root: currentRoot })
+    return
+  }
+
+  if (request.type === 'project.close') {
+    await closeWatcher()
+    send({ id: request.id, type: 'project.closed' })
+    return
+  }
+
+  const check = inspectNextProject(request.path)
+  if (!check.ok) {
+    send({ id: request.id, type: 'project.rejected', error: check.error })
+    return
+  }
+
+  let nextWatcher: ProjectWatcher
+  try {
+    nextWatcher = await startWatch(request.path)
+  } catch (error) {
+    send({
+      id: request.id,
+      type: 'project.rejected',
+      error: error instanceof Error ? error.message : 'The project could not be watched.'
+    })
+    return
+  }
+
+  const previousRoot = currentRoot
+  await closeWatcher()
+  if (nextWatcher.failed()) {
+    await nextWatcher.close()
+    await restoreWatch(previousRoot)
+    send({
+      id: request.id,
+      type: 'project.rejected',
+      error: 'The project could not be watched.'
+    })
+    return
+  }
+  currentRoot = request.path
+  watcher = nextWatcher
+  send({ id: request.id, type: 'project.opened', root: request.path })
+}
+
+async function startWatch(path: string): Promise<ProjectWatcher> {
+  const nextWatcher = watchProject(
+    path,
+    (paths) => {
+      if (watcher !== nextWatcher || currentRoot !== path) {
+        return
+      }
+      send({
+        type: HOST_MESSAGE.event,
+        event: { type: 'project.changed', payload: { root: path, paths } }
+      })
+    },
+    undefined,
+    () => {
+      if (watcher === nextWatcher) {
+        void closeWatcher()
+      }
+    }
+  )
+  try {
+    await waitForWatcher(nextWatcher)
+    if (nextWatcher.failed()) {
+      throw new Error('The project could not be watched.')
+    }
+    return nextWatcher
+  } catch (error) {
+    await nextWatcher.close()
+    throw error
+  }
+}
+
+async function restoreWatch(path: string | null): Promise<void> {
+  if (!path) {
+    return
+  }
+  try {
+    const restored = await startWatch(path)
+    if (restored.failed()) {
+      await restored.close()
+      return
+    }
+    currentRoot = path
+    watcher = restored
+  } catch {
+    currentRoot = null
+    watcher = null
+  }
+}
+
+async function waitForWatcher(nextWatcher: ProjectWatcher): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  void nextWatcher.ready.catch(() => undefined)
+  try {
+    await Promise.race([
+      nextWatcher.ready,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('The project watch did not start in time.'))
+        }, WATCH_READY_TIMEOUT_MS)
+      })
+    ])
+  } finally {
+    if (timer) {
+      clearTimeout(timer)
+    }
+  }
+}
+
+function enqueueProjectWork(work: () => Promise<void>): void {
+  projectQueue = projectQueue.then(work, work)
+}
+
+function isHostRequest(value: unknown): value is HostRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as HostRequest
+  if (typeof request.id !== 'string' || request.id.length === 0) {
+    return false
+  }
+  if (request.type === 'heartbeat' || request.type === 'project.get' || request.type === 'project.close') {
+    return true
+  }
+  return request.type === 'project.open' && typeof request.path === 'string' && request.path.length > 0
+}
+
+function attachPort(nextPort: HostPort): void {
+  port = nextPort
+  port.on('message', (event) => {
+    const data = event.data as { type?: string; request?: unknown }
+    if (data?.type !== HOST_MESSAGE.request || !isHostRequest(data.request)) {
+      return
+    }
+    const request = data.request
+    if (
+      request.type === 'project.open' ||
+      request.type === 'project.close' ||
+      request.type === 'project.get'
+    ) {
+      enqueueProjectWork(() => handleRequest(request))
+      return
+    }
+    void handleRequest(request)
+  })
+  port.start()
+}
+
+process.parentPort?.on('message', (event) => {
+  const [nextPort] = event.ports
+  if (nextPort) {
+    attachPort(nextPort as HostPort)
+  }
+})
+
+setInterval(() => {
+  count += 1
+  send({
+    type: HOST_MESSAGE.event,
+    event: { type: 'heartbeat', payload: nowHeartbeat() }
+  })
+}, HEARTBEAT_INTERVAL_MS)

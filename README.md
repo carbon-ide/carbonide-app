@@ -1,8 +1,8 @@
 # carbonide-app
 
-TypeScript + Electron v1 shell for Carbonide.
+TypeScript + Electron shell for Carbonide.
 
-This is a starter window, not the full IDE. Later work can add the editor, terminal, and graph canvas.
+This is the Stage 1 product window: a branded Carbonide app that talks to a local Node host, opens a Next.js folder, and shows A5 chrome. The graph map, agents, editor, and terminal come later.
 
 ## Requirements
 
@@ -23,24 +23,29 @@ npm install
 npm run dev
 ```
 
-The app opens a graphite window (`#101114`) with the A4.F1 forms gallery, the A4.F2 feedback and status gallery, the A4.F3 navigation and layout gallery, the A4.F4 overlays gallery, the A4.F5 data display gallery, and the A4.F6 graph and IDE gallery.
+The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. Saving a file in that folder writes `project.changed` to the console.
+
+The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 ## Scripts
 
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start the Electron app with hot reload |
-| `npm run build` | Compile main, preload, and renderer to `out/` |
-| `npm run typecheck` | Typecheck main/preload and renderer |
+| `npm run build` | Compile main, host, preload, and renderer to `out/` |
+| `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests |
 | `npm run preview` | Launch the production build |
 
 ## Project layout
 
-- `src/main` — Electron main process
-- `src/preload` — isolated preload bridge
-- `src/renderer` — Vite + React UI, including A4.C1 form controls, A4.C2 feedback components, A4.C3 navigation and layout chrome, A4.C4 overlays, A4.C5 Tree, and A4.C6 graph / IDE components under `src/renderer/src/ui`
+- `src/main` — Electron main process: window, dialogs, persistence, IPC broker
+- `src/host` — utility process: heartbeat, Next.js detection, file watch
+- `src/preload` — isolated preload bridge (`window.carbonide`)
+- `src/shared` — channel names, payloads, and `CarbonideApi`
+- `src/renderer` — Vite + React UI
+- `fixtures/mini-next` — small Next.js folder used to check project open and watch
 
-The renderer runs with context isolation on and Node integration off.
+The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
-Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Component-only values such as labels, hover colors, and NodeCard flow colors stay in `styles.css`.
+Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the console uses JetBrains Mono.

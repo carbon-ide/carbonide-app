@@ -1,0 +1,182 @@
+import { APP_NAME } from './shell'
+
+export const IPC_CHANNELS = {
+  hostHeartbeat: 'carbonide:host:heartbeat',
+  hostHeartbeatEvent: 'carbonide:host:heartbeat-event',
+  projectOpen: 'carbonide:project:open',
+  projectOpenPath: 'carbonide:project:open-path',
+  projectGet: 'carbonide:project:get',
+  projectChanged: 'carbonide:project:changed',
+  recentsGet: 'carbonide:recents:get',
+  settingsGet: 'carbonide:settings:get',
+  settingsSet: 'carbonide:settings:set',
+  appAbout: 'carbonide:app:about'
+} as const
+
+export type ThemeName = 'graphite' | 'docs'
+
+export type HeartbeatPayload = {
+  at: number
+  count: number
+}
+
+export type ProjectSnapshot = {
+  root: string | null
+}
+
+export type ProjectOpenResult =
+  | { ok: true; root: string }
+  | { ok: false; canceled: true }
+  | { ok: false; canceled: false; error: string }
+
+export type ProjectChangedEvent = {
+  root: string
+  paths: string[]
+}
+
+export type WindowBounds = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type CarbonideSettings = {
+  theme: ThemeName
+  lastProjectPath: string | null
+  recentProjects: string[]
+  windowBounds: WindowBounds | null
+}
+
+export type SettingsPatch = {
+  theme?: ThemeName
+}
+
+export type CarbonideApi = {
+  appName: typeof APP_NAME
+  host: {
+    heartbeat: () => Promise<HeartbeatPayload>
+    onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => () => void
+  }
+  project: {
+    open: () => Promise<ProjectOpenResult>
+    openPath: (path: string) => Promise<ProjectOpenResult>
+    get: () => Promise<ProjectSnapshot>
+    recents: () => Promise<string[]>
+    onChanged: (listener: (event: ProjectChangedEvent) => void) => () => void
+  }
+  settings: {
+    get: () => Promise<CarbonideSettings>
+    set: (patch: SettingsPatch) => Promise<CarbonideSettings>
+  }
+  app: {
+    about: () => Promise<void>
+  }
+}
+
+export const HOST_MESSAGE = {
+  request: 'carbonide.host.request',
+  response: 'carbonide.host.response',
+  event: 'carbonide.host.event'
+} as const
+
+export type HostRequest =
+  | { id: string; type: 'heartbeat' }
+  | { id: string; type: 'project.open'; path: string }
+  | { id: string; type: 'project.get' }
+  | { id: string; type: 'project.close' }
+
+export type HostResponse =
+  | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
+  | { id: string; type: 'project.opened'; root: string }
+  | { id: string; type: 'project.rejected'; error: string }
+  | { id: string; type: 'project.state'; root: string | null }
+  | { id: string; type: 'project.closed' }
+
+export type HostEvent =
+  | { type: 'heartbeat'; payload: HeartbeatPayload }
+  | { type: 'project.changed'; payload: ProjectChangedEvent }
+
+export const DEFAULT_SETTINGS: CarbonideSettings = {
+  theme: 'graphite',
+  lastProjectPath: null,
+  recentProjects: [],
+  windowBounds: null
+}
+
+export const MAX_RECENT_PROJECTS = 8
+
+export function isThemeName(value: unknown): value is ThemeName {
+  return value === 'graphite' || value === 'docs'
+}
+
+export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const payload = value as HeartbeatPayload
+  return (
+    typeof payload.at === 'number' &&
+    Number.isFinite(payload.at) &&
+    typeof payload.count === 'number' &&
+    Number.isInteger(payload.count) &&
+    payload.count >= 0
+  )
+}
+
+export function isProjectChangedEvent(value: unknown): value is ProjectChangedEvent {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const event = value as ProjectChangedEvent
+  return (
+    typeof event.root === 'string' &&
+    event.root.length > 0 &&
+    Array.isArray(event.paths) &&
+    event.paths.every((path) => typeof path === 'string')
+  )
+}
+
+export function isAbsoluteProjectPath(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')
+}
+
+export function rememberRecentProject(recents: string[], path: string): string[] {
+  const next = [path, ...recents.filter((entry) => entry !== path)]
+  return next.slice(0, MAX_RECENT_PROJECTS)
+}
+
+export function parseSettings(value: unknown): CarbonideSettings {
+  if (!value || typeof value !== 'object') {
+    return { ...DEFAULT_SETTINGS, recentProjects: [] }
+  }
+
+  const raw = value as Partial<CarbonideSettings>
+  const bounds = raw.windowBounds
+  const windowBounds =
+    bounds &&
+    typeof bounds === 'object' &&
+    typeof bounds.x === 'number' &&
+    typeof bounds.y === 'number' &&
+    typeof bounds.width === 'number' &&
+    typeof bounds.height === 'number'
+      ? {
+          x: bounds.x,
+          y: bounds.y,
+          width: bounds.width,
+          height: bounds.height
+        }
+      : null
+
+  return {
+    theme: isThemeName(raw.theme) ? raw.theme : 'graphite',
+    lastProjectPath:
+      typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0
+        ? raw.lastProjectPath
+        : null,
+    recentProjects: Array.isArray(raw.recentProjects)
+      ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+      : [],
+    windowBounds
+  }
+}
