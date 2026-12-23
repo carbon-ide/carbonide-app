@@ -90,11 +90,19 @@ async function handleRequest(request: HostRequest): Promise<void> {
   }
 
   if (request.type === 'layout.get') {
-    send({
-      id: request.id,
-      type: 'layout.state',
-      layout: currentRoot ? readLayout(currentRoot) : EMPTY_LAYOUT
-    })
+    try {
+      send({
+        id: request.id,
+        type: 'layout.state',
+        layout: currentRoot ? readLayout(currentRoot) : EMPTY_LAYOUT
+      })
+    } catch (error) {
+      send({
+        id: request.id,
+        type: 'layout.rejected',
+        error: error instanceof Error ? error.message : 'The layout file could not be read.'
+      })
+    }
     return
   }
 

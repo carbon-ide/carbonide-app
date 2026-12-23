@@ -33,6 +33,28 @@ describe('layout file', () => {
     const path = join(root, '.carbonide/layout.json')
     writeFileSync(path, '{nope')
     expect(() => writeLayoutCanvas(root, 'app', { 'cap:pages': [1, 2] })).toThrow()
+    expect(() => readLayout(root)).toThrow(/could not be read/)
     expect(readFileSync(path, 'utf8')).toBe('{nope')
+  })
+
+  it('refuses to read a linked layout file or .carbonide folder', () => {
+    const linkedFile = mkdtempSync(join(tmpdir(), 'carbonide-layout-read-link-'))
+    const outsideFile = mkdtempSync(join(tmpdir(), 'carbonide-layout-read-outside-'))
+    mkdirSync(join(linkedFile, '.carbonide'))
+    writeFileSync(
+      join(outsideFile, 'layout.json'),
+      JSON.stringify({ version: 3, canvases: { app: { 'cap:pages': [9, 9] } } })
+    )
+    symlinkSync(join(outsideFile, 'layout.json'), join(linkedFile, '.carbonide/layout.json'))
+    expect(() => readLayout(linkedFile)).toThrow(/symbolic link/)
+
+    const linkedDir = mkdtempSync(join(tmpdir(), 'carbonide-layout-read-dir-'))
+    const outsideDir = mkdtempSync(join(tmpdir(), 'carbonide-layout-read-dir-out-'))
+    writeFileSync(
+      join(outsideDir, 'layout.json'),
+      JSON.stringify({ version: 3, canvases: { app: { 'cap:pages': [8, 8] } } })
+    )
+    symlinkSync(outsideDir, join(linkedDir, '.carbonide'))
+    expect(() => readLayout(linkedDir)).toThrow(/symbolic link/)
   })
 })

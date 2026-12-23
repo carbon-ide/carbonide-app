@@ -13,11 +13,17 @@ export function layoutPath(root: string): string {
 }
 
 export function readLayout(root: string): LayoutFile {
-  try {
-    return readLayoutStrict(root)
-  } catch {
+  const dir = join(root, '.carbonide')
+  const path = layoutPath(root)
+  if (!pathExists(path)) {
     return { version: LAYOUT_VERSION, canvases: {} }
   }
+  assertLayoutPath(root)
+  const parsed = parseLayout(path)
+  if (parsed.version !== LAYOUT_VERSION || !parsed.canvases || typeof parsed.canvases !== 'object') {
+    return { version: LAYOUT_VERSION, canvases: {} }
+  }
+  return sanitizeLayout(parsed)
 }
 
 export function writeLayoutCanvas(
@@ -28,10 +34,8 @@ export function writeLayoutCanvas(
   const path = layoutPath(root)
   const dir = join(root, '.carbonide')
   mkdirSync(dir, { recursive: true })
-  if (lstatSync(dir).isSymbolicLink()) {
-    throw new Error('The .carbonide folder must not be a symbolic link.')
-  }
-  const current = existsSync(path) ? readLayoutStrict(root) : { version: LAYOUT_VERSION, canvases: {} }
+  assertLayoutPath(root)
+  const current = pathExists(path) ? readLayoutStrict(root) : { version: LAYOUT_VERSION, canvases: {} }
   current.canvases[canvas] = positions
   const temp = join(dir, `layout.${randomUUID()}.tmp`)
   writeFileSync(temp, `${JSON.stringify(current, null, 2)}\n`, { flag: 'wx' })
@@ -39,14 +43,46 @@ export function writeLayoutCanvas(
   return current
 }
 
+function pathExists(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function assertLayoutPath(root: string): void {
+  const dir = join(root, '.carbonide')
+  const path = layoutPath(root)
+  if (pathExists(dir) && lstatSync(dir).isSymbolicLink()) {
+    throw new Error('The .carbonide folder must not be a symbolic link.')
+  }
+  if (pathExists(path) && lstatSync(path).isSymbolicLink()) {
+    throw new Error('The layout file must not be a symbolic link.')
+  }
+}
+
+function parseLayout(path: string): Partial<LayoutFile> {
+  const text = readFileSync(path, 'utf8')
+  try {
+    return JSON.parse(text) as Partial<LayoutFile>
+  } catch {
+    throw new Error('The layout file could not be read.')
+  }
+}
+
 function readLayoutStrict(root: string): LayoutFile {
-  const text = readFileSync(layoutPath(root), 'utf8')
-  const parsed = JSON.parse(text) as Partial<LayoutFile>
+  const parsed = parseLayout(layoutPath(root))
   if (parsed.version !== LAYOUT_VERSION || !parsed.canvases || typeof parsed.canvases !== 'object') {
     throw new Error('The layout file could not be read.')
   }
+  return sanitizeLayout(parsed)
+}
+
+function sanitizeLayout(parsed: Partial<LayoutFile>): LayoutFile {
   const canvases: LayoutFile['canvases'] = {}
-  for (const [key, positions] of Object.entries(parsed.canvases)) {
+  for (const [key, positions] of Object.entries(parsed.canvases ?? {})) {
     if (isLayoutPositions(positions)) {
       canvases[key] = positions
     }

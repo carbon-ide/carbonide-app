@@ -242,6 +242,9 @@ export function createHostRuntime(options: {
     },
     getLayout: async () => {
       const response = await request({ id: randomUUID(), type: 'layout.get' })
+      if (response.type === 'layout.rejected') {
+        throw new Error(response.error)
+      }
       if (response.type !== 'layout.state') {
         throw new Error('Host layout lookup returned an unexpected response')
       }
