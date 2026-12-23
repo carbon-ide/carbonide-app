@@ -23,7 +23,7 @@ npm install
 npm run dev
 ```
 
-From the WSL checkout, start the app so the window opens on Windows:
+From the WSL checkout, start native Windows Electron:
 
 ```bash
 ./scripts/run-wsl.sh
@@ -38,7 +38,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start the Electron app with hot reload |
-| `./scripts/run-wsl.sh` | Start the app from WSL with the window on Windows |
+| `./scripts/run-wsl.sh` | Start native Windows Electron from the WSL checkout |
 | `npm run build` | Compile main, host, preload, and renderer to `out/` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests |
