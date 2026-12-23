@@ -12,12 +12,14 @@ describe('layout file', () => {
     expect(readFileSync(join(root, '.carbonide/layout.json'), 'utf8')).toContain('"version": 3')
   })
 
-  it('ignores a stale layout version', () => {
+  it('reports a stale layout version and leaves the file unchanged', () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-layout-stale-'))
     writeLayoutCanvas(root, 'app', { 'cap:pages': [1, 2] })
     const path = join(root, '.carbonide/layout.json')
-    writeFileSync(path, JSON.stringify({ version: 2, canvases: { app: { 'cap:pages': [9, 9] } } }))
-    expect(readLayout(root).canvases).toEqual({})
+    const stale = JSON.stringify({ version: 2, canvases: { app: { 'cap:pages': [9, 9] } } })
+    writeFileSync(path, stale)
+    expect(() => readLayout(root)).toThrow(/could not be read/)
+    expect(readFileSync(path, 'utf8')).toBe(stale)
   })
 
   it('refuses to save through a linked .carbonide folder', () => {

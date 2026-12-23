@@ -69,6 +69,7 @@ export function ProductWindow(): ReactElement {
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
+  const layoutReadyRef = useRef(true)
   const loadSeq = useRef(0)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
@@ -93,14 +94,24 @@ export function ProductWindow(): ReactElement {
       try {
         const snapshot = await api.project.get()
         const nextGraph = await api.graph.get()
-        const nextLayout = await api.layout.get()
+        let nextLayout = EMPTY_LAYOUT
+        let layoutError: string | null = null
+        try {
+          nextLayout = await api.layout.get()
+        } catch (error) {
+          layoutError =
+            error instanceof Error ? error.message : 'Saved positions could not be read.'
+        }
         if (seq !== loadSeq.current) {
           return
         }
         setGraph(nextGraph)
         setLayout(nextLayout)
         setLayoutRoot(nextGraph?.root ?? snapshot.root)
-        if (nextGraph) {
+        layoutReadyRef.current = layoutError === null
+        if (layoutError) {
+          setGraphError(`Saved positions could not be read. ${layoutError}`)
+        } else if (nextGraph) {
           setGraphError(null)
         }
       } catch (loadError) {
@@ -129,6 +140,7 @@ export function ProductWindow(): ReactElement {
       setGraph(null)
       setLayout(EMPTY_LAYOUT)
       setLayoutRoot(null)
+      layoutReadyRef.current = true
       setGraphError(null)
       setGraphLoading(false)
       return
@@ -143,7 +155,8 @@ export function ProductWindow(): ReactElement {
       nextGraph &&
       current.root === nextGraph.root &&
       current.generation === nextGraph.generation &&
-      layoutRootRef.current === nextGraph.root
+      layoutRootRef.current === nextGraph.root &&
+      layoutReadyRef.current
     ) {
       return
     }

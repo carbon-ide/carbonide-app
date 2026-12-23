@@ -24,7 +24,7 @@ export function readLayout(root: string): LayoutFile {
   }
   const parsed = parseLayout(path)
   if (parsed.version !== LAYOUT_VERSION || !parsed.canvases || typeof parsed.canvases !== 'object') {
-    return { version: LAYOUT_VERSION, canvases: {} }
+    throw new Error('The layout file could not be read.')
   }
   return sanitizeLayout(parsed)
 }
