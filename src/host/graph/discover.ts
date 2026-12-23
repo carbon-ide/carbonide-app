@@ -29,7 +29,10 @@ function walk(root: string, dir: string, files: string[]): void {
     if (!entry.isFile()) {
       continue
     }
-    const rel = full.slice(root.length).replace(/\\/g, '/').replace(/^\//, '')
+    let rel = full.slice(root.length).replace(/^\//, '')
+    if (process.platform === 'win32') {
+      rel = rel.replace(/\\/g, '/')
+    }
     if (!rel || rel.startsWith('.env') || rel.includes('/.env')) {
       continue
     }

@@ -116,7 +116,7 @@ function classifyApp(root: string, file: string): Structural | undefined {
   }
   const slot = slotDir(dir)
   if (slot && stem === 'page') {
-    const slotName = dir.split('/').pop() ?? dir
+    const slotName = dir.slice(slot.lastIndexOf('/') + 1)
     return {
       kind: 'slot',
       id: `slot:${root}/${dir}`,

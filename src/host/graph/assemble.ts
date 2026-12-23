@@ -303,33 +303,19 @@ function aliasRest(spec: string, aliases: Array<[string, string]>): string | nul
 
 function probe(raw: string, known: Set<string>): string | null {
   const candidates = [raw]
-  const exts = [
-    '.tsx',
-    '.ts',
-    '.jsx',
-    '.js',
-    '.mjs',
-    '.cjs',
-    '.mdx',
-    '.css',
-    '.module.css',
-    '.scss',
-    '.sass',
-    '.svg',
-    '.png',
-    '.jpg',
-    '.jpeg',
-    '.gif',
-    '.webp',
-    '.avif'
-  ]
-  for (const ext of exts) {
-    candidates.push(`${raw}${ext}`)
-  }
-  for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
-    candidates.push(`${raw}/index${ext}`)
+  if (!hasKnownExtension(raw)) {
+    for (const ext of ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs', '.mdx']) {
+      candidates.push(`${raw}${ext}`)
+    }
+    for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
+      candidates.push(`${raw}/index${ext}`)
+    }
   }
   return candidates.find((path) => known.has(path)) ?? null
+}
+
+function hasKnownExtension(path: string): boolean {
+  return /\.(tsx|ts|jsx|js|mjs|cjs|mdx|css|scss|sass|svg|png|jpe?g|gif|webp|avif)$/.test(path)
 }
 
 function loadAliases(tsconfig: string): Array<[string, string]> {
