@@ -249,6 +249,29 @@ describe('ProductWindow', () => {
     expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
   })
 
+  it('shows Map unavailable when a project switch cannot load the layout', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+
+    window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
+    window.carbonide.layout.get = vi.fn().mockRejectedValue(new Error('The layout file could not be read.'))
+
+    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await waitFor(() => {
+      expect(screen.getByText('Map unavailable')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Pages' })).not.toBeInTheDocument()
+  })
+
   it('clears the open project when a heartbeat finds no live root', async () => {
     let root: string | null = null
     const api = stubApi({

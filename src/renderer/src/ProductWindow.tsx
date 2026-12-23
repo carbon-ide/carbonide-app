@@ -367,16 +367,10 @@ export function ProductWindow(): ReactElement {
               <GraphCanvas snapshot={graph} layout={layout} onLayoutChange={saveLayout} />
             ) : (
               <EmptyState
-                title={
-                  graphLoading ||
-                  (graph && (layoutRoot !== graph.root || projectRoot !== graph.root))
-                    ? 'Loading map'
-                    : 'Map unavailable'
-                }
+                title={graphLoading ? 'Loading map' : 'Map unavailable'}
                 description={
                   graphError ??
-                  (graphLoading ||
-                  (graph && (layoutRoot !== graph.root || projectRoot !== graph.root))
+                  (graphLoading
                     ? 'Reading the Next.js project into the graph.'
                     : 'The last good map stays on screen after a failed reload.')
                 }

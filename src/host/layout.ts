@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   LAYOUT_VERSION,
@@ -19,6 +19,9 @@ export function readLayout(root: string): LayoutFile {
     return { version: LAYOUT_VERSION, canvases: {} }
   }
   assertLayoutPath(root)
+  if (!lstatSync(path).isFile()) {
+    throw new Error('The layout file could not be read.')
+  }
   const parsed = parseLayout(path)
   if (parsed.version !== LAYOUT_VERSION || !parsed.canvases || typeof parsed.canvases !== 'object') {
     return { version: LAYOUT_VERSION, canvases: {} }
@@ -35,6 +38,9 @@ export function writeLayoutCanvas(
   const dir = join(root, '.carbonide')
   mkdirSync(dir, { recursive: true })
   assertLayoutPath(root)
+  if (pathExists(path) && !lstatSync(path).isFile()) {
+    throw new Error('The layout file could not be read.')
+  }
   const current = pathExists(path) ? readLayoutStrict(root) : { version: LAYOUT_VERSION, canvases: {} }
   current.canvases[canvas] = positions
   const temp = join(dir, `layout.${randomUUID()}.tmp`)
@@ -47,8 +53,11 @@ function pathExists(path: string): boolean {
   try {
     lstatSync(path)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+      return false
+    }
+    throw error
   }
 }
 
