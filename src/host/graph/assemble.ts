@@ -117,7 +117,8 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
         pushNode(graph, simpleNode('asset', id, target.split('/').pop() ?? target, target, true))
         pushEdge(graph, { kind: 'imports', from, to: id, label: '' })
       } else if (isCode(target) || isMdx(target)) {
-        const to = canvasForFile.get(target) ?? `file:${target}`
+        const to =
+          canvasForFile.get(target) ?? (isMdx(target) ? `content:${target}` : `file:${target}`)
         if (to !== from) {
           pushEdge(graph, { kind: 'imports', from, to, label: '' })
         }
@@ -198,8 +199,12 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
       let target: string | undefined
       if (sameFile.length === 1) {
         target = sameFile[0]?.id
-      } else if (sameFile.length === 0 && candidates.length === 1) {
-        target = candidates[0]?.id
+      } else if (sameFile.length === 0) {
+        const imported = new Set(resolvedImports.get(placed.file) ?? [])
+        const matches = candidates.filter((item) => imported.has(item.file))
+        if (matches.length === 1) {
+          target = matches[0]?.id
+        }
       }
       if (target && target !== placed.id) {
         pushEdge(graph, { kind: 'calls', from: placed.id, to: target, label: '' })
@@ -287,7 +292,8 @@ function resolveImport(
 }
 
 function aliasRest(spec: string, aliases: Array<[string, string]>): string | null {
-  for (const [prefix, replacement] of aliases) {
+  const ordered = [...aliases].sort((left, right) => right[0].length - left[0].length)
+  for (const [prefix, replacement] of ordered) {
     if (spec.startsWith(prefix)) {
       return `${replacement}${spec.slice(prefix.length)}`
     }
@@ -317,14 +323,11 @@ function probe(raw: string, known: Set<string>): string | null {
     '.webp',
     '.avif'
   ]
-  const base = raw.split('/').pop() ?? raw
-  if (!base.includes('.')) {
-    for (const ext of exts) {
-      candidates.push(`${raw}${ext}`)
-    }
-    for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
-      candidates.push(`${raw}/index${ext}`)
-    }
+  for (const ext of exts) {
+    candidates.push(`${raw}${ext}`)
+  }
+  for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
+    candidates.push(`${raw}/index${ext}`)
   }
   return candidates.find((path) => known.has(path)) ?? null
 }
@@ -348,23 +351,25 @@ function loadAliases(tsconfig: string): Array<[string, string]> {
   }
   const compiler = options as { baseUrl?: unknown; paths?: unknown }
   const base = typeof compiler.baseUrl === 'string' ? compiler.baseUrl : '.'
-  if (!compiler.paths || typeof compiler.paths !== 'object') {
-    return []
-  }
+  const paths = compiler.paths && typeof compiler.paths === 'object' ? compiler.paths : {}
   const aliases: Array<[string, string]> = []
-  for (const [pattern, targets] of Object.entries(compiler.paths as Record<string, unknown>)) {
+  for (const [pattern, targets] of Object.entries(paths as Record<string, unknown>)) {
     if (!pattern.endsWith('/*') || !Array.isArray(targets) || typeof targets[0] !== 'string') {
       continue
     }
     const prefix = pattern.slice(0, -2)
     const target = targets[0]
-    if (!target.endsWith('/*')) {
+    if (target !== '*' && !target.endsWith('/*')) {
       continue
     }
-    const targetPrefix = target.slice(0, -2)
+    const targetPrefix = target === '*' ? '' : target.slice(0, -2)
     const replacement = normalizePath(joinPath(base, targetPrefix))
     const normalized = replacement === '' || replacement === '.' ? '' : `${replacement}/`
     aliases.push([`${prefix}/`, normalized])
+  }
+  if (typeof compiler.baseUrl === 'string') {
+    const root = normalizePath(compiler.baseUrl)
+    aliases.push(['', root && root !== '.' ? `${root}/` : ''])
   }
   return aliases
 }

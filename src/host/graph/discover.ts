@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SKIP_DIRS } from '../project'
 
@@ -26,17 +26,8 @@ function walk(root: string, dir: string, files: string[]): void {
       walk(root, full, files)
       continue
     }
-    if (!entry.isFile() && !entry.isSymbolicLink()) {
+    if (!entry.isFile()) {
       continue
-    }
-    if (entry.isSymbolicLink()) {
-      try {
-        if (!statSync(full).isFile()) {
-          continue
-        }
-      } catch {
-        continue
-      }
     }
     const rel = full.slice(root.length).replace(/\\/g, '/').replace(/^\//, '')
     if (!rel || rel.startsWith('.env') || rel.includes('/.env')) {
