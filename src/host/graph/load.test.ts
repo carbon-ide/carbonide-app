@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -66,6 +74,148 @@ describe('loadProject', () => {
     expect(graph.nodes.some((node) => node.kind === 'function' && node.label === 'Page')).toBe(true)
     expect(graph.nodes.every((node) => node.kind !== 'function' || node.role === '')).toBe(true)
     expect(summary.length).toBeGreaterThan(0)
+    expect(loaded.unreadable).toEqual([])
+  })
+
+  it('matches the committed mini-next golden graph exactly', () => {
+    const loaded = loadProject(join(fixturesDir, 'mini-next'))
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    const golden = JSON.parse(
+      readFileSync(join(fixturesDir, 'mini-next.graph.json'), 'utf8')
+    ) as unknown
+    expect(loaded.graph).toEqual(golden)
+    expect(JSON.stringify(loaded.graph)).toBe(JSON.stringify(golden))
+    expect(loaded.unreadable).toEqual([])
+  })
+
+  it('gives byte-identical JSON from two loads of the same files', () => {
+    const root = join(fixturesDir, 'mini-next')
+    const first = loadProject(root)
+    const second = loadProject(root)
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) {
+      return
+    }
+    expect(JSON.stringify(first.graph)).toBe(JSON.stringify(second.graph))
+  })
+
+  it('gives byte-identical JSON from copies at two absolute paths', () => {
+    const left = mkdtempSync(join(tmpdir(), 'carbonide-golden-a-'))
+    const right = mkdtempSync(join(tmpdir(), 'carbonide-golden-b-'))
+    cpSync(join(fixturesDir, 'mini-next'), left, { recursive: true })
+    cpSync(join(fixturesDir, 'mini-next'), right, { recursive: true })
+    const first = loadProject(left)
+    const second = loadProject(right)
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) {
+      return
+    }
+    expect(JSON.stringify(first.graph)).toBe(JSON.stringify(second.graph))
+    const serialized = JSON.stringify(first.graph)
+    expect(serialized.includes(left)).toBe(false)
+    expect(serialized.includes(right)).toBe(false)
+    expect(serialized.includes(fixturesDir)).toBe(false)
+  })
+
+  it('loads the same graph when files are created in a different order', () => {
+    const firstRoot = mkdtempSync(join(tmpdir(), 'carbonide-order-a-'))
+    const secondRoot = mkdtempSync(join(tmpdir(), 'carbonide-order-b-'))
+    writeMiniProject(firstRoot, ['lib/greet.ts', 'app/page.tsx', 'package.json'])
+    writeMiniProject(secondRoot, ['package.json', 'app/page.tsx', 'lib/greet.ts'])
+    const first = loadProject(firstRoot)
+    const second = loadProject(secondRoot)
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) {
+      return
+    }
+    expect(JSON.stringify(first.graph)).toBe(JSON.stringify(second.graph))
+  })
+
+  it('keeps the first path when two files claim the same URL', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-url-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app/(home)'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/(home)/page.tsx'),
+      'export default function Grouped() { return null }\n'
+    )
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Home() { return null }\n')
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    const home = loaded.graph.nodes.find((node) => node.id === 'route:/')
+    expect(home?.file).toBe('app/(home)/page.tsx')
+    expect(loaded.graph.nodes.filter((node) => node.id === 'route:/')).toHaveLength(1)
+  })
+
+  it('numbers repeated function names in one file by position', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-dup-fn-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      [
+        'export default function Page() { return null }',
+        'export function greet() { return 1 }',
+        'export function greet() { return 2 }'
+      ].join('\n')
+    )
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.graph.nodes.some((node) => node.id === 'fn:app/page.tsx::greet:0')).toBe(true)
+    expect(loaded.graph.nodes.some((node) => node.id === 'fn:app/page.tsx::greet:1')).toBe(true)
+  })
+
+  it('reports an unreadable file and still loads the rest of the project', () => {
+    if (!canTestPermissions()) {
+      return
+    }
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-unreadable-file-'))
+    writeMiniProject(root, ['package.json', 'app/page.tsx', 'lib/greet.ts'])
+    const secret = join(root, 'lib/greet.ts')
+    chmodSync(secret, 0)
+    try {
+      const loaded = loadProject(root)
+      expect(loaded.ok).toBe(true)
+      if (!loaded.ok) {
+        return
+      }
+      expect(loaded.unreadable).toContain('lib/greet.ts')
+      expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
+      expect(loaded.graph.nodes.some((node) => node.label === 'greet')).toBe(false)
+    } finally {
+      chmodSync(secret, 0o644)
+    }
+  })
+
+  it('reports an unreadable folder and still loads the rest of the project', () => {
+    if (!canTestPermissions()) {
+      return
+    }
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-unreadable-dir-'))
+    writeMiniProject(root, ['package.json', 'app/page.tsx', 'lib/greet.ts'])
+    const folder = join(root, 'lib')
+    chmodSync(folder, 0)
+    try {
+      const loaded = loadProject(root)
+      expect(loaded.ok).toBe(true)
+      if (!loaded.ok) {
+        return
+      }
+      expect(loaded.unreadable).toContain('lib')
+      expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
+      expect(loaded.graph.nodes.some((node) => node.file === 'lib/greet.ts')).toBe(false)
+    } finally {
+      chmodSync(folder, 0o755)
+    }
   })
 
   it('refuses a project without next', () => {
@@ -354,6 +504,24 @@ describe('loadProject', () => {
     ).toBe(false)
   })
 })
+
+function canTestPermissions(): boolean {
+  return process.platform !== 'win32' && process.getuid?.() !== 0
+}
+
+function writeMiniProject(root: string, order: string[]): void {
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({ dependencies: { next: '15.0.0' } }),
+    'app/page.tsx':
+      'import { greet } from "../lib/greet"\nexport default function Page() { greet(); return null }\n',
+    'lib/greet.ts': 'export function greet() { return 1 }\n'
+  }
+  for (const path of order) {
+    const full = join(root, path)
+    mkdirSync(dirname(full), { recursive: true })
+    writeFileSync(full, files[path] ?? '')
+  }
+}
 
 describe('relativeInventoryPath', () => {
   it('strips a Windows leading slash after converting separators', () => {
