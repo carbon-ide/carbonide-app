@@ -110,6 +110,12 @@ app.whenReady().then(() => {
   host.onProjectChanged((event) => {
     broadcastToWindows(IPC_CHANNELS.projectChanged, event)
   })
+  host.onGraphUpdated((snapshot) => {
+    broadcastToWindows(IPC_CHANNELS.graphUpdated, snapshot)
+  })
+  host.onGraphFailed((event) => {
+    broadcastToWindows(IPC_CHANNELS.graphFailed, event)
+  })
 
   registerIpc({
     userDataDir: app.getPath('userData'),

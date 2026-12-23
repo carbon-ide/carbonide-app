@@ -2,11 +2,14 @@ import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron
 import { isAbsolute } from 'node:path'
 import {
   IPC_CHANNELS,
+  isLayoutPositions,
   isThemeName,
   type CarbonideSettings,
+  type LayoutFile,
   type ProjectOpenResult,
   type SettingsPatch
 } from '../shared/ipc'
+import { LAYOUT_VERSION } from '../shared/graph'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -80,6 +83,29 @@ export function registerIpc(context: IpcContext): void {
     } catch {
       return { root: null }
     }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.graphGet, async () => {
+    try {
+      return await context.host.getGraph()
+    } catch {
+      return null
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.layoutGet, async () => {
+    try {
+      return await context.host.getLayout()
+    } catch {
+      return { version: LAYOUT_VERSION, canvases: {} } satisfies LayoutFile
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.layoutSet, async (_event, canvas: unknown, positions: unknown) => {
+    if (typeof canvas !== 'string' || canvas.length === 0 || !isLayoutPositions(positions)) {
+      throw new Error('Layout positions were not valid.')
+    }
+    return context.host.setLayout(canvas, positions)
   })
 
   ipcMain.handle(IPC_CHANNELS.recentsGet, () => {

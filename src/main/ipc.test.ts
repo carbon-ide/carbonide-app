@@ -16,7 +16,12 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       openProject,
       getProject: async () => null,
       onHeartbeat: () => undefined,
-      onProjectChanged: () => undefined
+      onProjectChanged: () => undefined,
+      getGraph: async () => null,
+      getLayout: async () => ({ version: 3, canvases: {} }),
+      setLayout: async () => ({ version: 3, canvases: {} }),
+      onGraphUpdated: () => undefined,
+      onGraphFailed: () => undefined
     }
   }
 }
