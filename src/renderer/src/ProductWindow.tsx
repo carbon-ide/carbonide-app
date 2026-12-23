@@ -72,6 +72,7 @@ export function ProductWindow(): ReactElement {
   const layoutRootRef = useRef<string | null>(null)
   const layoutReadyRef = useRef(true)
   const loadSeq = useRef(0)
+  const reportedUnreadable = useRef<string | null>(null)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
 
@@ -82,6 +83,20 @@ export function ProductWindow(): ReactElement {
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
+
+  const reportUnreadable = useCallback(
+    (snapshot: GraphSnapshot) => {
+      const key = `${snapshot.root}:${snapshot.generation}`
+      if (reportedUnreadable.current === key) {
+        return
+      }
+      reportedUnreadable.current = key
+      for (const path of snapshot.unreadable) {
+        pushLine(`unreadable ${path}`)
+      }
+    },
+    [pushLine]
+  )
 
   const loadGraph = useCallback(
     async (quiet = false) => {
@@ -121,6 +136,7 @@ export function ProductWindow(): ReactElement {
           }
           if (nextGraph) {
             setGraphError(null)
+            reportUnreadable(nextGraph)
           }
         }
       } catch (loadError) {
@@ -134,7 +150,7 @@ export function ProductWindow(): ReactElement {
         }
       }
     },
-    [api]
+    [api, reportUnreadable]
   )
 
   const refreshProject = useCallback(async () => {
@@ -152,6 +168,7 @@ export function ProductWindow(): ReactElement {
       layoutReadyRef.current = true
       setGraphError(null)
       setGraphLoading(false)
+      reportedUnreadable.current = null
       return
     }
     if (!graphRef.current && layoutRootRef.current !== snapshot.root) {

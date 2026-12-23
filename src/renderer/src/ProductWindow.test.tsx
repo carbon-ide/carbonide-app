@@ -69,7 +69,8 @@ const SAMPLE_GRAPH: GraphSnapshot = {
       }
     ],
     edges: []
-  }
+  },
+  unreadable: []
 }
 
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
@@ -343,6 +344,23 @@ describe('ProductWindow', () => {
       ).toBeGreaterThan(0)
     })
     expect(screen.getByText('No graph yet')).toBeInTheDocument()
+  })
+
+  it('lists unreadable paths in the console and still shows the map', async () => {
+    stubApi()
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      unreadable: ['lib/secret.ts']
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
   })
 
   it('writes project.changed lines into the debug console', async () => {

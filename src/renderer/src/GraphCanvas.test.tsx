@@ -65,7 +65,8 @@ const SNAPSHOT: GraphSnapshot = {
       }
     ],
     edges: []
-  }
+  },
+  unreadable: []
 }
 
 const LAYOUT: LayoutFile = { version: 3, canvases: {} }
