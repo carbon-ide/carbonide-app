@@ -56,7 +56,7 @@ function publishGraph(root: string, keepLastOnFailure: boolean): boolean {
     return false
   }
   generation += 1
-  graphSnapshot = { root, generation, graph: loaded.graph }
+  graphSnapshot = { root, generation, graph: loaded.graph, unreadable: loaded.unreadable }
   send({
     type: HOST_MESSAGE.event,
     event: { type: 'graph.updated', payload: graphSnapshot }

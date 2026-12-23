@@ -21,6 +21,19 @@ export const EDGE_KINDS = ['wraps', 'imports', 'calls', 'styles', 'contains'] as
 
 export type EdgeKind = (typeof EDGE_KINDS)[number]
 
+/**
+ * Node ids come from paths, URLs, and names. They do not include the project root.
+ *
+ * - Files: `file:<path>`, `content:<path>`, `style:<path>`, `asset:<path>`, `config:<path>`
+ * - App and Pages Router: `route:<url>`, `endpoint:<url>`, `layout:<path>`, `slot:<path>`,
+ *   `conv:<path>`, `middleware:<path>`
+ * - Symbols: `class:<path>:<name>:<index>`, `fn:<path>:<class>:<name>:<index>`
+ *
+ * Repeated names in one file are numbered by position, starting at 0. Methods use the
+ * class name; free functions use an empty class segment.
+ *
+ * When two files claim the same URL, the first path in sorted inventory order is kept.
+ */
 export type GraphNode = {
   id: string
   kind: NodeKind
@@ -49,6 +62,7 @@ export type GraphSnapshot = {
   root: string
   generation: number
   graph: Graph
+  unreadable: string[]
 }
 
 export type LayoutPositions = Record<string, [number, number]>
@@ -127,7 +141,9 @@ export function isGraphSnapshot(value: unknown): value is GraphSnapshot {
     typeof snapshot.generation === 'number' &&
     Number.isInteger(snapshot.generation) &&
     snapshot.generation >= 0 &&
-    isGraph(snapshot.graph)
+    isGraph(snapshot.graph) &&
+    Array.isArray(snapshot.unreadable) &&
+    snapshot.unreadable.every((path) => typeof path === 'string')
   )
 }
 
