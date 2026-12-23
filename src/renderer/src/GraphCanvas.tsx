@@ -1,0 +1,214 @@
+import {
+  ReactFlow,
+  ReactFlowProvider,
+  useNodesInitialized,
+  useReactFlow,
+  type Edge,
+  type EdgeChangeset,
+  type NodeChangeset,
+  type NodeMouseHandler,
+  type OnNodeDrag
+} from '@xyflow/react'
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import type { GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
+import { CarbonNode, type CarbonFlowNode } from './CarbonNode'
+import { Scene } from './scene'
+import { Breadcrumbs } from './ui'
+import '@xyflow/react/dist/style.css'
+
+const nodeTypes = { carbon: CarbonNode }
+const NODE_WIDTH = 200
+const NODE_HEIGHT = 92
+
+type GraphCanvasProps = {
+  snapshot: GraphSnapshot
+  layout: LayoutFile
+  onLayoutChange: (canvas: string, positions: LayoutPositions) => void
+}
+
+function sceneNodes(scene: Scene, selectedId: string | null): CarbonFlowNode[] {
+  return scene.visibleIds().map((id) => {
+    const group = scene.groupInfo(id)
+    const node = scene.node(id)
+    const pos = scene.positions[id] ?? [0, 0]
+    return {
+      id,
+      type: 'carbon' as const,
+      position: { x: pos[0], y: pos[1] },
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+      measured: { width: NODE_WIDTH, height: NODE_HEIGHT },
+      data: {
+        title: group?.label ?? node?.label ?? id,
+        kind: group?.kind ?? node?.kind,
+        snippet: group
+          ? `${group.leafCount} ${group.leafCount === 1 ? 'item' : 'items'}`
+          : node?.snippet || node?.badges.join(' · ') || undefined,
+        selected: selectedId === id
+      }
+    }
+  })
+}
+
+function sceneEdges(scene: Scene): Edge[] {
+  return scene.visibleEdges().map((edge, index) => ({
+    id: `${edge.kind}:${edge.from}:${edge.to}:${index}`,
+    source: edge.from,
+    target: edge.to,
+    label: edge.label || undefined,
+    style: { stroke: 'var(--color-stroke-strong)' }
+  }))
+}
+
+function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps): ReactElement {
+  const sceneRef = useRef(new Scene(snapshot.graph))
+  const [nodes, setNodes] = useState<CarbonFlowNode[]>([])
+  const [edges, setEdges] = useState<Edge[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [fitToken, setFitToken] = useState(0)
+  const { fitView } = useReactFlow()
+  const nodesInitialized = useNodesInitialized()
+  const loadedRoot = useRef<string | null>(null)
+  const lastGeneration = useRef(0)
+  const lastFit = useRef(-1)
+  const selectedIdRef = useRef<string | null>(null)
+  selectedIdRef.current = selectedId
+
+  const syncFlow = useCallback((selected: string | null) => {
+    const scene = sceneRef.current
+    setNodes(sceneNodes(scene, selected))
+    setEdges(sceneEdges(scene))
+  }, [])
+
+  const requestFit = useCallback(() => {
+    setFitToken((value) => value + 1)
+  }, [])
+
+  useEffect(() => {
+    const scene = sceneRef.current
+    if (loadedRoot.current !== snapshot.root) {
+      scene.stack = [{ type: 'app' }]
+      scene.loadCanvases(layout.canvases)
+      scene.replaceGraph(snapshot.graph)
+      loadedRoot.current = snapshot.root
+      lastGeneration.current = snapshot.generation
+      scene.ensureLayout()
+      setSelectedId(null)
+      syncFlow(null)
+      requestFit()
+      return
+    }
+    if (snapshot.generation !== lastGeneration.current) {
+      scene.replaceGraph(snapshot.graph)
+      lastGeneration.current = snapshot.generation
+      scene.ensureLayout()
+      syncFlow(selectedIdRef.current)
+      requestFit()
+    }
+  }, [layout.canvases, requestFit, snapshot.generation, snapshot.graph, snapshot.root, syncFlow])
+
+  useEffect(() => {
+    if (!nodesInitialized || fitToken === 0 || fitToken === lastFit.current) {
+      return
+    }
+    const token = fitToken
+    let inner = 0
+    const outer = window.requestAnimationFrame(() => {
+      inner = window.requestAnimationFrame(() => {
+        lastFit.current = token
+        void fitView({ padding: 0.28 })
+      })
+    })
+    return () => {
+      window.cancelAnimationFrame(outer)
+      window.cancelAnimationFrame(inner)
+    }
+  }, [fitToken, fitView, nodesInitialized])
+
+  const persist = useCallback(() => {
+    const scene = sceneRef.current
+    onLayoutChange(scene.canvasKey(), { ...scene.positions })
+  }, [onLayoutChange])
+
+  const onNodesChange = useCallback((changes: NodeChangeset<CarbonFlowNode>) => {
+    setNodes((current) => changes.applyTo(current))
+  }, [])
+
+  const onEdgesChange = useCallback((changes: EdgeChangeset) => {
+    setEdges((current) => changes.applyTo(current))
+  }, [])
+
+  const onNodeClick: NodeMouseHandler<CarbonFlowNode> = useCallback(
+    (_event, node) => {
+      const scene = sceneRef.current
+      setSelectedId(node.id)
+      scene.drill(node.id)
+      scene.ensureLayout()
+      persist()
+      syncFlow(node.id)
+      requestFit()
+    },
+    [persist, requestFit, syncFlow]
+  )
+
+  const onNodeDragStop: OnNodeDrag<CarbonFlowNode> = useCallback(
+    (_event, node) => {
+      const scene = sceneRef.current
+      scene.commitDrag(node.id, [node.position.x, node.position.y])
+      persist()
+      syncFlow(selectedId)
+    },
+    [persist, selectedId, syncFlow]
+  )
+
+  const crumbs = sceneRef.current.crumbs()
+
+  return (
+    <div className="graph-canvas">
+      <div className="graph-canvas__crumbs">
+        <Breadcrumbs
+          items={crumbs.map((crumb) => ({
+            id: String(crumb.index),
+            label: crumb.label,
+            onSelect:
+              crumb.index === crumbs.length - 1
+                ? undefined
+                : () => {
+                    const scene = sceneRef.current
+                    scene.jump(crumb.index)
+                    scene.ensureLayout()
+                    persist()
+                    syncFlow(selectedId)
+                    requestFit()
+                  }
+          }))}
+        />
+      </div>
+      <div className="graph-canvas__flow">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onNodeClick={onNodeClick}
+          onNodeDragStop={onNodeDragStop}
+          minZoom={0.2}
+          maxZoom={2}
+          proOptions={{ hideAttribution: true }}
+          nodesConnectable={false}
+          nodesDraggable
+          elementsSelectable
+        />
+      </div>
+    </div>
+  )
+}
+
+export function GraphCanvas(props: GraphCanvasProps): ReactElement {
+  return (
+    <ReactFlowProvider>
+      <GraphCanvasInner {...props} />
+    </ReactFlowProvider>
+  )
+}
