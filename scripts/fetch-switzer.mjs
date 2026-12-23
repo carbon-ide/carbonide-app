@@ -4,11 +4,23 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const outDir = join(root, 'src/renderer/src/fonts/switzer')
-const weights = [
-  { weight: 400, file: 'Switzer-Regular.woff2' },
-  { weight: 500, file: 'Switzer-Medium.woff2' },
-  { weight: 600, file: 'Switzer-Semibold.woff2' }
+const families = [
+  {
+    name: 'Switzer',
+    query: 'switzer@400,500,600',
+    outDir: join(root, 'src/renderer/src/fonts/switzer'),
+    files: [
+      { weight: 400, file: 'Switzer-Regular.woff2' },
+      { weight: 500, file: 'Switzer-Medium.woff2' },
+      { weight: 600, file: 'Switzer-Semibold.woff2' }
+    ]
+  },
+  {
+    name: 'Supreme',
+    query: 'supreme@400',
+    outDir: join(root, 'src/renderer/src/fonts/supreme'),
+    files: [{ weight: 400, file: 'Supreme-Regular.woff2' }]
+  }
 ]
 
 async function isWoff2(path) {
@@ -40,30 +52,37 @@ async function download(url, dest) {
   }
 }
 
-const missing = []
-for (const item of weights) {
-  if (!(await isWoff2(join(outDir, item.file)))) {
-    missing.push(item)
-  }
-}
-
-if (missing.length === 0) {
-  process.exit(0)
-}
-
-const cssResponse = await fetch('https://api.fontshare.com/v2/css?f[]=switzer@400,500,600&display=swap')
-if (!cssResponse.ok) {
-  throw new Error(`Failed to fetch Switzer CSS from Fontshare: ${cssResponse.status}`)
-}
-const css = await cssResponse.text()
-
-await mkdir(outDir, { recursive: true })
-
-for (const item of missing) {
-  const block = css.split('@font-face').find((part) => part.includes(`font-weight: ${item.weight}`))
+function faceUrl(css, family, weight) {
+  const blocks = css.split('@font-face')
+  const block = blocks.find(
+    (part) => part.includes(`font-family: '${family}'`) && part.includes(`font-weight: ${weight}`)
+  )
   const match = block?.match(/url\('(\/\/cdn\.fontshare\.com\/[^']+\.woff2)'\)/)
   if (!match) {
-    throw new Error(`Fontshare CSS did not include Switzer weight ${item.weight}`)
+    throw new Error(`Fontshare CSS did not include ${family} weight ${weight}`)
   }
-  await download(`https:${match[1]}`, join(outDir, item.file))
+  return `https:${match[1]}`
+}
+
+for (const family of families) {
+  const missing = []
+  for (const item of family.files) {
+    if (!(await isWoff2(join(family.outDir, item.file)))) {
+      missing.push(item)
+    }
+  }
+  if (missing.length === 0) {
+    continue
+  }
+
+  const cssResponse = await fetch(`https://api.fontshare.com/v2/css?f[]=${family.query}&display=swap`)
+  if (!cssResponse.ok) {
+    throw new Error(`Failed to fetch ${family.name} CSS from Fontshare: ${cssResponse.status}`)
+  }
+  const css = await cssResponse.text()
+  await mkdir(family.outDir, { recursive: true })
+
+  for (const item of missing) {
+    await download(faceUrl(css, family.name, item.weight), join(family.outDir, item.file))
+  }
 }

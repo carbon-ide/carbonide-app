@@ -15,7 +15,7 @@ This is the Stage 2 product window: a branded Carbonide app that talks to a loca
 npm install
 ```
 
-`npm install` also downloads Switzer from Fontshare into `src/renderer/src/fonts/switzer/`. Those font files stay local and are not committed. Run `npm run fonts` to fetch them again.
+`npm install` also downloads Switzer and Supreme Regular from Fontshare into `src/renderer/src/fonts/`. Those font files stay local and are not committed. Run `npm run fonts` to fetch them again. The window icon is the chosen atom-orbit mark.
 
 ## Run
 
@@ -59,4 +59,4 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
-Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the console uses JetBrains Mono.
+Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the wordmark uses Supreme Regular; the console uses JetBrains Mono.
