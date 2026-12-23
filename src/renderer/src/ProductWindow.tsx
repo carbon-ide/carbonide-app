@@ -106,14 +106,19 @@ export function ProductWindow(): ReactElement {
         if (seq !== loadSeq.current) {
           return
         }
+        const nextRoot = nextGraph?.root ?? snapshot.root
+        const shouldReloadLayout =
+          layoutError === null && (layoutRootRef.current !== nextRoot || !layoutReadyRef.current)
         setGraph(nextGraph)
         setLayout(nextLayout)
-        setLayoutRoot(nextGraph?.root ?? snapshot.root)
+        setLayoutRoot(nextRoot)
         layoutReadyRef.current = layoutError === null
         if (layoutError) {
           setGraphError(`Saved positions could not be read. ${layoutError}`)
         } else {
-          setLayoutEpoch((value) => value + 1)
+          if (shouldReloadLayout) {
+            setLayoutEpoch((value) => value + 1)
+          }
           if (nextGraph) {
             setGraphError(null)
           }
