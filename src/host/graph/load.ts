@@ -20,10 +20,6 @@ export function loadProject(root: string): LoadProjectResult {
     const files: string[] = []
     const sources: Array<[string, string]> = []
     for (const path of listed.files) {
-      if (!isCode(path)) {
-        files.push(path)
-        continue
-      }
       const read = readTextResult(join(root, path))
       if (read.status === 'missing') {
         continue
@@ -31,10 +27,14 @@ export function loadProject(root: string): LoadProjectResult {
       files.push(path)
       if (read.status === 'unreadable') {
         unreadable.add(path)
-        sources.push([path, ''])
+        if (isCode(path)) {
+          sources.push([path, ''])
+        }
         continue
       }
-      sources.push([path, read.text])
+      if (isCode(path)) {
+        sources.push([path, read.text])
+      }
     }
     const tsconfig = readConfig(root, unreadable)
     return {

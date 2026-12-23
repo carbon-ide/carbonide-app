@@ -196,6 +196,33 @@ describe('loadProject', () => {
     }
   })
 
+  it('reports an unreadable non-code file and still loads the rest of the project', () => {
+    if (!canTestPermissions()) {
+      return
+    }
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-unreadable-css-'))
+    writeMiniProject(root, ['package.json', 'app/page.tsx', 'lib/greet.ts'])
+    mkdirSync(join(root, 'components'), { recursive: true })
+    writeFileSync(join(root, 'components/button.module.css'), 'button { color: red }\n')
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import "../components/button.module.css"\nexport default function Page() { return null }\n'
+    )
+    const stylesheet = join(root, 'components/button.module.css')
+    chmodSync(stylesheet, 0)
+    try {
+      const loaded = loadProject(root)
+      expect(loaded.ok).toBe(true)
+      if (!loaded.ok) {
+        return
+      }
+      expect(loaded.unreadable).toContain('components/button.module.css')
+      expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
+    } finally {
+      chmodSync(stylesheet, 0o644)
+    }
+  })
+
   it('reports an unreadable folder and still loads the rest of the project', () => {
     if (!canTestPermissions()) {
       return

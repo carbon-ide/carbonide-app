@@ -86,7 +86,7 @@ export function ProductWindow(): ReactElement {
 
   const reportUnreadable = useCallback(
     (snapshot: GraphSnapshot) => {
-      const key = `${snapshot.root}:${snapshot.generation}`
+      const key = `${snapshot.root}:${snapshot.generation}:${snapshot.unreadable.join('\0')}`
       if (reportedUnreadable.current === key) {
         return
       }
@@ -128,6 +128,9 @@ export function ProductWindow(): ReactElement {
         setLayout(nextLayout)
         setLayoutRoot(nextRoot)
         layoutReadyRef.current = layoutError === null
+        if (nextGraph) {
+          reportUnreadable(nextGraph)
+        }
         if (layoutError) {
           setGraphError(`Saved positions could not be read. ${layoutError}`)
         } else {
@@ -136,7 +139,6 @@ export function ProductWindow(): ReactElement {
           }
           if (nextGraph) {
             setGraphError(null)
-            reportUnreadable(nextGraph)
           }
         }
       } catch (loadError) {

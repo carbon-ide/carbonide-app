@@ -274,6 +274,27 @@ describe('ProductWindow', () => {
     expect(window.carbonide.layout.set).not.toHaveBeenCalled()
   })
 
+  it('lists unreadable paths even when saved positions cannot be read', async () => {
+    stubApi()
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      unreadable: ['lib/secret.ts']
+    })
+    window.carbonide.layout.get = vi.fn().mockRejectedValue(new Error('The layout file could not be read.'))
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Saved positions could not be read. The layout file could not be read.')
+    ).toBeInTheDocument()
+  })
+
   it('shows Map unavailable when a project switch cannot load the layout', async () => {
     stubApi()
     const user = userEvent.setup()
