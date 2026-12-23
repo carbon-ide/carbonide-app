@@ -27,7 +27,7 @@ const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'
 export function parseFile(path: string, source: string): ParsedFile {
   const parsed: ParsedFile = {
     path,
-    client: isClientDirective(source),
+    client: false,
     imports: [],
     functions: [],
     classes: [],
@@ -40,12 +40,13 @@ export function parseFile(path: string, source: string): ParsedFile {
   }
 
   const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
+  parsed.client = isClientDirective(sourceFile)
+  const exported = new Set<string>()
   for (const statement of sourceFile.statements) {
     collectStatement(sourceFile, statement, parsed)
+    collectExportedNames(statement, exported)
   }
-  parsed.httpMethods = HTTP_METHODS.filter((method) =>
-    parsed.functions.some((fn) => fn.name === method && fn.className === null)
-  )
+  parsed.httpMethods = HTTP_METHODS.filter((method) => exported.has(method))
   return parsed
 }
 
@@ -65,9 +66,53 @@ function scriptKind(path: string): ts.ScriptKind | undefined {
   return undefined
 }
 
-function isClientDirective(source: string): boolean {
-  const head = source.slice(0, 400)
-  return head.includes('"use client"') || head.includes("'use client'")
+function isClientDirective(sourceFile: ts.SourceFile): boolean {
+  for (const statement of sourceFile.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) {
+      return false
+    }
+    if (statement.expression.text === 'use client') {
+      return true
+    }
+  }
+  return false
+}
+
+function collectExportedNames(statement: ts.Statement, names: Set<string>): void {
+  if (ts.isExportDeclaration(statement)) {
+    const clause = statement.exportClause
+    if (!statement.isTypeOnly && clause && ts.isNamedExports(clause)) {
+      for (const element of clause.elements) {
+        if (!element.isTypeOnly) {
+          names.add(element.name.text)
+        }
+      }
+    }
+    return
+  }
+  const isExported =
+    ts.canHaveModifiers(statement) &&
+    ts.getModifiers(statement)?.some((item) => item.kind === ts.SyntaxKind.ExportKeyword)
+  if (!isExported) {
+    return
+  }
+  if (ts.isFunctionDeclaration(statement) && statement.name) {
+    names.add(statement.name.text)
+    return
+  }
+  if (ts.isVariableStatement(statement)) {
+    for (const { name } of statement.declarationList.declarations) {
+      if (ts.isIdentifier(name)) {
+        names.add(name.text)
+      } else if (ts.isObjectBindingPattern(name)) {
+        for (const element of name.elements) {
+          if (ts.isIdentifier(element.name)) {
+            names.add(element.name.text)
+          }
+        }
+      }
+    }
+  }
 }
 
 function collectStatement(sourceFile: ts.SourceFile, statement: ts.Statement, parsed: ParsedFile): void {
@@ -84,7 +129,9 @@ function collectStatement(sourceFile: ts.SourceFile, statement: ts.Statement, pa
   }
 
   if (ts.isFunctionDeclaration(statement)) {
-    pushFunction(sourceFile, statement, null, false, parsed)
+    if (statement.body) {
+      pushFunction(sourceFile, statement, null, false, parsed)
+    }
     return
   }
 
@@ -130,7 +177,10 @@ function collectClass(sourceFile: ts.SourceFile, node: ts.ClassDeclaration, pars
     signature: snippet(sourceFile, node)
   })
   for (const member of node.members) {
-    if (ts.isMethodDeclaration(member)) {
+    if (
+      ts.isMethodDeclaration(member) &&
+      (member.body || ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Abstract)
+    ) {
       pushFunction(sourceFile, member, name, true, parsed)
     }
   }

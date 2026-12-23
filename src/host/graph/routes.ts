@@ -34,7 +34,7 @@ export function structuralNodes(files: string[]): Structural[] {
       out.push({
         kind: 'middleware',
         id: `middleware:${file}`,
-        label: 'middleware',
+        label: interceptionLabel(file),
         file,
         dir: parentDir(file),
         layout: false
@@ -107,16 +107,19 @@ function classifyApp(root: string, file: string): Structural | undefined {
   }
   const rel = file.slice(prefix.length)
   const { dir, name } = splitFile(rel)
+  if (dir.split('/').some((segment) => segment.startsWith('_'))) {
+    return undefined
+  }
   const stem = specialStem(name)
   if (!stem) {
     return undefined
   }
   const slot = slotDir(dir)
   if (slot && stem === 'page') {
-    const slotName = slot.split('/').pop() ?? slot
+    const slotName = dir.split('/').pop() ?? dir
     return {
       kind: 'slot',
-      id: `slot:${root}/${slot}`,
+      id: `slot:${root}/${dir}`,
       label: slotName,
       file,
       dir: `${root}/${dir}`,
@@ -253,8 +256,17 @@ function isMiddleware(path: string): boolean {
     path === 'src/middleware.ts' ||
     path === 'src/middleware.tsx' ||
     path === 'src/middleware.js' ||
-    path === 'src/middleware.jsx'
+    path === 'src/middleware.jsx' ||
+    path === 'proxy.ts' ||
+    path === 'proxy.js' ||
+    path === 'src/proxy.ts' ||
+    path === 'src/proxy.js'
   )
+}
+
+function interceptionLabel(path: string): string {
+  const name = path.split('/').pop() ?? path
+  return name.startsWith('proxy.') ? 'proxy' : 'middleware'
 }
 
 function splitFile(rel: string): { dir: string; name: string } {

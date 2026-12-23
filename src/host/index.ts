@@ -7,7 +7,7 @@ import {
   type HostRequest,
   type HostResponse
 } from '../shared/ipc'
-import { type LayoutFile } from '../shared/graph'
+import { LAYOUT_VERSION, type LayoutFile } from '../shared/graph'
 import { loadProject } from './graph/load'
 import { readLayout, writeLayoutCanvas } from './layout'
 import { inspectNextProject } from './project'
@@ -21,7 +21,7 @@ type HostPort = {
 
 const HEARTBEAT_INTERVAL_MS = 1000
 const WATCH_READY_TIMEOUT_MS = 4000
-const EMPTY_LAYOUT: LayoutFile = { version: 3, canvases: {} }
+const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 let count = 0
 let currentRoot: string | null = null
@@ -101,6 +101,14 @@ async function handleRequest(request: HostRequest): Promise<void> {
   if (request.type === 'layout.set') {
     if (!currentRoot) {
       send({ id: request.id, type: 'layout.rejected', error: 'Open a project before saving layout.' })
+      return
+    }
+    if (request.root !== currentRoot) {
+      send({
+        id: request.id,
+        type: 'layout.rejected',
+        error: 'The open project changed before the layout could be saved.'
+      })
       return
     }
     if (!request.canvas || !isLayoutPositions(request.positions)) {
@@ -255,7 +263,12 @@ function isHostRequest(value: unknown): value is HostRequest {
     return true
   }
   if (request.type === 'layout.set') {
-    return typeof request.canvas === 'string' && isLayoutPositions(request.positions)
+    return (
+      typeof request.root === 'string' &&
+      request.root.length > 0 &&
+      typeof request.canvas === 'string' &&
+      isLayoutPositions(request.positions)
+    )
   }
   return request.type === 'project.open' && typeof request.path === 'string' && request.path.length > 0
 }
