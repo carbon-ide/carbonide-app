@@ -249,6 +249,19 @@ describe('ProductWindow', () => {
     expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
   })
 
+  it('still shows the map when saved positions cannot be read', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockRejectedValue(new Error('The layout file could not be read.'))
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(screen.getByText('Saved positions could not be read. The layout file could not be read.')).toBeInTheDocument()
+  })
+
   it('shows Map unavailable when a project switch cannot load the layout', async () => {
     stubApi()
     const user = userEvent.setup()
@@ -266,10 +279,10 @@ describe('ProductWindow', () => {
 
     await user.click(screen.getByRole('button', { name: 'Open folder' }))
     await waitFor(() => {
-      expect(screen.getByText('Map unavailable')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     })
+    expect(screen.getByText('Saved positions could not be read. The layout file could not be read.')).toBeInTheDocument()
     expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Pages' })).not.toBeInTheDocument()
   })
 
   it('clears the open project when a heartbeat finds no live root', async () => {
