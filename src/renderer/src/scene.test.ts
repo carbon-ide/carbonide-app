@@ -176,4 +176,14 @@ describe('Scene', () => {
     expect(scene.positions['cap:api']).not.toEqual([0, 0])
     expect(scene.positions['cap:pages']).toEqual([0, 0])
   })
+
+  it('skips a row when a dragged card overlaps the next grid origin', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.ensureLayout()
+    scene.positions['cap:pages'] = [10, 0]
+    delete scene.positions['cap:api']
+    scene.ensureLayout()
+    expect(scene.positions['cap:pages']).toEqual([10, 0])
+    expect(scene.positions['cap:api']).toEqual([0, 130])
+  })
 })

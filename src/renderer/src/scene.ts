@@ -372,17 +372,22 @@ export class Scene {
   }
 
   private freeRow(columnX: number, step: number): number {
-    const used = new Set<number>()
-    for (const pos of Object.values(this.positions)) {
-      if (pos[0] === columnX) {
-        used.add(Math.round(pos[1] / step))
-      }
-    }
     let row = 0
-    while (used.has(row)) {
+    while (this.overlapsCard(columnX, row * step)) {
       row += 1
     }
     return row
+  }
+
+  private overlapsCard(x: number, y: number): boolean {
+    const width = 200
+    const height = 92
+    for (const pos of Object.values(this.positions)) {
+      if (x < pos[0] + width && x + width > pos[0] && y < pos[1] + height && y + height > pos[1]) {
+        return true
+      }
+    }
+    return false
   }
 }
 

@@ -224,6 +224,31 @@ describe('ProductWindow', () => {
     expect(vi.mocked(window.carbonide.layout.get).mock.calls.length).toBe(layoutReads)
   })
 
+  it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {
+    stubApi({
+      open: vi.fn().mockImplementation(async () => ({ ok: true, root: '/tmp/mini-next' })),
+      get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' })
+    })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue(null)
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('Map unavailable')).toBeInTheDocument()
+    })
+
+    const heartbeat = vi.mocked(window.carbonide.host.onHeartbeat).mock.calls[0]?.[0]
+    act(() => {
+      heartbeat?.({ at: 12, count: 5 })
+    })
+    await waitFor(() => {
+      expect(screen.getByText('Host 5')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Map unavailable')).toBeInTheDocument()
+    expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
+  })
+
   it('clears the open project when a heartbeat finds no live root', async () => {
     let root: string | null = null
     const api = stubApi({

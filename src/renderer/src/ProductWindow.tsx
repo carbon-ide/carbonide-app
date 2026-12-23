@@ -133,7 +133,7 @@ export function ProductWindow(): ReactElement {
       setGraphLoading(false)
       return
     }
-    if (!graphRef.current) {
+    if (!graphRef.current && layoutRootRef.current !== snapshot.root) {
       setGraphLoading(true)
     }
     const nextGraph = await api.graph.get()
@@ -363,18 +363,20 @@ export function ProductWindow(): ReactElement {
       <div className="product-shell__mid">
         <section className="product-shell__center" aria-label="Canvas">
           {projectRoot ? (
-            graph && layoutRoot === graph.root ? (
+            graph && layoutRoot === graph.root && projectRoot === graph.root ? (
               <GraphCanvas snapshot={graph} layout={layout} onLayoutChange={saveLayout} />
             ) : (
               <EmptyState
                 title={
-                  graphLoading || (graph && layoutRoot !== graph.root)
+                  graphLoading ||
+                  (graph && (layoutRoot !== graph.root || projectRoot !== graph.root))
                     ? 'Loading map'
                     : 'Map unavailable'
                 }
                 description={
                   graphError ??
-                  (graphLoading || (graph && layoutRoot !== graph.root)
+                  (graphLoading ||
+                  (graph && (layoutRoot !== graph.root || projectRoot !== graph.root))
                     ? 'Reading the Next.js project into the graph.'
                     : 'The last good map stays on screen after a failed reload.')
                 }
