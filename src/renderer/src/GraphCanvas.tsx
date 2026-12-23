@@ -74,6 +74,7 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
   const { fitView } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
   const loadedRoot = useRef<string | null>(null)
+  const loadedLayout = useRef('')
   const lastGeneration = useRef(0)
   const lastFit = useRef(-1)
   const selectedIdRef = useRef<string | null>(null)
@@ -108,17 +109,25 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
 
   useEffect(() => {
     const scene = sceneRef.current
+    const layoutKey = JSON.stringify(layout.canvases)
     if (loadedRoot.current !== snapshot.root) {
       scene.stack = [{ type: 'app' }]
       scene.loadCanvases(layout.canvases)
       scene.replaceGraph(snapshot.graph)
       loadedRoot.current = snapshot.root
+      loadedLayout.current = layoutKey
       lastGeneration.current = snapshot.generation
       scene.ensureLayout()
       setSelectedId(null)
       syncFlow(null)
       requestFit()
       return
+    }
+    if (layoutKey !== loadedLayout.current) {
+      scene.loadCanvases(layout.canvases)
+      loadedLayout.current = layoutKey
+      scene.ensureLayout()
+      syncFlow(selectedIdRef.current)
     }
     if (snapshot.generation !== lastGeneration.current) {
       scene.replaceGraph(snapshot.graph)
