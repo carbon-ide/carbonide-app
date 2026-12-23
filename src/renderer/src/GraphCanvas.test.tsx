@@ -144,4 +144,23 @@ describe('GraphCanvas', () => {
     expect(screen.queryByText('/')).not.toBeInTheDocument()
     expect(screen.queryByText('layout /')).not.toBeInTheDocument()
   })
+
+  it('drills on Enter from a focused node card', async () => {
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Pages')).toBeInTheDocument()
+    })
+    const pages = screen.getByRole('button', { name: /Pages/ })
+    pages.focus()
+    fireEvent.keyDown(pages, { key: 'Enter' })
+    await waitFor(() => {
+      expect(screen.getByText('(root)')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('API')).not.toBeInTheDocument()
+  })
 })

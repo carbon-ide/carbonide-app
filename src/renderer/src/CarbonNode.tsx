@@ -7,6 +7,7 @@ export type CarbonNodeData = {
   kind?: string
   snippet?: string
   selected?: boolean
+  onActivate?: () => void
 }
 
 export type CarbonFlowNode = Node<CarbonNodeData, 'carbon'>
@@ -26,6 +27,10 @@ export function CarbonNode({ data, selected }: NodeProps<CarbonFlowNode>): React
         snippet={data.snippet}
         selected={selected || data.selected}
         interactive
+        onClick={(event) => {
+          event.stopPropagation()
+          data.onActivate?.()
+        }}
       />
       <Handle
         type="source"

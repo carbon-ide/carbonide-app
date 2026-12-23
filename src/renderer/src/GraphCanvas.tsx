@@ -26,7 +26,11 @@ type GraphCanvasProps = {
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void
 }
 
-function sceneNodes(scene: Scene, selectedId: string | null): CarbonFlowNode[] {
+function sceneNodes(
+  scene: Scene,
+  selectedId: string | null,
+  onActivate: (id: string) => void
+): CarbonFlowNode[] {
   return scene.visibleIds().map((id) => {
     const group = scene.groupInfo(id)
     const node = scene.node(id)
@@ -44,7 +48,8 @@ function sceneNodes(scene: Scene, selectedId: string | null): CarbonFlowNode[] {
         snippet: group
           ? `${group.leafCount} ${group.leafCount === 1 ? 'item' : 'items'}`
           : node?.snippet || node?.badges.join(' · ') || undefined,
-        selected: selectedId === id
+        selected: selectedId === id,
+        onActivate: () => onActivate(id)
       }
     }
   })
@@ -74,11 +79,28 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
   const selectedIdRef = useRef<string | null>(null)
   selectedIdRef.current = selectedId
 
-  const syncFlow = useCallback((selected: string | null) => {
+  const activate = useCallback((id: string) => {
     const scene = sceneRef.current
-    setNodes(sceneNodes(scene, selected))
-    setEdges(sceneEdges(scene))
+    setSelectedId(id)
+    scene.drill(id)
+    scene.ensureLayout()
+    persistRef.current()
+    syncFlowRef.current(id)
+    requestFitRef.current()
   }, [])
+
+  const persistRef = useRef<() => void>(() => undefined)
+  const syncFlowRef = useRef<(selected: string | null) => void>(() => undefined)
+  const requestFitRef = useRef<() => void>(() => undefined)
+
+  const syncFlow = useCallback(
+    (selected: string | null) => {
+      const scene = sceneRef.current
+      setNodes(sceneNodes(scene, selected, activate))
+      setEdges(sceneEdges(scene))
+    },
+    [activate]
+  )
 
   const requestFit = useCallback(() => {
     setFitToken((value) => value + 1)
@@ -130,6 +152,10 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
     onLayoutChange(scene.canvasKey(), { ...scene.positions })
   }, [onLayoutChange])
 
+  persistRef.current = persist
+  syncFlowRef.current = syncFlow
+  requestFitRef.current = requestFit
+
   const onNodesChange = useCallback((changes: NodeChangeset<CarbonFlowNode>) => {
     setNodes((current) => changes.applyTo(current))
   }, [])
@@ -140,15 +166,9 @@ function GraphCanvasInner({ snapshot, layout, onLayoutChange }: GraphCanvasProps
 
   const onNodeClick: NodeMouseHandler<CarbonFlowNode> = useCallback(
     (_event, node) => {
-      const scene = sceneRef.current
-      setSelectedId(node.id)
-      scene.drill(node.id)
-      scene.ensureLayout()
-      persist()
-      syncFlow(node.id)
-      requestFit()
+      activate(node.id)
     },
-    [persist, requestFit, syncFlow]
+    [activate]
   )
 
   const onNodeDragStop: OnNodeDrag<CarbonFlowNode> = useCallback(

@@ -25,6 +25,7 @@ import {
   type CommandItem,
   type ConsoleLine
 } from './ui'
+import { LAYOUT_VERSION } from '../../shared/graph'
 import {
   ArrowClockwiseIcon,
   FolderOpenIcon,
@@ -41,7 +42,7 @@ const EMPTY_SETTINGS: CarbonideSettings = {
   windowBounds: null
 }
 
-const EMPTY_LAYOUT: LayoutFile = { version: 3, canvases: {} }
+const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 function formatHeartbeat(payload: HeartbeatPayload | null): string {
   if (!payload) {
@@ -62,11 +63,15 @@ export function ProductWindow(): ReactElement {
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
   const [layout, setLayout] = useState<LayoutFile>(EMPTY_LAYOUT)
+  const [layoutRoot, setLayoutRoot] = useState<string | null>(null)
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
+  const layoutRootRef = useRef<string | null>(null)
+  const loadSeq = useRef(0)
   graphRef.current = graph
+  layoutRootRef.current = layoutRoot
 
   const applyTheme = useCallback((theme: ThemeName) => {
     document.documentElement.dataset.theme = theme
@@ -76,25 +81,41 @@ export function ProductWindow(): ReactElement {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
 
-  const loadGraph = useCallback(async () => {
-    if (!api) {
-      return
-    }
-    setGraphLoading(true)
-    try {
-      const nextGraph = await api.graph.get()
-      const nextLayout = await api.layout.get()
-      setGraph(nextGraph)
-      setLayout(nextLayout)
-      if (nextGraph) {
-        setGraphError(null)
+  const loadGraph = useCallback(
+    async (quiet = false) => {
+      if (!api) {
+        return
       }
-    } catch (loadError) {
-      setGraphError(loadError instanceof Error ? loadError.message : 'The map could not be loaded.')
-    } finally {
-      setGraphLoading(false)
-    }
-  }, [api])
+      const seq = ++loadSeq.current
+      if (!quiet) {
+        setGraphLoading(true)
+      }
+      try {
+        const snapshot = await api.project.get()
+        const nextGraph = await api.graph.get()
+        const nextLayout = await api.layout.get()
+        if (seq !== loadSeq.current) {
+          return
+        }
+        setGraph(nextGraph)
+        setLayout(nextLayout)
+        setLayoutRoot(nextGraph?.root ?? snapshot.root)
+        if (nextGraph) {
+          setGraphError(null)
+        }
+      } catch (loadError) {
+        if (seq !== loadSeq.current) {
+          return
+        }
+        setGraphError(loadError instanceof Error ? loadError.message : 'The map could not be loaded.')
+      } finally {
+        if (seq === loadSeq.current) {
+          setGraphLoading(false)
+        }
+      }
+    },
+    [api]
+  )
 
   const refreshProject = useCallback(async () => {
     if (!api) {
@@ -104,11 +125,16 @@ export function ProductWindow(): ReactElement {
     setProjectRoot(snapshot.root)
     setRecents(await api.project.recents())
     if (!snapshot.root) {
+      loadSeq.current += 1
       setGraph(null)
       setLayout(EMPTY_LAYOUT)
+      setLayoutRoot(null)
       setGraphError(null)
       setGraphLoading(false)
       return
+    }
+    if (!graphRef.current) {
+      setGraphLoading(true)
     }
     const nextGraph = await api.graph.get()
     const current = graphRef.current
@@ -116,11 +142,16 @@ export function ProductWindow(): ReactElement {
       current &&
       nextGraph &&
       current.root === nextGraph.root &&
-      current.generation === nextGraph.generation
+      current.generation === nextGraph.generation &&
+      layoutRootRef.current === nextGraph.root
     ) {
       return
     }
-    await loadGraph()
+    if (!current && !nextGraph && layoutRootRef.current === snapshot.root) {
+      setGraphLoading(false)
+      return
+    }
+    await loadGraph(Boolean(current))
   }, [api, loadGraph])
 
   useEffect(() => {
@@ -154,12 +185,12 @@ export function ProductWindow(): ReactElement {
       const paths = event.paths.join(', ')
       pushLine(`project.changed ${event.root} ${paths}`)
     })
-    const stopGraph = api.graph.onUpdated((snapshot: GraphSnapshot) => {
-      setGraph(snapshot)
-      setGraphError(null)
-      setGraphLoading(false)
+    const stopGraph = api.graph.onUpdated((_snapshot: GraphSnapshot) => {
+      loadSeq.current += 1
+      void loadGraph(true)
     })
     const stopGraphFailed = api.graph.onFailed((event: GraphFailedEvent) => {
+      loadSeq.current += 1
       setGraphError(event.error)
       setGraphLoading(false)
       pushLine(event.error)
@@ -228,11 +259,22 @@ export function ProductWindow(): ReactElement {
 
   const saveLayout = useCallback(
     (canvas: string, positions: LayoutPositions) => {
-      void api?.layout.set(canvas, positions).then((next) => {
-        setLayout(next)
-      })
+      const root = layoutRootRef.current
+      if (!root) {
+        return
+      }
+      void api?.layout
+        .set(root, canvas, positions)
+        .then((next) => {
+          if (layoutRootRef.current === root) {
+            setLayout(next)
+          }
+        })
+        .catch((saveError) => {
+          pushLine(saveError instanceof Error ? saveError.message : 'The layout could not be saved.')
+        })
     },
-    [api]
+    [api, pushLine]
   )
 
   const commands = useMemo(() => {
@@ -321,14 +363,18 @@ export function ProductWindow(): ReactElement {
       <div className="product-shell__mid">
         <section className="product-shell__center" aria-label="Canvas">
           {projectRoot ? (
-            graph ? (
+            graph && layoutRoot === graph.root ? (
               <GraphCanvas snapshot={graph} layout={layout} onLayoutChange={saveLayout} />
             ) : (
               <EmptyState
-                title={graphLoading ? 'Loading map' : 'Map unavailable'}
+                title={
+                  graphLoading || (graph && layoutRoot !== graph.root)
+                    ? 'Loading map'
+                    : 'Map unavailable'
+                }
                 description={
                   graphError ??
-                  (graphLoading
+                  (graphLoading || (graph && layoutRoot !== graph.root)
                     ? 'Reading the Next.js project into the graph.'
                     : 'The last good map stays on screen after a failed reload.')
                 }
