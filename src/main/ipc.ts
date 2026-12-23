@@ -5,11 +5,9 @@ import {
   isLayoutPositions,
   isThemeName,
   type CarbonideSettings,
-  type LayoutFile,
   type ProjectOpenResult,
   type SettingsPatch
 } from '../shared/ipc'
-import { LAYOUT_VERSION } from '../shared/graph'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -94,19 +92,21 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.layoutGet, async () => {
-    try {
-      return await context.host.getLayout()
-    } catch {
-      return { version: LAYOUT_VERSION, canvases: {} } satisfies LayoutFile
-    }
+    return context.host.getLayout()
   })
 
-  ipcMain.handle(IPC_CHANNELS.layoutSet, async (_event, canvas: unknown, positions: unknown) => {
-    if (typeof canvas !== 'string' || canvas.length === 0 || !isLayoutPositions(positions)) {
-      throw new Error('Layout positions were not valid.')
+  ipcMain.handle(
+    IPC_CHANNELS.layoutSet,
+    async (_event, root: unknown, canvas: unknown, positions: unknown) => {
+      if (typeof root !== 'string' || root.length === 0) {
+        throw new Error('Layout saves must name the open project.')
+      }
+      if (typeof canvas !== 'string' || canvas.length === 0 || !isLayoutPositions(positions)) {
+        throw new Error('Layout positions were not valid.')
+      }
+      return context.host.setLayout(root, canvas, positions)
     }
-    return context.host.setLayout(canvas, positions)
-  })
+  )
 
   ipcMain.handle(IPC_CHANNELS.recentsGet, () => {
     return readSettings(context.userDataDir).recentProjects

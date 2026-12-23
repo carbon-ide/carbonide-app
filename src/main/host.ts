@@ -33,7 +33,7 @@ export type HostRuntime = {
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
   getLayout: () => Promise<LayoutFile>
-  setLayout: (canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
+  setLayout: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
 }
@@ -141,7 +141,7 @@ export function createHostRuntime(options: {
   }
 
   function timeoutFor(type: HostRequest['type']): number {
-    if (type === 'project.open' || type === 'graph.get') {
+    if (type === 'project.open' || type === 'graph.get' || type === 'layout.get') {
       return GRAPH_TIMEOUT_MS
     }
     return REQUEST_TIMEOUT_MS
@@ -247,8 +247,14 @@ export function createHostRuntime(options: {
       }
       return response.layout
     },
-    setLayout: async (canvas, positions) => {
-      const response = await request({ id: randomUUID(), type: 'layout.set', canvas, positions })
+    setLayout: async (root, canvas, positions) => {
+      const response = await request({
+        id: randomUUID(),
+        type: 'layout.set',
+        root,
+        canvas,
+        positions
+      })
       if (response.type === 'layout.rejected') {
         throw new Error(response.error)
       }

@@ -44,8 +44,8 @@ export function createCarbonideApi(): CarbonideApi {
     },
     layout: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.layoutGet),
-      set: (canvas: string, positions: LayoutPositions) =>
-        ipcRenderer.invoke(IPC_CHANNELS.layoutSet, canvas, positions)
+      set: (root: string, canvas: string, positions: LayoutPositions) =>
+        ipcRenderer.invoke(IPC_CHANNELS.layoutSet, root, canvas, positions)
     },
     settings: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.settingsGet),
