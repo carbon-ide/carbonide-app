@@ -31,6 +31,7 @@ export default defineConfig({
         test: {
           name: 'renderer',
           environment: 'jsdom',
+          setupFiles: ['./vitest.setup.ts', './vitest.dom-setup.ts'],
           include: ['src/renderer/**/*.test.{ts,tsx}']
         }
       }

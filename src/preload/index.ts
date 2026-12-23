@@ -2,7 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import {
   IPC_CHANNELS,
   type CarbonideApi,
+  type GraphFailedEvent,
+  type GraphSnapshot,
   type HeartbeatPayload,
+  type LayoutPositions,
   type ProjectChangedEvent,
   type SettingsPatch
 } from '../shared/ipc'
@@ -33,6 +36,16 @@ export function createCarbonideApi(): CarbonideApi {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.projectGet),
       recents: () => ipcRenderer.invoke(IPC_CHANNELS.recentsGet),
       onChanged: (listener) => subscribe<ProjectChangedEvent>(IPC_CHANNELS.projectChanged, listener)
+    },
+    graph: {
+      get: () => ipcRenderer.invoke(IPC_CHANNELS.graphGet),
+      onUpdated: (listener) => subscribe<GraphSnapshot>(IPC_CHANNELS.graphUpdated, listener),
+      onFailed: (listener) => subscribe<GraphFailedEvent>(IPC_CHANNELS.graphFailed, listener)
+    },
+    layout: {
+      get: () => ipcRenderer.invoke(IPC_CHANNELS.layoutGet),
+      set: (root: string, canvas: string, positions: LayoutPositions) =>
+        ipcRenderer.invoke(IPC_CHANNELS.layoutSet, root, canvas, positions)
     },
     settings: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.settingsGet),

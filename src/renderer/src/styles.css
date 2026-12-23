@@ -1833,10 +1833,66 @@ body,
   display: flex;
   flex: 1;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
+  justify-content: stretch;
   min-width: 0;
+  min-height: 0;
   background: var(--color-sunken);
+}
+
+.product-shell__center > .ui-empty-state {
+  margin: auto;
+}
+
+.graph-canvas {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.graph-canvas__crumbs {
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-stroke);
+}
+
+.graph-canvas__flow {
+  flex: 1;
+  min-height: 0;
+}
+
+.graph-canvas__flow .react-flow {
+  width: 100%;
+  height: 100%;
+}
+
+.graph-canvas__node {
+  width: 200px;
+}
+
+.graph-canvas__node .ui-node-card {
+  pointer-events: none;
+}
+
+.graph-canvas .react-flow__node {
+  visibility: visible;
+}
+
+.graph-canvas__handle {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--color-stroke-strong);
+  background: var(--color-raised);
+  pointer-events: none;
+}
+
+.graph-canvas .react-flow__edge-path {
+  stroke: var(--color-stroke-strong);
+}
+
+.graph-canvas .react-flow__attribution {
+  display: none;
 }
 
 .product-shell .ui-empty-state {

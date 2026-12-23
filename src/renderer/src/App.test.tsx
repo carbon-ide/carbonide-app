@@ -17,6 +17,15 @@ function stubApi(): void {
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined)
     },
+    graph: {
+      get: vi.fn().mockResolvedValue(null),
+      onUpdated: vi.fn().mockReturnValue(() => undefined),
+      onFailed: vi.fn().mockReturnValue(() => undefined)
+    },
+    layout: {
+      get: vi.fn().mockResolvedValue({ version: 3, canvases: {} }),
+      set: vi.fn().mockResolvedValue({ version: 3, canvases: {} })
+    },
     settings: {
       get: vi.fn().mockResolvedValue({
         theme: 'graphite',

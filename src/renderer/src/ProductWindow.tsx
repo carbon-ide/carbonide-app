@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type {
   CarbonideSettings,
+  GraphFailedEvent,
+  GraphSnapshot,
   HeartbeatPayload,
+  LayoutFile,
+  LayoutPositions,
   ProjectChangedEvent,
   ThemeName
 } from '../../shared/ipc'
+import { GraphCanvas } from './GraphCanvas'
 import {
   CommandPalette,
   Console,
@@ -20,6 +25,7 @@ import {
   type CommandItem,
   type ConsoleLine
 } from './ui'
+import { LAYOUT_VERSION } from '../../shared/graph'
 import {
   ArrowClockwiseIcon,
   FolderOpenIcon,
@@ -35,6 +41,8 @@ const EMPTY_SETTINGS: CarbonideSettings = {
   recentProjects: [],
   windowBounds: null
 }
+
+const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 function formatHeartbeat(payload: HeartbeatPayload | null): string {
   if (!payload) {
@@ -53,7 +61,19 @@ export function ProductWindow(): ReactElement {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [recents, setRecents] = useState<string[]>([])
+  const [graph, setGraph] = useState<GraphSnapshot | null>(null)
+  const [layout, setLayout] = useState<LayoutFile>(EMPTY_LAYOUT)
+  const [layoutRoot, setLayoutRoot] = useState<string | null>(null)
+  const [layoutEpoch, setLayoutEpoch] = useState(0)
+  const [graphError, setGraphError] = useState<string | null>(null)
+  const [graphLoading, setGraphLoading] = useState(false)
   const heartbeatCount = useRef<number | null>(null)
+  const graphRef = useRef<GraphSnapshot | null>(null)
+  const layoutRootRef = useRef<string | null>(null)
+  const layoutReadyRef = useRef(true)
+  const loadSeq = useRef(0)
+  graphRef.current = graph
+  layoutRootRef.current = layoutRoot
 
   const applyTheme = useCallback((theme: ThemeName) => {
     document.documentElement.dataset.theme = theme
@@ -63,6 +83,60 @@ export function ProductWindow(): ReactElement {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
 
+  const loadGraph = useCallback(
+    async (quiet = false) => {
+      if (!api) {
+        return
+      }
+      const seq = ++loadSeq.current
+      if (!quiet) {
+        setGraphLoading(true)
+      }
+      try {
+        const snapshot = await api.project.get()
+        const nextGraph = await api.graph.get()
+        let nextLayout = EMPTY_LAYOUT
+        let layoutError: string | null = null
+        try {
+          nextLayout = await api.layout.get()
+        } catch (error) {
+          layoutError =
+            error instanceof Error ? error.message : 'Saved positions could not be read.'
+        }
+        if (seq !== loadSeq.current) {
+          return
+        }
+        const nextRoot = nextGraph?.root ?? snapshot.root
+        const shouldReloadLayout =
+          layoutError === null && (layoutRootRef.current !== nextRoot || !layoutReadyRef.current)
+        setGraph(nextGraph)
+        setLayout(nextLayout)
+        setLayoutRoot(nextRoot)
+        layoutReadyRef.current = layoutError === null
+        if (layoutError) {
+          setGraphError(`Saved positions could not be read. ${layoutError}`)
+        } else {
+          if (shouldReloadLayout) {
+            setLayoutEpoch((value) => value + 1)
+          }
+          if (nextGraph) {
+            setGraphError(null)
+          }
+        }
+      } catch (loadError) {
+        if (seq !== loadSeq.current) {
+          return
+        }
+        setGraphError(loadError instanceof Error ? loadError.message : 'The map could not be loaded.')
+      } finally {
+        if (seq === loadSeq.current) {
+          setGraphLoading(false)
+        }
+      }
+    },
+    [api]
+  )
+
   const refreshProject = useCallback(async () => {
     if (!api) {
       return
@@ -70,7 +144,37 @@ export function ProductWindow(): ReactElement {
     const snapshot = await api.project.get()
     setProjectRoot(snapshot.root)
     setRecents(await api.project.recents())
-  }, [api])
+    if (!snapshot.root) {
+      loadSeq.current += 1
+      setGraph(null)
+      setLayout(EMPTY_LAYOUT)
+      setLayoutRoot(null)
+      layoutReadyRef.current = true
+      setGraphError(null)
+      setGraphLoading(false)
+      return
+    }
+    if (!graphRef.current && layoutRootRef.current !== snapshot.root) {
+      setGraphLoading(true)
+    }
+    const nextGraph = await api.graph.get()
+    const current = graphRef.current
+    if (
+      current &&
+      nextGraph &&
+      current.root === nextGraph.root &&
+      current.generation === nextGraph.generation &&
+      layoutRootRef.current === nextGraph.root &&
+      layoutReadyRef.current
+    ) {
+      return
+    }
+    if (!current && !nextGraph && layoutRootRef.current === snapshot.root) {
+      setGraphLoading(false)
+      return
+    }
+    await loadGraph(Boolean(current))
+  }, [api, loadGraph])
 
   useEffect(() => {
     applyTheme(settings.theme)
@@ -103,10 +207,22 @@ export function ProductWindow(): ReactElement {
       const paths = event.paths.join(', ')
       pushLine(`project.changed ${event.root} ${paths}`)
     })
+    const stopGraph = api.graph.onUpdated((_snapshot: GraphSnapshot) => {
+      loadSeq.current += 1
+      void loadGraph(true)
+    })
+    const stopGraphFailed = api.graph.onFailed((event: GraphFailedEvent) => {
+      loadSeq.current += 1
+      setGraphError(event.error)
+      setGraphLoading(false)
+      pushLine(event.error)
+    })
 
     return () => {
       stopHeartbeat()
       stopChanged()
+      stopGraph()
+      stopGraphFailed()
     }
   }, [api, applyTheme, pushLine, refreshProject])
 
@@ -138,7 +254,8 @@ export function ProductWindow(): ReactElement {
     setProjectRoot(result.root)
     pushLine(`Opened ${result.root}`)
     setRecents(await api.project.recents())
-  }, [api, pushLine])
+    await loadGraph()
+  }, [api, loadGraph, pushLine])
 
   const openRecent = useCallback(
     async (path: string) => {
@@ -157,6 +274,27 @@ export function ProductWindow(): ReactElement {
       setProjectRoot(result.root)
       pushLine(`Opened ${result.root}`)
       setRecents(await api.project.recents())
+      await loadGraph()
+    },
+    [api, loadGraph, pushLine]
+  )
+
+  const saveLayout = useCallback(
+    (canvas: string, positions: LayoutPositions) => {
+      const root = layoutRootRef.current
+      if (!root || !layoutReadyRef.current) {
+        return
+      }
+      void api?.layout
+        .set(root, canvas, positions)
+        .then((next) => {
+          if (layoutRootRef.current === root) {
+            setLayout(next)
+          }
+        })
+        .catch((saveError) => {
+          pushLine(saveError instanceof Error ? saveError.message : 'The layout could not be saved.')
+        })
     },
     [api, pushLine]
   )
@@ -247,12 +385,24 @@ export function ProductWindow(): ReactElement {
       <div className="product-shell__mid">
         <section className="product-shell__center" aria-label="Canvas">
           {projectRoot ? (
-            <div className="product-shell__project">
-              <EmptyState
-                title="No graph yet"
-                description="The map lands in a later stage. File changes still appear in the console."
+            graph && layoutRoot === graph.root && projectRoot === graph.root ? (
+              <GraphCanvas
+                snapshot={graph}
+                layout={layout}
+                layoutEpoch={layoutEpoch}
+                onLayoutChange={saveLayout}
               />
-            </div>
+            ) : (
+              <EmptyState
+                title={graphLoading ? 'Loading map' : 'Map unavailable'}
+                description={
+                  graphError ??
+                  (graphLoading
+                    ? 'Reading the Next.js project into the graph.'
+                    : 'The last good map stays on screen after a failed reload.')
+                }
+              />
+            )
           ) : (
             <EmptyState
               title="No graph yet"
@@ -266,6 +416,9 @@ export function ProductWindow(): ReactElement {
             />
           )}
           {error ? <p className="product-shell__error">{error}</p> : null}
+          {projectRoot && graph && graphError ? (
+            <p className="product-shell__error">{graphError}</p>
+          ) : null}
         </section>
         <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
         <aside className="product-shell__chat" aria-label="Chat">

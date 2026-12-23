@@ -1,7 +1,76 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { GraphSnapshot } from '../../shared/ipc'
 import { ProductWindow } from './ProductWindow'
+import { Scene } from './scene'
+
+vi.mock('./GraphCanvas', () => ({
+  GraphCanvas: ({
+    snapshot,
+    onLayoutChange
+  }: {
+    snapshot: GraphSnapshot
+    onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void
+  }) => {
+    const scene = new Scene(snapshot.graph)
+    return (
+      <div>
+        {scene.visibleIds().map((id) => (
+          <button key={id} type="button">
+            {scene.groupInfo(id)?.label ?? scene.node(id)?.label ?? id}
+          </button>
+        ))}
+        <button type="button" onClick={() => onLayoutChange('app', { 'cap:pages': [1, 2] })}>
+          Save layout
+        </button>
+      </div>
+    )
+  }
+}))
+
+const SAMPLE_GRAPH: GraphSnapshot = {
+  root: '/tmp/mini-next',
+  generation: 1,
+  graph: {
+    nodes: [
+      {
+        id: 'route:/',
+        kind: 'route',
+        role: '',
+        label: '/',
+        file: 'app/page.tsx',
+        snippet: '',
+        badges: ['server'],
+        parent: null,
+        showOnApp: true
+      },
+      {
+        id: 'endpoint:/api/hello',
+        kind: 'endpoint',
+        role: '',
+        label: '/api/hello',
+        file: 'app/api/hello/route.ts',
+        snippet: '',
+        badges: ['GET'],
+        parent: null,
+        showOnApp: true
+      },
+      {
+        id: 'file:lib/greet.ts',
+        kind: 'module',
+        role: '',
+        label: 'greet.ts',
+        file: 'lib/greet.ts',
+        snippet: '',
+        badges: ['server'],
+        parent: null,
+        showOnApp: true
+      }
+    ],
+    edges: []
+  }
+}
 
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
   emitHeartbeat: (count: number) => void
@@ -27,6 +96,15 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined),
       ...overrides
+    },
+    graph: {
+      get: vi.fn().mockResolvedValue(SAMPLE_GRAPH),
+      onUpdated: vi.fn().mockReturnValue(() => undefined),
+      onFailed: vi.fn().mockReturnValue(() => undefined)
+    },
+    layout: {
+      get: vi.fn().mockResolvedValue({ version: 3, canvases: {} }),
+      set: vi.fn().mockResolvedValue({ version: 3, canvases: {} })
     },
     settings: {
       get: vi.fn().mockResolvedValue({
@@ -101,6 +179,12 @@ describe('ProductWindow', () => {
       expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
     })
     expect(screen.getByText('Opened /tmp/mini-next')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'API' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Shared' })).toBeInTheDocument()
+    expect(screen.queryByText('The map lands in a later stage. File changes still appear in the console.')).not.toBeInTheDocument()
   })
 
   it('returns to the empty state when a restarted host no longer has the project', async () => {
@@ -123,6 +207,93 @@ describe('ProductWindow', () => {
     })
     expect(screen.getByRole('button', { name: 'Open project' })).toBeInTheDocument()
     expect(screen.queryByText('/tmp/mini-next')).not.toBeInTheDocument()
+  })
+
+  it('keeps the map in place when a heartbeat finds the same graph generation', async () => {
+    const api = stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    const graphReads = vi.mocked(window.carbonide.graph.get).mock.calls.length
+    const layoutReads = vi.mocked(window.carbonide.layout.get).mock.calls.length
+
+    act(() => {
+      api.emitHeartbeat(4)
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('Host 4')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads + 1)
+    expect(vi.mocked(window.carbonide.layout.get).mock.calls.length).toBe(layoutReads)
+  })
+
+  it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {
+    stubApi({
+      open: vi.fn().mockImplementation(async () => ({ ok: true, root: '/tmp/mini-next' })),
+      get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' })
+    })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue(null)
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('Map unavailable')).toBeInTheDocument()
+    })
+
+    const heartbeat = vi.mocked(window.carbonide.host.onHeartbeat).mock.calls[0]?.[0]
+    act(() => {
+      heartbeat?.({ at: 12, count: 5 })
+    })
+    await waitFor(() => {
+      expect(screen.getByText('Host 5')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Map unavailable')).toBeInTheDocument()
+    expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
+  })
+
+  it('still shows the map when saved positions cannot be read', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockRejectedValue(new Error('The layout file could not be read.'))
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(screen.getByText('Saved positions could not be read. The layout file could not be read.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).not.toHaveBeenCalled()
+  })
+
+  it('shows Map unavailable when a project switch cannot load the layout', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+
+    window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
+    window.carbonide.layout.get = vi.fn().mockRejectedValue(new Error('The layout file could not be read.'))
+
+    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(screen.getByText('Saved positions could not be read. The layout file could not be read.')).toBeInTheDocument()
+    expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
   })
 
   it('clears the open project when a heartbeat finds no live root', async () => {

@@ -1,4 +1,8 @@
 import { APP_NAME } from './shell'
+import type { GraphSnapshot, LayoutFile, LayoutPositions } from './graph'
+import { isGraphSnapshot, isLayoutPositions } from './graph'
+
+export type { GraphSnapshot, LayoutFile, LayoutPositions }
 
 export const IPC_CHANNELS = {
   hostHeartbeat: 'carbonide:host:heartbeat',
@@ -7,6 +11,11 @@ export const IPC_CHANNELS = {
   projectOpenPath: 'carbonide:project:open-path',
   projectGet: 'carbonide:project:get',
   projectChanged: 'carbonide:project:changed',
+  graphGet: 'carbonide:graph:get',
+  graphUpdated: 'carbonide:graph:updated',
+  graphFailed: 'carbonide:graph:failed',
+  layoutGet: 'carbonide:layout:get',
+  layoutSet: 'carbonide:layout:set',
   recentsGet: 'carbonide:recents:get',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
@@ -32,6 +41,16 @@ export type ProjectOpenResult =
 export type ProjectChangedEvent = {
   root: string
   paths: string[]
+}
+
+export type GraphFailedEvent = {
+  root: string
+  error: string
+}
+
+export type LayoutSetRequest = {
+  canvas: string
+  positions: LayoutPositions
 }
 
 export type WindowBounds = {
@@ -65,6 +84,15 @@ export type CarbonideApi = {
     recents: () => Promise<string[]>
     onChanged: (listener: (event: ProjectChangedEvent) => void) => () => void
   }
+  graph: {
+    get: () => Promise<GraphSnapshot | null>
+    onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
+    onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
+  }
+  layout: {
+    get: () => Promise<LayoutFile>
+    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
+  }
   settings: {
     get: () => Promise<CarbonideSettings>
     set: (patch: SettingsPatch) => Promise<CarbonideSettings>
@@ -85,6 +113,9 @@ export type HostRequest =
   | { id: string; type: 'project.open'; path: string }
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
+  | { id: string; type: 'graph.get' }
+  | { id: string; type: 'layout.get' }
+  | { id: string; type: 'layout.set'; root: string; canvas: string; positions: LayoutPositions }
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
@@ -92,10 +123,16 @@ export type HostResponse =
   | { id: string; type: 'project.rejected'; error: string }
   | { id: string; type: 'project.state'; root: string | null }
   | { id: string; type: 'project.closed' }
+  | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
+  | { id: string; type: 'layout.state'; layout: LayoutFile }
+  | { id: string; type: 'layout.saved'; layout: LayoutFile }
+  | { id: string; type: 'layout.rejected'; error: string }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
   | { type: 'project.changed'; payload: ProjectChangedEvent }
+  | { type: 'graph.updated'; payload: GraphSnapshot }
+  | { type: 'graph.failed'; payload: GraphFailedEvent }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
@@ -136,6 +173,16 @@ export function isProjectChangedEvent(value: unknown): value is ProjectChangedEv
     event.paths.every((path) => typeof path === 'string')
   )
 }
+
+export function isGraphFailedEvent(value: unknown): value is GraphFailedEvent {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const event = value as GraphFailedEvent
+  return typeof event.root === 'string' && event.root.length > 0 && typeof event.error === 'string'
+}
+
+export { isGraphSnapshot, isLayoutPositions }
 
 export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')

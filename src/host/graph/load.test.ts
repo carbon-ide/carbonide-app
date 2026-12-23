@@ -1,0 +1,374 @@
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { relativeInventoryPath } from './discover'
+import { loadProject } from './load'
+import { structuralNodes } from './routes'
+
+const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../fixtures')
+
+describe('loadProject', () => {
+  it('projects the Stage 2 mini-next fixture', () => {
+    const loaded = loadProject(join(fixturesDir, 'mini-next'))
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    const graph = loaded.graph
+    const summary = graph.nodes.map((node) => `${node.kind} ${node.id}`).join('\n')
+
+    const home = graph.nodes.find((node) => node.id === 'route:/')
+    expect(home?.kind).toBe('route')
+    expect(home?.badges).toContain('server')
+
+    expect(graph.nodes.some((node) => node.id === 'route:/blog/[slug]')).toBe(true)
+    expect(graph.nodes.some((node) => node.id === 'route:/about')).toBe(true)
+    expect(graph.nodes.some((node) => node.id === 'slot:app/@modal')).toBe(true)
+
+    const endpoint = graph.nodes.find((node) => node.id === 'endpoint:/api/hello')
+    expect(endpoint?.badges).toContain('GET')
+    expect(endpoint?.badges).toContain('POST')
+
+    expect(graph.nodes.some((node) => node.id === 'middleware:middleware.ts')).toBe(true)
+    expect(graph.nodes.some((node) => node.id === 'config:next.config.ts')).toBe(true)
+
+    const button = graph.nodes.find((node) => node.id === 'file:components/Button.tsx')
+    expect(button?.showOnApp).toBe(true)
+    expect(button?.badges).toContain('client')
+
+    expect(
+      graph.edges.some(
+        (edge) =>
+          edge.kind === 'wraps' && edge.from === 'layout:app/layout.tsx' && edge.to === 'route:/'
+      )
+    ).toBe(true)
+    expect(
+      graph.edges.some(
+        (edge) =>
+          edge.kind === 'imports' &&
+          edge.from === 'route:/' &&
+          edge.to === 'file:components/Button.tsx'
+      )
+    ).toBe(true)
+    expect(
+      graph.edges.some(
+        (edge) =>
+          edge.kind === 'styles' &&
+          edge.from === 'file:components/Button.tsx' &&
+          edge.to === 'style:components/button.module.css'
+      )
+    ).toBe(true)
+    expect(graph.edges.some((edge) => edge.kind === 'calls' && edge.to.includes(':greet:'))).toBe(
+      true
+    )
+    expect(graph.nodes.some((node) => node.kind === 'function' && node.label === 'Page')).toBe(true)
+    expect(graph.nodes.every((node) => node.kind !== 'function' || node.role === '')).toBe(true)
+    expect(summary.length).toBeGreaterThan(0)
+  })
+
+  it('refuses a project without next', () => {
+    const loaded = loadProject(join(fixturesDir, 'not-next'))
+    expect(loaded.ok).toBe(false)
+    if (loaded.ok) {
+      return
+    }
+    expect(loaded.error).toContain('not a Next.js app')
+  })
+
+  it('loads Pages Router index and API files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-pages-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'pages/api'), { recursive: true })
+    writeFileSync(
+      join(root, 'pages/index.tsx'),
+      'export default function Home() { return <p>home</p> }\n'
+    )
+    writeFileSync(
+      join(root, 'pages/api/hello.ts'),
+      "export default function handler(_req: unknown, res: { end(body: string): void }) { res.end('ok') }\n"
+    )
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
+    expect(loaded.graph.nodes.some((node) => node.id === 'endpoint:/api/hello')).toBe(true)
+  })
+
+  it('keeps route ids stable after a file rewrite', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-reload-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app'), { recursive: true })
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    const first = loadProject(root)
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'export default function Page() { return "saved" }\nexport function extra() { return 1 }\n'
+    )
+    const second = loadProject(root)
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) {
+      return
+    }
+    expect(second.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
+    expect(second.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
+  })
+
+  it('skips private App Router folders and keeps nested slot pages', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-private-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app/_components'), { recursive: true })
+    mkdirSync(join(root, 'app/@team/settings'), { recursive: true })
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    writeFileSync(
+      join(root, 'app/_components/page.tsx'),
+      'export default function Hidden() { return null }\n'
+    )
+    writeFileSync(join(root, 'app/@team/page.tsx'), 'export default function Team() { return null }\n')
+    writeFileSync(
+      join(root, 'app/@team/settings/page.tsx'),
+      'export default function Settings() { return null }\n'
+    )
+    writeFileSync(join(root, 'proxy.ts'), 'export function proxy() {}\n')
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.graph.nodes.some((node) => node.id === 'route:/_components')).toBe(false)
+    expect(loaded.graph.nodes.some((node) => node.id === 'slot:app/@team')).toBe(true)
+    expect(loaded.graph.nodes.some((node) => node.id === 'slot:app/@team/settings')).toBe(true)
+    expect(loaded.graph.nodes.some((node) => node.id === 'middleware:proxy.ts')).toBe(true)
+    expect(loaded.graph.nodes.find((node) => node.id === 'middleware:proxy.ts')?.label).toBe('proxy')
+    expect(loaded.graph.nodes.find((node) => node.id === 'slot:app/@team')?.label).toBe('@team')
+    expect(loaded.graph.nodes.find((node) => node.id === 'slot:app/@team/settings')?.label).toBe(
+      '@team/settings'
+    )
+  })
+
+  it('resolves dotted imports, baseUrl paths, and imported call targets', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-resolve-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: '.',
+          paths: { '@/*': ['*'], '@/ui/*': ['./components/*'] }
+        }
+      })
+    )
+    mkdirSync(join(root, 'app'), { recursive: true })
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    mkdirSync(join(root, 'components'), { recursive: true })
+    mkdirSync(join(root, 'content'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      [
+        'import { greet } from "@/lib/user.service"',
+        'import { Button } from "@/ui/Button"',
+        'import Intro from "../content/intro.mdx"',
+        'export default function Page() {',
+        '  greet("hi")',
+        '  Button()',
+        '  return Intro',
+        '}'
+      ].join('\n')
+    )
+    writeFileSync(join(root, 'lib/user.service.ts'), 'export function greet(name: string) { return name }\n')
+    writeFileSync(join(root, 'lib/other.ts'), 'export function redirect() { return 1 }\n')
+    writeFileSync(join(root, 'components/Button.tsx'), 'export function Button() { return null }\n')
+    writeFileSync(join(root, 'content/intro.mdx'), '# Intro\n')
+    mkdirSync(join(root, 'app/about'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/about/page.tsx'),
+      'export default function About() { redirect(); return null }\n'
+    )
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(
+      loaded.graph.edges.some(
+        (edge) =>
+          edge.kind === 'imports' &&
+          edge.from === 'route:/' &&
+          edge.to === 'file:lib/user.service.ts'
+      )
+    ).toBe(true)
+    expect(
+      loaded.graph.edges.some(
+        (edge) =>
+          edge.kind === 'imports' && edge.from === 'route:/' && edge.to === 'file:components/Button.tsx'
+      )
+    ).toBe(true)
+    expect(
+      loaded.graph.edges.some(
+        (edge) =>
+          edge.kind === 'imports' &&
+          edge.from === 'route:/' &&
+          edge.to === 'content:content/intro.mdx'
+      )
+    ).toBe(true)
+    expect(
+      loaded.graph.edges.some(
+        (edge) => edge.kind === 'calls' && edge.to.includes(':greet:')
+      )
+    ).toBe(true)
+    expect(
+      loaded.graph.edges.some(
+        (edge) => edge.kind === 'calls' && edge.to.includes(':redirect:')
+      )
+    ).toBe(false)
+  })
+
+  it('prefers a directory index over a style file for an extensionless import', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-probe-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app'), { recursive: true })
+    mkdirSync(join(root, 'widget'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import Widget from "../widget"\nexport default function Page() { return Widget }\n'
+    )
+    writeFileSync(join(root, 'widget.css'), 'body { color: red }\n')
+    writeFileSync(join(root, 'widget/index.tsx'), 'export default function Widget() { return null }\n')
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(
+      loaded.graph.edges.some(
+        (edge) =>
+          edge.kind === 'imports' && edge.from === 'route:/' && edge.to === 'file:widget/index.tsx'
+      )
+    ).toBe(true)
+    expect(
+      loaded.graph.edges.some(
+        (edge) => edge.kind === 'imports' && edge.from === 'route:/' && edge.to === 'style:widget.css'
+      )
+    ).toBe(false)
+  })
+
+  it('does not inventory a symbolic link to a file outside the project', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-link-'))
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app'), { recursive: true })
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    writeFileSync(join(outside, 'secret.ts'), 'export function leaked() { return 1 }\n')
+    symlinkSync(join(outside, 'secret.ts'), join(root, 'app/secret.ts'))
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.graph.nodes.some((node) => node.file === 'app/secret.ts')).toBe(false)
+    expect(loaded.graph.nodes.some((node) => node.label === 'leaked')).toBe(false)
+  })
+
+  it('does not rewrite a literal backslash in a POSIX filename into a nested path', () => {
+    if (process.platform === 'win32') {
+      return
+    }
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-backslash-'))
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-backslash-out-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app'), { recursive: true })
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    writeFileSync(join(outside, 'secret.ts'), 'export function leaked() { return 1 }\n')
+    const outsideName = outside.slice(outside.lastIndexOf('/') + 1)
+    const sneaky = `..\\${outsideName}\\secret.ts`
+    writeFileSync(join(root, sneaky), 'export function inside() { return 1 }\n')
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.graph.nodes.some((node) => node.label === 'leaked')).toBe(false)
+    expect(loaded.graph.nodes.some((node) => node.file === sneaky)).toBe(true)
+  })
+
+  it('keeps a nested coverage route and reads aliases from jsconfig.json', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-jsconfig-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(
+      join(root, 'jsconfig.json'),
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['*'] } } })
+    )
+    mkdirSync(join(root, 'app/coverage'), { recursive: true })
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import { greet } from "@/lib/greet"\nexport default function Page() { greet(); return null }\n'
+    )
+    writeFileSync(
+      join(root, 'app/coverage/page.tsx'),
+      'export default function Coverage() { return null }\n'
+    )
+    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 1 }\n')
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.graph.nodes.some((node) => node.id === 'route:/coverage')).toBe(true)
+    expect(
+      loaded.graph.edges.some(
+        (edge) => edge.kind === 'imports' && edge.from === 'route:/' && edge.to === 'file:lib/greet.ts'
+      )
+    ).toBe(true)
+    expect(loaded.graph.nodes.find((node) => node.id === 'file:lib/greet.ts')?.showOnApp).toBe(true)
+  })
+
+  it('does not follow a linked tsconfig.json outside the project', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-tsconfig-link-'))
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-tsconfig-out-'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'app'), { recursive: true })
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import { greet } from "@/lib/greet"\nexport default function Page() { return null }\n'
+    )
+    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 1 }\n')
+    writeFileSync(
+      join(outside, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['*'] } } })
+    )
+    symlinkSync(join(outside, 'tsconfig.json'), join(root, 'tsconfig.json'))
+    const loaded = loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(
+      loaded.graph.edges.some(
+        (edge) => edge.kind === 'imports' && edge.from === 'route:/' && edge.to === 'file:lib/greet.ts'
+      )
+    ).toBe(false)
+  })
+})
+
+describe('relativeInventoryPath', () => {
+  it('strips a Windows leading slash after converting separators', () => {
+    expect(relativeInventoryPath('C:\\proj', 'C:\\proj\\app\\page.tsx', 'win32')).toBe('app/page.tsx')
+  })
+
+  it('keeps a POSIX backslash as part of the file name', () => {
+    expect(relativeInventoryPath('/proj', '/proj/app\\page.tsx', 'linux')).toBe('app\\page.tsx')
+  })
+})
+
+describe('structuralNodes', () => {
+  it('strips route groups and keeps dynamic segments', () => {
+    const nodes = structuralNodes(['app/(marketing)/about/page.tsx', 'app/blog/[slug]/page.tsx'])
+    expect(nodes.find((node) => node.file.endsWith('about/page.tsx'))?.label).toBe('/about')
+    expect(nodes.find((node) => node.file.endsWith('[slug]/page.tsx'))?.label).toBe('/blog/[slug]')
+  })
+})

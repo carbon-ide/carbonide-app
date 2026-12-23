@@ -89,5 +89,10 @@ export function isSkippedWatchPath(root: string, filePath: string): boolean {
   }
   const relative = normalizedPath.slice(normalizedRoot.length + 1)
   const segments = relative.split('/').filter(Boolean)
-  return segments.some((segment) => (SKIP_DIRS as readonly string[]).includes(segment))
+  return segments.some((segment, index) => {
+    if ((segment === 'dist' || segment === 'coverage' || segment === 'out') && index > 0) {
+      return false
+    }
+    return (SKIP_DIRS as readonly string[]).includes(segment)
+  })
 }

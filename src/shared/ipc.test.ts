@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isGraphSnapshot } from './graph'
 import {
   isAbsoluteProjectPath,
   isHeartbeatPayload,
@@ -89,5 +90,24 @@ describe('rememberRecentProject', () => {
     expect(rememberRecentProject(['/1', '/2', '/3', '/4', '/5', '/6', '/7', '/8'], '/9')[0]).toBe(
       '/9'
     )
+  })
+})
+
+describe('isGraphSnapshot', () => {
+  it('accepts a rooted graph payload', () => {
+    expect(
+      isGraphSnapshot({
+        root: '/tmp/mini-next',
+        generation: 1,
+        graph: { nodes: [], edges: [] }
+      })
+    ).toBe(true)
+  })
+
+  it('rejects a missing root or a negative generation', () => {
+    expect(isGraphSnapshot({ root: '', generation: 1, graph: { nodes: [], edges: [] } })).toBe(false)
+    expect(
+      isGraphSnapshot({ root: '/tmp/mini-next', generation: -1, graph: { nodes: [], edges: [] } })
+    ).toBe(false)
   })
 })
