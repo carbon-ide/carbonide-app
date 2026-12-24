@@ -1642,6 +1642,16 @@ function pathPresent(path: string): boolean {
   }
 }
 
+function sameDirectoryEntry(left: string, right: string): boolean {
+  try {
+    const leftStat = lstatSync(left)
+    const rightStat = lstatSync(right)
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino
+  } catch {
+    return false
+  }
+}
+
 function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: string[]): string[] {
   for (const relativePath of [...paths].sort((left, right) => right.length - left.length)) {
     if (sameBackupContent(openRoot, backupRoot, relativePath)) {
@@ -1654,9 +1664,12 @@ function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: strin
       if (exactSpellingPresent(backupRoot, relativePath)) {
         const parent = dirname(openPath)
         const base = relativePath.split('/').at(-1) ?? relativePath
-        const occupant = caseInsensitiveMatch(parent, base)
-        if (occupant && occupant !== base) {
-          rmSync(join(parent, occupant), { recursive: true, force: true })
+        // A case-sensitive disk can keep Button.tsx beside button.tsx. Remove the other spelling only when both names are the same file.
+        if (!exactEntry(parent, base)) {
+          const occupant = caseInsensitiveMatch(parent, base)
+          if (occupant && occupant !== base && sameDirectoryEntry(openPath, join(parent, occupant))) {
+            rmSync(join(parent, occupant), { recursive: true, force: true })
+          }
         }
         const stat = lstatSync(backupPath)
         if (stat.isSymbolicLink()) {

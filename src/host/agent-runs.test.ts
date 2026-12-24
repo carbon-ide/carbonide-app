@@ -3042,4 +3042,77 @@ describe('createAgentRunHost', () => {
     expect(existsSync(leftover)).toBe(false)
     expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('accept-temp')
   })
+
+  it('keeps a distinct case-variant file when an interrupted accept is restored', () => {
+    const probe = mkdtempSync(join(tmpdir(), 'carbonide-case-probe-'))
+    writeFileSync(join(probe, 'CaseProbe'), '1')
+    if (existsSync(join(probe, 'caseprobe'))) {
+      return
+    }
+    const project = initGitProject('case-restore')
+    mkdirSync(join(project, 'components'))
+    writeFileSync(join(project, 'components/Button.tsx'), 'export function Button() { return null }\n')
+    writeFileSync(join(project, 'components/button.tsx'), 'export function button() { return null }\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'buttons'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'components/button.tsx'), 'export function button() { return "edited" }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/components'), { recursive: true })
+    writeFileSync(
+      join(runDir, 'accept-backup/components/button.tsx'),
+      'export function button() { return null }\n'
+    )
+    writeFileSync(join(project, 'components/button.tsx'), 'export function button() { return "edited" }\n')
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['components/button.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'components/button.tsx'), 'utf8')).toContain('return null')
+    expect(readFileSync(join(project, 'components/Button.tsx'), 'utf8')).toContain('function Button')
+    expect(readdirSync(join(project, 'components')).sort()).toEqual(['Button.tsx', 'button.tsx'])
+  })
+
+  it('restores a case-only rename when an interrupted accept is recovered', () => {
+    const project = initGitProject('case-rename-restore')
+    mkdirSync(join(project, 'components'))
+    writeFileSync(join(project, 'components/Button.tsx'), 'export function Button() { return null }\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'button'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const original = readFileSync(join(started.run.cwd, 'components/Button.tsx'), 'utf8')
+    rmSync(join(started.run.cwd, 'components/Button.tsx'))
+    writeFileSync(join(started.run.cwd, 'components/button.tsx'), original)
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/components'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/components/Button.tsx'), original)
+    rmSync(join(project, 'components/Button.tsx'))
+    writeFileSync(join(project, 'components/button.tsx'), original)
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['components/Button.tsx', 'components/button.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'components/Button.tsx'), 'utf8')).toBe(original)
+    expect(readdirSync(join(project, 'components')).filter((name) => name.toLowerCase() === 'button.tsx')).toEqual([
+      'Button.tsx'
+    ])
+  })
 })
