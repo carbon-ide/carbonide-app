@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { GraphSnapshot, HostEvent, HostResponse } from '../shared/ipc'
+import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostResponse } from '../shared/ipc'
 import { loadCompiledProject } from './compilers'
 import { createHostRuntime, type HostPort } from './runtime'
 import { watchProject } from './watch'
@@ -55,12 +55,18 @@ function createRecorder(): {
   snapshots: GraphSnapshot[]
   responses: HostResponse[]
   changes: Array<{ root: string; paths: string[] }>
+  failures: Array<{ root: string; error: string }>
+  post: (request: { id: string; type: string; path?: string }) => void
 } {
   const snapshots: GraphSnapshot[] = []
   const responses: HostResponse[] = []
   const changes: Array<{ root: string; paths: string[] }> = []
+  const failures: Array<{ root: string; error: string }> = []
+  let listener: ((event: { data: unknown }) => void) | undefined
   const port: HostPort = {
-    on() {},
+    on(_event, next) {
+      listener = next
+    },
     start() {},
     postMessage(message: unknown) {
       const envelope = message as HostResponse | { type?: string; event?: HostEvent }
@@ -71,12 +77,24 @@ function createRecorder(): {
       if (envelope.event?.type === 'graph.updated') {
         snapshots.push(envelope.event.payload)
       }
+      if (envelope.event?.type === 'graph.failed') {
+        failures.push(envelope.event.payload)
+      }
       if (envelope.event?.type === 'project.changed') {
         changes.push(envelope.event.payload)
       }
     }
   }
-  return { port, snapshots, responses, changes }
+  return {
+    port,
+    snapshots,
+    responses,
+    changes,
+    failures,
+    post: (request) => {
+      listener?.({ data: { type: HOST_MESSAGE.request, request } })
+    }
+  }
 }
 
 describe('host graph loads', () => {
@@ -538,6 +556,120 @@ describe('host graph loads', () => {
 
     expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
     releaseReload?.()
+  })
+
+  it('acknowledges an open when a reload publishes before the initial load returns', async () => {
+    const root = writeNextApp('one')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let loads = 0
+    const host = createHostRuntime({
+      openTimeoutMs: 80,
+      load: async (path) => {
+        loads += 1
+        if (loads === 1) {
+          await gate
+        }
+        return loadCompiledProject(path)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    const opening = host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => loads > 0)
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.snapshots.length > 0)
+    await opening
+
+    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.snapshots.at(-1)?.root).toBe(root)
+    release?.()
+  })
+
+  it('rejects a hung detector without dropping the open project', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detectTimeoutMs: 40,
+      detect: async (root) => {
+        if (root === second) {
+          await gate
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    recorder.post({ id: 'open-2', type: 'project.open', path: second })
+    recorder.post({ id: 'project', type: 'project.get' })
+    await waitFor(() => recorder.responses.some((response) => response.id === 'project'))
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project could not be opened in time.'
+    })
+    expect(recorder.responses.find((response) => response.id === 'project')).toEqual({
+      id: 'project',
+      type: 'project.state',
+      root: first
+    })
+    release?.()
+  })
+
+  it('fails a hung reload so a later change can publish', async () => {
+    const root = writeNextApp('one')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let loads = 0
+    const host = createHostRuntime({
+      reloadTimeoutMs: 40,
+      load: async (path) => {
+        loads += 1
+        if (loads === 2) {
+          await gate
+        }
+        return loadCompiledProject(path)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.failures.length > 0)
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'export default function one() { return null }\nexport function extra() { return 1 }\n'
+    )
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() =>
+      recorder.snapshots.some((snapshot) => snapshot.graph.nodes.some((node) => node.label === 'extra'))
+    )
+
+    expect(recorder.failures[0]).toEqual({
+      root,
+      error: 'The project graph could not be loaded in time.'
+    })
+    expect(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
+    release?.()
   })
 
   it('replies when the initial compiler load rejects', async () => {

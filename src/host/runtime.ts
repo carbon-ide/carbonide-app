@@ -35,11 +35,15 @@ export type HostRuntimeOptions = {
     onError?: (error: Error) => void
   ) => ProjectWatcher
   openTimeoutMs?: number
+  detectTimeoutMs?: number
+  reloadTimeoutMs?: number
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
 const WATCH_READY_TIMEOUT_MS = 4000
 const OPEN_COMPILE_TIMEOUT_MS = 20000
+const DETECT_TIMEOUT_MS = 20000
+const RELOAD_TIMEOUT_MS = 20000
 const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
@@ -58,6 +62,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     ((root: string) => (compilers ? detectProject(root, compilers) : detectProject(root)))
   const watch = options.watch ?? watchProject
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
+  const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
+  const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
 
   let count = 0
   let currentRoot: string | null = null
@@ -77,6 +83,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let closingRoot: string | null = null
   const watchFailures = new WeakMap<ProjectWatcher, Promise<void>>()
   const resolveWatchFailure = new WeakMap<ProjectWatcher, () => void>()
+  const publishListeners = new Set<() => void>()
   const hostId = randomUUID()
   const heartbeatTimer = setInterval(() => {
     count += 1
@@ -105,16 +112,45 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     watchSeq += 1
   }
 
-  async function publishGraph(root: string, keepLastOnFailure: boolean): Promise<boolean> {
+  function notePublished(): void {
+    for (const listener of publishListeners) {
+      listener()
+    }
+  }
+
+  async function publishGraph(
+    root: string,
+    keepLastOnFailure: boolean,
+    timeoutMs?: number
+  ): Promise<boolean> {
     const seq = ++loadSeq
     const owner = watchSeq
     let loaded: LoadResult
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let timedOut = false
     try {
-      loaded = await load(root)
-    } catch (error) {
-      loaded = {
-        ok: false,
-        error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
+      loaded = await Promise.race([
+        load(root).catch((error: unknown) => ({
+          ok: false as const,
+          error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
+        })),
+        ...(timeoutMs
+          ? [
+              new Promise<LoadResult>((resolve) => {
+                timer = setTimeout(() => {
+                  timedOut = true
+                  resolve({
+                    ok: false,
+                    error: 'The project graph could not be loaded in time.'
+                  })
+                }, timeoutMs)
+              })
+            ]
+          : [])
+      ])
+    } finally {
+      if (timer) {
+        clearTimeout(timer)
       }
     }
     if (owner !== watchSeq || currentRoot !== root) {
@@ -128,6 +164,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         clearGraph()
       }
       settledSeq = seq
+      if (timedOut) {
+        loadSeq += 1
+        settledSeq = loadSeq
+      }
       send({
         type: HOST_MESSAGE.event,
         event: { type: 'graph.failed', payload: { root, error: loaded.error } }
@@ -144,6 +184,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       type: HOST_MESSAGE.event,
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
+    notePublished()
     return true
   }
 
@@ -175,7 +216,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function runReloadLoop(root: string, owner: number): Promise<void> {
     while (reloadQueued && currentRoot === root && watchSeq === owner) {
       reloadQueued = false
-      await publishGraph(root, true)
+      await publishGraph(root, true, reloadTimeoutMs)
     }
   }
 
@@ -222,9 +263,23 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     const timeout = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), openTimeoutMs)
     })
+    let resolvePublished: (() => void) | undefined
+    const anyPublished = new Promise<'published'>((resolve) => {
+      resolvePublished = () => resolve('published')
+    })
+    const onPublished = (): void => {
+      if (watchStillOwns(root, expected) && graphSnapshot?.root === root) {
+        resolvePublished?.()
+      }
+    }
+    publishListeners.add(onPublished)
+    if (graphSnapshot?.root === root && watchStillOwns(root, expected)) {
+      onPublished()
+    }
     try {
       const winner = await Promise.race([
-        published.then(() => 'published' as const),
+        published.then(() => 'settled' as const),
+        anyPublished,
         failed.then(() => 'failed' as const),
         timeout
       ])
@@ -234,9 +289,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       if (!watchStillOwns(root, expected)) {
         return 'lost'
       }
-      await published
+      if (winner === 'settled') {
+        await published
+      }
       return watchStillOwns(root, expected) ? 'owned' : 'lost'
     } finally {
+      publishListeners.delete(onPublished)
       if (timer) {
         clearTimeout(timer)
       }
@@ -317,8 +375,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     let check: Awaited<ReturnType<typeof detect>>
+    let detectTimer: ReturnType<typeof setTimeout> | undefined
     try {
-      check = await detect(request.path)
+      check = await Promise.race([
+        detect(request.path),
+        new Promise<never>((_, reject) => {
+          detectTimer = setTimeout(() => {
+            reject(new Error('The project could not be opened in time.'))
+          }, detectTimeoutMs)
+        })
+      ])
     } catch (error) {
       send({
         id: request.id,
@@ -326,6 +392,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         error: error instanceof Error ? error.message : 'The project could not be opened.'
       })
       return
+    } finally {
+      if (detectTimer) {
+        clearTimeout(detectTimer)
+      }
     }
     if (!check.ok) {
       send({ id: request.id, type: 'project.rejected', error: check.error, code: check.code })
