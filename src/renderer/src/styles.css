@@ -1967,10 +1967,16 @@ body,
 }
 
 .product-shell__run-warning,
-.product-shell__run-copy {
+.product-shell__run-copy,
+.product-shell__run-project {
   margin: 0;
   color: var(--color-text);
   font-size: 13px;
+}
+
+.product-shell__run-project {
+  color: var(--color-text-weak);
+  font-size: 12px;
 }
 
 .product-shell__run-warning {

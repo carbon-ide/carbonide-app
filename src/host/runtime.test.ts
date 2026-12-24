@@ -841,6 +841,43 @@ describe('agent run isolation', () => {
       Boolean(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'two'))
     )
   })
+
+  it('replies with agent-run.rejected when accept throws', async () => {
+    const root = writeNextApp('throw')
+    const host = createHostRuntime({
+      watch: silentWatch,
+      agentRuns: {
+        start: () => ({
+          ok: true,
+          run: {
+            id: 'run-throw',
+            projectRoot: root,
+            cwd: root,
+            isolation: 'copy',
+            warning: null,
+            status: 'review',
+            changed: []
+          }
+        }),
+        stop: () => ({ ok: false, error: 'unused' }),
+        list: () => [],
+        accept: () => {
+          throw new Error('The isolated edits could not be applied.')
+        },
+        discard: () => ({ ok: false, error: 'unused' })
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open-throw', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'accept-throw', type: 'agent-run.accept', runId: 'run-throw' })
+    expect(recorder.responses).toContainEqual({
+      id: 'accept-throw',
+      type: 'agent-run.rejected',
+      error: 'The isolated edits could not be applied.'
+    })
+  })
 })
 
 async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {

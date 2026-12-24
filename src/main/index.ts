@@ -18,7 +18,7 @@ import { createMainWindowOptions } from './window'
 let mainWindow: BrowserWindow | null = null
 
 const host = createHostRuntime({
-  fork: () => forkUtilityHost(hostModulePath)
+  fork: () => forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'))
 })
 
 function getDevRendererUrl(): string | undefined {

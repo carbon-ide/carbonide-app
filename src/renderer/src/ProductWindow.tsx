@@ -459,13 +459,16 @@ export function ProductWindow(): ReactElement {
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
           <div className="product-shell__chat-body">
-            {agentRuns.map((run) => (
+            {agentRuns
+              .filter((run) => !projectRoot || run.projectRoot === projectRoot)
+              .map((run) => (
               <section key={run.id} className="product-shell__run" aria-label="Agent run review">
                 {run.warning ? (
                   <p className="product-shell__run-warning" role="alert">
                     {run.warning}
                   </p>
                 ) : null}
+                <p className="product-shell__run-project">{run.projectRoot}</p>
                 <p className="product-shell__run-copy">
                   {run.status === 'running'
                     ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
@@ -493,7 +496,7 @@ export function ProductWindow(): ReactElement {
                     >
                       Stop
                     </Button>
-                  ) : null}
+                  ) : (
                   <Button
                     kind="primary"
                     size="small"
@@ -509,6 +512,7 @@ export function ProductWindow(): ReactElement {
                   >
                     Accept
                   </Button>
+                  )}
                   <Button
                     kind="danger"
                     size="small"

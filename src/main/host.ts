@@ -165,6 +165,7 @@ export function createHostRuntime(options: {
     }
     if (
       type === 'agent-run.start' ||
+      type === 'agent-run.list' ||
       type === 'agent-run.accept' ||
       type === 'agent-run.discard' ||
       type === 'agent-run.stop'
@@ -356,9 +357,12 @@ export function createHostRuntime(options: {
   }
 }
 
-export function forkUtilityHost(modulePath: string): UtilityProcess {
+export function forkUtilityHost(modulePath: string, runsDir?: string): UtilityProcess {
   return utilityProcess.fork(modulePath, [], {
     serviceName: 'Carbonide Host',
-    stdio: 'pipe'
+    stdio: 'pipe',
+    env: runsDir
+      ? { ...process.env, CARBONIDE_AGENT_RUNS_DIR: runsDir }
+      : process.env
   })
 }

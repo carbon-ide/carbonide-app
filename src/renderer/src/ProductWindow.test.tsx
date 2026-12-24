@@ -488,10 +488,46 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('not a git repository')
+    expect(screen.getByText('/tmp/plain')).toBeInTheDocument()
     expect(screen.getByText('app/page.tsx')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
     expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+  })
+
+  it('hides Accept until a run is ready for review and filters other projects', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-running',
+          projectRoot: '/tmp/mini-next',
+          cwd: '/tmp/carbonide-runs/run-running/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'running',
+          changed: []
+        },
+        {
+          id: 'run-other',
+          projectRoot: '/tmp/other',
+          cwd: '/tmp/carbonide-runs/run-other/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx']
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    expect(review).toHaveTextContent('/tmp/mini-next')
+    expect(review).toHaveTextContent('Stop')
+    expect(review).not.toHaveTextContent('Accept')
+    expect(screen.queryByText('/tmp/other')).not.toBeInTheDocument()
   })
 })

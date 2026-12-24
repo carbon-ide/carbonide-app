@@ -390,7 +390,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'agent-run.list') {
-      send({ id: request.id, type: 'agent-run.state', runs: agentRuns.list() })
+      try {
+        send({ id: request.id, type: 'agent-run.state', runs: agentRuns.list() })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent runs could not be listed.'
+        })
+      }
       return
     }
 
@@ -403,46 +411,78 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         })
         return
       }
-      const started = agentRuns.start(currentRoot)
-      if (!started.ok) {
-        send({ id: request.id, type: 'agent-run.rejected', error: started.error })
-        return
+      try {
+        const started = agentRuns.start(currentRoot)
+        if (!started.ok) {
+          send({ id: request.id, type: 'agent-run.rejected', error: started.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.started', run: started.run })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be started.'
+        })
       }
-      publishRuns()
-      send({ id: request.id, type: 'agent-run.started', run: started.run })
       return
     }
 
     if (request.type === 'agent-run.stop') {
-      const stopped = agentRuns.stop(request.runId)
-      if (!stopped.ok) {
-        send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
-        return
+      try {
+        const stopped = agentRuns.stop(request.runId)
+        if (!stopped.ok) {
+          send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.updated', run: stopped.run })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be stopped.'
+        })
       }
-      publishRuns()
-      send({ id: request.id, type: 'agent-run.updated', run: stopped.run })
       return
     }
 
     if (request.type === 'agent-run.accept') {
-      const accepted = agentRuns.accept(request.runId, currentRoot)
-      if (!accepted.ok) {
-        send({ id: request.id, type: 'agent-run.rejected', error: accepted.error })
-        return
+      try {
+        const accepted = agentRuns.accept(request.runId, currentRoot)
+        if (!accepted.ok) {
+          send({ id: request.id, type: 'agent-run.rejected', error: accepted.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.accepted', changed: accepted.changed })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be accepted.'
+        })
       }
-      publishRuns()
-      send({ id: request.id, type: 'agent-run.accepted', changed: accepted.changed })
       return
     }
 
     if (request.type === 'agent-run.discard') {
-      const discarded = agentRuns.discard(request.runId)
-      if (!discarded.ok) {
-        send({ id: request.id, type: 'agent-run.rejected', error: discarded.error })
-        return
+      try {
+        const discarded = agentRuns.discard(request.runId)
+        if (!discarded.ok) {
+          send({ id: request.id, type: 'agent-run.rejected', error: discarded.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.discarded' })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be discarded.'
+        })
       }
-      publishRuns()
-      send({ id: request.id, type: 'agent-run.discarded' })
       return
     }
 

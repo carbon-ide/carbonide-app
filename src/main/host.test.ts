@@ -274,4 +274,56 @@ describe('createHostRuntime', () => {
     expect(onHeartbeat).toHaveBeenCalledWith({ at: 9, count: 1 })
     expect(onChanged).toHaveBeenCalledWith({ root: '/tmp/app', paths: ['page.tsx'] })
   })
+
+  it('round-trips agent-run requests and waits for a delayed list', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({
+        port1: new FakePort() as never,
+        port2: port2 as never
+      })
+    })
+    const updates: unknown[] = []
+    runtime.onAgentRunsUpdated((list) => {
+      updates.push(list)
+    })
+    runtime.start()
+
+    const started = runtime.startAgentRun()
+    const startRequest = port2.sent[0] as { request: { id: string } }
+    port2.emit('message', {
+      data: {
+        id: startRequest.request.id,
+        type: 'agent-run.started',
+        run: {
+          id: 'run-1',
+          projectRoot: '/tmp/mini-next',
+          cwd: '/tmp/runs/run-1/workspace',
+          isolation: 'copy',
+          warning: null,
+          status: 'running',
+          changed: []
+        }
+      }
+    })
+    await expect(started).resolves.toMatchObject({ ok: true, run: { id: 'run-1' } })
+
+    const listed = runtime.listAgentRuns()
+    const listRequest = port2.sent[1] as { request: { id: string; type: string } }
+    expect(listRequest.request.type).toBe('agent-run.list')
+    await new Promise((resolve) => setTimeout(resolve, 6000))
+    port2.emit('message', {
+      data: { id: listRequest.request.id, type: 'agent-run.state', runs: [] }
+    })
+    await expect(listed).resolves.toEqual({ runs: [] })
+
+    port2.emit('message', {
+      data: {
+        type: HOST_MESSAGE.event,
+        event: { type: 'agent-run.updated', payload: { runs: [] } }
+      }
+    })
+    expect(updates).toEqual([{ runs: [] }])
+  }, 15000)
 })
