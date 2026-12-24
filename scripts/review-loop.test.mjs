@@ -2,10 +2,11 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { buildApplyPrompt } from './review-loop-apply.mjs'
+import { buildApplyPrompt, previousCheckFailed } from './review-loop-apply.mjs'
 import {
   ACTIONS,
   claudeMayApply,
+  completeApplyDecision,
   cursorMayApply,
   decideReviewLoop,
   encodeLoopMarker,
@@ -15,9 +16,12 @@ import {
   latestLoopState,
   parseJsonObject,
   parseLoopMarker,
+  publishFailureState,
   reviewBodySha,
+  reviewRoundCount,
   roundAppliedIds,
   roundBodyApplied,
+  unfinishedStepState,
   unresolvedClaudeReviewThreads,
   unresolvedCodeRabbitThreads
 } from './review-loop.mjs'
@@ -516,7 +520,7 @@ describe('decideReviewLoop', () => {
         [
           loopComment({ phase: 'claude-applied', roundSha: 'abc123', applied: [1, 2] }, 1),
           loopComment(
-            { phase: 'claude-applied', roundSha: 'abc123', applied: [1], skipped: [{ id: 2, reason: 'reverted' }] },
+            { phase: 'claude-applied', roundSha: 'abc123', applied: [1], skipped: [{ id: 2, reason: 'reverted', reverted: true }] },
             2
           )
         ],
@@ -713,6 +717,75 @@ describe('decideReviewLoop', () => {
     ).toEqual([1, 2])
   })
 
+  it('keeps a first-pass fix when a retry lists only the comment it just corrected', () => {
+    expect(
+      completeApplyDecision({ applied: [1], skipped: [], bodyApplied: false, summary: 'retry' }, [{ id: 1 }, { id: 2 }], [1, 2])
+        .applied
+    ).toEqual([1, 2])
+  })
+
+  it('does not treat a first apply failure as a retry of a failed fix', () => {
+    const failed = { phase: 'claude-apply-failed', roundSha: 'abc123', fromSha: 'abc123', toSha: 'abc123' }
+    expect(isRetryOfHead(failed, 'abc123')).toBe(false)
+    expect(previousCheckFailed(failed, 'abc123')).toBe(false)
+    expect(
+      buildApplyPrompt({
+        source: 'coderabbit',
+        threadsPath: '/tmp/coderabbit-threads.json',
+        latest: failed,
+        headSha: 'abc123',
+        threads: [],
+        reviewBodies: []
+      })
+    ).toContain('This is the first apply pass for this review.')
+  })
+
+  it('keeps the review round when a check does not finish', () => {
+    expect(
+      unfinishedStepState({
+        latest: { phase: 'claude-applied', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456', applied: [11], reason: 'missing test' },
+        headSha: 'fix456',
+        action: 'cursor_check_claude_fix'
+      })
+    ).toMatchObject({ phase: 'cursor-check-error', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix456' })
+  })
+
+  it('records a pushed fix when publish fails after the push', () => {
+    expect(
+      publishFailureState({
+        latest: { phase: 'cursor-check-failed', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456' },
+        headSha: 'fix456',
+        toSha: 'fix789',
+        action: 'claude_apply_coderabbit',
+        decision: { applied: [11], skipped: [], bodyApplied: false, summary: 'retry' }
+      })
+    ).toMatchObject({ phase: 'claude-applied', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix789' })
+  })
+
+  it('counts review rounds by instant, not by timestamp text', () => {
+    expect(
+      reviewRoundCount(
+        [
+          loopComment({ phase: 'cursor-check-passed', roundSha: 'old', fromSha: 'old', toSha: 'oldfix' }, 1),
+          loopComment({ phase: 'cursor-check-passed', roundSha: 'new', fromSha: 'new', toSha: 'newfix' }, 2)
+        ].map((comment, index) => ({
+          ...comment,
+          created_at: index === 0 ? '2026-12-24T06:00:00Z' : '2026-12-24T07:00:00Z'
+        })),
+        '2026-12-23T23:30:00-07:00'
+      )
+    ).toBe(1)
+  })
+
+  it('keeps the round review body after a retry apply fails', () => {
+    expect(
+      reviewBodySha(
+        { phase: 'claude-apply-failed', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix456' },
+        'fix456'
+      )
+    ).toBe('abc123')
+  })
+
   it('stops after too many review rounds since the last person commit', () => {
     const comments = []
     for (let round = 1; round <= 5; round += 1) {
@@ -808,6 +881,20 @@ describe('review loop workflow', () => {
       "cutoff=$(git log \"$HEAD_SHA\" --format='%cI%x09%an' | awk -F '\\t' '!found && $2 != \"github-actions[bot]\" && $2 != \"github-actions\" { print $1; found = 1 }')"
     )
     expect(workflow).not.toContain('{ print $1; exit }')
+    expect(workflow).toContain('export ROUND_CUTOFF="$cutoff"')
+    expect(workflow).toContain('ROUND_CUTOFF: ${{ needs.decide.outputs.round_cutoff }}')
+    expect(workflow).toContain('Read(//tmp/review-loop-apply-prompt.txt)')
+    expect(workflow).toContain('Read(//tmp/review-loop-check-prompt.txt)')
+    expect(workflow).not.toContain('Read(/tmp/')
+    expect(workflow).not.toContain('Grep,Glob')
+    expect(workflow).toContain('`${logins.join("\\n")}\\n`')
+    expect(workflow).toContain('[...comments, ...threads]')
+    expect(workflow).toContain('concurrency:')
+    expect(workflow).toContain('cancel-in-progress: false')
+    expect(workflow).toContain('if: failure() && steps.current.outputs.stale != \'true\'')
+    expect(workflow).not.toContain('cancelled()')
+    expect(workflow).toContain('unfinishedStepState')
+    expect(workflow).toContain('publishFailureState')
     expect(workflow).not.toContain('NODE_PATH')
     expect(workflow).not.toContain('await using')
     expect(workflow).not.toContain('cursor_apply_coderabbit')

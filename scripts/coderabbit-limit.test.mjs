@@ -22,6 +22,8 @@ import {
   flattenCheckRuns,
   isCodeRabbitLogin,
   isTrustedPauseAuthor,
+  permissionLoginFile,
+  permissionLogins,
   reviewedHeadDecision,
   trimReviewThreads,
   workflowOwnsPause
@@ -1532,6 +1534,16 @@ describe('codeRabbitReviewsPaused', () => {
         }
       ])
     ).toBe(true)
+  })
+
+  it('writes every comment author, including the last one and a thread-only reply', () => {
+    const logins = permissionLogins(
+      [{ user: { login: 'coderabbitai[bot]' } }, { user: { login: 'github-actions[bot]' } }],
+      [{ user: 'lejio' }]
+    )
+    expect(logins).toEqual(['coderabbitai[bot]', 'github-actions[bot]', 'lejio'])
+    expect(permissionLoginFile(logins).endsWith('\n')).toBe(true)
+    expect(permissionLoginFile(logins).trimEnd().split('\n').at(-1)).toBe('lejio')
   })
 
   it('ignores a pause title from another app', () => {

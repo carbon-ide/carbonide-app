@@ -298,9 +298,8 @@ export function roundAppliedIds(comments, roundSha) {
     for (const entry of Array.isArray(state?.skipped) ? state.skipped : []) {
       const id = Number(entry?.id ?? entry)
       if (!Number.isInteger(id) || id < 1) continue
-      const reason = String(entry?.reason ?? '')
-      // A retry that says a comment is already fixed must not drop the earlier fix.
-      if (/already fixed|still on the branch|fixed in the first pass/i.test(reason)) continue
+      // A retry drops an earlier fix only when it says the fix was reverted.
+      if (entry?.reverted !== true) continue
       ids.delete(id)
     }
   }
@@ -318,9 +317,11 @@ export function roundBodyApplied(comments, roundSha) {
 
 export function isRetryOfHead(latest, headSha) {
   const phase = String(latest?.phase ?? '')
+  const failedFirstApply =
+    phase.endsWith('-apply-failed') && String(latest?.roundSha ?? '') === String(latest?.toSha ?? '')
   const retryPhase =
     phase.endsWith('-check-failed') ||
-    phase.endsWith('-apply-failed') ||
+    (phase.endsWith('-apply-failed') && !failedFirstApply) ||
     phase.endsWith('-check-error') ||
     phase.endsWith('-retry-unchanged')
   return Boolean(
@@ -335,44 +336,116 @@ export function reviewBodySha(latest, headSha) {
   const phase = String(latest?.phase ?? '')
   const round = String(latest?.roundSha ?? latest?.fromSha ?? head)
   const waiting =
-    (phase.endsWith('-applied') || phase.endsWith('-check-failed') || phase.endsWith('-check-error')) &&
+    (phase.endsWith('-applied') ||
+      phase.endsWith('-check-failed') ||
+      phase.endsWith('-check-error') ||
+      phase.endsWith('-apply-failed')) &&
     String(latest?.toSha ?? '') === head
   return waiting ? round : head
 }
 
+function timeMs(value) {
+  const parsed = Date.parse(String(value ?? ''))
+  return Number.isFinite(parsed) ? parsed : NaN
+}
+
 export function reviewRoundCount(comments, sinceIso = '') {
   const rounds = new Set()
+  const since = sinceIso ? timeMs(sinceIso) : NaN
   for (const state of loopStates(comments)) {
-    if (sinceIso && String(state.createdAt ?? '') <= String(sinceIso)) continue
+    if (sinceIso) {
+      const created = timeMs(state.createdAt)
+      if (Number.isFinite(since) && Number.isFinite(created) && created <= since) continue
+      if (!Number.isFinite(since) && String(state.createdAt ?? '') <= String(sinceIso)) continue
+    }
     const round = String(state.roundSha ?? state.fromSha ?? '')
     if (round) rounds.add(round)
   }
   return rounds.size
 }
 
+export function unfinishedStepState({ latest, headSha, action }) {
+  const head = String(headSha ?? '')
+  const checkAction = String(action ?? '').includes('_check_')
+  const retry = isRetryOfHead(latest, head) || Boolean(latest && checkAction)
+  const phase =
+    action === 'cursor_check_claude_fix' || action === 'claude_apply_coderabbit'
+      ? action === 'cursor_check_claude_fix'
+        ? 'cursor-check-error'
+        : 'claude-apply-failed'
+      : action === 'claude_check_cursor_fix'
+        ? 'claude-check-error'
+        : 'cursor-apply-failed'
+  return {
+    phase,
+    roundSha: retry ? (latest.roundSha ?? latest.fromSha ?? head) : head,
+    fromSha: head,
+    toSha: head,
+    applied: latest?.applied ?? [],
+    reason: retry ? (latest.reason ?? 'the loop step did not finish') : 'the loop step did not finish',
+    summary: 'the loop step did not finish'
+  }
+}
+
+export function publishFailureState({ latest, headSha, toSha, action, decision }) {
+  const head = String(headSha ?? '')
+  const published = String(toSha ?? '')
+  const retry = isRetryOfHead(latest, head)
+  if (published) {
+    return {
+      phase: action === 'claude_apply_coderabbit' ? 'claude-applied' : 'cursor-applied',
+      roundSha: retry ? (latest.roundSha ?? latest.fromSha ?? head) : head,
+      fromSha: head,
+      toSha: published,
+      applied: Array.isArray(decision?.applied) ? decision.applied : (latest?.applied ?? []),
+      skipped: Array.isArray(decision?.skipped) ? decision.skipped : [],
+      bodyApplied: decision?.bodyApplied === true,
+      summary: decision?.summary ?? 'the publish step finished the push'
+    }
+  }
+  return {
+    phase: action === 'claude_apply_coderabbit' ? 'claude-apply-failed' : 'cursor-apply-failed',
+    roundSha: retry ? (latest.roundSha ?? latest.fromSha ?? head) : head,
+    fromSha: head,
+    toSha: head,
+    applied: latest?.applied ?? [],
+    reason: retry ? (latest.reason ?? 'the publish step did not finish') : 'the publish step did not finish',
+    summary: 'the publish step did not finish'
+  }
+}
+
 export function escapeLoopComment(text) {
   return String(text ?? '').replaceAll('<!--', '&lt;!--')
 }
 
-export function completeApplyDecision(decision, threads) {
+export function completeApplyDecision(decision, threads, previousApplied = []) {
   const applied = new Set(appliedIds(decision))
   const skipped = (Array.isArray(decision?.skipped) ? decision.skipped : [])
     .map((entry) => ({
       id: Number(entry?.id ?? entry),
-      reason: String(entry?.reason ?? 'skipped')
+      reason: String(entry?.reason ?? 'skipped'),
+      reverted: entry?.reverted === true
     }))
     .filter((entry) => Number.isInteger(entry.id) && entry.id > 0)
-  const seen = new Set([...applied, ...skipped.map((entry) => entry.id)])
+  const reverted = new Set(skipped.filter((entry) => entry.reverted).map((entry) => entry.id))
+  for (const id of previousApplied) {
+    const value = Number(id)
+    if (!Number.isInteger(value) || value < 1) continue
+    if (reverted.has(value)) applied.delete(value)
+    else applied.add(value)
+  }
+  const keptSkipped = skipped.filter((entry) => entry.reverted || !applied.has(entry.id))
+  const seen = new Set([...applied, ...keptSkipped.map((entry) => entry.id)])
   for (const thread of Array.isArray(threads) ? threads : []) {
     const id = Number(thread?.id ?? 0)
     if (!Number.isInteger(id) || id < 1 || seen.has(id)) continue
-    skipped.push({ id, reason: 'not selected' })
+    keptSkipped.push({ id, reason: 'not selected', reverted: false })
     seen.add(id)
   }
   return {
     ...decision,
     applied: [...applied],
-    skipped
+    skipped: keptSkipped.map(({ reverted, ...entry }) => (reverted ? { ...entry, reverted: true } : entry))
   }
 }
 

@@ -206,6 +206,28 @@ export function annotateCommentPermissions(comments, permissionsByLogin) {
   })
 }
 
+export function commentAuthorLogin(comment) {
+  const user = comment?.user
+  if (user && typeof user === 'object') return String(user.login ?? '')
+  return String(user ?? '')
+}
+
+export function permissionLogins(...groups) {
+  const logins = new Set()
+  for (const group of groups) {
+    for (const comment of flattenComments(Array.isArray(group) ? group : [])) {
+      const login = commentAuthorLogin(comment)
+      if (login) logins.add(login)
+    }
+  }
+  return [...logins]
+}
+
+export function permissionLoginFile(logins) {
+  const list = (Array.isArray(logins) ? logins : []).map((login) => String(login ?? '')).filter(Boolean)
+  return list.length ? `${list.join('\n')}\n` : ''
+}
+
 function isPauseOrResumeCommand(comment) {
   if (isCodeRabbitLogin(comment?.user?.login)) return false
   if (!isTrustedPauseAuthor(comment)) return false

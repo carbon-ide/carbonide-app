@@ -30,6 +30,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: review-loop-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.pr_number || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   decide:
     if: >
@@ -55,6 +59,7 @@ jobs:
       skip: ${{ steps.pr.outputs.skip }}
       relayed: ${{ steps.relay.outputs.relayed }}
       notice: ${{ steps.decide.outputs.notice }}
+      round_cutoff: ${{ steps.decide.outputs.round_cutoff }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -124,25 +129,6 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.join("\n"));
-          '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
-          COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
-          cutoff=$(git log "$HEAD_SHA" --format='%cI%x09%an' | awk -F '\t' '!found && $2 != "github-actions[bot]" && $2 != "github-actions" { print $1; found = 1 }')
-          echo "ROUND_CUTOFF=${cutoff}" >> "$GITHUB_ENV"
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/check-runs.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
           gh api graphql --paginate --slurp \
@@ -179,7 +165,33 @@ jobs:
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node scripts/coderabbit-limit.mjs --export-threads
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
+            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
+            const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
+            const loginOf = (comment) => {
+              const user = comment?.user;
+              if (user && typeof user === "object") return user.login || "";
+              return user || "";
+            };
+            const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
+            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
+          '
+          echo '{}' > /tmp/permissions.json
+          while IFS= read -r login; do
+            [ -z "$login" ] && continue
+            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            if [ -n "$permission" ]; then
+              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
+              mv /tmp/permissions.next.json /tmp/permissions.json
+            fi
+          done < /tmp/permission-logins.txt
+          COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
           COMMENTS_PATH=/tmp/review-threads.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
+          cutoff=$(git log "$HEAD_SHA" --format='%cI%x09%an' | awk -F '\t' '!found && $2 != "github-actions[bot]" && $2 != "github-actions" { print $1; found = 1 }')
+          export ROUND_CUTOFF="$cutoff"
+          echo "round_cutoff=${cutoff}" >> "$GITHUB_OUTPUT"
           ISSUE_COMMENTS_PATH=/tmp/issue-comments.json \
             CHECK_RUNS_PATH=/tmp/check-runs.json \
             PULL_REVIEWS_PATH=/tmp/pull-reviews.json \
@@ -226,9 +238,6 @@ jobs:
       needs.decide.outputs.action != 'await_next_review'
     runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 45
-    concurrency:
-      group: review-loop-${{ needs.decide.outputs.pr_number }}
-      cancel-in-progress: false
     permissions:
       actions: write
       contents: read
@@ -268,6 +277,7 @@ jobs:
           EXPECTED_HEAD: ${{ needs.decide.outputs.head_sha }}
           EXPECTED_ACTION: ${{ needs.decide.outputs.action }}
           BASE_SHA: ${{ needs.decide.outputs.base_sha }}
+          ROUND_CUTOFF: ${{ needs.decide.outputs.round_cutoff }}
         run: |
           set -euo pipefail
           gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" > /tmp/pr.json
@@ -278,23 +288,6 @@ jobs:
             exit 0
           fi
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.join("\n"));
-          '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
-          COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/check-runs?filter=all" > /tmp/check-runs.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
           gh api graphql --paginate --slurp \
@@ -331,10 +324,34 @@ jobs:
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
+            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
+            const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
+            const loginOf = (comment) => {
+              const user = comment?.user;
+              if (user && typeof user === "object") return user.login || "";
+              return user || "";
+            };
+            const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
+            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
+          '
+          echo '{}' > /tmp/permissions.json
+          while IFS= read -r login; do
+            [ -z "$login" ] && continue
+            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            if [ -n "$permission" ]; then
+              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
+              mv /tmp/permissions.next.json /tmp/permissions.json
+            fi
+          done < /tmp/permission-logins.txt
+          COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           COMMENTS_PATH=/tmp/review-threads.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           printf '%s\n' '{"sender":{"login":"github-actions[bot]"}}' > /tmp/redecide-event.json
           HEAD_SHA="$head_sha" \
             BASE_SHA="$BASE_SHA" \
+            ROUND_CUTOFF="$ROUND_CUTOFF" \
             GITHUB_EVENT_NAME=workflow_dispatch \
             GITHUB_EVENT_PATH=/tmp/redecide-event.json \
             ISSUE_COMMENTS_PATH=/tmp/issue-comments.json \
@@ -360,23 +377,6 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.join("\n"));
-          '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
-          COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
           gh api graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
@@ -412,6 +412,29 @@ jobs:
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
+            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
+            const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
+            const loginOf = (comment) => {
+              const user = comment?.user;
+              if (user && typeof user === "object") return user.login || "";
+              return user || "";
+            };
+            const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
+            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
+          '
+          echo '{}' > /tmp/permissions.json
+          while IFS= read -r login; do
+            [ -z "$login" ] && continue
+            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            if [ -n "$permission" ]; then
+              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
+              mv /tmp/permissions.next.json /tmp/permissions.json
+            fi
+          done < /tmp/permission-logins.txt
+          COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           COMMENTS_PATH=/tmp/review-threads.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
@@ -499,7 +522,7 @@ jobs:
           allowed_bots: coderabbitai,coderabbitai[bot],github-actions[bot]
           include_fix_links: 'false'
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode acceptEdits --setting-sources user --disallowedTools "Agent" --allowedTools "Read(./**),Read(/tmp/review-loop-apply-prompt.txt),Read(/tmp/coderabbit-threads.json),Read(/tmp/claude-threads.json),Read(/tmp/coderabbit-bodies.json),Read(/tmp/latest-loop.json),Grep,Glob,Edit(./**)" --json-schema "{\"type\":\"object\",\"properties\":{\"applied\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},\"skipped\":{\"type\":\"array\"},\"bodyApplied\":{\"type\":\"boolean\"},\"summary\":{\"type\":\"string\"}},\"required\":[\"applied\",\"skipped\",\"bodyApplied\",\"summary\"]}"'
+          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode acceptEdits --setting-sources user --disallowedTools "Agent" --allowedTools "Read(./**),Read(//tmp/review-loop-apply-prompt.txt),Read(//tmp/coderabbit-threads.json),Read(//tmp/claude-threads.json),Read(//tmp/coderabbit-bodies.json),Read(//tmp/latest-loop.json),Edit(./**)" --json-schema "{\"type\":\"object\",\"properties\":{\"applied\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},\"skipped\":{\"type\":\"array\"},\"bodyApplied\":{\"type\":\"boolean\"},\"summary\":{\"type\":\"string\"}},\"required\":[\"applied\",\"skipped\",\"bodyApplied\",\"summary\"]}"'
           prompt: |
             Read /tmp/review-loop-apply-prompt.txt and follow that apply task.
             Return the decision JSON. Do not merge, approve, or push. Leave file edits in the working tree.
@@ -599,13 +622,14 @@ jobs:
           set -euo pipefail
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, roundAppliedIds, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const rawDecision = JSON.parse(readFileSync("/tmp/review-loop-apply.json", "utf8"));
             const action = process.env.ACTION;
             const threadPath = action === "claude_apply_coderabbit" ? "/tmp/coderabbit-threads.json" : "/tmp/claude-threads.json";
-            const decision = completeApplyDecision(rawDecision, JSON.parse(readFileSync(threadPath, "utf8")));
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8")));
             const latest = latestLoopState(comments);
+            const previous = roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? process.env.FROM_SHA);
+            const decision = completeApplyDecision(rawDecision, JSON.parse(readFileSync(threadPath, "utf8")), previous);
             const changed = process.env.CHANGED === "true";
             const phase = action === "claude_apply_coderabbit"
               ? (changed ? "claude-applied" : "claude-apply-skipped")
@@ -717,7 +741,7 @@ jobs:
           allowed_bots: coderabbitai,coderabbitai[bot],github-actions[bot]
           include_fix_links: 'false'
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode default --setting-sources user --disallowedTools "Agent,Edit,Write,NotebookEdit" --allowedTools "Read(./**),Read(/tmp/review-loop-check-prompt.txt),Read(/tmp/applied-comments.json),Read(/tmp/apply.diff),Read(/tmp/coderabbit-bodies.json),Grep,Glob" --json-schema "{\"type\":\"object\",\"properties\":{\"pass\":{\"type\":\"boolean\"},\"applied\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"fixed\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"fixed\"]}},\"extraChanges\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"pass\",\"applied\",\"extraChanges\",\"reason\"]}"'
+          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode default --setting-sources user --disallowedTools "Agent,Edit,Write,NotebookEdit" --allowedTools "Read(./**),Read(//tmp/review-loop-check-prompt.txt),Read(//tmp/applied-comments.json),Read(//tmp/apply.diff),Read(//tmp/coderabbit-bodies.json)" --json-schema "{\"type\":\"object\",\"properties\":{\"pass\":{\"type\":\"boolean\"},\"applied\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"fixed\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"fixed\"]}},\"extraChanges\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"pass\",\"applied\",\"extraChanges\",\"reason\"]}"'
           prompt: |
             Read /tmp/review-loop-check-prompt.txt and follow that check task.
             Return the verdict JSON. Do not edit product files, push, approve, or merge.
@@ -781,7 +805,7 @@ jobs:
           gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"
 
       - name: Record a loop step that did not finish
-        if: always() && (failure() || cancelled()) && steps.current.outputs.stale != 'true'
+        if: failure() && steps.current.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -792,26 +816,14 @@ jobs:
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/fail-comments.json
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { encodeLoopMarker, latestLoopState, flattenComments, unfinishedStepState } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/fail-comments.json", "utf8")));
             const latest = latestLoopState(comments);
             const action = process.env.ACTION;
             const head = process.env.HEAD_SHA;
             if (latest && (latest.phase === "claude-applied" || latest.phase === "cursor-applied") && String(latest.fromSha ?? "") === head) process.exit(0);
-            const phase = action === "cursor_check_claude_fix" || action === "claude_apply_coderabbit"
-              ? (action === "cursor_check_claude_fix" ? "cursor-check-error" : "claude-apply-failed")
-              : (action === "claude_check_cursor_fix" ? "claude-check-error" : "cursor-apply-failed");
-            const retry = isRetryOfHead(latest, head);
-            const state = {
-              phase,
-              roundSha: retry ? (latest.roundSha ?? latest.fromSha ?? head) : head,
-              fromSha: head,
-              toSha: head,
-              applied: latest?.applied ?? [],
-              reason: retry ? (latest.reason ?? "the loop step did not finish") : "the loop step did not finish",
-              summary: "the loop step did not finish"
-            };
-            const body = `The review loop recorded ${phase} for ${head}. The step did not finish. Do not merge.\n${encodeLoopMarker(state)}`;
+            const state = unfinishedStepState({ latest, headSha: head, action });
+            const body = `The review loop recorded ${state.phase} for ${head}. The step did not finish. Do not merge.\n${encodeLoopMarker(state)}`;
             writeFileSync("/tmp/loop-comment.txt", body);
           '
           if [ -f /tmp/loop-comment.txt ]; then
@@ -896,13 +908,14 @@ jobs:
           cp /tmp/review-loop-artifact/claude-threads.json /tmp/claude-threads.json || echo '[]' > /tmp/claude-threads.json
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, roundAppliedIds, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const rawDecision = JSON.parse(readFileSync("/tmp/review-loop-apply.json", "utf8"));
             const action = process.env.ACTION;
             const threadPath = action === "claude_apply_coderabbit" ? "/tmp/coderabbit-threads.json" : "/tmp/claude-threads.json";
-            const decision = completeApplyDecision(rawDecision, JSON.parse(readFileSync(threadPath, "utf8")));
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8")));
             const latest = latestLoopState(comments);
+            const previous = roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? process.env.FROM_SHA);
+            const decision = completeApplyDecision(rawDecision, JSON.parse(readFileSync(threadPath, "utf8")), previous);
             const retry = isRetryOfHead(latest, process.env.FROM_SHA);
             const phase = action === "claude_apply_coderabbit" ? "claude-applied" : "cursor-applied";
             const state = {
@@ -930,13 +943,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
           HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
+          TO_SHA: ${{ steps.push.outputs.to_sha }}
           ACTION: ${{ needs.decide.outputs.action }}
         run: |
           set -euo pipefail
-          phase=$([ "$ACTION" = "claude_apply_coderabbit" ] && echo claude-apply-failed || echo cursor-apply-failed)
-          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            -f body="The review loop recorded ${phase} for ${HEAD_SHA}. The publish step did not finish. Do not merge.
-          <!-- review-loop:v1
-          {\"phase\":\"${phase}\",\"roundSha\":\"${HEAD_SHA}\",\"fromSha\":\"${HEAD_SHA}\",\"toSha\":\"${HEAD_SHA}\",\"summary\":\"the publish step did not finish\"}
-          -->"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/publish-fail-comments.json
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync, existsSync } from "node:fs";
+            import { encodeLoopMarker, latestLoopState, flattenComments, publishFailureState, completeApplyDecision, roundAppliedIds } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            const comments = flattenComments(JSON.parse(readFileSync("/tmp/publish-fail-comments.json", "utf8")));
+            const latest = latestLoopState(comments);
+            const action = process.env.ACTION;
+            let decision = null;
+            if (existsSync("/tmp/review-loop-artifact/review-loop-apply.json")) {
+              const raw = JSON.parse(readFileSync("/tmp/review-loop-artifact/review-loop-apply.json", "utf8"));
+              const threadPath = action === "claude_apply_coderabbit"
+                ? "/tmp/review-loop-artifact/coderabbit-threads.json"
+                : "/tmp/review-loop-artifact/claude-threads.json";
+              const threads = existsSync(threadPath) ? JSON.parse(readFileSync(threadPath, "utf8")) : [];
+              const previous = roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? process.env.HEAD_SHA);
+              decision = completeApplyDecision(raw, threads, previous);
+            }
+            const state = publishFailureState({
+              latest,
+              headSha: process.env.HEAD_SHA,
+              toSha: process.env.TO_SHA,
+              action,
+              decision
+            });
+            const note = state.toSha && state.toSha !== process.env.HEAD_SHA
+              ? "The push finished, so the fix still needs a check."
+              : "The publish step did not finish.";
+            writeFileSync("/tmp/loop-comment.txt", `The review loop recorded ${state.phase} for ${state.toSha}. ${note} Do not merge.\n${encodeLoopMarker(state)}`);
+          '
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$(cat /tmp/loop-comment.txt)"
           gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"

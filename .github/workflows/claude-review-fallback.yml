@@ -248,7 +248,7 @@ jobs:
             const pages = JSON.parse(readFileSync("/tmp/pause-comments.json", "utf8"));
             const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
             const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.join("\n"));
+            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
           '
           echo '{}' > /tmp/permissions.json
           while IFS= read -r login; do
@@ -533,7 +533,7 @@ jobs:
             const pages = JSON.parse(readFileSync("/tmp/resume-comments.json", "utf8"));
             const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
             const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.join("\n"));
+            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
           '
           echo '{}' > /tmp/permissions.json
           while IFS= read -r login; do
