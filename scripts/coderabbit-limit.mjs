@@ -2,6 +2,8 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const CODERABBIT_LOGINS = new Set(['coderabbitai', 'coderabbitai[bot]'])
+const MARKER_AUTHORS = new Set(['github-actions[bot]'])
+const REVIEW_AUTHORS = new Set(['claude[bot]', 'github-actions[bot]'])
 const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const NON_LIMIT_CHECK_TITLES = new Set([
@@ -32,9 +34,43 @@ export function fallbackMarker(sha) {
   return `<!-- claude-review-fallback:${sha} -->`
 }
 
+export function flattenComments(comments) {
+  if (!Array.isArray(comments)) return []
+  if (comments.length > 0 && Array.isArray(comments[0])) return comments.flat()
+  return comments
+}
+
 export function alreadyReviewedHead(comments, sha) {
   const marker = fallbackMarker(sha)
-  return (comments ?? []).some((comment) => String(comment?.body ?? '').includes(marker))
+  return flattenComments(comments).some(
+    (comment) =>
+      MARKER_AUTHORS.has(String(comment?.user?.login ?? '')) &&
+      String(comment?.body ?? '').includes(marker)
+  )
+}
+
+export function alreadyPostedLineComments(comments, sha) {
+  const head = String(sha ?? '')
+  if (!head) return false
+  return flattenComments(comments).some(
+    (comment) =>
+      REVIEW_AUTHORS.has(String(comment?.user?.login ?? '')) &&
+      String(comment?.original_commit_id ?? '') === head
+  )
+}
+
+export function reviewedHeadDecision({ issueComments, reviewComments, sha }) {
+  const head = String(sha ?? '')
+  if (!head) {
+    return { skip: false, reason: 'missing head sha' }
+  }
+  if (alreadyReviewedHead(issueComments, head)) {
+    return { skip: true, reason: `Claude already reviewed ${head}` }
+  }
+  if (alreadyPostedLineComments(reviewComments, head)) {
+    return { skip: true, reason: `Claude already posted line comments on ${head}` }
+  }
+  return { skip: false, reason: `no completed Claude review for ${head}` }
 }
 
 function skip(reason) {
@@ -113,7 +149,36 @@ function writeOutputs(decision) {
   )
 }
 
+function writeDedupOutputs(decision) {
+  const path = process.env.GITHUB_OUTPUT
+  if (!path) return
+  appendFileSync(
+    path,
+    [`skip=${decision.skip ? 'true' : 'false'}`, `reason=${decision.reason}`].join('\n') + '\n'
+  )
+}
+
+function readComments(path) {
+  if (!path) return []
+  return flattenComments(JSON.parse(readFileSync(path, 'utf8')))
+}
+
+function mainDedup() {
+  const decision = reviewedHeadDecision({
+    issueComments: readComments(process.env.ISSUE_COMMENTS_PATH),
+    reviewComments: readComments(process.env.REVIEW_COMMENTS_PATH),
+    sha: process.env.HEAD_SHA
+  })
+  console.log(decision.reason)
+  writeDedupOutputs(decision)
+}
+
 function main() {
+  if (process.argv.includes('--dedup')) {
+    mainDedup()
+    return
+  }
+
   const eventName = process.env.GITHUB_EVENT_NAME
   const eventPath = process.env.GITHUB_EVENT_PATH
   if (!eventName || !eventPath) {

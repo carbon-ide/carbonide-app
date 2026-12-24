@@ -4,9 +4,9 @@ name: Claude review fallback
 # only when CodeRabbit says the included review limit is reached, or when a
 # maintainer dispatches a trial. It does not review every push.
 #
-# The pull_request trigger is only for the one trial of this branch before the
-# workflow exists on main. issue_comment, check_run, and workflow_dispatch run
-# from the default branch after merge.
+# The pull_request trigger is only for the trial of this branch before the
+# workflow exists on main. Remove it before merge. issue_comment, check_run,
+# and workflow_dispatch run from the default branch after merge.
 #
 # Model and effort are pinned in the Compose Claude args step:
 #   --model claude-opus-5-6 --effort max
@@ -54,6 +54,8 @@ jobs:
         run: node scripts/coderabbit-limit.mjs
 
   relay-rate-limit-check:
+    # The job condition only avoids a runner for unrelated checks. The script
+    # is the decision that actually dispatches the review.
     if: >
       github.event_name == 'check_run' &&
       github.event.check_run.name == 'CodeRabbit' &&
@@ -64,23 +66,31 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - uses: actions/checkout@v7
+      - name: Decide whether the rate-limit check should start a review
+        id: decide
+        run: node scripts/coderabbit-limit.mjs
       - name: Dispatch the fallback review
+        if: steps.decide.outputs.should_run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.check_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ steps.decide.outputs.pr_number }}
         run: |
           set -euo pipefail
           if [ -z "${PR_NUMBER}" ]; then
             echo "Rate-limit check has no pull request number"
             exit 0
           fi
-          gh workflow run claude-review-fallback.yml --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"
+          gh workflow run claude-review-fallback.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"
 
   review:
     needs: decide
     if: needs.decide.outputs.should_run == 'true'
     runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 45
+    concurrency:
+      group: claude-review-fallback-${{ needs.decide.outputs.pr_number }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: write
@@ -120,6 +130,9 @@ jobs:
           echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
           echo "base_ref=${base_ref}" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/checkout@v7
+        if: steps.pr.outputs.skip != 'true'
+
       - name: Skip a head that Claude already reviewed
         id: dedup
         if: steps.pr.outputs.skip != 'true'
@@ -129,26 +142,35 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          marker="<!-- claude-review-fallback:${HEAD_SHA} -->"
-          if gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --jq '.[].body' | grep -F -q "$marker"; then
-            echo "Claude already reviewed ${HEAD_SHA}"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" \
-            --jq --arg sha "$HEAD_SHA" '.[] | select(.commit_id == $sha) | .user.login' \
-            | grep -E -q '^(claude\[bot\]|github-actions\[bot\])$'; then
-            echo "Claude already posted line comments on ${HEAD_SHA}"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" > /tmp/review-comments.json
+          ISSUE_COMMENTS_PATH=/tmp/issue-comments.json \
+            REVIEW_COMMENTS_PATH=/tmp/review-comments.json \
+            node scripts/coderabbit-limit.mjs --dedup
 
       - uses: actions/checkout@v7
         if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
         with:
           ref: ${{ steps.pr.outputs.head_sha }}
           fetch-depth: 0
+
+      - name: Restore trusted Claude config for dispatched reviews
+        if: >
+          steps.pr.outputs.skip != 'true' &&
+          steps.dedup.outputs.skip != 'true' &&
+          github.event_name == 'workflow_dispatch'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$DEFAULT_BRANCH"
+          paths=(.claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
+          for path in "${paths[@]}"; do
+            rm -rf "$path"
+            if git cat-file -e "origin/${DEFAULT_BRANCH}:${path}" 2>/dev/null; then
+              git checkout "origin/${DEFAULT_BRANCH}" -- "$path"
+            fi
+          done
 
       - uses: actions/setup-node@v7
         if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
@@ -233,7 +255,7 @@ jobs:
         run: |
           set -euo pipefail
           # Pin model and effort here. Change --effort to low, medium, high, xhigh, or max.
-          args='--model claude-opus-5-6 --effort max --permission-mode default --disallowedTools Agent,Edit,Write,NotebookEdit --allowedTools Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh pr view *),Bash(gh pr diff *)'
+          args='--model claude-opus-5-6 --effort max --permission-mode default --setting-sources user --strict-mcp-config --disallowedTools Agent,Edit,Write,NotebookEdit --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh pr view *),Bash(gh pr diff *)"'
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             args="${args} --mcp-config ${{ steps.mcp.outputs.file }}"
           fi
@@ -251,8 +273,8 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # App-token exchange requires this workflow to match main. Use the
           # job token until that is true so a trial can post review comments.
-          github_token: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && '' || github.token }}
-          allowed_bots: coderabbitai,coderabbitai[bot]
+          github_token: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.token || '' }}
+          allowed_bots: coderabbitai,coderabbitai[bot],github-actions[bot]
           include_fix_links: 'false'
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
           claude_args: ${{ steps.args.outputs.claude_args }}
@@ -267,7 +289,7 @@ jobs:
             HEAD SHA: ${{ steps.pr.outputs.head_sha }}
 
             Review the pull request diff against the base branch. Look at correctness, security, and missing tests.
-            For each concrete finding, call mcp__github_inline_comment__create_inline_comment with confirmed=true on the changed file and line.
+            For each concrete finding, call mcp__github_inline_comment__create_inline_comment with confirmed=true and commit_id set to the HEAD SHA above, on the changed file and line.
             If there are no findings, say so in your final reply. Do not post a pull request approval.
 
       - name: Fail if Claude did not actually review
