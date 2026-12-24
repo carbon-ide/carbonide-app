@@ -143,6 +143,45 @@ describe('review threads', () => {
     expect(unresolvedClaudeReviewThreads(botReply, passed)).toEqual([])
   })
 
+  it('reopens a skipped or passed comment when a person replied after the threads were loaded', () => {
+    const thread = [
+      { id: 31, user: 'coderabbitai', body: 'guard this', isResolved: false, created_at: '2026-12-24T01:00:00Z' },
+      {
+        id: 32,
+        in_reply_to_id: 31,
+        user: 'lejio',
+        permission: 'write',
+        body: 'please apply this',
+        isResolved: false,
+        created_at: '2026-12-24T01:10:00Z'
+      }
+    ]
+    const skipped = [
+      loopComment(
+        {
+          phase: 'claude-apply-skipped',
+          applied: [],
+          skipped: [{ id: 31, reason: 'not yet' }],
+          loadedAt: '2026-12-24T01:05:00Z'
+        },
+        8
+      )
+    ]
+    expect(unresolvedCodeRabbitThreads(thread, skipped).map((item) => item.id)).toEqual([31])
+    const passed = [
+      loopComment(
+        { phase: 'cursor-check-passed', applied: [31], loadedAt: '2026-12-24T01:05:00Z' },
+        9
+      )
+    ]
+    expect(unresolvedCodeRabbitThreads(thread, passed).map((item) => item.id)).toEqual([31])
+    const early = [
+      thread[0],
+      { ...thread[1], created_at: '2026-12-24T01:04:00Z' }
+    ]
+    expect(unresolvedCodeRabbitThreads(early, skipped)).toEqual([])
+  })
+
   it('leaves replies from accounts without write access out of the check prompt', () => {
     const selected = appliedCheckComments(
       [
@@ -1203,6 +1242,12 @@ describe('review loop workflow', () => {
     expect(workflow).not.toContain('allowedTools "Read,Grep,Glob')
     expect(workflow).not.toContain('Bash(git diff *)')
     expect(workflow).toContain('claude-retry-unchanged')
+    expect(workflow).toContain('threads-loaded-at')
+    expect(workflow).toContain('Could not fetch ${head_sha}')
+    expect(workflow).toContain('Could not relay the review loop')
+    expect(workflow).toContain('Could not post the stop notice')
+    expect(workflow).toContain('applied.length === 0 && !bodyApplied')
+    expect(workflow).toContain('review-body finding but left the tree unchanged')
     expect(workflow).toContain('CURSOR_AGENT_PROMPT_PATH')
     expect(workflow).toContain('git status --porcelain')
     expect(workflow).toContain('contents: read')

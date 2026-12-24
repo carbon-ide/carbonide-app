@@ -199,7 +199,7 @@ export function passedAppliedTimes(comments) {
   const times = new Map()
   for (const state of loopStates(comments)) {
     if (!PASSED_PHASES.has(String(state.phase ?? ''))) continue
-    for (const id of appliedIds(state)) times.set(id, String(state.createdAt ?? ''))
+    for (const id of appliedIds(state)) times.set(id, String(state.loadedAt || state.createdAt || ''))
   }
   return times
 }
@@ -232,7 +232,7 @@ export function skippedThreadIds(comments) {
 }
 
 function threadHasReplyAfter(thread, state) {
-  const skipTime = String(state?.createdAt ?? '')
+  const skipTime = String(state?.loadedAt || state?.createdAt || '')
   if (!skipTime) return false
   return (thread.comments ?? []).some((comment) => {
     if (!comment.in_reply_to_id) return false

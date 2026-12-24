@@ -156,7 +156,18 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git fetch --no-tags origin "$head_sha" "+refs/heads/${base_ref}:refs/remotes/origin/${base_ref}"
+          fetched=false
+          for _ in 1 2 3 4 5; do
+            if git fetch --no-tags origin "$head_sha" "+refs/heads/${base_ref}:refs/remotes/origin/${base_ref}"; then
+              fetched=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$fetched" != true ]; then
+            echo "Could not fetch ${head_sha} and ${base_ref}"
+            exit 1
+          fi
           base_sha=$(git merge-base "origin/${base_ref}" "$head_sha")
           if [ -z "$base_sha" ]; then
             echo "merge base is empty"
@@ -272,17 +283,39 @@ jobs:
           reason=$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const text = readFileSync(process.env.GITHUB_OUTPUT, "utf8"); const line = text.split("\n").find((entry) => entry.startsWith("reason=")); console.log(line ? line.slice(7) : "")')
           if [[ "$reason" == *"too many times"* ]] || [[ "$reason" == *"needs a person"* ]]; then
             if ! grep -q "review-loop-limit:${HEAD_SHA}" /tmp/issue-comments.json; then
-              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-                -f body="Review loop stopped for \`${HEAD_SHA}\`. A person needs to look at the fix. Do not merge.
-          <!-- review-loop-limit:${HEAD_SHA} -->"
+              posted=false
+              for _ in 1 2 3 4 5; do
+                if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                  -f body="Review loop stopped for \`${HEAD_SHA}\`. A person needs to look at the fix. Do not merge.
+          <!-- review-loop-limit:${HEAD_SHA} -->"; then
+                  posted=true
+                  break
+                fi
+                sleep 5
+              done
+              if [ "$posted" != true ]; then
+                echo "Could not post the stop notice for ${HEAD_SHA}"
+                exit 1
+              fi
             fi
           fi
           notice=$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const text = readFileSync(process.env.GITHUB_OUTPUT, "utf8"); const line = text.split("\n").find((entry) => entry.startsWith("notice=")); console.log(line ? line.slice(7) : "")')
           if [ "$notice" = "needs-review" ]; then
             if ! grep -q "review-loop-needs-review:${HEAD_SHA}" /tmp/issue-comments.json; then
-              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-                -f body="The fix check passed for \`${HEAD_SHA}\`, and CodeRabbit is paused, so this commit still needs a review. Do not merge.
-          <!-- review-loop-needs-review:${HEAD_SHA} -->"
+              posted=false
+              for _ in 1 2 3 4 5; do
+                if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                  -f body="The fix check passed for \`${HEAD_SHA}\`, and CodeRabbit is paused, so this commit still needs a review. Do not merge.
+          <!-- review-loop-needs-review:${HEAD_SHA} -->"; then
+                  posted=true
+                  break
+                fi
+                sleep 5
+              done
+              if [ "$posted" != true ]; then
+                echo "Could not post the needs-review notice for ${HEAD_SHA}"
+                exit 1
+              fi
             fi
           fi
 
@@ -298,7 +331,18 @@ jobs:
           PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
         run: |
           set -euo pipefail
-          gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"
+          relayed=false
+          for _ in 1 2 3 4 5; do
+            if gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"; then
+              relayed=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$relayed" != true ]; then
+            echo "Could not relay the review loop for pull request ${PR_NUMBER}"
+            exit 1
+          fi
           echo "relayed=true" >> "$GITHUB_OUTPUT"
 
   run:
@@ -470,6 +514,7 @@ jobs:
           HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
         run: |
           set -euo pipefail
+          date -u +%Y-%m-%dT%H:%M:%SZ > /tmp/threads-loaded-at
           fetch_to() {
             local dest=$1
             shift
@@ -677,9 +722,10 @@ jobs:
           if node --input-type=module -e 'import { readFileSync } from "node:fs"; import { isRetryOfHead } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs"; const latest = JSON.parse(readFileSync("/tmp/latest-loop.json", "utf8")); process.exit(isRetryOfHead(latest, process.env.FROM_SHA) ? 0 : 1)'; then
             retry=true
           fi
+          body_applied=$(jq -r '.bodyApplied == true' /tmp/review-loop-apply.json)
           if [ -z "$(git status --porcelain)" ]; then
-            if [ "$applied_count" -gt 0 ] && [ "$retry" != true ]; then
-              echo "apply listed comments but left the tree unchanged"
+            if [ "$retry" != true ] && { [ "$applied_count" -gt 0 ] || [ "$body_applied" = true ]; }; then
+              echo "apply listed comments or a review-body finding but left the tree unchanged"
               exit 1
             fi
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -730,7 +776,9 @@ jobs:
               ? (changed ? "claude-applied" : "claude-apply-skipped")
               : (changed ? "cursor-applied" : "cursor-apply-skipped");
             const retry = isRetryOfHead(latest, process.env.FROM_SHA);
-            const unchangedRetry = retry && !changed;
+            const applied = decision.applied ?? [];
+            const bodyApplied = (retry && latest?.bodyApplied === true) || decision.bodyApplied === true;
+            const unchangedRetry = retry && !changed && applied.length === 0 && !bodyApplied;
             const recorded = unchangedRetry
               ? (action === "claude_apply_coderabbit" ? "claude-retry-unchanged" : "cursor-retry-unchanged")
               : phase;
@@ -739,9 +787,10 @@ jobs:
               roundSha: retry ? (latest.roundSha ?? latest.fromSha) : process.env.FROM_SHA,
               fromSha: process.env.FROM_SHA,
               toSha: process.env.TO_SHA,
-              applied: decision.applied ?? [],
+              loadedAt: readFileSync("/tmp/threads-loaded-at", "utf8").trim(),
+              applied,
               skipped: decision.skipped ?? [],
-              bodyApplied: (retry && latest?.bodyApplied === true) || decision.bodyApplied === true,
+              bodyApplied,
               bodySkipped: decision.bodyApplied === false && !(retry && latest?.bodyApplied === true),
               summary: decision.summary ?? ""
             };
@@ -883,6 +932,7 @@ jobs:
               roundSha: latest.roundSha ?? latest.fromSha,
               fromSha: latest.fromSha,
               toSha: process.env.HEAD_SHA,
+              loadedAt: readFileSync("/tmp/threads-loaded-at", "utf8").trim(),
               applied: JSON.parse(readFileSync("/tmp/applied-ids.json", "utf8")),
               reason: evaluated.reason ?? verdict.reason ?? "",
               extraChanges: Boolean(verdict.extraChanges)
@@ -1015,6 +1065,7 @@ jobs:
               roundSha: retry ? (latest.roundSha ?? latest.fromSha) : process.env.FROM_SHA,
               fromSha: process.env.FROM_SHA,
               toSha: process.env.TO_SHA,
+              loadedAt: readFileSync("/tmp/threads-loaded-at", "utf8").trim(),
               applied: decision.applied ?? [],
               skipped: decision.skipped ?? [],
               bodyApplied: (retry && latest?.bodyApplied === true) || decision.bodyApplied === true,
