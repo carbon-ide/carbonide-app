@@ -977,6 +977,27 @@ describe('coderabbit-limit CLI', () => {
     })
     expect(confirmed.result.status).toBe(1)
     expect(confirmed.output).toContain('paused=false')
+
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              output: { title: 'Review paused' }
+            }
+          ]
+        }
+      ])
+    )
+    const confirmedPause = runScript(['--confirmed-paused'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(confirmedPause.result.status).toBe(0)
+    expect(confirmedPause.output).toContain('paused=true')
   })
 
   it('runs the CLI when the script path contains a space', () => {
@@ -1147,6 +1168,25 @@ describe('coderabbit-limit CLI', () => {
     expect(resumed.result.status).toBe(0)
   })
 
+  it('writes the looked-up permission onto each comment', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-annotate-'))
+    const comments = join(dir, 'comments.json')
+    const permissions = join(dir, 'permissions.json')
+    writeFileSync(
+      comments,
+      JSON.stringify([{ user: { login: 'lejio' }, body: '@coderabbitai pause' }])
+    )
+    writeFileSync(permissions, JSON.stringify({ lejio: 'admin' }))
+    const { result } = runScript(['--annotate-permissions'], {
+      COMMENTS_PATH: comments,
+      PERMISSIONS_PATH: permissions
+    })
+    expect(result.status).toBe(0)
+    expect(JSON.parse(readFileSync(comments, 'utf8'))).toEqual([
+      { user: { login: 'lejio' }, body: '@coderabbitai pause', permission: 'admin' }
+    ])
+  })
+
   it('marks a pause author unreadable when the permission lookup failed', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit-unreadable-'))
     const comments = join(dir, 'comments.json')
@@ -1240,8 +1280,8 @@ describe('fallback review diff', () => {
       workflow.indexOf('Pause CodeRabbit for the Claude review'),
       workflow.indexOf('Skip if CodeRabbit is still reviewing this head')
     )
-    expect(pauseStep.indexOf('echo "resume=true" >> "$GITHUB_OUTPUT"')).toBeGreaterThan(-1)
-    expect(pauseStep.indexOf('echo "resume=true" >> "$GITHUB_OUTPUT"')).toBeLessThan(
+    expect(pauseStep.lastIndexOf('echo "resume=true" >> "$GITHUB_OUTPUT"')).toBeGreaterThan(-1)
+    expect(pauseStep.lastIndexOf('echo "resume=true" >> "$GITHUB_OUTPUT"')).toBeLessThan(
       pauseStep.indexOf("-f body='@coderabbitai pause'")
     )
     expect(workflow).not.toContain(
