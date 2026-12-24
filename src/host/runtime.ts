@@ -121,6 +121,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       if (currentRoot && openCanonical && run.canonicalRoot === openCanonical) {
         return { ...run, projectRoot: currentRoot }
       }
+      // A link can be pointed at another project after the run started. Its old path no longer names this run's project.
+      if (currentRoot && run.projectRoot === currentRoot) {
+        return { ...run, projectRoot: run.canonicalRoot }
+      }
       return run
     })
   }
@@ -130,8 +134,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (!currentRoot) {
       return false
     }
-    const run = runsForOpenProject().find((entry) => entry.id === runId)
-    return run !== undefined && run.projectRoot !== currentRoot && run.canonicalRoot !== currentRoot
+    const run = agentRuns.list().find((entry) => entry.id === runId)
+    return run !== undefined && run.canonicalRoot !== canonicalOpenRoot()
   }
 
   function publishRuns(): AgentRunList {

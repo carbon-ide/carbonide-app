@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, type TestContext } from 'vitest'
@@ -1013,6 +1013,44 @@ describe('agent run isolation', () => {
     expect(published?.projectRoot).toBe(link)
     expect(realpathSync(published?.projectRoot ?? '')).toBe(realpathSync(root))
     await host.handleRequest({ id: 'discard-link', type: 'agent-run.discard', runId: started.run.id })
+  })
+
+  it('refuses to stop or discard a run after its link is pointed at another project', async (context) => {
+    const first = writeNextApp('retarget-first')
+    const second = writeNextApp('retarget-second')
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')
+    try {
+      symlinkSync(first, link)
+    } catch (error) {
+      skipWithoutSymlinks(context, error)
+    }
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open-first', type: 'project.open', path: link })
+    await host.handleRequest({ id: 'start-first', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-first')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    const runId = started.run.id
+    unlinkSync(link)
+    symlinkSync(second, link)
+    await host.handleRequest({ id: 'open-second', type: 'project.open', path: link })
+    const published = recorder.runUpdates.at(-1)?.runs.find((run) => run.id === runId)
+    expect(published?.projectRoot).toBe(realpathSync(first))
+    await host.handleRequest({ id: 'stop-second', type: 'agent-run.stop', runId })
+    await host.handleRequest({ id: 'discard-second', type: 'agent-run.discard', runId })
+    for (const id of ['stop-second', 'discard-second']) {
+      expect(recorder.responses).toContainEqual(expect.objectContaining({ id, type: 'agent-run.rejected' }))
+    }
+    expect(readFileSync(join(started.run.cwd, 'app/page.tsx'), 'utf8')).toContain('retarget-first')
+    await host.handleRequest({ id: 'open-owner', type: 'project.open', path: first })
+    await host.handleRequest({ id: 'discard-owner', type: 'agent-run.discard', runId })
+    expect(recorder.responses).toContainEqual({ id: 'discard-owner', type: 'agent-run.discarded' })
   })
 })
 
