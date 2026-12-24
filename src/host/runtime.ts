@@ -69,6 +69,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let projectQueue: Promise<void> = Promise.resolve()
   let graphSnapshot: GraphSnapshot | null = null
   let sourceHashes: SourceHashes | null = null
+  let computeHashes: (() => SourceHashes) | null = null
   let generation = 0
   let loadSeq = 0
   let settledSeq = 0
@@ -103,6 +104,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function clearGraph(): void {
     graphSnapshot = null
     sourceHashes = null
+    computeHashes = null
+  }
+
+  /** Hashes of the published graph. The first call after a publish computes them and releases the source text. */
+  function getSourceHashes(): SourceHashes | null {
+    if (computeHashes) {
+      sourceHashes = computeHashes()
+      computeHashes = null
+    }
+    return sourceHashes
   }
 
   function invalidateLoads(): void {
@@ -178,7 +189,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     settledSeq = seq
     generation += 1
-    sourceHashes = loaded.hashes ?? null
+    sourceHashes = null
+    computeHashes = loaded.hashes ?? null
     graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
     send({
       type: HOST_MESSAGE.event,
@@ -535,7 +547,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     attachPort,
     handleRequest,
     notifyChanged: (root, paths) => notifyChanged(root, paths),
-    getSourceHashes: () => sourceHashes,
+    getSourceHashes,
     stop: () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()

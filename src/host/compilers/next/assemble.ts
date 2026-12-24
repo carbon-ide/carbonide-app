@@ -41,7 +41,7 @@ export function assemble(
           file,
           file,
           true,
-          parsedByPath.get(file)?.doc ?? fileDoc(file, textByPath)
+          isCode(file) ? (parsedByPath.get(file)?.doc ?? null) : fileDoc(file, textByPath)
         )
       )
     }
@@ -77,7 +77,7 @@ export function assemble(
       parent: null,
       showOnApp: true,
       group: null,
-      doc: file?.doc ?? fileDoc(item.file, textByPath),
+      doc: file ? file.doc : fileDoc(item.file, textByPath),
       symbol: null
     }
     canvasForFile.set(item.file, node.id)
@@ -128,6 +128,7 @@ export function assemble(
       .filter((file): file is string => file !== null)
   )
 
+  const styled = new Set<string>()
   for (const file of parsed) {
     const showStyles = structuralFiles.has(file.path) || shownModules.has(file.path)
     if (!showStyles) {
@@ -137,17 +138,21 @@ export function assemble(
     for (const target of resolvedImports.get(file.path) ?? []) {
       if (isStyle(target)) {
         const id = `style:${target}`
-        pushNode(
-          graph,
-          simpleNode(
-            'style',
-            id,
-            target.split('/').pop() ?? target,
-            target,
-            true,
-            fileDoc(target, textByPath)
+        // Read a shared stylesheet's doc once, not once per import.
+        if (!styled.has(target)) {
+          styled.add(target)
+          pushNode(
+            graph,
+            simpleNode(
+              'style',
+              id,
+              target.split('/').pop() ?? target,
+              target,
+              true,
+              fileDoc(target, textByPath)
+            )
           )
-        )
+        }
         pushEdge(graph, { kind: 'styles', from, to: id, label: '' })
       } else if (isAsset(target)) {
         const id = `asset:${target}`

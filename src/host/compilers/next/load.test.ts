@@ -190,8 +190,8 @@ describe('loadProject', () => {
         return
       }
       expect(loaded.unreadable).toContain('lib/greet.ts')
-      expect(loaded.hashes?.files['lib/greet.ts']).toBeUndefined()
-      expect(loaded.hashes?.files['app/page.tsx']).toEqual(expect.any(String))
+      expect(loaded.hashes?.().files['lib/greet.ts']).toBeUndefined()
+      expect(loaded.hashes?.().files['app/page.tsx']).toEqual(expect.any(String))
       expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
       expect(loaded.graph.nodes.some((node) => node.label === 'greet')).toBe(false)
     } finally {
@@ -559,11 +559,11 @@ describe('loadProject', () => {
     expect(greet?.doc).toBeNull()
     expect(loaded.graph.nodes.find((node) => node.id === 'file:lib/greet.ts')?.symbol).toBeNull()
     expect(loaded.hashes).toBeDefined()
-    expect(loaded.hashes?.files['lib/greet.ts']).toEqual(expect.any(String))
-    expect(loaded.hashes?.symbols['fn:lib/greet.ts::greet:0']).toEqual(expect.any(String))
-    expect(loaded.hashes?.groups['feat:shared:lib']).toEqual(expect.any(String))
+    expect(loaded.hashes?.().files['lib/greet.ts']).toEqual(expect.any(String))
+    expect(loaded.hashes?.().symbols['fn:lib/greet.ts::greet:0']).toEqual(expect.any(String))
+    expect(loaded.hashes?.().groups['feat:shared:lib']).toEqual(expect.any(String))
     expect(JSON.stringify(loaded.graph).includes('sourceHash')).toBe(false)
-    expect(JSON.stringify(loaded.graph).includes(loaded.hashes?.files['lib/greet.ts'] ?? 'missing')).toBe(
+    expect(JSON.stringify(loaded.graph).includes(loaded.hashes?.().files['lib/greet.ts'] ?? 'missing')).toBe(
       false
     )
   })
@@ -589,8 +589,8 @@ describe('loadProject', () => {
     if (!first.hashes) {
       return
     }
-    const group = first.hashes.groups['feat:shared:lib']
-    const fileHash = first.hashes.files['lib/greet.ts']
+    const group = first.hashes().groups['feat:shared:lib']
+    const fileHash = first.hashes().files['lib/greet.ts']
 
     writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 2 }\n')
     const edited = await loadProject(root)
@@ -602,9 +602,9 @@ describe('loadProject', () => {
     if (!edited.hashes) {
       return
     }
-    expect(edited.hashes.groups['feat:shared:lib']).toBe(group)
-    expect(edited.hashes.groups['cap:shared']).toBe(first.hashes.groups['cap:shared'])
-    expect(edited.hashes.files['lib/greet.ts']).not.toBe(fileHash)
+    expect(edited.hashes().groups['feat:shared:lib']).toBe(group)
+    expect(edited.hashes().groups['cap:shared']).toBe(first.hashes().groups['cap:shared'])
+    expect(edited.hashes().files['lib/greet.ts']).not.toBe(fileHash)
 
     writeFileSync(join(root, 'lib/wave.ts'), 'export function wave() { return 1 }\n')
     writeFileSync(
@@ -624,8 +624,8 @@ describe('loadProject', () => {
     if (!added.hashes) {
       return
     }
-    expect(added.hashes.groups['feat:shared:lib']).not.toBe(group)
-    expect(added.hashes.groups['cap:shared']).not.toBe(first.hashes.groups['cap:shared'])
+    expect(added.hashes().groups['feat:shared:lib']).not.toBe(group)
+    expect(added.hashes().groups['cap:shared']).not.toBe(first.hashes().groups['cap:shared'])
   })
 
   it('skips a file that cannot be hashed and still hashes the others', async () => {
@@ -643,9 +643,33 @@ describe('loadProject', () => {
     if (!loaded.ok) {
       return
     }
-    expect(loaded.hashes?.files['lib/deep.ts']).toBeUndefined()
-    expect(loaded.hashes?.files['app/page.tsx']).toEqual(expect.any(String))
-    expect(loaded.hashes?.symbols['fn:lib/deep.ts::greet:0']).toEqual(expect.any(String))
+    expect(loaded.hashes?.().files['lib/deep.ts']).toBeUndefined()
+    expect(loaded.hashes?.().files['app/page.tsx']).toEqual(expect.any(String))
+    expect(loaded.hashes?.().symbols['fn:lib/deep.ts::greet:0']).toEqual(expect.any(String))
+  })
+
+  it('keeps an oversized stylesheet in the graph without a doc or a hash', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-large-css-'))
+    mkdirSync(join(root, 'app'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import "./large.css"\nimport "./small.css"\nexport default function Page() { return null }\n'
+    )
+    writeFileSync(join(root, 'app/small.css'), '/* Small sheet. */\n')
+    writeFileSync(join(root, 'app/large.css'), `/* Large sheet. */\n${'a{}\n'.repeat(300000)}`)
+    const loaded = await loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    const doc = (id: string): string | null | undefined =>
+      loaded.graph.nodes.find((node) => node.id === id)?.doc
+    expect(doc('style:app/small.css')).toBe('Small sheet.')
+    expect(doc('style:app/large.css')).toBeNull()
+    expect(loaded.hashes?.().files['app/small.css']).toEqual(expect.any(String))
+    expect(loaded.hashes?.().files['app/large.css']).toBeUndefined()
+    expect(loaded.unreadable).toEqual([])
   })
 
   it('does not read binary files while collecting brief facts', async () => {
@@ -660,7 +684,7 @@ describe('loadProject', () => {
     if (!loaded.ok) {
       return
     }
-    expect(loaded.hashes?.files['public/demo.mp4']).toBeUndefined()
+    expect(loaded.hashes?.().files['public/demo.mp4']).toBeUndefined()
     expect(loaded.unreadable).toEqual([])
   })
 
@@ -711,13 +735,13 @@ describe('loadProject', () => {
     expect(facts('fn:lib/button.ts:Button:render:0')).toEqual(['Button.render', 'Draws one.'])
     expect(facts('fn:lib/button.ts::greet:1')).toEqual(['greet#2', 'Greets again.'])
     const button = readFileSync(join(root, 'lib/button.ts'), 'utf8')
-    expect(loaded.hashes?.symbols['fn:lib/button.ts:Button:render:0']).toBe(
+    expect(loaded.hashes?.().symbols['fn:lib/button.ts:Button:render:0']).toBe(
       sourceHash('lib/button.ts', button, 'Button.render')
     )
-    expect(loaded.hashes?.symbols['fn:lib/button.ts::greet:1']).toBe(
+    expect(loaded.hashes?.().symbols['fn:lib/button.ts::greet:1']).toBe(
       sourceHash('lib/button.ts', button, 'greet#2')
     )
-    expect(loaded.hashes?.files['package.json']).toBeUndefined()
+    expect(loaded.hashes?.().files['package.json']).toBeUndefined()
   })
 })
 

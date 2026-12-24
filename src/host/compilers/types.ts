@@ -15,7 +15,13 @@ export type DetectResult =
   | { ok: false; code: DetectCode; error: string }
 
 export type LoadResult =
-  | { ok: true; graph: Graph; unreadable: string[]; hashes?: SourceHashes }
+  | {
+      ok: true
+      graph: Graph
+      unreadable: string[]
+      /** Hashes the text this load read. It runs on request, so publishing the graph never waits for it. */
+      hashes?: () => SourceHashes
+    }
   | { ok: false; error: string; code?: DetectCode }
 
 export interface GraphCompiler {

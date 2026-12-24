@@ -9,6 +9,9 @@ import { isMdx } from './routes'
 
 export type LoadProjectResult = LoadResult
 
+/** Largest stylesheet or MDX file, in bytes, that a load reads into memory. */
+const TEXT_FILE_LIMIT = 1024 * 1024
+
 export async function loadProject(root: string): Promise<LoadProjectResult> {
   const check = inspectNextProject(root)
   if (!check.ok) {
@@ -23,7 +26,7 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
     for (const path of listed.files) {
       const full = join(root, path)
       if (!isCode(path)) {
-        if (!isTextFile(path)) {
+        if (!isTextFile(path) || isOversized(full)) {
           const probe = probeReadable(full)
           if (probe.status === 'missing') {
             continue
@@ -65,7 +68,7 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
       ok: true,
       graph,
       unreadable: [...unreadable].sort(),
-      hashes: collectSourceHashes(graph, new Map(texts))
+      hashes: () => collectSourceHashes(graph, new Map(texts))
     }
   } catch (error) {
     return {
@@ -109,6 +112,16 @@ function readRegularText(root: string, name: string, unreadable: Set<string>): s
 
 function isTextFile(path: string): boolean {
   return isStyle(path) || isMdx(path)
+}
+
+/** An oversized stylesheet or MDX file stays in the graph without a doc or a source hash. */
+function isOversized(path: string): boolean {
+  try {
+    return lstatSync(path).size > TEXT_FILE_LIMIT
+  } catch {
+    // The read that follows reports a missing or unreadable file.
+    return false
+  }
 }
 
 function isMissingError(error: unknown): boolean {

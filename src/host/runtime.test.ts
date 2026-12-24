@@ -331,6 +331,40 @@ describe('host graph loads', () => {
     expect(host.getSourceHashes()).toBeNull()
   })
 
+  it('publishes the graph without hashing, then hashes once on request', async () => {
+    const root = writeNextApp('one')
+    let runs = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        const loaded = await loadCompiledProject(path)
+        if (!loaded.ok || !loaded.hashes) {
+          return loaded
+        }
+        const { hashes } = loaded
+        return {
+          ...loaded,
+          hashes: () => {
+            runs += 1
+            return hashes()
+          }
+        }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(recorder.snapshots).toHaveLength(1)
+    expect(runs).toBe(0)
+
+    const hashes = host.getSourceHashes()
+    expect(hashes?.files['app/page.tsx']).toEqual(expect.any(String))
+    expect(host.getSourceHashes()).toBe(hashes)
+    expect(runs).toBe(1)
+  })
+
   it('replaces source hashes after a reload and keeps them when a reload fails', async () => {
     const root = writeNextApp('one')
     let loads = 0
