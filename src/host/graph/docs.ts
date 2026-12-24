@@ -29,7 +29,7 @@ export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string
       continue
     }
     const body = stripComment(raw)
-    if (isFileTagComment(body) || shouldSkipComment(body)) {
+    if (isFileTagComment(body) || isTypeComment(body) || shouldSkipComment(body)) {
       continue
     }
     const sentence = usableSentence(sourceFile.fileName, body)
@@ -79,6 +79,10 @@ function headerFromSource(path: string, source: string, existing?: ts.SourceFile
     }
     const comment = readComment(source, pos, false, path)
     if (comment) {
+      if (isEslintDirectiveComment(source, pos, comment.body)) {
+        pos = comment.end
+        continue
+      }
       comments.push({
         body: comment.body,
         end: comment.end,
@@ -135,6 +139,7 @@ function ownedHeaderIndex(
       !comment ||
       !comment.jsdoc ||
       isFileTagComment(comment.body) ||
+      isTypeComment(comment.body) ||
       shouldSkipComment(comment.body) ||
       !usableSentence(path, comment.body)
     ) {
@@ -176,6 +181,17 @@ function isFileTagComment(body: string): boolean {
   return /^\s*@(?:fileoverview|file|overview)\b/i.test(body)
 }
 
+function isTypeComment(body: string): boolean {
+  return /^\s*@(?:typedef|callback)\b/im.test(body)
+}
+
+function isEslintDirectiveComment(source: string, pos: number, body: string): boolean {
+  if (!source.startsWith('/*', pos) || source.startsWith('/**', pos)) {
+    return false
+  }
+  return /^(?:globals?|exported)\s+[\w$]+\s*(?:[:,]|$)/.test(body.replace(/\s+/g, ' ').trim())
+}
+
 function directiveBetween(source: string, from: number, to: number): boolean {
   let pos = from
   while (pos < to) {
@@ -198,7 +214,12 @@ function directiveBetween(source: string, from: number, to: number): boolean {
 
 function firstUsableComment(comments: string[], path: string): string | null {
   for (const body of comments) {
-    if (shouldSkipComment(body) || isPathComment(path, body) || isCommentedOutStatement(body)) {
+    if (
+      shouldSkipComment(body) ||
+      isTypeComment(body) ||
+      isPathComment(path, body) ||
+      isCommentedOutStatement(body)
+    ) {
       continue
     }
     const sentence = usableSentence(path, body)
@@ -290,7 +311,7 @@ export function shouldSkipComment(body: string): boolean {
     return true
   }
   if (
-    /^(?:eslint-disable|eslint-enable|eslint-env|oxlint-disable|oxlint-enable|tslint:|prettier-ignore|biome-ignore|stylelint-disable|stylelint-enable)\b/i.test(
+    /^(?:eslint-disable|eslint-enable|eslint-env|oxlint-disable|oxlint-enable|tslint:|prettier-ignore|biome-ignore|stylelint-disable|stylelint-enable|noinspection|deno-lint-ignore)\b/i.test(
       text
     ) ||
     /\beslint-disable(?:-next-line|-line)?\b/i.test(text) ||
@@ -349,10 +370,10 @@ function stripComment(raw: string): string {
   }
   let body = raw
   if (body.startsWith('/*')) {
-    body = body.slice(2)
+    body = body.slice(2).replace(/^\*{2,}/, '')
   }
   if (body.endsWith('*/')) {
-    body = body.slice(0, -2)
+    body = body.slice(0, -2).replace(/\*+$/, '')
   }
   return body
     .split('\n')

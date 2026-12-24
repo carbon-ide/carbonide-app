@@ -311,6 +311,14 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
   if (ts.isJsxExpression(node) && node.expression === undefined) {
     return tokens
   }
+  if (
+    ts.isParenthesizedExpression(node) &&
+    (ts.isJsxElement(node.expression) ||
+      ts.isJsxSelfClosingElement(node.expression) ||
+      ts.isJsxFragment(node.expression))
+  ) {
+    return leafTokens(node.expression, sourceFile, tokens)
+  }
   const children = node.getChildren(sourceFile)
   if (children.length === 0) {
     if (node.kind === ts.SyntaxKind.EndOfFileToken || node.kind === ts.SyntaxKind.SyntaxList) {
@@ -391,6 +399,9 @@ function leadingUnionBarIndex(list: ts.Node, children: readonly ts.Node[]): numb
 }
 
 function isTypeMember(node: ts.Node): boolean {
+  if (ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) {
+    return ts.isTypeLiteralNode(node.parent) || ts.isInterfaceDeclaration(node.parent)
+  }
   return (
     ts.isPropertySignature(node) ||
     ts.isMethodSignature(node) ||
@@ -453,6 +464,16 @@ function insertsSemicolon(previous: ts.Node, next: ts.Node, sourceFile: ts.Sourc
   const previousLine = sourceFile.getLineAndCharacterOfPosition(previous.getStart(sourceFile)).line
   const nextLine = sourceFile.getLineAndCharacterOfPosition(next.getStart(sourceFile)).line
   if (nextLine <= previousLine) {
+    return false
+  }
+  if (
+    (previous.kind === ts.SyntaxKind.ReturnKeyword ||
+      previous.kind === ts.SyntaxKind.ThrowKeyword ||
+      previous.kind === ts.SyntaxKind.YieldKeyword) &&
+    previous.parent &&
+    'expression' in previous.parent &&
+    previous.parent.expression
+  ) {
     return false
   }
   if (previous.kind === ts.SyntaxKind.BreakKeyword || previous.kind === ts.SyntaxKind.ContinueKeyword) {
@@ -609,6 +630,9 @@ function refersToDeclaredName(
     return false
   }
   if (ts.isQualifiedName(parent) && parent.right === node) {
+    return false
+  }
+  if (ts.isImportTypeNode(parent) && parent.qualifier === node) {
     return false
   }
   if (!ts.isClassDeclaration(declaration) && ts.isIdentifier(node)) {

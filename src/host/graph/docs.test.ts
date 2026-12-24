@@ -512,6 +512,13 @@ describe('doc comments', () => {
     ).toBe('Auth helpers.')
     expect(parseFile('lib/index.ts', "/** Public API. */\nexport * from './auth'\n").doc).toBe('Public API.')
     expect(parseFile('app/globals.css', '/* ===== Reset ===== */\nbody {}\n').doc).toBe('Reset')
+    expect(parseFile('app/globals.css', '/*** Reset ***/\nbody {}\n').doc).toBe('Reset')
+    expect(
+      parseFile(
+        'lib/date.ts',
+        '/** Formats a date **/\nexport function formatDate() { return null }\n'
+      ).functions[0]?.doc
+    ).toBe('Formats a date')
     expect(
       parseFile('lib/auth.ts', '// ─── Auth helpers ───\nexport function login() { return null }\n').doc
     ).toBe('Auth helpers')
@@ -756,5 +763,105 @@ describe('doc comments', () => {
 
   it('reads a SassDoc header', () => {
     expect(parseFile('app/theme.scss', '/// Shared colors\n/// @group theme\n').doc).toBe('Shared colors')
+  })
+
+  it('skips a shebang before the file header', () => {
+    expect(
+      parseFile(
+        'scripts/seed.mjs',
+        '#!/usr/bin/env node\n/** Seeds the database. */\n\nimport { db } from "./db.mjs"\n'
+      ).doc
+    ).toBe('Seeds the database.')
+  })
+
+  it('does not take a typedef or callback comment as the next function doc', () => {
+    const parsed = parseFile(
+      'lib/users.js',
+      [
+        "import { db } from './db'",
+        '',
+        '/**',
+        ' * A row in the users table.',
+        ' * @typedef {{ id: string, name: string }} UserRow',
+        ' */',
+        '',
+        'export async function listUsers() {',
+        "  return db.query('select * from users')",
+        '}'
+      ].join('\n')
+    )
+    expect(parsed.functions[0]?.doc).toBeNull()
+
+    const callback = parseFile(
+      'lib/users.js',
+      [
+        '/**',
+        ' * Called with a user row.',
+        ' * @callback UserVisitor',
+        ' */',
+        'export function visitUsers() { return null }'
+      ].join('\n')
+    )
+    expect(callback.functions[0]?.doc).toBeNull()
+
+    const header = parseFile(
+      'lib/users.js',
+      [
+        '/**',
+        ' * A row in the users table.',
+        ' * @typedef {{ id: string }} UserRow',
+        ' */',
+        '',
+        'export function listUsers() { return null }'
+      ].join('\n')
+    )
+    expect(header.doc).toBeNull()
+    expect(header.functions[0]?.doc).toBeNull()
+  })
+
+  it('skips eslint globals, exported, noinspection, and deno lint headers', () => {
+    expect(
+      parseFile(
+        'lib/maps.ts',
+        [
+          '/* global google */',
+          '/** Map of store locations. */',
+          '',
+          "import { useEffect, useRef } from 'react'"
+        ].join('\n')
+      ).doc
+    ).toBe('Map of store locations.')
+    expect(
+      parseFile(
+        'lib/maps.ts',
+        ['/* globals google, window */', '/** Map of store locations. */', '', 'export const value = 1'].join(
+          '\n'
+        )
+      ).doc
+    ).toBe('Map of store locations.')
+    expect(
+      parseFile(
+        'lib/maps.ts',
+        ['/* exported boot */', '/** Map of store locations. */', '', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Map of store locations.')
+    expect(
+      parseFile(
+        'lib/maps.ts',
+        [
+          '// noinspection JSUnusedGlobalSymbols',
+          '// Map of store locations.',
+          '',
+          'export const value = 1'
+        ].join('\n')
+      ).doc
+    ).toBe('Map of store locations.')
+    expect(
+      parseFile(
+        'supabase/functions/hello/index.ts',
+        ['// deno-lint-ignore-file', '// Hello handler.', '', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Hello handler.')
+    expect(parseFile('app/globals.css', '/* global styles */\nbody {}\n').doc).toBe('global styles')
   })
 })

@@ -237,6 +237,10 @@ describe('sourceHash', () => {
     const wrappedFlags = 'type Flags<T> = {\n  [K in keyof T]: boolean;\n}\n'
     expect(sourceHash('lib/flags.ts', wrappedFlags)).toBe(sourceHash('lib/flags.ts', inlineFlags))
 
+    const inlineMeter = 'type Meter = { get value(): number; set value(next: number) }\n'
+    const wrappedMeter = 'type Meter = {\n  get value(): number;\n  set value(next: number);\n}\n'
+    expect(sourceHash('lib/meter.ts', wrappedMeter)).toBe(sourceHash('lib/meter.ts', inlineMeter))
+
     const inlineTone = "type Tone = 'info' | 'danger'\n"
     const wrappedTone = "type Tone =\n  | 'info'\n  | 'danger'\n"
     expect(sourceHash('lib/tone.ts', wrappedTone)).toBe(sourceHash('lib/tone.ts', inlineTone))
@@ -382,6 +386,14 @@ describe('sourceHash', () => {
     const qualified = 'export function Post(value: ns.Post) { return value }\n'
     const card = 'export function Card(value: ns.Post) { return value }\n'
     expect(sourceHash('lib/post.ts', card, 'Card')).toBe(sourceHash('lib/post.ts', qualified, 'Post'))
+
+    const imported =
+      "export function Post({ post }: { post: import('./types').Post }) {\n  return <h1>{post.title}</h1>\n}\n"
+    const importedCard =
+      "export function PostCard({ post }: { post: import('./types').Post }) {\n  return <h1>{post.title}</h1>\n}\n"
+    expect(sourceHash('components/Post.tsx', importedCard, 'PostCard')).toBe(
+      sourceHash('components/Post.tsx', imported, 'Post')
+    )
   })
 
   it('keeps a rename stable next to a qualified type or a method of the same name', () => {
@@ -454,6 +466,40 @@ describe('sourceHash', () => {
     const labelled = 'export function f() { outer: for (;;) { break outer } }\n'
     const bare = 'export function f() { outer: for (;;) { break\nouter } }\n'
     expect(sourceHash('lib/f.ts', bare, 'f')).not.toBe(sourceHash('lib/f.ts', labelled, 'f'))
+
+    const continued = 'export function f() { outer: for (;;) { continue outer } }\n'
+    const continuedBare = 'export function f() { outer: for (;;) { continue\nouter } }\n'
+    expect(sourceHash('lib/f.ts', continuedBare, 'f')).not.toBe(sourceHash('lib/f.ts', continued, 'f'))
+
+    const yielded = 'export function* f() { yield 1 }\n'
+    const yieldedBare = 'export function* f() { yield\n1 }\n'
+    expect(sourceHash('lib/f.ts', yieldedBare, 'f')).not.toBe(sourceHash('lib/f.ts', yielded, 'f'))
+  })
+
+  it('keeps a JSX hash when Prettier wraps the returned element in parentheses', () => {
+    const inline = 'export function Button({ label }: Props) { return <button type="button">{label}</button> }\n'
+    const wrapped = [
+      'export function Button({ label }: Props) {',
+      '  return (',
+      '    <button type="button">',
+      '      {label}',
+      '    </button>',
+      '  )',
+      '}',
+      ''
+    ].join('\n')
+    expect(sourceHash('components/Button.tsx', wrapped, 'Button')).toBe(
+      sourceHash('components/Button.tsx', inline, 'Button')
+    )
+    expect(sourceHash('components/Button.tsx', wrapped)).toBe(
+      sourceHash('components/Button.tsx', inline)
+    )
+
+    const fragment = 'export function Pair() { return <><b>a</b><i>b</i></> }\n'
+    const wrappedFragment = 'export function Pair() {\n  return (\n    <>\n      <b>a</b>\n      <i>b</i>\n    </>\n  )\n}\n'
+    expect(sourceHash('components/Pair.tsx', wrappedFragment, 'Pair')).toBe(
+      sourceHash('components/Pair.tsx', fragment, 'Pair')
+    )
   })
 
   it('hashes a file with more tokens than the argument stack can spread', () => {
