@@ -753,6 +753,42 @@ describe('doc comments', () => {
     expect(doc(['@license MIT', 'Date helpers.'])).toBeNull()
   })
 
+  it('does not read the opener of a legal header as a description', () => {
+    const doc = (lines: string[], next = '/** Date helpers. */'): string | null | undefined =>
+      parseFile('lib/date.ts', [...lines, next, "import { format } from 'date-fns'"].join('\n')).doc
+    for (const header of [
+      ['(C) Copyright IBM Corp. 2026', '', 'SPDX-License-Identifier: Apache-2.0'],
+      ['(c) Acme Inc.', 'All rights reserved.'],
+      ['© Acme Inc.', 'All rights reserved.'],
+      ['Released under the MIT License.', 'Copyright (c) 2026 Acme'],
+      ['This software is released under the MIT License.', 'Copyright (c) 2026 Acme'],
+      ['ACME CONFIDENTIAL', 'Copyright (c) 2026 Acme'],
+      ['ACME CONFIDENTIAL', '', 'Copyright (c) 2026 Acme']
+    ]) {
+      const block = ['/*', ...header.map((line) => ` * ${line}`), ' */']
+      expect(doc(block)).toBe('Date helpers.')
+      expect(doc(block, '')).toBeNull()
+    }
+    for (const first of ['(C) Copyright IBM Corp. 2026', '© Acme Inc.', 'Released under the MIT License.']) {
+      expect(doc([`// ${first}`, '// All rights reserved.'])).toBe('Date helpers.')
+    }
+
+    const title = ['/*', ' * Acme Date', ' *', ' * Copyright (c) 2026 Acme', ' */']
+    expect(doc(title)).toBe('Date helpers.')
+    const described = ['/**', ' * Formats dates for the blog.', ' * @license MIT', ' */']
+    expect(doc(described, '// Loaded first.')).toBe('Formats dates for the blog.')
+  })
+
+  it('reads a very long comment in bounded time', () => {
+    const doc = (body: string): string | null | undefined =>
+      parseFile('lib/long.ts', `/** ${body} */\n\nimport 'a'`).doc
+    const start = performance.now()
+    expect(doc('e.g. '.repeat(40000))).toMatch(/\.\.\.$/)
+    expect(doc(`Wide${' '.repeat(40000)}gap.`)).toBe('Wide')
+    expect(doc(`Short. ${'More text. '.repeat(40000)}`)).toBe('Short.')
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+
   it('skips contributor license agreement headers', () => {
     const apache = [
       'Licensed to the Apache Software Foundation (ASF) under one',
@@ -783,6 +819,12 @@ describe('doc comments', () => {
     for (const code of [
       ['// function old() {}'],
       ['// async function load(id) {', '//   return id', '// }'],
+      ['// function old () {', '//   return 1', '// }'],
+      ['// function old(id: string): { id: string } {', '//   return { id }', '// }'],
+      ['// function old(id: string): void;'],
+      ['// function useTable<', '//   Row extends object,', '// >(rows: Row[]) {', '//   return rows', '// }'],
+      ['// interface TableProps<', '//   Row extends object,', '// > {', '//   rows: Row[]', '// }'],
+      ['// class Table<', '//   Row extends object,', '// > {', '//   rows: Row[] = []', '// }'],
       ['// class Old extends Base {', '//   id = 1', '// }'],
       ['// interface Props {', '//   title: string', '// }'],
       ['// type Props = { title: string }'],
@@ -801,6 +843,12 @@ describe('doc comments', () => {
     ]) {
       expect(doc([`// ${prose}`])).toBe(prose)
     }
+    expect(doc(['// Caches the result of the', '// function getUser(id) for one request.'])).toBe(
+      'Caches the result of the function getUser(id) for one request.'
+    )
+    expect(doc(['// function getUser(id) is cached', '// for one request.'])).toBe(
+      'function getUser(id) is cached for one request.'
+    )
   })
 
   it('reads an MDX comment after front matter', () => {

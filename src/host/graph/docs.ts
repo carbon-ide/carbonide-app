@@ -1,6 +1,8 @@
 import * as ts from 'typescript'
 
 const DOC_LIMIT = 240
+/** How much of one comment is read, so a very long comment cannot hold up the graph. */
+const COMMENT_LIMIT = 4096
 
 export function fileHeaderDoc(
   path: string,
@@ -45,7 +47,9 @@ export function firstSentence(text: string): string | null {
   if (collapsed.length === 0) {
     return null
   }
-  const sentence = (firstSentenceMatch(collapsed) ?? collapsed).trim()
+  // A sentence that ends past the limit is cut anyway, so the search stops there too.
+  const searched = collapsed.slice(0, DOC_LIMIT + 1)
+  const sentence = (firstSentenceMatch(searched) ?? searched).trim()
   if (sentence.length === 0) {
     return null
   }
@@ -213,6 +217,7 @@ function directiveBetween(source: string, from: number, to: number): boolean {
 }
 
 function firstUsableComment(comments: string[], path: string): string | null {
+  let licenseTitle: string | null = null
   for (const body of comments) {
     if (
       shouldSkipComment(body) ||
@@ -223,11 +228,17 @@ function firstUsableComment(comments: string[], path: string): string | null {
       continue
     }
     const sentence = usableSentence(path, body)
-    if (sentence) {
-      return sentence
+    if (!sentence) {
+      continue
     }
+    // A bare title over a license is often the project name, so a later comment describes the file better.
+    if (isLicenseComment(body) && !/[.!?]$/.test(sentence)) {
+      licenseTitle ??= sentence
+      continue
+    }
+    return sentence
   }
-  return null
+  return licenseTitle
 }
 
 function usableSentence(path: string, body: string): string | null {
@@ -267,7 +278,8 @@ function descriptionOf(body: string): string {
 
 const BANNER_RULE = String.raw`[-=*#~_/\u2500-\u257f]`
 
-function stripBanner(line: string): string {
+function stripBanner(raw: string): string {
+  const line = raw.replace(/\s+/g, ' ')
   const start = new RegExp(String.raw`^\s*${BANNER_RULE}{2,}\s+`, 'u')
   const started = start.test(line)
   const title = line.replace(start, '')
@@ -332,6 +344,7 @@ function describesMoreThanLicense(body: string): boolean {
     !!sentence &&
     !isLicenseComment(firstLine) &&
     !isLicenseComment(sentence) &&
+    !isLicenseBoilerplate(firstLine) &&
     !isLicenseBoilerplate(sentence)
   )
 }
@@ -342,7 +355,10 @@ function isLicenseBoilerplate(sentence: string): boolean {
     /^(?:the\s+)?(?:mit|isc|bsd|apache|mozilla|gnu|boost)\b[^.]*\blicen[sc]ed?\b/i.test(sentence) ||
     /^(?:this file is part of|this program is free software|permission is hereby granted|redistribution and use|unauthorized copying)\b/i.test(
       sentence
-    )
+    ) ||
+    /^\([cC]\)\s*[\p{Lu}\d]/u.test(sentence) ||
+    /^this\s[^.]*\b(?:released|distributed) under\b[^.]*\blicen[sc]e\b/i.test(sentence) ||
+    /\bconfidential(?:\s+(?:and|&)\s+proprietary)?\s*[.!]?\s*$/i.test(sentence)
   )
 }
 
@@ -370,7 +386,7 @@ function isCommentedOutStatement(body: string): boolean {
   }
   // Each pattern needs code punctuation, so prose such as "class names for buttons" stays a doc.
   if (
-    /^(?:async\s+)?function\s*\*?\s*[\w$]+[(<]/.test(text) ||
+    isCommentedOutFunction(text) ||
     /^(?:(?:abstract\s+)?class|interface)\s+[\w$]+(?:<|\s*\{|\s+(?:extends|implements)\s[^{]*\{)/.test(text) ||
     /^type\s+[\w$]+(?:<.*>)?\s*=/.test(text) ||
     /^(?:const\s+)?enum\s+[\w$]+\s*\{/.test(text)
@@ -381,10 +397,22 @@ function isCommentedOutStatement(body: string): boolean {
   return !!directive && isFileDirective(directive[2] ?? '')
 }
 
+/** Needs a body, a final `;`, or a line that ends in an open bracket. `function getUser(id) for one` is prose. */
+function isCommentedOutFunction(text: string): boolean {
+  const name = /^(?:async\s+)?function\s*\*?\s*[\w$]+\s*(?=[(<])/.exec(text)
+  if (!name) {
+    return false
+  }
+  const rest = text.slice(name[0].length)
+  return /[({[<]$/.test(rest) || /\)\s*(?::[^{;]*)?(?:\{|;$)/.test(rest)
+}
+
 function isLicenseComment(body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim()
   return (
     /^copyright\b/i.test(text) ||
+    /^(?:©\s*[\p{L}\d]|\(c\)\s*copyright\b)/iu.test(text) ||
+    /^(?:released|distributed) under\b[^.]*\blicen[sc]e\b/i.test(text) ||
     /(?:©|\(c\))\s*\d{4}/i.test(text) ||
     /\bcopyright\s+(?:©|\(c\)|\d{4})/i.test(text) ||
     /\bspdx-(?:license-identifier|filecopyrighttext)\b/i.test(text) ||
@@ -398,7 +426,8 @@ function isLicenseComment(body: string): boolean {
   )
 }
 
-function stripComment(raw: string): string {
+function stripComment(comment: string): string {
+  const raw = comment.slice(0, COMMENT_LIMIT)
   if (raw.startsWith('//')) {
     return raw.slice(2).replace(/^\/+(?!\s*<)/, '').trim()
   }
@@ -438,10 +467,11 @@ function readComment(
     const first = stripComment(source.slice(pos, end))
     if (shouldSkipComment(first) || isPathComment(path, first) || isCommentedOutStatement(first)) {
       const continues =
-        isLicenseComment(first) || (isCommentedOutStatement(first) && /[{([=]$/.test(first))
+        isLicenseComment(first) || (isCommentedOutStatement(first) && /[{([=<]$/.test(first))
       return { body: first, end: continues ? consumeLineCommentBlock(source, end) : end }
     }
     const lines = [first]
+    let length = first.length
     let cursor = end
     while (cursor < source.length) {
       const next = nextLineComment(source, cursor)
@@ -456,7 +486,10 @@ function readComment(
       if (shouldSkipComment(line) || isPathComment(path, line) || isCommentedOutStatement(line)) {
         break
       }
-      lines.push(line)
+      if (length < COMMENT_LIMIT) {
+        lines.push(line)
+        length += line.length + 1
+      }
       cursor = lineEnd
     }
     return { body: lines.join('\n').trim(), end: cursor }
