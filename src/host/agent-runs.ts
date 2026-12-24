@@ -423,9 +423,36 @@ function directoryHasUnrelatedFiles(root: string, relativePath: string, deletion
   } catch {
     return false
   }
-  const walked = walkTree(openPath)
-  const prefix = relativePath ? `${relativePath}/` : ''
-  return [...walked.files, ...Object.keys(walked.links)].some((path) => !deletions.has(`${prefix}${path}`))
+  return directoryHasRemainingEntries(openPath, relativePath, deletions)
+}
+
+function directoryHasRemainingEntries(directory: string, relativePath: string, deletions: Set<string>): boolean {
+  let entries
+  try {
+    entries = readdirSync(directory, { withFileTypes: true })
+  } catch {
+    return true
+  }
+  for (const entry of entries) {
+    const childRelative = relativePath ? `${relativePath}/${entry.name}` : entry.name
+    const childPath = join(directory, entry.name)
+    let stat
+    try {
+      stat = lstatSync(childPath)
+    } catch {
+      return true
+    }
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      if (shouldSkipRunEntry(entry.name) || directoryHasRemainingEntries(childPath, childRelative, deletions)) {
+        return true
+      }
+      continue
+    }
+    if (!deletions.has(childRelative)) {
+      return true
+    }
+  }
+  return false
 }
 
 function destinationIsSafe(root: string, relativePath: string): boolean {
@@ -1462,6 +1489,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         return { ok: false, error: 'That agent run is not available.' }
       }
+      const ownedByOtherLiveProcess =
+        record.status === 'running' &&
+        typeof record.ownerPid === 'number' &&
+        record.ownerPid !== process.pid &&
+        processIsAlive(record.ownerPid)
+      if (ownedByOtherLiveProcess) {
+        return { ok: false, error: 'Another running app instance owns this run.' }
+      }
       try {
         record.reviewSnapshot = existsSync(record.cwd) ? snapshotRecordTree(record, record.cwd, 'cwd', true) : null
         record.outsideChanges = extraWorktreeChanges(record)
@@ -1510,6 +1545,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       let changed: string[]
       try {
+        if (record.isolation === 'worktree') {
+          record.ignoredFiles = ignoredEntriesFor(record, 'cwd')
+        }
         const isolatedLinks = visibleChanges(
           record,
           linkChanges(record.cwd, record.startLinks, (path) =>

@@ -1827,6 +1827,74 @@ describe('createAgentRunHost', () => {
     expect(readFileSync(join(project, 'Components/Button.tsx'), 'utf8')).toContain('Button')
   })
 
+  it('refuses to replace a folder that still contains node_modules', () => {
+    const project = initGitProject('keep-modules')
+    mkdirSync(join(project, 'config'))
+    writeFileSync(join(project, 'config/value.ts'), 'export const value = 1\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'config'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    rmSync(join(started.run.cwd, 'config'), { recursive: true, force: true })
+    writeFileSync(join(started.run.cwd, 'config'), 'export const value = 2\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    mkdirSync(join(project, 'config/node_modules'))
+    writeFileSync(join(project, 'config/node_modules/private-data'), 'keep\n')
+    const accepted = host.accept(started.run.id, project)
+    expect(accepted.ok).toBe(false)
+    expect(readFileSync(join(project, 'config/node_modules/private-data'), 'utf8')).toBe('keep\n')
+    expect(readFileSync(join(project, 'config/value.ts'), 'utf8')).toContain('value = 1')
+    host.discard(started.run.id)
+  })
+
+  it('refuses stop while another live process owns the run', () => {
+    const project = initGitProject('owner-stop')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const metaPath = join(runsDir, started.run.id, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { ownerPid: number }
+    record.ownerPid = process.ppid
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    const other = createAgentRunHost({ runsDir })
+    const stopped = other.stop(started.run.id)
+    expect(stopped.ok).toBe(false)
+    expect(other.list()[0]?.status).toBe('running')
+    host.discard(started.run.id)
+  })
+
+  it('accepts a run when an ignored symlink appears after stop', () => {
+    if (!canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('late-venv')
+    writeFileSync(join(project, '.gitignore'), '.venv\n')
+    git(project, ['add', '.gitignore'])
+    git(project, ['commit', '-m', 'ignore'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    symlinkSync('/usr/bin/python3', join(started.run.cwd, '.venv'))
+    expect(host.accept(started.run.id, project).ok).toBe(true)
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Edited')
+    expect(existsSync(join(project, '.venv'))).toBe(false)
+  })
+
   it('reopens a closed window when a second launch arrives', () => {
     const source = readFileSync(new URL('../main/index.ts', import.meta.url), 'utf8')
     expect(source).toContain('if (!mainWindow)')
