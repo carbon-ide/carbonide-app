@@ -181,6 +181,13 @@ describe('defaultLayout', () => {
     const shuffled = defaultLayout(blogGraph('shuffled'), focus)
     expect(shuffled).toEqual(baseline)
 
+    const fileFocus = { type: 'file' as const, id: 'file:app/page.tsx' }
+    expect(defaultLayout(callGraph('shuffled'), fileFocus)).toEqual(defaultLayout(callGraph(), fileFocus))
+    const symbolFocus = { type: 'symbol' as const, id: 'fn:app/page.tsx::Page:0' }
+    expect(defaultLayout(callGraph('shuffled'), symbolFocus)).toEqual(
+      defaultLayout(callGraph(), symbolFocus)
+    )
+
     const locale = vi.spyOn(String.prototype, 'localeCompare').mockImplementation(function localeCompare(
       this: string
     ) {

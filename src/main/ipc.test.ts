@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { openProjectPath, type IpcContext } from './ipc'
-import { readSettings } from './persist'
+import { layoutRootAllowed, openProjectPath, type IpcContext } from './ipc'
+import { readSettings, rememberOpenedProject } from './persist'
 
 function contextFor(dir: string, openProject: IpcContext['host']['openProject']): IpcContext {
   return {
@@ -63,6 +63,28 @@ describe('openProjectPath', () => {
       ok: true,
       root: '/tmp/mini-next'
     })
+  })
+})
+
+describe('layoutRootAllowed', () => {
+  it('allows the open project and a recent project, and rejects any other path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
+    rememberOpenedProject(dir, '/tmp/previous-next')
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = async () => '/tmp/mini-next'
+
+    await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/tmp/previous-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/tmp/unknown-next')).resolves.toBe(false)
+  })
+
+  it('still allows the open project when recents could not be saved', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = async () => '/tmp/mini-next'
+
+    await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/etc')).resolves.toBe(false)
   })
 })
 

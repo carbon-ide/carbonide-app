@@ -24,7 +24,7 @@ function stubApi(): void {
     },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
-      set: vi.fn().mockResolvedValue({ version: 4, canvases: {} })
+      set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
     },
     settings: {
       get: vi.fn().mockResolvedValue({

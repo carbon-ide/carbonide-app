@@ -87,6 +87,20 @@ export function ProductWindow(): ReactElement {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
 
+  const reportLayoutNotices = useCallback(
+    (root: string | null, notices: string[]) => {
+      const noticeKey = notices.join('\n')
+      if (!root || !noticeKey || reportedLayoutNotice.current === `${root}:${noticeKey}`) {
+        return
+      }
+      reportedLayoutNotice.current = `${root}:${noticeKey}`
+      for (const notice of notices) {
+        pushLine(notice)
+      }
+    },
+    [pushLine]
+  )
+
   const reportUnreadable = useCallback(
     (snapshot: GraphSnapshot) => {
       const key = `${snapshot.hostId}:${snapshot.root}:${snapshot.unreadable.join('\0')}`
@@ -122,6 +136,11 @@ export function ProductWindow(): ReactElement {
           layoutError =
             error instanceof Error ? error.message : 'Saved positions could not be read.'
         }
+        if (layoutError === null) {
+          // A damaged file is set aside on the first read. A later load of the
+          // same open can replace this one before the notice is shown.
+          reportLayoutNotices(nextRoot, nextLayout.notices)
+        }
         if (seq !== loadSeq.current) {
           return
         }
@@ -144,13 +163,6 @@ export function ProductWindow(): ReactElement {
           if (nextGraph) {
             setGraphError(null)
           }
-          const noticeKey = nextLayout.notices.join('\n')
-          if (noticeKey && reportedLayoutNotice.current !== `${nextRoot}:${noticeKey}`) {
-            reportedLayoutNotice.current = `${nextRoot}:${noticeKey}`
-            for (const notice of nextLayout.notices) {
-              pushLine(notice)
-            }
-          }
         }
       } catch (loadError) {
         if (seq !== loadSeq.current) {
@@ -163,7 +175,7 @@ export function ProductWindow(): ReactElement {
         }
       }
     },
-    [api, pushLine, reportUnreadable]
+    [api, pushLine, reportLayoutNotices, reportUnreadable]
   )
 
   const refreshProject = useCallback(async () => {
@@ -315,16 +327,20 @@ export function ProductWindow(): ReactElement {
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
       const root = layoutRootRef.current
-      if (!root || !layoutReadyRef.current || !layoutWritableRef.current || !api) {
+      if (!root || !layoutReadyRef.current || !api) {
         throw new Error('The layout could not be saved.')
+      }
+      if (!layoutWritableRef.current) {
+        return
       }
       try {
         const next = await api.layout.set(root, canvas, positions)
+        reportLayoutNotices(root, next.notices)
         if (layoutRootRef.current === root) {
           setLayout((current) => ({
             ...next,
-            notices: current.notices,
-            writable: current.writable
+            notices: next.notices.length > 0 ? next.notices : current.notices,
+            writable: next.writable
           }))
         }
       } catch (saveError) {
@@ -332,7 +348,7 @@ export function ProductWindow(): ReactElement {
         throw saveError instanceof Error ? saveError : new Error('The layout could not be saved.')
       }
     },
-    [api, pushLine]
+    [api, pushLine, reportLayoutNotices]
   )
 
   const commands = useMemo(() => {

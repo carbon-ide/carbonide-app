@@ -71,7 +71,7 @@ export function writeProjectLayoutCanvas(
   projectRoot: string,
   canvas: string,
   positions: LayoutPositions
-): LayoutFile {
+): LayoutLoad {
   if (!canvas) {
     throw new Error('Layout positions were not valid.')
   }
@@ -94,7 +94,7 @@ export function writeProjectLayoutCanvas(
     delete next.canvases[canvas]
   }
   writeLayoutFile(path, next)
-  return next
+  return { ...next, notices: current.notices, writable: true }
 }
 
 function realProjectPath(projectRoot: string): string {

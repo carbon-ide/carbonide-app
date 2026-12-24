@@ -87,6 +87,18 @@ describe('personal layout files', () => {
     error.mockRestore()
   })
 
+  it('returns the damaged-file notice when a save is the first read', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    mkdirSync(join(userData, 'layouts'))
+    writeFileSync(layoutFilePath(userData, root), '{nope')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const saved = writeProjectLayoutCanvas(userData, root, 'app', { 'cap:pages': [8, 8] })
+    expect(saved.notices[0]).toMatch(/set aside/)
+    expect(saved.canvases.app?.['cap:pages']).toEqual([8, 8])
+    error.mockRestore()
+  })
+
   it('leaves a newer layout file untouched and refuses to save over it', () => {
     const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))

@@ -5,6 +5,7 @@ import {
   isLayoutPositions,
   isThemeName,
   type CarbonideSettings,
+  type LayoutLoad,
   type ProjectOpenResult,
   type SettingsPatch
 } from '../shared/ipc'
@@ -17,6 +18,17 @@ export type IpcContext = {
   userDataDir: string
   host: HostRuntime
   getWindow: () => BrowserWindow | null
+}
+
+export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
+  try {
+    if ((await context.host.getProject()) === root) {
+      return true
+    }
+  } catch {
+    // A host that cannot say what is open still leaves recent projects readable.
+  }
+  return readSettings(context.userDataDir).recentProjects.includes(root)
 }
 
 function fail(error: string): ProjectOpenResult {
@@ -92,18 +104,24 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.layoutGet, async (_event, root: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.layoutGet, async (_event, root: unknown): Promise<LayoutLoad> => {
     if (typeof root !== 'string' || root.length === 0) {
       throw new Error('Layout reads must name the project.')
+    }
+    if (!(await layoutRootAllowed(context, root))) {
+      throw new Error('Layout reads must name an opened project.')
     }
     return readProjectLayout(context.userDataDir, root)
   })
 
   ipcMain.handle(
     IPC_CHANNELS.layoutSet,
-    async (_event, root: unknown, canvas: unknown, positions: unknown) => {
+    async (_event, root: unknown, canvas: unknown, positions: unknown): Promise<LayoutLoad> => {
       if (typeof root !== 'string' || root.length === 0) {
         throw new Error('Layout saves must name the open project.')
+      }
+      if (!(await layoutRootAllowed(context, root))) {
+        throw new Error('Layout saves must name an opened project.')
       }
       if (typeof canvas !== 'string' || canvas.length === 0 || !isLayoutPositions(positions)) {
         throw new Error('Layout positions were not valid.')

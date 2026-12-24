@@ -91,7 +91,7 @@ export type CarbonideApi = {
   }
   layout: {
     get: (root: string) => Promise<LayoutLoad>
-    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
+    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
   }
   settings: {
     get: () => Promise<CarbonideSettings>

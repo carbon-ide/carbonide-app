@@ -1,7 +1,22 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OnNodeDrag } from '@xyflow/react'
 import type { GraphSnapshot, LayoutFile } from '../../shared/ipc'
 import { GraphCanvas } from './GraphCanvas'
+import type { CarbonFlowNode } from './CarbonNode'
+
+let dragStop: OnNodeDrag<CarbonFlowNode> | undefined
+
+vi.mock('@xyflow/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xyflow/react')>()
+  return {
+    ...actual,
+    ReactFlow: (props: Parameters<typeof actual.ReactFlow>[0]) => {
+      dragStop = props.onNodeDragStop as OnNodeDrag<CarbonFlowNode> | undefined
+      return <actual.ReactFlow {...props} />
+    }
+  }
+})
 
 const SNAPSHOT: GraphSnapshot = {
   root: '/tmp/mini-next',
@@ -86,6 +101,10 @@ const SNAPSHOT: GraphSnapshot = {
 const LAYOUT: LayoutFile = { version: 4, canvases: {} }
 
 describe('GraphCanvas', () => {
+  beforeEach(() => {
+    dragStop = undefined
+  })
+
   it('keeps the next stop on the canvas after a capability click', async () => {
     const onLayoutChange = vi.fn()
     render(
@@ -212,6 +231,77 @@ describe('GraphCanvas', () => {
       expect(screen.getByText('(root)')).toBeInTheDocument()
     })
     expect(screen.queryByText('API')).not.toBeInTheDocument()
+  })
+
+  it('saves only the dragged card and rounds a fractional drop', async () => {
+    const onLayoutChange = vi.fn()
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={onLayoutChange} />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Pages')).toBeInTheDocument()
+    })
+    expect(dragStop).toBeTypeOf('function')
+    act(() => {
+      dragStop?.(
+        {} as never,
+        { id: 'cap:pages', position: { x: 40.6, y: 80.2 } } as CarbonFlowNode,
+        []
+      )
+    })
+
+    await waitFor(() => {
+      expect(onLayoutChange).toHaveBeenCalledWith('app', { 'cap:pages': [41, 80] })
+    })
+    expect(onLayoutChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a drag made while Reset layout is still saving', async () => {
+    const pending: Array<(error: Error) => void> = []
+    const onLayoutChange = vi.fn().mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          pending.push(reject)
+        })
+    )
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas
+          snapshot={SNAPSHOT}
+          layout={{ version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }}
+          onLayoutChange={onLayoutChange}
+        />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
+    await waitFor(() => {
+      expect(onLayoutChange).toHaveBeenCalledWith('app', {})
+    })
+
+    act(() => {
+      dragStop?.(
+        {} as never,
+        { id: 'cap:pages', position: { x: 12, y: 24 } } as CarbonFlowNode,
+        []
+      )
+    })
+    await waitFor(() => {
+      expect(onLayoutChange).toHaveBeenCalledWith('app', { 'cap:pages': [12, 24] })
+    })
+
+    pending[0]?.(new Error('The layout could not be saved.'))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
+    })
+    const pages = document.querySelector('.react-flow__node[data-id="cap:pages"]')
+    expect(pages?.getAttribute('style') ?? '').toContain('translate(12px,24px)')
   })
 
   it('puts moved cards back when Reset layout cannot be saved', async () => {

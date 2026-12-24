@@ -298,6 +298,15 @@ describe('Scene', () => {
     expect(scene.visibleIds()).toContain('cap:pages')
   })
 
+  it('rounds a fractional drag and stores only the moved card', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    scene.commitDrag('route:/', [40.6, 80.2])
+    expect(scene.movedPositions()).toEqual({ 'route:/': [41, 80] })
+  })
+
   it('keeps a moved position when a node disappears and returns', () => {
     const scene = new Scene(fixtureGraph())
     scene.drill('cap:pages')
