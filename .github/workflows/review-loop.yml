@@ -438,15 +438,15 @@ jobs:
           COMMENTS_PATH=/tmp/review-threads.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { unresolvedCodeRabbitThreads, unresolvedClaudeReviewThreads, latestLoopState, flattenComments, appliedIds, roundAppliedIds, roundBodyApplied, codeRabbitReviewBodies, reviewBodySha } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { unresolvedCodeRabbitThreads, unresolvedClaudeReviewThreads, latestLoopState, flattenComments, appliedIds, roundAppliedIds, roundBodyApplied, codeRabbitReviewBodies, reviewBodySha, retryApplyThreads } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8")));
             const reviews = flattenComments(JSON.parse(readFileSync("/tmp/pull-reviews.json", "utf8")));
             const latest = latestLoopState(comments);
             const round = latest?.roundSha ?? latest?.fromSha ?? process.env.HEAD_SHA;
             const bodySha = reviewBodySha(latest, process.env.HEAD_SHA);
-            writeFileSync("/tmp/coderabbit-threads.json", JSON.stringify(unresolvedCodeRabbitThreads(threads, comments)));
-            writeFileSync("/tmp/claude-threads.json", JSON.stringify(unresolvedClaudeReviewThreads(threads, comments)));
+            writeFileSync("/tmp/coderabbit-threads.json", JSON.stringify(retryApplyThreads(unresolvedCodeRabbitThreads(threads, comments), comments, latest, process.env.HEAD_SHA)));
+            writeFileSync("/tmp/claude-threads.json", JSON.stringify(retryApplyThreads(unresolvedClaudeReviewThreads(threads, comments), comments, latest, process.env.HEAD_SHA)));
             writeFileSync("/tmp/coderabbit-bodies.json", JSON.stringify(codeRabbitReviewBodies(reviews, bodySha)));
             writeFileSync("/tmp/latest-loop.json", JSON.stringify(latest));
             writeFileSync("/tmp/body-applied.txt", roundBodyApplied(comments, round) ? "true" : "false");
@@ -622,13 +622,13 @@ jobs:
           set -euo pipefail
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, roundAppliedIds, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, previousAppliedIds, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const rawDecision = JSON.parse(readFileSync("/tmp/review-loop-apply.json", "utf8"));
             const action = process.env.ACTION;
             const threadPath = action === "claude_apply_coderabbit" ? "/tmp/coderabbit-threads.json" : "/tmp/claude-threads.json";
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8")));
             const latest = latestLoopState(comments);
-            const previous = roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? process.env.FROM_SHA);
+            const previous = previousAppliedIds(comments, latest, process.env.FROM_SHA);
             const decision = completeApplyDecision(rawDecision, JSON.parse(readFileSync(threadPath, "utf8")), previous);
             const changed = process.env.CHANGED === "true";
             const phase = action === "claude_apply_coderabbit"
@@ -676,14 +676,10 @@ jobs:
           git diff "$from_sha" "$to_sha" > /tmp/apply.diff
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { groupReviewThreads } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { appliedCheckComments } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
-            const applied = new Set(JSON.parse(readFileSync("/tmp/applied-ids.json", "utf8")).map(Number));
-            const grouped = groupReviewThreads(threads).map((thread) => {
-              const root = (thread.comments ?? []).find((comment) => !comment.in_reply_to_id) ?? thread.comments?.[0];
-              return { id: root?.id ?? null, user: root?.user ?? "", body: root?.body ?? "", comments: thread.comments ?? [] };
-            });
-            writeFileSync("/tmp/applied-comments.json", JSON.stringify(grouped.filter((thread) => applied.has(Number(thread.id)))));
+            const applied = JSON.parse(readFileSync("/tmp/applied-ids.json", "utf8"));
+            writeFileSync("/tmp/applied-comments.json", JSON.stringify(appliedCheckComments(threads, applied)));
           '
 
       - name: Prepare a Cursor check of the Claude fix
@@ -873,6 +869,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ needs.decide.outputs.head_ref }}
+          HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
           ACTION: ${{ needs.decide.outputs.action }}
         run: |
           set -euo pipefail
@@ -887,7 +884,7 @@ jobs:
           else
             git commit -m "fix(review-loop): Apply chosen Claude review comments"
           fi
-          git push origin "HEAD:refs/heads/${HEAD_REF}"
+          git push --force-with-lease="refs/heads/${HEAD_REF}:${HEAD_SHA}" origin "HEAD:refs/heads/${HEAD_REF}"
           echo "to_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           gh workflow run ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${HEAD_REF}" || echo "::warning::CI was not started on ${HEAD_REF}. Its ci.yml may not have workflow_dispatch yet."
 
@@ -908,13 +905,13 @@ jobs:
           cp /tmp/review-loop-artifact/claude-threads.json /tmp/claude-threads.json || echo '[]' > /tmp/claude-threads.json
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, roundAppliedIds, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { encodeLoopMarker, latestLoopState, flattenComments, isRetryOfHead, completeApplyDecision, previousAppliedIds, visibleSkippedSummary, escapeLoopComment } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const rawDecision = JSON.parse(readFileSync("/tmp/review-loop-apply.json", "utf8"));
             const action = process.env.ACTION;
             const threadPath = action === "claude_apply_coderabbit" ? "/tmp/coderabbit-threads.json" : "/tmp/claude-threads.json";
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8")));
             const latest = latestLoopState(comments);
-            const previous = roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? process.env.FROM_SHA);
+            const previous = previousAppliedIds(comments, latest, process.env.FROM_SHA);
             const decision = completeApplyDecision(rawDecision, JSON.parse(readFileSync(threadPath, "utf8")), previous);
             const retry = isRetryOfHead(latest, process.env.FROM_SHA);
             const phase = action === "claude_apply_coderabbit" ? "claude-applied" : "cursor-applied";
@@ -950,10 +947,15 @@ jobs:
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/publish-fail-comments.json
           node --input-type=module -e '
             import { readFileSync, writeFileSync, existsSync } from "node:fs";
-            import { encodeLoopMarker, latestLoopState, flattenComments, publishFailureState, completeApplyDecision, roundAppliedIds } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { encodeLoopMarker, latestLoopState, flattenComments, publishFailureState, completeApplyDecision, previousAppliedIds } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/publish-fail-comments.json", "utf8")));
             const latest = latestLoopState(comments);
             const action = process.env.ACTION;
+            const appliedPhase = action === "claude_apply_coderabbit" ? "claude-applied" : "cursor-applied";
+            if (latest && latest.phase === appliedPhase && String(latest.fromSha ?? "") === process.env.HEAD_SHA && (!process.env.TO_SHA || String(latest.toSha ?? "") === process.env.TO_SHA)) {
+              writeFileSync("/tmp/loop-comment.txt", "");
+              process.exit(0);
+            }
             let decision = null;
             if (existsSync("/tmp/review-loop-artifact/review-loop-apply.json")) {
               const raw = JSON.parse(readFileSync("/tmp/review-loop-artifact/review-loop-apply.json", "utf8"));
@@ -961,7 +963,7 @@ jobs:
                 ? "/tmp/review-loop-artifact/coderabbit-threads.json"
                 : "/tmp/review-loop-artifact/claude-threads.json";
               const threads = existsSync(threadPath) ? JSON.parse(readFileSync(threadPath, "utf8")) : [];
-              const previous = roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? process.env.HEAD_SHA);
+              const previous = previousAppliedIds(comments, latest, process.env.HEAD_SHA);
               decision = completeApplyDecision(raw, threads, previous);
             }
             const state = publishFailureState({
@@ -976,5 +978,7 @@ jobs:
               : "The publish step did not finish.";
             writeFileSync("/tmp/loop-comment.txt", `The review loop recorded ${state.phase} for ${state.toSha}. ${note} Do not merge.\n${encodeLoopMarker(state)}`);
           '
-          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$(cat /tmp/loop-comment.txt)"
+          if [ -s /tmp/loop-comment.txt ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$(cat /tmp/loop-comment.txt)"
+          fi
           gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"

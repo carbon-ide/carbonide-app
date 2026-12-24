@@ -28,7 +28,7 @@ export function buildApplyPrompt({ source, threadsPath, latest, threads, reviewB
       ? 'These comments came from CodeRabbit. Cursor does not apply CodeRabbit comments.'
       : 'These comments came from the Claude fallback review. Claude does not apply its own review comments.',
     checkFindings
-      ? `A previous fix check failed. Read these findings and correct only what they name:\n${checkFindings}\nThis is a retry. Put every comment whose fix is still on the branch in applied, including fixes from the first pass. To drop a fix that was removed, list it in skipped with "reverted": true. Set bodyApplied to true when the body finding is still fixed on the branch.`
+      ? `A previous fix check failed. Read these findings and correct only what they name:\n${checkFindings}\nThis is a retry. Put every comment whose fix is still on the branch in applied, including fixes from the first pass. To withdraw a comment, because its fix was removed or was never made, list it in skipped with a reason and "reverted": true. Set bodyApplied to true when the body finding is still fixed on the branch.`
       : 'This is the first apply pass for this review.',
     `Unresolved review threads are in ${threadsPath}. Each thread includes the root comment and the replies from accounts with write access.`,
     'Reply with the decision JSON as your final message. Do not write it to a file. Use this shape:',

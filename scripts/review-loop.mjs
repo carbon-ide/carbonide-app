@@ -37,7 +37,8 @@ const PASSED_PHASES = new Set(['cursor-check-passed', 'claude-check-passed'])
 const STOP_PHASES = new Set(['claude-retry-unchanged', 'cursor-retry-unchanged'])
 
 export function encodeLoopMarker(state) {
-  return `<!-- review-loop:v1\n${JSON.stringify(state)}\n-->`
+  // Escape > so agent text cannot close the HTML comment. JSON.parse restores it.
+  return `<!-- review-loop:v1\n${JSON.stringify(state).replaceAll('>', '\\u003e')}\n-->`
 }
 
 export function parseLoopMarker(body) {
@@ -190,12 +191,29 @@ function threadConversation(thread) {
 }
 
 export function passedAppliedIds(comments) {
-  const ids = new Set()
+  return new Set(passedAppliedTimes(comments).keys())
+}
+
+export function passedAppliedTimes(comments) {
+  const times = new Map()
   for (const state of loopStates(comments)) {
     if (!PASSED_PHASES.has(String(state.phase ?? ''))) continue
-    for (const id of appliedIds(state)) ids.add(id)
+    for (const id of appliedIds(state)) times.set(id, String(state.createdAt ?? ''))
   }
-  return ids
+  return times
+}
+
+function threadHasPersonReplyAfter(thread, time) {
+  const since = String(time ?? '')
+  if (!since) return false
+  return (thread.comments ?? []).some((comment) => {
+    if (!comment.in_reply_to_id) return false
+    const login = commentLogin(comment)
+    if (isReviewBotLogin(login) || isCodeRabbitLogin(login)) return false
+    if (!hasWritePermission(comment?.permission ?? comment?.author_permission)) return false
+    const replyTime = String(comment.createdAt ?? comment.created_at ?? '')
+    return Boolean(replyTime) && replyTime > since
+  })
 }
 
 function skippedIds(state) {
@@ -224,13 +242,14 @@ function threadHasReplyAfter(thread, state) {
 }
 
 export function unresolvedThreads(threads, predicate, { comments = [] } = {}) {
-  const done = passedAppliedIds(comments)
+  const done = passedAppliedTimes(comments)
   const skipped = skippedThreadIds(comments)
   return groupReviewThreads(threads)
     .filter((thread) => !thread?.isResolved)
     .map((thread) => threadConversation(thread))
     .filter((thread) => {
-      if (thread.id == null || !predicate(thread) || done.has(thread.id)) return false
+      if (thread.id == null || !predicate(thread)) return false
+      if (done.has(thread.id) && !threadHasPersonReplyAfter(thread, done.get(thread.id))) return false
       const skip = skipped.get(thread.id)
       if (skip && !threadHasReplyAfter(thread, skip)) return false
       return true
@@ -269,17 +288,52 @@ export function reviewBodiesNeedPerson(bodies) {
   })
 }
 
+function matchingBrace(text, start) {
+  let depth = 0
+  let quote = ''
+  let escaped = false
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index]
+    if (quote) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = ''
+      continue
+    }
+    if (char === '"') {
+      quote = char
+      continue
+    }
+    if (char === '{') depth += 1
+    if (char === '}') {
+      depth -= 1
+      if (depth === 0) return index
+    }
+  }
+  return -1
+}
+
 export function parseJsonObject(text) {
   const value = String(text ?? '')
-  const start = value.indexOf('{')
-  const end = value.lastIndexOf('}')
-  if (start < 0 || end <= start) return null
-  try {
-    const parsed = JSON.parse(value.slice(start, end + 1))
-    return parsed && typeof parsed === 'object' ? parsed : null
-  } catch {
-    return null
+  for (let start = 0; start < value.length; start += 1) {
+    if (value[start] !== '{') continue
+    const end = matchingBrace(value, start)
+    if (end < 0) continue
+    try {
+      const parsed = JSON.parse(value.slice(start, end + 1))
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        ('applied' in parsed || 'pass' in parsed)
+      ) {
+        return parsed
+      }
+    } catch {
+      // Try the next opening brace. A sentence can contain braces before the JSON.
+    }
   }
+  return null
 }
 
 export function appliedIds(state) {
@@ -349,9 +403,10 @@ function timeMs(value) {
   return Number.isFinite(parsed) ? parsed : NaN
 }
 
-export function reviewRoundCount(comments, sinceIso = '') {
+export function reviewRoundCount(comments, sinceIso = '', currentHead = '') {
   const rounds = new Set()
   const since = sinceIso ? timeMs(sinceIso) : NaN
+  const head = String(currentHead ?? '')
   for (const state of loopStates(comments)) {
     if (sinceIso) {
       const created = timeMs(state.createdAt)
@@ -359,7 +414,8 @@ export function reviewRoundCount(comments, sinceIso = '') {
       if (!Number.isFinite(since) && String(state.createdAt ?? '') <= String(sinceIso)) continue
     }
     const round = String(state.roundSha ?? state.fromSha ?? '')
-    if (round) rounds.add(round)
+    if (!round || (head && round === head)) continue
+    rounds.add(round)
   }
   return rounds.size
 }
@@ -418,11 +474,64 @@ export function escapeLoopComment(text) {
   return String(text ?? '').replaceAll('<!--', '&lt;!--')
 }
 
+function rootIdForComment(threads, id) {
+  const value = Number(id)
+  if (!Number.isInteger(value) || value < 1) return null
+  for (const thread of groupReviewThreads(threads)) {
+    const comments = Array.isArray(thread?.comments) ? thread.comments : []
+    const root = comments.find((comment) => !parentId(comment)) ?? comments[0] ?? thread
+    const rootId = commentId(root) ?? commentId(thread) ?? Number(thread?.id ?? 0)
+    if (rootId === value) return rootId
+    if (comments.some((comment) => commentId(comment) === value || Number(comment?.id) === value)) {
+      return rootId || null
+    }
+  }
+  for (const thread of Array.isArray(threads) ? threads : []) {
+    if (Number(thread?.id) === value) return value
+    if ((thread?.comments ?? []).some((comment) => Number(comment?.id) === value)) {
+      return Number(thread.id) || null
+    }
+  }
+  return null
+}
+
+export function previousAppliedIds(comments, latest, headSha) {
+  if (!isRetryOfHead(latest, headSha)) return []
+  return roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? headSha)
+}
+
+export function retryApplyThreads(threads, comments, latest, headSha) {
+  const list = Array.isArray(threads) ? threads : []
+  if (!isRetryOfHead(latest, headSha)) return list
+  const ids = new Set(roundAppliedIds(comments, latest?.roundSha ?? latest?.fromSha ?? headSha))
+  return list.filter((thread) => ids.has(Number(thread?.id)))
+}
+
+export function appliedCheckComments(threads, appliedIds) {
+  const applied = new Set((Array.isArray(appliedIds) ? appliedIds : []).map(Number))
+  return groupReviewThreads(threads)
+    .map((thread) => {
+      const comments = Array.isArray(thread?.comments) ? thread.comments : []
+      const root = comments.find((comment) => !parentId(comment)) ?? comments[0]
+      return {
+        id: commentId(root) ?? Number(thread?.id ?? 0) ?? null,
+        user: root?.user ?? thread?.user ?? '',
+        body: root?.body ?? thread?.body ?? '',
+        comments: comments.filter((comment) => !parentId(comment) || replyMayReachAgent(comment))
+      }
+    })
+    .filter((thread) => applied.has(Number(thread.id)))
+}
+
 export function completeApplyDecision(decision, threads, previousApplied = []) {
-  const applied = new Set(appliedIds(decision))
+  const applied = new Set()
+  for (const id of appliedIds(decision)) {
+    const root = rootIdForComment(threads, id)
+    if (root) applied.add(root)
+  }
   const skipped = (Array.isArray(decision?.skipped) ? decision.skipped : [])
     .map((entry) => ({
-      id: Number(entry?.id ?? entry),
+      id: rootIdForComment(threads, entry?.id ?? entry),
       reason: String(entry?.reason ?? 'skipped'),
       reverted: entry?.reverted === true
     }))
@@ -467,7 +576,10 @@ export function evaluateCheckVerdict({ appliedIds: ids, verdict }) {
     return { pass: false, reason: 'checker did not return a verdict' }
   }
   if (verdict.extraChanges === true) {
-    return { pass: false, reason: 'checker found changes the comments did not ask for' }
+    return {
+      pass: false,
+      reason: `checker found changes the comments did not ask for: ${String(verdict.reason ?? 'no details given')}`
+    }
   }
   if (verdict.pass !== true) {
     return { pass: false, reason: String(verdict.reason ?? 'checker did not pass the fix') }
@@ -476,7 +588,13 @@ export function evaluateCheckVerdict({ appliedIds: ids, verdict }) {
   for (const id of applied) {
     const item = results.find((entry) => Number(entry?.id) === id)
     if (!item || item.fixed !== true) {
-      return { pass: false, reason: `applied comment ${id} was not confirmed fixed` }
+      const detail = String(verdict.reason ?? '').trim()
+      return {
+        pass: false,
+        reason: detail
+          ? `applied comment ${id} was not confirmed fixed: ${detail}`
+          : `applied comment ${id} was not confirmed fixed`
+      }
     }
   }
   return { pass: true, reason: 'each applied comment is fixed and the diff stayed in scope' }
@@ -684,7 +802,10 @@ export function decideReviewLoop({
     (coderabbitOpen.length > 0 ||
       bodiesOpen ||
       unresolvedClaudeReviewThreads(threads, comments).length > 0)
-  if (startingRound && reviewRoundCount(comments, roundCutoff ?? processRoundCutoff()) >= MAX_REVIEW_ROUNDS) {
+  if (
+    startingRound &&
+    reviewRoundCount(comments, roundCutoff ?? processRoundCutoff(), head) >= MAX_REVIEW_ROUNDS
+  ) {
     return idle('review loop ran too many times')
   }
 

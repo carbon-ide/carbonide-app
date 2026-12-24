@@ -18,6 +18,8 @@ import {
   commentIndicatesRateLimit,
   decideFallback,
   exportReviewThreads,
+  fallbackFailureCount,
+  fallbackFailureMarker,
   fallbackMarker,
   flattenCheckRuns,
   isCodeRabbitLogin,
@@ -422,6 +424,23 @@ describe('reviewedHeadDecision', () => {
         ]
       })
     ).toMatchObject({ skip: true, reason: 'CodeRabbit already reviewed abc123' })
+  })
+
+  it('stops after two Claude failures on the same head and base', () => {
+    const failed = (id) => ({
+      id,
+      created_at: new Date().toISOString(),
+      user: { login: 'github-actions[bot]' },
+      body: fallbackFailureMarker('abc123', 'def456')
+    })
+    expect(fallbackFailureCount([failed(1)], 'abc123', 'def456')).toBe(1)
+    expect(
+      reviewedHeadDecision({
+        sha: 'abc123',
+        baseSha: 'def456',
+        issueComments: [failed(1), failed(2)]
+      })
+    ).toMatchObject({ skip: true })
   })
 
   it('still reviews a head when CodeRabbit only reported the review limit', () => {
@@ -931,9 +950,9 @@ describe('fallback review diff', () => {
       fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
       'utf8'
     )
-    expect(workflow).toContain(
-      'git diff ${{ steps.comparison.outputs.base_sha }} ${{ steps.pr.outputs.head_sha }}'
-    )
+    expect(workflow).toContain('git diff "$BASE_SHA" "$HEAD_SHA" > /tmp/review.diff')
+    expect(workflow).toContain('/tmp/review.diff')
+    expect(workflow).not.toContain('Bash(git diff *)')
     expect(workflow).not.toContain('git diff origin/${{ steps.pr.outputs.base_ref }}')
   })
 
@@ -977,6 +996,9 @@ describe('fallback review diff', () => {
     expect(saveHelper).toBeGreaterThan(-1)
     expect(reviewCheckout).toBeGreaterThan(saveHelper)
     expect(workflow).toContain('node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged')
+    expect(workflow).toContain('node "$RUNNER_TEMP/coderabbit-limit.mjs" --owned-pause')
+    expect(workflow).toContain('the resume could not be sent')
+    expect(workflow).toContain('claude-review-fallback-failed:')
     expect(workflow).not.toContain(
       'ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node scripts/coderabbit-limit.mjs --paused'
     )
@@ -1001,6 +1023,18 @@ describe('codeRabbitReviewsPaused', () => {
         body: '## Reviews paused'
       })
     ).toBe(true)
+    expect(
+      commentIndicatesPausedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews have been paused. Since the PR already has the required approvals.'
+      })
+    ).toBe(true)
+    expect(
+      commentIndicatesPausedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: 'The walkthrough says reviews paused after five commits.'
+      })
+    ).toBe(false)
     expect(
       codeRabbitReviewsPaused({
         checks: [
@@ -1533,6 +1567,58 @@ describe('codeRabbitReviewsPaused', () => {
           body: '@coderabbitai pause'
         }
       ])
+    ).toBe(true)
+  })
+
+  it('does not keep a person pause after the Resume reviews box is checked', () => {
+    expect(
+      workflowOwnsPause(
+        [
+          {
+            id: 1,
+            created_at: '2026-12-24T01:00:00Z',
+            user: { login: 'lejio' },
+            permission: 'admin',
+            body: '@coderabbitai pause'
+          }
+        ],
+        [{ id: 2, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] ▶️ Resume reviews' }]
+      )
+    ).toBe(false)
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [],
+        comments: [
+          {
+            id: 1,
+            created_at: '2026-12-24T01:00:00Z',
+            user: { login: 'lejio' },
+            permission: 'admin',
+            body: '@coderabbitai pause'
+          }
+        ],
+        edits: [{ id: 2, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] ▶️ Resume reviews' }]
+      })
+    ).toBe(false)
+    expect(
+      workflowOwnsPause(
+        [
+          {
+            id: 1,
+            created_at: '2026-12-24T01:00:00Z',
+            user: { login: 'lejio' },
+            permission: 'admin',
+            body: '@coderabbitai pause'
+          },
+          {
+            id: 3,
+            created_at: '2026-12-24T03:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai pause'
+          }
+        ],
+        [{ id: 2, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] ▶️ Resume reviews' }]
+      )
     ).toBe(true)
   })
 

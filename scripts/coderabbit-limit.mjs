@@ -8,7 +8,11 @@ const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
 const PAUSED_CHECK_TITLE = 'Review paused'
-const PAUSED_COMMENT = /reviews paused/i
+const PAUSED_HEADING = /(?:^|\n)[> \t]*(?:#+[ \t]*)?reviews paused\b/i
+const PAUSED_REPLY = /\breviews (?:have been |have |are )paused\b/i
+const RESUME_CHECKBOX = /\[[xX]\][^\n]*Resume reviews/
+const MAX_FALLBACK_FAILURES = 2
+const FALLBACK_FAILURE_WINDOW_MS = 60 * 60 * 1000
 const RELAY_DISPATCH_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
 export const CODERABBIT_PAUSE_COMMENT = '@coderabbitai pause'
 export const CODERABBIT_RESUME_COMMENT = '@coderabbitai resume'
@@ -88,6 +92,24 @@ export function fallbackMarker(sha, baseSha) {
   return `<!-- claude-review-fallback:${sha}:${baseSha} -->`
 }
 
+export function fallbackFailureMarker(sha, baseSha) {
+  return `<!-- claude-review-fallback-failed:${sha}:${baseSha} -->`
+}
+
+export function fallbackFailureCount(comments, sha, baseSha, now = Date.now()) {
+  const head = String(sha ?? '')
+  const base = String(baseSha ?? '')
+  if (!head || !base) return 0
+  const marker = fallbackFailureMarker(head, base)
+  return flattenComments(comments).filter((comment) => {
+    if (!MARKER_AUTHORS.has(String(comment?.user?.login ?? ''))) return false
+    if (!String(comment?.body ?? '').includes(marker)) return false
+    const created = Date.parse(comment?.created_at ?? '')
+    if (!Number.isFinite(created)) return true
+    return now - created <= FALLBACK_FAILURE_WINDOW_MS
+  }).length
+}
+
 export function flattenComments(comments) {
   if (!Array.isArray(comments)) return []
   if (comments.length > 0 && Array.isArray(comments[0])) return comments.flat()
@@ -117,7 +139,18 @@ export function checkIndicatesPausedReview(check) {
 
 export function commentIndicatesPausedReview(comment) {
   if (!isCodeRabbitLogin(comment?.user?.login)) return false
-  return PAUSED_COMMENT.test(String(comment?.body ?? ''))
+  const body = String(comment?.body ?? '')
+  return PAUSED_HEADING.test(body) || PAUSED_REPLY.test(body)
+}
+
+function editIndicatesCheckboxResume(edit) {
+  return RESUME_CHECKBOX.test(String(edit?.body ?? edit?.diff ?? ''))
+}
+
+function laterPauseSignal(left, right) {
+  const byTime = String(left?.time ?? '').localeCompare(String(right?.time ?? ''))
+  if (byTime !== 0) return byTime > 0
+  return Number(left?.id ?? 0) > Number(right?.id ?? 0)
 }
 
 function checkTime(check) {
@@ -247,34 +280,59 @@ export function latestTrustedPauseCommand(comments) {
   }).at(-1)
 }
 
-function pauseCommandsSinceResume(comments) {
-  const commands = flattenComments(comments)
-    .filter((comment) => isPauseOrResumeCommand(comment))
-    .sort((left, right) => {
-      const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
-        String(right?.created_at ?? right?.updated_at ?? '')
-      )
-      if (byTime !== 0) return byTime
-      return Number(left?.id ?? 0) - Number(right?.id ?? 0)
-    })
-  let start = 0
-  for (let index = 0; index < commands.length; index += 1) {
-    if (commandText(commands[index]) === CODERABBIT_RESUME_COMMENT) start = index + 1
-  }
-  return commands.slice(start)
+function commentResumeBoundary(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  if (commentIndicatesPausedReview(comment)) return false
+  if (commentIndicatesRateLimit(comment?.body)) return false
+  if (/\breviews (?:have )?resumed\b/i.test(String(comment?.body ?? ''))) return true
+  return isCodeRabbitSummary(comment)
 }
 
-export function workflowOwnsPause(comments) {
-  // The workflow owns the pause only when every pause since the last resume
-  // came from this workflow. A person pause in that span stays in force.
-  const sinceResume = pauseCommandsSinceResume(comments)
-  const pauses = sinceResume.filter((comment) => commandText(comment) === CODERABBIT_PAUSE_COMMENT)
-  if (pauses.length === 0) return false
-  if (pauses.some((comment) => !WORKFLOW_COMMAND_LOGINS.has(String(comment?.user?.login ?? '')))) {
-    return false
+export function workflowOwnsPause(comments, edits = []) {
+  // The workflow owns the pause only when every pause after the last resume
+  // came from this workflow. A resume is a resume command, a ticked Resume
+  // reviews box, a CodeRabbit reply that reviews resumed, or a later summary
+  // that is no longer paused. A person pause after that stays in force.
+  let boundary = null
+  for (const edit of Array.isArray(edits) ? edits : []) {
+    if (!editIndicatesCheckboxResume(edit)) continue
+    const signal = {
+      time: pauseSignalTime(edit?.editedAt ?? edit?.edited_at),
+      id: Number(edit?.id ?? 0)
+    }
+    if (!boundary || laterPauseSignal(signal, boundary)) boundary = signal
   }
-  const latest = sinceResume.at(-1)
-  return Boolean(latest && commandText(latest) === CODERABBIT_PAUSE_COMMENT)
+  for (const comment of flattenComments(comments)) {
+    const resumeCommand =
+      isPauseOrResumeCommand(comment) && commandText(comment) === CODERABBIT_RESUME_COMMENT
+    if (!resumeCommand && !commentResumeBoundary(comment)) continue
+    const signal = {
+      time: pauseSignalTime(
+        resumeCommand
+          ? (comment?.created_at ?? comment?.updated_at)
+          : (comment?.updated_at ?? comment?.created_at)
+      ),
+      id: Number(comment?.id ?? 0)
+    }
+    if (!boundary || laterPauseSignal(signal, boundary)) boundary = signal
+  }
+  const pauses = flattenComments(comments)
+    .filter(
+      (comment) =>
+        isPauseOrResumeCommand(comment) && commandText(comment) === CODERABBIT_PAUSE_COMMENT
+    )
+    .filter((comment) => {
+      if (!boundary) return true
+      return laterPauseSignal(
+        {
+          time: pauseSignalTime(comment?.created_at ?? comment?.updated_at),
+          id: Number(comment?.id ?? 0)
+        },
+        boundary
+      )
+    })
+  if (pauses.length === 0) return false
+  return pauses.every((comment) => WORKFLOW_COMMAND_LOGINS.has(String(comment?.user?.login ?? '')))
 }
 
 function latestPauseSignal(signals) {
@@ -287,7 +345,7 @@ function latestPauseSignal(signals) {
   return signals.at(-1)
 }
 
-function collectPauseSignals({ checks, comments }, includeCommands) {
+function collectPauseSignals({ checks, comments, edits }, includeCommands) {
   // Rate-limit notices hide an earlier pause. Pause and resume commands stay
   // in the conversation after CodeRabbit replaces its summary, so a later
   // resume command clears an old Review paused check. A finished check does
@@ -322,11 +380,29 @@ function collectPauseSignals({ checks, comments }, includeCommands) {
       })
       continue
     }
+    if (/\breviews (?:have )?resumed\b/i.test(String(comment?.body ?? '')) && isCodeRabbitLogin(comment?.user?.login)) {
+      signals.push({
+        time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+        id: Number(comment?.id ?? 0),
+        paused: false,
+        confirmed: false
+      })
+      continue
+    }
     if (!isCodeRabbitSummary(comment)) continue
     if (commentIndicatesRateLimit(comment?.body)) continue
     signals.push({
       time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
       id: Number(comment?.id ?? 0),
+      paused: false,
+      confirmed: false
+    })
+  }
+  for (const edit of Array.isArray(edits) ? edits : []) {
+    if (!editIndicatesCheckboxResume(edit)) continue
+    signals.push({
+      time: pauseSignalTime(edit?.editedAt ?? edit?.edited_at),
+      id: Number(edit?.id ?? 0),
       paused: false,
       confirmed: false
     })
@@ -450,6 +526,12 @@ export function reviewedHeadDecision({ issueComments, checks, reviews, sha, base
   }
   if (alreadyReviewedHead(issueComments, head, base)) {
     return { skip: true, reason: `Claude already reviewed ${head} against ${base}` }
+  }
+  if (fallbackFailureCount(issueComments, head, base) >= MAX_FALLBACK_FAILURES) {
+    return {
+      skip: true,
+      reason: `Claude already failed to review ${head} against ${base} ${MAX_FALLBACK_FAILURES} times`
+    }
   }
   return { skip: false, reason: `no completed Claude review for ${head} against ${base}` }
 }
@@ -602,10 +684,27 @@ function mainDedup() {
   writeDedupOutputs(decision)
 }
 
+function readCommentEdits(path) {
+  if (!path) return []
+  const pages = JSON.parse(readFileSync(path, 'utf8'))
+  const responses = Array.isArray(pages) ? pages : [pages]
+  return responses.flatMap((page) => {
+    const nodes = page?.data?.repository?.pullRequest?.comments?.nodes ?? []
+    return nodes.flatMap((node, index) =>
+      (node?.userContentEdits?.nodes ?? []).map((edit, editIndex) => ({
+        id: index * 1000 + editIndex,
+        editedAt: edit?.editedAt ?? '',
+        diff: edit?.diff ?? ''
+      }))
+    )
+  })
+}
+
 function mainPaused(confirmOnly) {
   const input = {
     checks: readJson(process.env.CHECK_RUNS_PATH),
-    comments: readComments(process.env.ISSUE_COMMENTS_PATH)
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH),
+    edits: readCommentEdits(process.env.COMMENT_EDIT_GRAPHQL_PATH)
   }
   const paused = confirmOnly ? codeRabbitConfirmsPaused(input) : codeRabbitReviewsPaused(input)
   console.log(paused ? 'CodeRabbit reviews are paused' : 'CodeRabbit reviews are not paused')
@@ -619,7 +718,8 @@ function mainPaused(confirmOnly) {
 function mainResumeAcknowledged() {
   const acknowledged = codeRabbitAcknowledgedResume({
     checks: readJson(process.env.CHECK_RUNS_PATH),
-    comments: readComments(process.env.ISSUE_COMMENTS_PATH)
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH),
+    edits: readCommentEdits(process.env.COMMENT_EDIT_GRAPHQL_PATH)
   })
   console.log(
     acknowledged
@@ -695,6 +795,23 @@ function main() {
   }
   if (process.argv.includes('--resume-acknowledged')) {
     mainResumeAcknowledged()
+    return
+  }
+  if (process.argv.includes('--owned-pause')) {
+    const owned = workflowOwnsPause(
+      readComments(process.env.ISSUE_COMMENTS_PATH),
+      readCommentEdits(process.env.COMMENT_EDIT_GRAPHQL_PATH)
+    )
+    console.log(owned ? 'this workflow owns the pause' : 'this workflow does not own the pause')
+    process.exit(owned ? 0 : 1)
+  }
+  if (process.argv.includes('--failure-count')) {
+    const count = fallbackFailureCount(
+      readComments(process.env.ISSUE_COMMENTS_PATH),
+      process.env.HEAD_SHA,
+      process.env.BASE_SHA
+    )
+    console.log(`failures=${count}`)
     return
   }
 
