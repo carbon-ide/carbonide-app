@@ -16,7 +16,7 @@ import {
   type LoadResult
 } from './compilers'
 import { readLayout, writeLayoutCanvas } from './layout'
-import { watchProject, type ProjectWatcher } from './watch'
+import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
   on(event: 'message', listener: (event: { data: unknown }) => void): void
@@ -28,6 +28,12 @@ export type HostRuntimeOptions = {
   compilers?: readonly GraphCompiler[]
   load?: (root: string) => Promise<LoadResult>
   detect?: (root: string) => ReturnType<typeof detectProject>
+  watch?: (
+    root: string,
+    onChange: ProjectChangeListener,
+    debounceMs?: number,
+    onError?: (error: Error) => void
+  ) => ProjectWatcher
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -48,6 +54,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const detect =
     options.detect ??
     ((root: string) => (compilers ? detectProject(root, compilers) : detectProject(root)))
+  const watch = options.watch ?? watchProject
 
   let count = 0
   let currentRoot: string | null = null
@@ -59,6 +66,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let loadSeq = 0
   let reloadQueued = false
   let reloadLoop: Promise<void> | null = null
+  let reloadRoot: string | null = null
   const hostId = randomUUID()
   const heartbeatTimer = setInterval(() => {
     count += 1
@@ -114,13 +122,25 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function scheduleReload(root: string): void {
     reloadQueued = true
     if (!reloadLoop) {
+      reloadRoot = root
       reloadLoop = runReloadLoop(root).finally(() => {
         reloadLoop = null
-        if (reloadQueued && currentRoot === root) {
-          scheduleReload(root)
+        reloadRoot = null
+        if (reloadQueued && currentRoot) {
+          scheduleReload(currentRoot)
         }
       })
     }
+  }
+
+  async function awaitReloadFor(root: string): Promise<void> {
+    if (reloadLoop && reloadRoot === root) {
+      await reloadLoop
+    }
+  }
+
+  function watchStillOwns(root: string, expected: ProjectWatcher): boolean {
+    return watcher === expected && currentRoot === root && !expected.failed()
   }
 
   async function runReloadLoop(root: string): Promise<void> {
@@ -246,14 +266,24 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     currentRoot = request.path
     watcher = nextWatcher
     await publishGraph(request.path, false)
-    if (reloadLoop) {
-      await reloadLoop
+    await awaitReloadFor(request.path)
+    if (!watchStillOwns(request.path, nextWatcher)) {
+      if (watcher === nextWatcher) {
+        await closeWatcher()
+      }
+      await restoreWatch(previousRoot)
+      send({
+        id: request.id,
+        type: 'project.rejected',
+        error: 'The project could not be watched.'
+      })
+      return
     }
     send({ id: request.id, type: 'project.opened', root: request.path })
   }
 
   async function startWatch(path: string): Promise<ProjectWatcher> {
-    const nextWatcher = watchProject(
+    const nextWatcher = watch(
       path,
       (paths) => {
         notifyChanged(path, paths, nextWatcher)
@@ -305,8 +335,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       currentRoot = path
       watcher = restored
       await publishGraph(path, false)
-      if (reloadLoop) {
-        await reloadLoop
+      await awaitReloadFor(path)
+      if (!watchStillOwns(path, restored)) {
+        if (watcher === restored) {
+          await closeWatcher()
+        }
       }
     } catch {
       currentRoot = null

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { GraphSnapshot, HostEvent, HostResponse } from '../shared/ipc'
 import { loadCompiledProject } from './compilers'
 import { createHostRuntime, type HostPort } from './runtime'
+import { watchProject } from './watch'
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
 
@@ -146,6 +147,141 @@ describe('host graph loads', () => {
     expect(latest?.root).toBe(root)
     expect(latest?.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
     expect(seen.at(-1)).toBe('three')
+  })
+
+  it('publishes a change on the new project after an outgoing slow reload ends', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let firstLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === first) {
+          firstLoads += 1
+          if (firstLoads > 1) {
+            await gate
+          }
+        }
+        return loadCompiledProject(root)
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    host.notifyChanged(first, ['app/page.tsx'])
+    await waitFor(() => firstLoads > 1)
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    writeFileSync(
+      join(second, 'app/page.tsx'),
+      'export default function second() { return null }\nexport function extra() { return 1 }\n'
+    )
+    host.notifyChanged(second, ['app/page.tsx'])
+    release?.()
+    await waitFor(() =>
+      recorder.snapshots.some(
+        (snapshot) =>
+          snapshot.root === second && snapshot.graph.nodes.some((node) => node.label === 'extra')
+      )
+    )
+
+    const latest = recorder.snapshots.at(-1)
+    expect(latest?.root).toBe(second)
+    expect(latest?.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
+  })
+
+  it('acknowledges the new project without waiting for the previous reload', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let firstLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === first) {
+          firstLoads += 1
+          if (firstLoads > 1) {
+            await gate
+          }
+        }
+        return loadCompiledProject(root)
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    host.notifyChanged(first, ['app/page.tsx'])
+    await waitFor(() => firstLoads > 1)
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+
+    expect(recorder.responses.at(-1)).toEqual({
+      id: 'open-2',
+      type: 'project.opened',
+      root: second
+    })
+    release?.()
+  })
+
+  it('rejects an open when the watcher fails during the initial load', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let failSecond: (() => void) | undefined
+    let secondLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === second) {
+          secondLoads += 1
+          await gate
+        }
+        return loadCompiledProject(root)
+      },
+      watch: (root, onChange, debounceMs, onError) => {
+        const watched = watchProject(root, onChange, debounceMs, onError)
+        if (root !== second) {
+          return watched
+        }
+        let failed = false
+        failSecond = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+        return {
+          ready: watched.ready,
+          failed: () => failed || watched.failed(),
+          close: () => watched.close()
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await waitFor(() => secondLoads > 0 && failSecond !== undefined)
+    failSecond?.()
+    release?.()
+    await opening
+
+    expect(recorder.responses.at(-1)).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project could not be watched.'
+    })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
   })
 })
 
