@@ -3,17 +3,18 @@ import { pathToFileURL } from 'node:url'
 
 const CODERABBIT_LOGINS = new Set(['coderabbitai', 'coderabbitai[bot]'])
 const CODERABBIT_APP_SLUG = 'coderabbitai'
-const MARKER_AUTHORS = new Set(['github-actions', 'github-actions[bot]'])
+const MARKER_AUTHORS = new Set(['github-actions[bot]'])
 const COMMAND_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR'])
 const IN_PROGRESS_SUMMARY = /currently processing new changes/i
 const IN_PROGRESS_MARKER = /review in progress by coderabbit/i
 const RESUME_CHECKBOX = /\[[xX]\][^\n]*Resume reviews/
 const MAX_FALLBACK_FAILURES = 2
+const FALLBACK_FAILURE_WINDOW_MS = 60 * 60 * 1000
 const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
 const PAUSED_CHECK_TITLE = 'Review paused'
-const PAUSED_COMMENT = /reviews paused/i
+const PAUSED_COMMENT = /^[> \t]*(?:#+[ \t]*)?reviews paused\.?[ \t]*$/im
 const RELAY_DISPATCH_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
 export const CODERABBIT_PAUSE_COMMENT = '@coderabbitai pause'
 export const CODERABBIT_RESUME_COMMENT = '@coderabbitai resume'
@@ -97,16 +98,18 @@ export function fallbackFailureMarker(sha, baseSha) {
   return `<!-- claude-review-fallback-failed:${sha}:${baseSha} -->`
 }
 
-export function fallbackFailureCount(comments, sha, baseSha) {
+export function fallbackFailureCount(comments, sha, baseSha, now = Date.now()) {
   const head = String(sha ?? '')
   const base = String(baseSha ?? '')
   if (!head || !base) return 0
   const marker = fallbackFailureMarker(head, base)
-  return flattenComments(comments).filter(
-    (comment) =>
-      MARKER_AUTHORS.has(String(comment?.user?.login ?? '')) &&
-      String(comment?.body ?? '').includes(marker)
-  ).length
+  return flattenComments(comments).filter((comment) => {
+    if (!MARKER_AUTHORS.has(String(comment?.user?.login ?? ''))) return false
+    if (!String(comment?.body ?? '').includes(marker)) return false
+    const created = Date.parse(comment?.created_at ?? '')
+    if (!Number.isFinite(created)) return true
+    return now - created <= FALLBACK_FAILURE_WINDOW_MS
+  }).length
 }
 
 export function flattenComments(comments) {
@@ -185,10 +188,10 @@ function pauseSignalTime(value) {
 }
 
 function commandText(comment) {
-  return String(comment?.body ?? '')
+  const match = String(comment?.body ?? '')
     .trim()
-    .split('\n')[0]
-    .trim()
+    .match(/^@coderabbitai\s+(pause|resume)\b/i)
+  return match ? `@coderabbitai ${match[1].toLowerCase()}` : ''
 }
 
 function isWorkflowLogin(login) {
@@ -299,12 +302,24 @@ export function codeRabbitReviewsPaused(input) {
   return Boolean(collectPauseSignals(input, true)?.paused)
 }
 
-export function codeRabbitPauseOwnedByWorkflow(comments) {
+function lastCheckboxResumeTime(edits) {
+  return (Array.isArray(edits) ? edits : [])
+    .filter(editIndicatesCheckboxResume)
+    .map((edit) => pauseSignalTime(edit?.editedAt ?? edit?.edited_at))
+    .reduce((latest, time) => (time > latest ? time : latest), '')
+}
+
+export function codeRabbitPauseOwnedByWorkflow(comments, edits = []) {
   // A leftover pause belongs to this workflow when every pause command since
-  // the last resume command was posted by github-actions[bot]. A later pause
-  // from anyone else stays in place.
+  // the last resume command or ticked Resume reviews box was posted by
+  // github-actions[bot]. A later pause from anyone else stays in place.
+  const lastTick = lastCheckboxResumeTime(edits)
   const commands = flattenComments(comments)
     .filter(isPauseOrResumeCommand)
+    .filter(
+      (comment) =>
+        !lastTick || pauseSignalTime(comment?.created_at ?? comment?.updated_at) >= lastTick
+    )
     .sort((left, right) => {
       const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
         String(right?.created_at ?? right?.updated_at ?? '')
@@ -322,6 +337,13 @@ export function codeRabbitPauseOwnedByWorkflow(comments) {
     owned = true
   }
   return owned
+}
+
+export function pauseStepDecision({ paused, confirmed, owned }) {
+  if (paused && confirmed) {
+    return { post: false, resume: Boolean(owned) }
+  }
+  return { post: true, resume: Boolean(owned) || !paused }
 }
 
 function latestResumeCommand(comments) {
@@ -426,7 +448,7 @@ export function reviewedHeadDecision({ issueComments, checks, reviews, sha, base
   if (alreadyReviewedHead(issueComments, head, base)) {
     return { skip: true, reason: `Claude already reviewed ${head} against ${base}` }
   }
-  if (fallbackFailureCount(issueComments, head, base) >= MAX_FALLBACK_FAILURES) {
+  if (fallbackFailureCount(issueComments, head, base, Date.now()) >= MAX_FALLBACK_FAILURES) {
     return {
       skip: true,
       reason: `Claude already failed to review ${head} against ${base} ${MAX_FALLBACK_FAILURES} times`
@@ -613,7 +635,10 @@ function mainPaused(confirmOnly) {
 }
 
 function mainOwnedPause() {
-  const owned = codeRabbitPauseOwnedByWorkflow(readComments(process.env.ISSUE_COMMENTS_PATH))
+  const owned = codeRabbitPauseOwnedByWorkflow(
+    readComments(process.env.ISSUE_COMMENTS_PATH),
+    readCommentEdits()
+  )
   console.log(
     owned
       ? 'This workflow owns the CodeRabbit pause'
@@ -677,6 +702,23 @@ function main() {
   }
   if (process.argv.includes('--owned-pause')) {
     mainOwnedPause()
+    return
+  }
+  if (process.argv.includes('--pause-decision')) {
+    const decision = pauseStepDecision({
+      paused: process.env.PAUSED === 'true',
+      confirmed: process.env.CONFIRMED === 'true',
+      owned: process.env.OWNED === 'true'
+    })
+    console.log(`post=${decision.post ? 'true' : 'false'}`)
+    console.log(`resume=${decision.resume ? 'true' : 'false'}`)
+    const path = process.env.GITHUB_OUTPUT
+    if (path) {
+      appendFileSync(
+        path,
+        `post=${decision.post ? 'true' : 'false'}\nresume=${decision.resume ? 'true' : 'false'}\n`
+      )
+    }
     return
   }
   if (process.argv.includes('--failure-count')) {
