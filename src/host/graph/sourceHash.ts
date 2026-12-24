@@ -107,9 +107,14 @@ function tokenKeys(
   sourceFile: ts.SourceFile,
   selfRefs: ReadonlySet<number> = new Set()
 ): string[] {
-  return tokens.map((token) =>
-    typeof token === 'string' ? token : tokenKey(token, sourceFile, selfRefs)
-  )
+  return tokens.map((token) => {
+    if (typeof token === 'string') {
+      return token
+    }
+    return 'jsxText' in token
+      ? `${ts.SyntaxKind.JsxText}:${token.jsxText}`
+      : tokenKey(token, sourceFile, selfRefs)
+  })
 }
 
 function symbolTokens(
@@ -151,7 +156,10 @@ function symbolTokens(
   }
   return tokenKeys(
     tokens.filter(
-      (token) => typeof token === 'string' || !omitted.has(`${token.getStart(sourceFile)}:${token.end}`)
+      (token) =>
+        typeof token === 'string' ||
+        'jsxText' in token ||
+        !omitted.has(`${token.getStart(sourceFile)}:${token.end}`)
     ),
     sourceFile,
     selfRefs
@@ -162,7 +170,10 @@ const MEMBER_SEP = 'member'
 /** Ends every statement that takes a terminator, whether the source writes `;` or relies on a line break. */
 const STATEMENT_END = 'end'
 
-type HashPiece = ts.Node | typeof MEMBER_SEP | typeof STATEMENT_END
+/** Rendered JSX text, joined across the nodes that produce it. */
+type JsxTextPiece = { jsxText: string }
+
+type HashPiece = ts.Node | JsxTextPiece | typeof MEMBER_SEP | typeof STATEMENT_END
 
 type FileIndex = {
   sourceFile: ts.SourceFile | null
@@ -299,12 +310,7 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
   if (ts.isJsxExpression(node) && node.expression === undefined) {
     return tokens
   }
-  if (
-    ts.isParenthesizedExpression(node) &&
-    (ts.isJsxElement(node.expression) ||
-      ts.isJsxSelfClosingElement(node.expression) ||
-      ts.isJsxFragment(node.expression))
-  ) {
+  if (ts.isParenthesizedExpression(node) && isRedundantParenthesis(node)) {
     return leafTokens(node.expression, sourceFile, tokens)
   }
   const children = node.getChildren(sourceFile)
@@ -312,11 +318,14 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
     if (node.kind === ts.SyntaxKind.EndOfFileToken || node.kind === ts.SyntaxKind.SyntaxList) {
       return tokens
     }
-    if (node.kind === ts.SyntaxKind.JsxText && jsxTextValue(node, sourceFile) === null) {
-      return tokens
-    }
     tokens.push(node)
     return tokens
+  }
+  if (
+    node.kind === ts.SyntaxKind.SyntaxList &&
+    (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))
+  ) {
+    return jsxChildTokens(children, sourceFile, tokens)
   }
   if (node.kind === ts.SyntaxKind.SyntaxList && isTypeMemberSyntaxList(node)) {
     const members = children.filter(
@@ -353,6 +362,63 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
     tokens.push(STATEMENT_END)
   }
   return tokens
+}
+
+/** Joins text with the `{" "}` that Prettier writes for a space at a line break. */
+function jsxChildTokens(
+  children: readonly ts.Node[],
+  sourceFile: ts.SourceFile,
+  tokens: HashPiece[]
+): HashPiece[] {
+  let text = ''
+  const flush = (): void => {
+    if (text.length > 0) {
+      tokens.push({ jsxText: text })
+      text = ''
+    }
+  }
+  for (const child of children) {
+    if (ts.isJsxText(child)) {
+      text += jsxTextValue(child, sourceFile) ?? ''
+      continue
+    }
+    const expression = ts.isJsxExpression(child) ? child.expression : child
+    if (!expression) {
+      continue
+    }
+    if (ts.isStringLiteral(expression) && /^ +$/.test(expression.text)) {
+      text += expression.text
+      continue
+    }
+    flush()
+    leafTokens(child, sourceFile, tokens)
+  }
+  flush()
+  return tokens
+}
+
+/** Parentheses that Prettier adds or drops around JSX, a returned or thrown value, or an arrow body. */
+function isRedundantParenthesis(node: ts.ParenthesizedExpression): boolean {
+  let inner = node.expression
+  while (ts.isParenthesizedExpression(inner)) {
+    inner = inner.expression
+  }
+  if (ts.isJsxElement(inner) || ts.isJsxSelfClosingElement(inner) || ts.isJsxFragment(inner)) {
+    return true
+  }
+  let parent = node.parent
+  while (ts.isParenthesizedExpression(parent)) {
+    parent = parent.parent
+  }
+  if (ts.isReturnStatement(parent) || ts.isThrowStatement(parent)) {
+    return true
+  }
+  // `() => ({})` and `() => (a, b)` parse differently without their parentheses.
+  return (
+    ts.isArrowFunction(parent) &&
+    !ts.isObjectLiteralExpression(inner) &&
+    !(ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.CommaToken)
+  )
 }
 
 function takesTerminator(node: ts.Node): boolean {
@@ -499,8 +565,9 @@ function isCommentNode(node: ts.Node): boolean {
 }
 
 function tokenKey(token: ts.Node, sourceFile: ts.SourceFile, selfRefs: ReadonlySet<number>): string {
-  if (token.kind === ts.SyntaxKind.JsxText) {
-    return `${token.kind}:${jsxTextValue(token, sourceFile) ?? ''}`
+  if (ts.isStringLiteral(token)) {
+    // The value, so that the quote style does not count.
+    return `${token.kind}:${JSON.stringify(token.text)}`
   }
   if (
     (token.kind === ts.SyntaxKind.Identifier || token.kind === ts.SyntaxKind.PrivateIdentifier) &&

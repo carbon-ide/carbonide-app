@@ -502,6 +502,44 @@ describe('sourceHash', () => {
     )
   })
 
+  it('keeps a JSX hash when Prettier writes a space as an expression', () => {
+    const hash = (body: string): string =>
+      sourceHash('components/Help.tsx', `export function Help() { return ${body} }\n`)
+    const inline = hash('<p>Read the <a href="/docs">docs</a> now</p>')
+    expect(hash('<p>\n  Read the{" "}\n  <a href="/docs">docs</a>{" "}\n  now\n</p>')).toBe(inline)
+    expect(hash('<p>\n  Read the\n  <a href="/docs">docs</a>{" "}\n  now\n</p>')).not.toBe(inline)
+    expect(hash('<p>Read the {"new"}<a href="/docs">docs</a> now</p>')).not.toBe(inline)
+  })
+
+  it('ignores parentheses around a returned value, a thrown value, or an arrow body', () => {
+    const hash = (source: string): string => sourceHash('components/Panel.tsx', source)
+    for (const [bare, wrapped] of [
+      [
+        'function Panel() { return open && <Dialog /> }',
+        'function Panel() {\n  return (\n    open && (\n      <Dialog />\n    )\n  )\n}'
+      ],
+      ['function fail() { throw a || b }', 'function fail() { throw (\n  a ||\n  b\n) }'],
+      ['const pick = (x) => x ? a : b', 'const pick = (x) => (x ? a : b)']
+    ] as const) {
+      expect(hash(wrapped)).toBe(hash(bare))
+    }
+    expect(hash('const f = () => ({})')).not.toBe(hash('const f = () => {}'))
+    expect(hash('run(() => (a, b))')).not.toBe(hash('run(() => a, b)'))
+    expect(hash('function f() { return (a + b) * c }')).not.toBe(
+      hash('function f() { return a + b * c }')
+    )
+  })
+
+  it('ignores the quote style of a string', () => {
+    const hash = (source: string): string => sourceHash('lib/text.tsx', source)
+    expect(hash(`"use client"\nconst a = "it's"\nconst b = <i title="x" />`)).toBe(
+      hash(`'use client'\nconst a = 'it\\'s'\nconst b = <i title='x' />`)
+    )
+    expect(hash("const a = 'one'")).not.toBe(hash("const a = 'two'"))
+    expect(hash("const a = '1'")).not.toBe(hash('const a = 1'))
+    expect(hash("const a = '\\n'")).not.toBe(hash("const a = '\\\\n'"))
+  })
+
   it('ignores optional statement terminators', () => {
     const pairs = [
       ['export function f() { return 1 }', 'export function f() { return 1; }'],
