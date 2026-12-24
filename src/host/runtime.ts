@@ -125,6 +125,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     })
   }
 
+  // With no project open the window lists every run, so any of them can be stopped or discarded.
+  function runBelongsToOtherProject(runId: string): boolean {
+    if (!currentRoot) {
+      return false
+    }
+    const run = runsForOpenProject().find((entry) => entry.id === runId)
+    return run !== undefined && run.projectRoot !== currentRoot && run.canonicalRoot !== currentRoot
+  }
+
   function publishRuns(): AgentRunList {
     const payload = { runs: runsForOpenProject() }
     send({
@@ -397,6 +406,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'agent-run.stop') {
       try {
+        if (runBelongsToOtherProject(request.runId)) {
+          send({
+            id: request.id,
+            type: 'agent-run.rejected',
+            error: 'Open the project that this run belongs to before stopping it.'
+          })
+          return
+        }
         const stopped = agentRuns.stop(request.runId)
         if (!stopped.ok) {
           send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
@@ -436,6 +453,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'agent-run.discard') {
       try {
+        if (runBelongsToOtherProject(request.runId)) {
+          send({
+            id: request.id,
+            type: 'agent-run.rejected',
+            error: 'Open the project that this run belongs to before discarding it.'
+          })
+          return
+        }
         const discarded = agentRuns.discard(request.runId)
         if (!discarded.ok) {
           publishRuns()

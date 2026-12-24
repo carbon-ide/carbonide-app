@@ -951,6 +951,35 @@ describe('agent run isolation', () => {
     }
   })
 
+  it('refuses to stop or discard a run while another project is open', async () => {
+    const root = writeNextApp('run-owner')
+    const other = writeNextApp('run-other')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open-owner', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'start-owner', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-owner')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    const runId = started.run.id
+    await host.handleRequest({ id: 'open-other', type: 'project.open', path: other })
+    await host.handleRequest({ id: 'stop-other', type: 'agent-run.stop', runId })
+    await host.handleRequest({ id: 'discard-other', type: 'agent-run.discard', runId })
+    for (const id of ['stop-other', 'discard-other']) {
+      expect(recorder.responses).toContainEqual(expect.objectContaining({ id, type: 'agent-run.rejected' }))
+    }
+    expect(readFileSync(join(started.run.cwd, 'app/page.tsx'), 'utf8')).toContain('run-owner')
+
+    await host.handleRequest({ id: 'close-other', type: 'project.close' })
+    await host.handleRequest({ id: 'discard-closed', type: 'agent-run.discard', runId })
+    expect(recorder.responses).toContainEqual({ id: 'discard-closed', type: 'agent-run.discarded' })
+  })
+
   it('keeps a run on the open project when that project is opened through a symlink', async () => {
     const root = writeNextApp('symlink-run')
     execFileSync('git', ['init'], { cwd: root })
