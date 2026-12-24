@@ -229,8 +229,8 @@ function firstUsableComment(comments: string[], path: string): string | null {
     if (!sentence) {
       continue
     }
-    // A bare title over a license is often the project name, so a later comment describes the file better.
-    if (isBareTitle(sentence) && (isLicenseComment(body) || licenseLineIn(body) !== null)) {
+    // A project name over a license says little, so a later comment describes the file better.
+    if (isProjectTitle(sentence) && (isLicenseComment(body) || licenseLineIn(body) !== null)) {
       licenseTitle ??= sentence
       continue
     }
@@ -336,9 +336,13 @@ export function shouldSkipComment(body: string): boolean {
   )
 }
 
-/** True for a sentence with no closing punctuation, such as a project name. */
-function isBareTitle(sentence: string | null): boolean {
-  return !!sentence && !/[.!?]$/.test(sentence)
+/** True for text that reads as a project name, such as `Acme Date` or `lodash v4.17.21`. */
+function isProjectTitle(sentence: string | null): boolean {
+  if (!sentence || /[.!?]$/.test(sentence)) {
+    return false
+  }
+  const words = sentence.split(/\s+/).filter((word) => !/^v?\d/i.test(word))
+  return words.length <= 1 || !hasLowercaseWord(sentence)
 }
 
 /** True when a comment opens with a real description and only mentions its license later. */
@@ -552,7 +556,7 @@ function readComment(
       cursor = lineEnd
     }
     const body = lines.join('\n').trim()
-    if (opensLegalBlock(body) || isBareTitle(docSentence(body))) {
+    if (opensLegalBlock(body) || isProjectTitle(docSentence(body))) {
       // This can run for every paragraph, so only a license line makes it read past the limit.
       const ahead = source.slice(cursor, cursor + COMMENT_LIMIT)
       const license = LICENSE_WORD.test(ahead)

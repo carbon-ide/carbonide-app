@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { fileHeaderDoc } from './docs'
 import { parseFile } from './parse'
 
 describe('doc comments', () => {
@@ -803,6 +804,24 @@ describe('doc comments', () => {
     )
     const described = ['/**', ' * Formats dates for the blog.', ' * @license MIT', ' */']
     expect(doc(described, '// Loaded first.')).toBe('Formats dates for the blog.')
+  })
+
+  it('keeps an unpunctuated description beside a license over a later comment', () => {
+    const text = 'Dashboard page for store owners'
+    for (const header of [
+      `/**\n * ${text}\n * @license MIT\n */`,
+      `/*\n * ${text}\n *\n * Copyright (c) 2026 Acme\n */`,
+      `// ${text}\n// Copyright (c) 2026 Acme`,
+      `// ${text}\n//\n// Copyright (c) 2026 Acme`
+    ]) {
+      expect(parseFile('lib/a.ts', `${header}\n\n// React\nimport 'react'`).doc, header).toBe(text)
+    }
+    const css = `/*\n * ${text}\n *\n * Copyright (c) 2026 Acme\n */\n/* Colors */\na {}`
+    expect(fileHeaderDoc('app/theme.css', css)).toBe(text)
+    for (const name of ['lodash v4.17.21', 'React Router for the Web']) {
+      const header = `/*\n * ${name}\n * @license MIT\n */`
+      expect(parseFile('lib/a.ts', `${header}\n\n// Date helpers.\nimport 'a'`).doc).toBe('Date helpers.')
+    }
   })
 
   it('keeps a description that ends in the word confidential', () => {
