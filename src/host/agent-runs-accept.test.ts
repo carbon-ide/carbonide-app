@@ -8,7 +8,8 @@ const faults = {
   failBackup: false,
   failRenameTo: '' as string,
   failRestoreTo: '' as string,
-  failRestore: false
+  failRestore: false,
+  beforeCopy: null as ((to: string) => void) | null
 }
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -16,6 +17,7 @@ vi.mock('node:fs', async (importOriginal) => {
   return {
     ...actual,
     copyFileSync: (from: string, to: string) => {
+      faults.beforeCopy?.(String(to))
       if (faults.failBackup && String(to).includes('accept-backup')) {
         const error = new Error('ENOSPC') as NodeJS.ErrnoException
         error.code = 'ENOSPC'
@@ -70,6 +72,38 @@ describe('accept rollback', () => {
     faults.failRenameTo = ''
     faults.failRestoreTo = ''
     faults.failRestore = false
+    faults.beforeCopy = null
+  })
+
+  it.each([
+    ['refuses an edit made just before the reviewed files are copied', 'accept-staged', false, 'Open'],
+    ['applies the reviewed bytes when the isolated copy changes during accept', 'accept-backup', true, 'Reviewed']
+  ])('%s', (_label, folder, ok, expected) => {
+    const project = initProject()
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const isolated = join(started.run.cwd, 'app/page.tsx')
+    writeFileSync(isolated, 'export default function Reviewed() { return null }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    let wrote = false
+    faults.beforeCopy = (to) => {
+      if (!wrote && to.includes(folder)) {
+        wrote = true
+        writeFileSync(isolated, 'export default function Unreviewed() { return null }\n')
+      }
+    }
+    const accepted = host.accept(started.run.id, project)
+    faults.beforeCopy = null
+    expect(wrote).toBe(true)
+    expect(accepted.ok).toBe(ok)
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain(`function ${expected}(`)
+    if (!ok) {
+      host.discard(started.run.id)
+    }
   })
 
   it('leaves the open project unchanged when a backup copy fails', () => {

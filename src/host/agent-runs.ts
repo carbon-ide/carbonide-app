@@ -1734,6 +1734,24 @@ function backupAcceptTargets(openRoot: string, backupRoot: string, paths: string
   }
 }
 
+// The isolated copy can still change while accept runs. Apply private copies that match the reviewed hashes.
+function stageReviewedFiles(
+  isolatedRoot: string,
+  stagedRoot: string,
+  paths: string[],
+  reviewed: Record<string, string>
+): void {
+  rmSync(stagedRoot, { recursive: true, force: true })
+  mkdirSync(stagedRoot, { recursive: true })
+  for (const relativePath of paths) {
+    const staged = join(stagedRoot, relativePath)
+    copyFile(join(isolatedRoot, relativePath), staged)
+    if (hashFile(staged) !== reviewed[relativePath]) {
+      throw new Error(`${relativePath} changed after it was reviewed`)
+    }
+  }
+}
+
 function pathPresent(path: string): boolean {
   try {
     lstatSync(path)
@@ -2566,10 +2584,34 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
       }
+      const reviewed = record.reviewSnapshot
+      const stagedRoot = join(runDirFor(runsDir, record), 'accept-staged')
+      const removeStaged = (): void => {
+        try {
+          rmSync(stagedRoot, { recursive: true, force: true })
+        } catch {
+          // The next accept or the run folder cleanup removes it.
+        }
+      }
+      try {
+        stageReviewedFiles(
+          record.cwd,
+          stagedRoot,
+          changed.filter((relativePath) => reviewed[relativePath]),
+          reviewed
+        )
+      } catch (error) {
+        removeStaged()
+        return {
+          ok: false,
+          error: `The reviewed edits could not be prepared: ${error instanceof Error ? error.message : 'the isolated copy could not be read'}. The open project is unchanged.`
+        }
+      }
       const backupRoot = backupRootFor(record)
       try {
         backupAcceptTargets(openRoot, backupRoot, targets)
       } catch (error) {
+        removeStaged()
         return {
           ok: false,
           error:
@@ -2585,6 +2627,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       } catch (error) {
         record.applying = false
         record.applyTargets = []
+        removeStaged()
         return {
           ok: false,
           error:
@@ -2595,15 +2638,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       for (const relativePath of targets) {
         try {
-          const isolatedPath = join(record.cwd, relativePath)
           const openPath = join(openRoot, relativePath)
-          if (pathExistsExact(record.cwd, relativePath) && lstatSync(isolatedPath).isFile()) {
-            applyIsolatedFile(openRoot, record.cwd, isolatedPath, relativePath, record.snapshot)
+          if (reviewed[relativePath]) {
+            applyIsolatedFile(openRoot, record.cwd, join(stagedRoot, relativePath), relativePath, record.snapshot)
           } else if (pathExistsExact(openRoot, relativePath)) {
             removeFileOrLink(openPath)
             removeEmptyParents(openRoot, relativePath)
           }
         } catch (error) {
+          removeStaged()
           const unrestored = restoreAcceptTargets(openRoot, backupRoot, targets, record.cwd, record.snapshot)
           if (unrestored.length === 0) {
             record.applying = false
