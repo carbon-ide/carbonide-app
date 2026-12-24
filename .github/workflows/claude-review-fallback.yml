@@ -428,7 +428,11 @@ jobs:
             current_sha=""
             sleep 5
           done
-          if [ -n "$current_sha" ] && [ "$current_sha" != "$HEAD_SHA" ]; then
+          if [ -z "$current_sha" ]; then
+            echo "Could not read the current head of pull request ${PR_NUMBER}"
+            exit 1
+          fi
+          if [ "$current_sha" != "$HEAD_SHA" ]; then
             asked=false
             for _ in 1 2 3 4 5; do
               if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review'; then
@@ -437,9 +441,11 @@ jobs:
               fi
               sleep 5
             done
-            if [ "$asked" = true ]; then
-              echo "Asked CodeRabbit to review ${current_sha}"
+            if [ "$asked" != true ]; then
+              echo "Could not ask CodeRabbit to review ${current_sha}"
+              exit 1
             fi
+            echo "Asked CodeRabbit to review ${current_sha}"
           fi
           if CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/resume-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
             exit 0
@@ -627,6 +633,7 @@ jobs:
             If there are no findings, say so in your final reply. Do not post a pull request approval.
 
       - name: Fail if Claude did not actually review
+        id: execution
         if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success' && steps.busy.outputs.skip != 'true'
         env:
           EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
@@ -664,7 +671,7 @@ jobs:
           fi
 
       - name: Record that Claude did not review this head
-        if: always() && steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome != 'skipped' && steps.busy.outputs.skip != 'true' && steps.review.outcome != 'success' && steps.recorded.outcome != 'success'
+        if: always() && steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome != 'skipped' && steps.busy.outputs.skip != 'true' && (steps.review.outcome != 'success' || steps.execution.outcome != 'success') && steps.recorded.outcome != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -771,7 +778,10 @@ jobs:
             exit 0
           fi
           if [ "$listed" != true ]; then
-            echo "Could not re-read pause ownership on pull request ${PR_NUMBER}, so this workflow resumes the pause it posted"
+            run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="CodeRabbit may still be paused on this pull request because pause ownership could not be read. A \`@coderabbitai resume\` comment lifts that pause. [Run log](${run_url})" || true
+            echo "Could not re-read pause ownership on pull request ${PR_NUMBER}, so this workflow does not resume"
+            exit 1
           fi
           posted=false
           for _ in 1 2 3 4 5; do
@@ -803,7 +813,11 @@ jobs:
             current_sha=""
             sleep 5
           done
-          if [ -n "$current_sha" ] && [ "$current_sha" != "$HEAD_SHA" ]; then
+          if [ -z "$current_sha" ]; then
+            echo "Could not read the current head of pull request ${PR_NUMBER}"
+            exit 1
+          fi
+          if [ "$current_sha" != "$HEAD_SHA" ]; then
             asked=false
             for _ in 1 2 3 4 5; do
               if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review'; then
@@ -812,9 +826,11 @@ jobs:
               fi
               sleep 5
             done
-            if [ "$asked" = true ]; then
-              echo "Asked CodeRabbit to review ${current_sha}"
+            if [ "$asked" != true ]; then
+              echo "Could not ask CodeRabbit to review ${current_sha}"
+              exit 1
             fi
+            echo "Asked CodeRabbit to review ${current_sha}"
           fi
           if CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/resume-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
             exit 0

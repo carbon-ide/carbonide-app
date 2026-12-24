@@ -1429,7 +1429,10 @@ describe('fallback review diff', () => {
       'COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json node scripts/coderabbit-limit.mjs --owned-pause'
     )
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --pause-decision')
-    expect(workflow).toContain('steps.review.outcome != \'success\'')
+    expect(workflow).toContain('steps.review.outcome != \'success\' || steps.execution.outcome != \'success\'')
+    expect(workflow).toContain('Could not read the current head of pull request')
+    expect(workflow).toContain('Could not ask CodeRabbit to review')
+    expect(workflow).toContain('this workflow does not resume')
     expect(workflow).toContain('CodeRabbit may still be paused on this pull request')
     expect(workflow).toContain("-f body='@coderabbitai review'")
     expect(workflow).toContain('Could not post the resume command')
