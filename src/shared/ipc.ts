@@ -1,8 +1,8 @@
 import { APP_NAME } from './shell'
-import type { GraphSnapshot, LayoutFile, LayoutPositions } from './graph'
+import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 
-export type { GraphSnapshot, LayoutFile, LayoutPositions }
+export type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 
 export const IPC_CHANNELS = {
   hostHeartbeat: 'carbonide:host:heartbeat',
@@ -90,8 +90,8 @@ export type CarbonideApi = {
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
   }
   layout: {
-    get: () => Promise<LayoutFile>
-    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
+    get: (root: string) => Promise<LayoutLoad>
+    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
   }
   settings: {
     get: () => Promise<CarbonideSettings>
@@ -114,8 +114,6 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
-  | { id: string; type: 'layout.get' }
-  | { id: string; type: 'layout.set'; root: string; canvas: string; positions: LayoutPositions }
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
@@ -124,9 +122,6 @@ export type HostResponse =
   | { id: string; type: 'project.state'; root: string | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
-  | { id: string; type: 'layout.state'; layout: LayoutFile }
-  | { id: string; type: 'layout.saved'; layout: LayoutFile }
-  | { id: string; type: 'layout.rejected'; error: string }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }

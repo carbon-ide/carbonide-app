@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -685,6 +685,34 @@ describe('coderabbit-limit CLI', () => {
       GITHUB_EVENT_NAME: 'issue_comment',
       GITHUB_EVENT_PATH: eventPath
     })
+    expect(result.status).toBe(0)
+    expect(output).toContain('should_run=true')
+    expect(output).toContain('pr_number=15')
+  })
+
+  it('runs the CLI when the script path is a symlink', () => {
+    if (process.platform === 'win32') return
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-limit-link-'))
+    const copy = join(dir, 'coderabbit-limit.mjs')
+    const link = join(dir, 'coderabbit-limit-link.mjs')
+    writeFileSync(copy, readFileSync(script))
+    symlinkSync(copy, link)
+    const eventPath = join(dir, 'event.json')
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        issue: { number: 15, pull_request: {} },
+        comment: { user: { login: 'coderabbitai[bot]' }, body: 'Review limit reached' }
+      })
+    )
+    const { result, output } = runScript(
+      [],
+      {
+        GITHUB_EVENT_NAME: 'issue_comment',
+        GITHUB_EVENT_PATH: eventPath
+      },
+      link
+    )
     expect(result.status).toBe(0)
     expect(output).toContain('should_run=true')
     expect(output).toContain('pr_number=15')

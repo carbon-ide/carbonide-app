@@ -225,7 +225,7 @@ describe('Scene', () => {
       return
     }
     const scene = new Scene(golden)
-    expect(scene.visibleIds()).toEqual(['cap:pages', 'cap:api', 'cap:shared'])
+    expect(scene.visibleIds()).toEqual(['cap:api', 'cap:pages', 'cap:shared'])
     scene.drill('cap:pages')
     expect(scene.visibleIds()).toEqual([
       `feat:pages:${ROOT_FEATURE}`,
@@ -298,7 +298,16 @@ describe('Scene', () => {
     expect(scene.visibleIds()).toContain('cap:pages')
   })
 
-  it('keeps a saved position when a node disappears and returns', () => {
+  it('rounds a fractional drag and stores only the moved card', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    scene.commitDrag('route:/', [40.6, 80.2])
+    expect(scene.movedPositions()).toEqual({ 'route:/': [41, 80] })
+  })
+
+  it('keeps a moved position when a node disappears and returns', () => {
     const scene = new Scene(fixtureGraph())
     scene.drill('cap:pages')
     scene.drill(`feat:pages:${ROOT_FEATURE}`)
@@ -310,203 +319,97 @@ describe('Scene', () => {
       edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/'),
       groups: graph.groups
     })
+    expect(scene.movedPositions()['route:/']).toEqual([40, 80])
     scene.replaceGraph(graph)
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
     scene.ensureLayout()
     expect(scene.positions['route:/']).toEqual([40, 80])
   })
 
-  it('does not reserve layout space for a node that is no longer in the graph', () => {
+  it('starts a renamed node at its default position', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    const original = scene.positions['route:/']
+    scene.commitDrag('route:/', [40, 80])
+    const graph = fixtureGraph()
+    scene.replaceGraph({
+      nodes: graph.nodes.map((item) =>
+        item.id === 'route:/' ? { ...item, id: 'route:/home', label: '/home' } : item
+      ),
+      edges: graph.edges.map((edge) => ({
+        ...edge,
+        from: edge.from === 'route:/' ? 'route:/home' : edge.from,
+        to: edge.to === 'route:/' ? 'route:/home' : edge.to
+      })),
+      groups: graph.groups
+    })
+    scene.ensureLayout()
+    expect(scene.positions['route:/home']).toBeDefined()
+    expect(scene.positions['route:/home']).not.toEqual([40, 80])
+    expect(scene.movedPositions()['route:/']).toEqual([40, 80])
+    expect(original).toBeDefined()
+  })
+
+  it('does not let a moved card shift the default positions of other cards', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.ensureLayout()
+    const before = { ...scene.positions }
+    scene.commitDrag('cap:pages', [12, 34])
+    scene.ensureLayout()
+    expect(scene.positions['cap:pages']).toEqual([12, 34])
+    expect(scene.positions['cap:api']).toEqual(before['cap:api'])
+    expect(scene.positions['cap:shared']).toEqual(before['cap:shared'])
+    expect(Object.keys(scene.movedPositions())).toEqual(['cap:pages'])
+  })
+
+  it('keeps a moved card on top of a default slot without moving the other card', () => {
     const scene = new Scene(fixtureGraph())
     scene.drill('cap:pages')
     scene.drill(`feat:pages:${ROOT_FEATURE}`)
     scene.ensureLayout()
     const parked = scene.positions['route:/']
     expect(parked).toBeDefined()
-    const graph = fixtureGraph()
-    scene.replaceGraph({
-      nodes: graph.nodes.filter((item) => item.id !== 'route:/'),
-      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/'),
-      groups: graph.groups
-    })
-    scene.replaceGraph({
-      nodes: [
-        ...graph.nodes.filter((item) => item.id !== 'route:/'),
-        node({
-          id: 'layout:app/template.tsx',
-          kind: 'layout',
-          label: 'template /',
-          file: 'app/template.tsx',
-          group: `feat:pages:${ROOT_FEATURE}`
-        })
-      ],
-      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/'),
-      groups: graph.groups
-    })
+    scene.commitDrag('layout:app/layout.tsx', parked ?? [0, 0])
     scene.ensureLayout()
+    expect(scene.positions['layout:app/layout.tsx']).toEqual(parked)
     expect(scene.positions['route:/']).toEqual(parked)
-    expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
   })
 
-  it('moves a card that took a parked slot when the original node returns', () => {
+  it('resets only the current canvas', () => {
     const scene = new Scene(fixtureGraph())
+    scene.ensureLayout()
+    scene.commitDrag('cap:pages', [12, 34])
     scene.drill('cap:pages')
-    scene.drill(`feat:pages:${ROOT_FEATURE}`)
     scene.ensureLayout()
-    const parked = scene.positions['route:/']
-    expect(parked).toBeDefined()
-    const graph = fixtureGraph()
-    scene.replaceGraph({
-      nodes: graph.nodes.filter((item) => item.id !== 'route:/'),
-      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/'),
-      groups: graph.groups
-    })
-    const withTemplate: Graph = {
-      nodes: [
-        ...graph.nodes.filter((item) => item.id !== 'route:/'),
-        node({
-          id: 'layout:app/template.tsx',
-          kind: 'layout',
-          label: 'template /',
-          file: 'app/template.tsx',
-          group: `feat:pages:${ROOT_FEATURE}`
-        })
-      ],
-      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/'),
-      groups: graph.groups
-    }
-    scene.replaceGraph(withTemplate)
-    scene.ensureLayout()
-    expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
-
-    scene.replaceGraph({
-      nodes: [
-        ...graph.nodes,
-        node({
-          id: 'layout:app/template.tsx',
-          kind: 'layout',
-          label: 'template /',
-          file: 'app/template.tsx',
-          group: `feat:pages:${ROOT_FEATURE}`
-        })
-      ],
-      edges: graph.edges,
-      groups: graph.groups
-    })
-    scene.ensureLayout()
-    expect(scene.positions['route:/']).toEqual(parked)
-    expect(scene.positions['layout:app/template.tsx']).not.toEqual(parked)
-  })
-
-  it('keeps a dragged card when a returning node would cover it', () => {
-    const scene = new Scene(fixtureGraph())
-    scene.drill('cap:pages')
-    scene.drill(`feat:pages:${ROOT_FEATURE}`)
-    scene.ensureLayout()
-    const parked = scene.positions['route:/']
-    expect(parked).toBeDefined()
-    const graph = fixtureGraph()
-    scene.replaceGraph({
-      nodes: [
-        ...graph.nodes.filter((item) => item.id !== 'route:/'),
-        node({
-          id: 'layout:app/template.tsx',
-          kind: 'layout',
-          label: 'template /',
-          file: 'app/template.tsx',
-          group: `feat:pages:${ROOT_FEATURE}`
-        })
-      ],
-      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/'),
-      groups: graph.groups
-    })
-    scene.ensureLayout()
-    scene.commitDrag('layout:app/template.tsx', parked ?? [0, 0])
-
-    scene.replaceGraph({
-      nodes: [
-        ...graph.nodes,
-        node({
-          id: 'layout:app/template.tsx',
-          kind: 'layout',
-          label: 'template /',
-          file: 'app/template.tsx',
-          group: `feat:pages:${ROOT_FEATURE}`
-        })
-      ],
-      edges: graph.edges,
-      groups: graph.groups
-    })
-    scene.ensureLayout()
-    expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
-    expect(scene.positions['route:/']).not.toEqual(parked)
-  })
-
-  it('separates a returning card after leaving and reopening its canvas', () => {
-    const scene = new Scene(fixtureGraph())
-    scene.drill('cap:pages')
-    scene.drill(`feat:pages:${ROOT_FEATURE}`)
-    scene.ensureLayout()
-    const parked = scene.positions['route:/']
-    expect(parked).toBeDefined()
-    const graph = fixtureGraph()
-    const withTemplate: Graph = {
-      nodes: [
-        ...graph.nodes.filter((item) => item.id !== 'route:/'),
-        node({
-          id: 'layout:app/template.tsx',
-          kind: 'layout',
-          label: 'template /',
-          file: 'app/template.tsx',
-          group: `feat:pages:${ROOT_FEATURE}`
-        })
-      ],
-      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/'),
-      groups: graph.groups
-    }
-    scene.replaceGraph(withTemplate)
-    scene.ensureLayout()
-    expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
-
+    const featurePos = scene.positions[`feat:pages:${ROOT_FEATURE}`]
+    scene.commitDrag(`feat:pages:${ROOT_FEATURE}`, [90, 90])
+    scene.resetLayout()
+    expect(scene.positions[`feat:pages:${ROOT_FEATURE}`]).toEqual(featurePos)
+    expect(scene.hasMovedCards()).toBe(false)
     scene.jump(0)
     scene.ensureLayout()
-    scene.replaceGraph({
-      nodes: [
-        ...graph.nodes,
-        node({
-          id: 'layout:app/template.tsx',
-          kind: 'layout',
-          label: 'template /',
-          file: 'app/template.tsx',
-          group: `feat:pages:${ROOT_FEATURE}`
-        })
-      ],
-      edges: graph.edges,
-      groups: graph.groups
-    })
-    scene.ensureLayout()
-    scene.drill('cap:pages')
-    scene.drill(`feat:pages:${ROOT_FEATURE}`)
-    scene.ensureLayout()
-    expect(scene.positions['route:/']).toBeDefined()
-    expect(scene.positions['layout:app/template.tsx']).toBeDefined()
-    expect(scene.positions['route:/']).not.toEqual(scene.positions['layout:app/template.tsx'])
+    expect(scene.positions['cap:pages']).toEqual([12, 34])
   })
 
-  it('separates overlapping saved cards when a canvas is restored', () => {
-    const scene = new Scene(fixtureGraph())
-    scene.loadCanvases({
-      [`app/cap:pages/feat:pages:${ROOT_FEATURE}`]: {
-        'route:/': [320, 0],
-        'layout:app/layout.tsx': [320, 0]
-      }
-    })
-    scene.replaceGraph(fixtureGraph())
-    scene.drill('cap:pages')
-    scene.drill(`feat:pages:${ROOT_FEATURE}`)
-    scene.ensureLayout()
-    expect(scene.positions['route:/']).toBeDefined()
-    expect(scene.positions['layout:app/layout.tsx']).toBeDefined()
-    expect(scene.positions['route:/']).not.toEqual(scene.positions['layout:app/layout.tsx'])
+  it('uses the same file canvas after different click paths', () => {
+    const first = new Scene(fixtureGraph())
+    first.drill('cap:pages')
+    first.drill(`feat:pages:${ROOT_FEATURE}`)
+    first.drill('route:/')
+    first.ensureLayout()
+    const second = new Scene(fixtureGraph())
+    second.drill('cap:api')
+    second.jump(0)
+    second.drill('cap:pages')
+    second.drill(`feat:pages:${ROOT_FEATURE}`)
+    second.drill('route:/')
+    second.ensureLayout()
+    expect(first.canvasKey()).toBe('file:app/page.tsx')
+    expect(second.canvasKey()).toBe(first.canvasKey())
+    expect(second.positions).toEqual(first.positions)
   })
 
   it('pops focus when a focused file disappears', () => {
@@ -546,39 +449,13 @@ describe('Scene', () => {
     expect(scene.focus()).toEqual({ type: 'app' })
   })
 
-  it('places new group nodes on the parked grid and keeps a drag', () => {
-    const scene = new Scene(fixtureGraph())
-    scene.ensureLayout()
-    expect(scene.positions['cap:api']?.[0]).toBe(0)
-    scene.commitDrag('cap:pages', [12, 34])
-    scene.ensureLayout()
-    expect(scene.positions['cap:pages']).toEqual([12, 34])
-  })
-
-  it('places a new node on a free row when an earlier node already occupies the origin', () => {
-    const scene = new Scene(fixtureGraph())
-    scene.ensureLayout()
-    scene.positions['cap:pages'] = [0, 0]
-    delete scene.positions['cap:api']
-    scene.ensureLayout()
-    expect(scene.positions['cap:api']).not.toEqual([0, 0])
-    expect(scene.positions['cap:pages']).toEqual([0, 0])
-  })
-
-  it('skips a row when a dragged card overlaps the next grid origin', () => {
-    const scene = new Scene(fixtureGraph())
-    scene.ensureLayout()
-    scene.positions['cap:pages'] = [10, 0]
-    delete scene.positions['cap:api']
-    scene.ensureLayout()
-    expect(scene.positions['cap:pages']).toEqual([10, 0])
-    expect(scene.positions['cap:api']).toEqual([0, 130])
-  })
-
   it('keeps Next.js grouping strings out of the canvas', () => {
-    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'scene.ts'), 'utf8')
-    for (const token of ['pages', 'api', 'shared', 'app/', 'src/app/']) {
-      expect(source).not.toContain(token)
+    const dir = dirname(fileURLToPath(import.meta.url))
+    for (const file of ['scene.ts', 'defaultLayout.ts']) {
+      const source = readFileSync(join(dir, file), 'utf8')
+      for (const token of ['pages', 'api', 'shared', 'app/', 'src/app/']) {
+        expect(source).not.toContain(token)
+      }
     }
   })
 })
