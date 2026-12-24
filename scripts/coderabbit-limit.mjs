@@ -32,8 +32,8 @@ export function checkIndicatesRateLimit(check) {
   return title === RATE_LIMIT_CHECK_TITLE
 }
 
-export function fallbackMarker(sha) {
-  return `<!-- claude-review-fallback:${sha} -->`
+export function fallbackMarker(sha, baseSha) {
+  return `<!-- claude-review-fallback:${sha}:${baseSha} -->`
 }
 
 export function flattenComments(comments) {
@@ -42,8 +42,11 @@ export function flattenComments(comments) {
   return comments
 }
 
-export function alreadyReviewedHead(comments, sha) {
-  const marker = fallbackMarker(sha)
+export function alreadyReviewedHead(comments, sha, baseSha) {
+  const head = String(sha ?? '')
+  const base = String(baseSha ?? '')
+  if (!head || !base) return false
+  const marker = fallbackMarker(head, base)
   return flattenComments(comments).some(
     (comment) =>
       MARKER_AUTHORS.has(String(comment?.user?.login ?? '')) &&
@@ -51,15 +54,19 @@ export function alreadyReviewedHead(comments, sha) {
   )
 }
 
-export function reviewedHeadDecision({ issueComments, sha }) {
+export function reviewedHeadDecision({ issueComments, sha, baseSha }) {
   const head = String(sha ?? '')
+  const base = String(baseSha ?? '')
   if (!head) {
     return { skip: false, reason: 'missing head sha' }
   }
-  if (alreadyReviewedHead(issueComments, head)) {
-    return { skip: true, reason: `Claude already reviewed ${head}` }
+  if (!base) {
+    return { skip: false, reason: 'missing base sha' }
   }
-  return { skip: false, reason: `no completed Claude review for ${head}` }
+  if (alreadyReviewedHead(issueComments, head, base)) {
+    return { skip: true, reason: `Claude already reviewed ${head} against ${base}` }
+  }
+  return { skip: false, reason: `no completed Claude review for ${head} against ${base}` }
 }
 
 export function trimReviewThreads(comments) {
@@ -70,8 +77,28 @@ export function trimReviewThreads(comments) {
     path: comment?.path ?? '',
     line: comment?.line ?? comment?.original_line ?? null,
     original_commit_id: comment?.original_commit_id ?? '',
+    isResolved: Boolean(comment?.isResolved),
     body: comment?.body ?? ''
   }))
+}
+
+export function exportReviewThreads(pages) {
+  const responses = Array.isArray(pages) ? pages : [pages]
+  const threads = responses.flatMap(
+    (page) => page?.data?.repository?.pullRequest?.reviewThreads?.nodes ?? []
+  )
+  return threads.flatMap((thread) =>
+    (thread?.comments?.nodes ?? []).map((comment) => ({
+      id: comment?.databaseId ?? null,
+      in_reply_to_id: comment?.replyTo?.databaseId ?? null,
+      user: comment?.author?.login ?? '',
+      path: comment?.path ?? thread?.path ?? '',
+      line: comment?.line ?? comment?.originalLine ?? null,
+      original_commit_id: comment?.originalCommit?.oid ?? '',
+      isResolved: Boolean(thread?.isResolved),
+      body: comment?.body ?? ''
+    }))
+  )
 }
 
 function skip(reason) {
@@ -156,14 +183,18 @@ function readComments(path) {
 }
 
 function mainDedup() {
-  const reviewComments = readComments(process.env.REVIEW_COMMENTS_PATH)
   const threadsPath = process.env.REVIEW_THREADS_PATH
   if (threadsPath) {
-    writeFileSync(threadsPath, JSON.stringify(trimReviewThreads(reviewComments)))
+    const graphqlPath = process.env.REVIEW_THREAD_GRAPHQL_PATH
+    const threads = graphqlPath
+      ? exportReviewThreads(JSON.parse(readFileSync(graphqlPath, 'utf8')))
+      : trimReviewThreads(readComments(process.env.REVIEW_COMMENTS_PATH))
+    writeFileSync(threadsPath, JSON.stringify(threads))
   }
   const decision = reviewedHeadDecision({
     issueComments: readComments(process.env.ISSUE_COMMENTS_PATH),
-    sha: process.env.HEAD_SHA
+    sha: process.env.HEAD_SHA,
+    baseSha: process.env.BASE_SHA
   })
   console.log(decision.reason)
   writeDedupOutputs(decision)

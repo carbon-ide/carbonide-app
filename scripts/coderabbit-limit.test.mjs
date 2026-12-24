@@ -9,6 +9,7 @@ import {
   checkIndicatesRateLimit,
   commentIndicatesRateLimit,
   decideFallback,
+  exportReviewThreads,
   fallbackMarker,
   isCodeRabbitLogin,
   reviewedHeadDecision,
@@ -249,16 +250,19 @@ describe('decideFallback', () => {
 describe('alreadyReviewedHead', () => {
   it('detects the fallback marker posted by the workflow', () => {
     const sha = 'abc123'
+    const baseSha = 'def456'
     expect(
       alreadyReviewedHead(
-        [{ user: { login: 'github-actions[bot]' }, body: `done\n${fallbackMarker(sha)}` }],
-        sha
+        [{ user: { login: 'github-actions[bot]' }, body: `done\n${fallbackMarker(sha, baseSha)}` }],
+        sha,
+        baseSha
       )
     ).toBe(true)
     expect(
       alreadyReviewedHead(
-        [{ user: { login: 'github-actions[bot]' }, body: fallbackMarker('other') }],
-        sha
+        [{ user: { login: 'github-actions[bot]' }, body: fallbackMarker('other', baseSha) }],
+        sha,
+        baseSha
       )
     ).toBe(false)
   })
@@ -266,7 +270,11 @@ describe('alreadyReviewedHead', () => {
   it('ignores a marker posted by anyone other than the workflow', () => {
     const sha = 'abc123'
     expect(
-      alreadyReviewedHead([{ user: { login: 'lejio' }, body: fallbackMarker(sha) }], sha)
+      alreadyReviewedHead(
+        [{ user: { login: 'lejio' }, body: fallbackMarker(sha, 'def456') }],
+        sha,
+        'def456'
+      )
     ).toBe(false)
   })
 
@@ -274,10 +282,22 @@ describe('alreadyReviewedHead', () => {
     const sha = 'abc123'
     expect(
       alreadyReviewedHead(
-        [[{ user: { login: 'github-actions[bot]' }, body: fallbackMarker(sha) }]],
-        sha
+        [[{ user: { login: 'github-actions[bot]' }, body: fallbackMarker(sha, 'def456') }]],
+        sha,
+        'def456'
       )
     ).toBe(true)
+  })
+
+  it('does not treat a head-only marker as a finished review', () => {
+    const sha = 'abc123'
+    expect(
+      alreadyReviewedHead(
+        [{ user: { login: 'github-actions[bot]' }, body: `<!-- claude-review-fallback:${sha} -->` }],
+        sha,
+        'def456'
+      )
+    ).toBe(false)
   })
 })
 
@@ -287,7 +307,10 @@ describe('reviewedHeadDecision', () => {
     expect(
       reviewedHeadDecision({
         sha,
-        issueComments: [{ user: { login: 'github-actions[bot]' }, body: fallbackMarker(sha) }]
+        baseSha: 'def456',
+        issueComments: [
+          { user: { login: 'github-actions[bot]' }, body: fallbackMarker(sha, 'def456') }
+        ]
       })
     ).toMatchObject({ skip: true })
   })
@@ -296,6 +319,7 @@ describe('reviewedHeadDecision', () => {
     expect(
       reviewedHeadDecision({
         sha: 'reviewed-head',
+        baseSha: 'base-head',
         issueComments: []
       })
     ).toMatchObject({ skip: false })
@@ -305,8 +329,38 @@ describe('reviewedHeadDecision', () => {
     expect(
       reviewedHeadDecision({
         sha: 'new-head',
+        baseSha: 'base-head',
         issueComments: [
-          { user: { login: 'github-actions[bot]' }, body: fallbackMarker('reviewed-head') }
+          {
+            user: { login: 'github-actions[bot]' },
+            body: fallbackMarker('reviewed-head', 'base-head')
+          }
+        ]
+      })
+    ).toMatchObject({ skip: false })
+  })
+
+  it('reviews the same head again when the base commit changed', () => {
+    expect(
+      reviewedHeadDecision({
+        sha: 'same-head',
+        baseSha: 'new-base',
+        issueComments: [
+          {
+            user: { login: 'github-actions[bot]' },
+            body: fallbackMarker('same-head', 'old-base')
+          }
+        ]
+      })
+    ).toMatchObject({ skip: false })
+  })
+
+  it('does not skip when the base sha is missing', () => {
+    expect(
+      reviewedHeadDecision({
+        sha: 'abc123',
+        issueComments: [
+          { user: { login: 'github-actions[bot]' }, body: fallbackMarker('abc123', 'def456') }
         ]
       })
     ).toMatchObject({ skip: false })
@@ -337,7 +391,84 @@ describe('trimReviewThreads', () => {
         path: 'scripts/coderabbit-limit.mjs',
         line: 12,
         original_commit_id: 'abc',
+        isResolved: false,
         body: 'finding'
+      }
+    ])
+  })
+})
+
+describe('exportReviewThreads', () => {
+  it('keeps resolution state from GraphQL review threads', () => {
+    expect(
+      exportReviewThreads([
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [
+                    {
+                      isResolved: true,
+                      path: 'scripts/coderabbit-limit.mjs',
+                      comments: {
+                        nodes: [
+                          {
+                            databaseId: 9,
+                            body: 'resolved finding',
+                            path: 'scripts/coderabbit-limit.mjs',
+                            line: 12,
+                            originalCommit: { oid: 'abc' },
+                            author: { login: 'github-actions[bot]' },
+                            replyTo: null
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      isResolved: false,
+                      path: '.github/workflows/claude-review-fallback.yml',
+                      comments: {
+                        nodes: [
+                          {
+                            databaseId: 10,
+                            body: 'open finding',
+                            path: '.github/workflows/claude-review-fallback.yml',
+                            originalLine: 20,
+                            originalCommit: { oid: 'abc' },
+                            author: { login: 'github-actions[bot]' },
+                            replyTo: { databaseId: 9 }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ])
+    ).toEqual([
+      {
+        id: 9,
+        in_reply_to_id: null,
+        user: 'github-actions[bot]',
+        path: 'scripts/coderabbit-limit.mjs',
+        line: 12,
+        original_commit_id: 'abc',
+        isResolved: true,
+        body: 'resolved finding'
+      },
+      {
+        id: 10,
+        in_reply_to_id: 9,
+        user: 'github-actions[bot]',
+        path: '.github/workflows/claude-review-fallback.yml',
+        line: 20,
+        original_commit_id: 'abc',
+        isResolved: false,
+        body: 'open finding'
       }
     ])
   })
@@ -390,7 +521,8 @@ describe('coderabbit-limit CLI', () => {
       ISSUE_COMMENTS_PATH: issues,
       REVIEW_COMMENTS_PATH: reviews,
       REVIEW_THREADS_PATH: threads,
-      HEAD_SHA: 'abc'
+      HEAD_SHA: 'abc',
+      BASE_SHA: 'base'
     })
     expect(result.status).toBe(0)
     expect(output).toContain('skip=false')
@@ -402,7 +534,70 @@ describe('coderabbit-limit CLI', () => {
         path: '',
         line: null,
         original_commit_id: 'abc',
+        isResolved: false,
         body: 'finding'
+      }
+    ])
+  })
+
+  it('exports GraphQL review threads with resolution state', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-dedup-graphql-'))
+    const issues = join(dir, 'issues.json')
+    const graphql = join(dir, 'graphql.json')
+    const threads = join(dir, 'threads.json')
+    writeFileSync(issues, '[[]]')
+    writeFileSync(
+      graphql,
+      JSON.stringify([
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [
+                    {
+                      isResolved: true,
+                      path: 'scripts/coderabbit-limit.mjs',
+                      comments: {
+                        nodes: [
+                          {
+                            databaseId: 4,
+                            body: 'resolved',
+                            path: 'scripts/coderabbit-limit.mjs',
+                            line: 8,
+                            originalCommit: { oid: 'abc' },
+                            author: { login: 'github-actions[bot]' }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ])
+    )
+    const { result, output } = runScript(['--dedup'], {
+      ISSUE_COMMENTS_PATH: issues,
+      REVIEW_THREAD_GRAPHQL_PATH: graphql,
+      REVIEW_THREADS_PATH: threads,
+      HEAD_SHA: 'abc',
+      BASE_SHA: 'base'
+    })
+    expect(result.status).toBe(0)
+    expect(output).toContain('skip=false')
+    expect(JSON.parse(readFileSync(threads, 'utf8'))).toEqual([
+      {
+        id: 4,
+        in_reply_to_id: null,
+        user: 'github-actions[bot]',
+        path: 'scripts/coderabbit-limit.mjs',
+        line: 8,
+        original_commit_id: 'abc',
+        isResolved: true,
+        body: 'resolved'
       }
     ])
   })
@@ -413,16 +608,40 @@ describe('coderabbit-limit CLI', () => {
     const reviews = join(dir, 'reviews.json')
     writeFileSync(
       issues,
-      JSON.stringify([[{ user: { login: 'github-actions[bot]' }, body: fallbackMarker('abc') }]])
+      JSON.stringify([
+        [{ user: { login: 'github-actions[bot]' }, body: fallbackMarker('abc', 'base') }]
+      ])
     )
     writeFileSync(reviews, '[[]]')
     const { result, output } = runScript(['--dedup'], {
       ISSUE_COMMENTS_PATH: issues,
       REVIEW_COMMENTS_PATH: reviews,
-      HEAD_SHA: 'abc'
+      HEAD_SHA: 'abc',
+      BASE_SHA: 'base'
     })
     expect(result.status).toBe(0)
     expect(output).toContain('skip=true')
+  })
+
+  it('does not skip the same head after the base commit changes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-dedup-base-'))
+    const issues = join(dir, 'issues.json')
+    const reviews = join(dir, 'reviews.json')
+    writeFileSync(
+      issues,
+      JSON.stringify([
+        [{ user: { login: 'github-actions[bot]' }, body: fallbackMarker('abc', 'old-base') }]
+      ])
+    )
+    writeFileSync(reviews, '[[]]')
+    const { result, output } = runScript(['--dedup'], {
+      ISSUE_COMMENTS_PATH: issues,
+      REVIEW_COMMENTS_PATH: reviews,
+      HEAD_SHA: 'abc',
+      BASE_SHA: 'new-base'
+    })
+    expect(result.status).toBe(0)
+    expect(output).toContain('skip=false')
   })
 
   it('runs the CLI when the script path contains a space', () => {
