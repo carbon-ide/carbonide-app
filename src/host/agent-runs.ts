@@ -2354,18 +2354,20 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         failed.push(...restorePaths)
       }
     }
-    if (leftAlone.length > 0) {
+    // Restoring a file can also bring back a folder that looked deleted above, so compare both lists again.
+    const differsFromBackup = (relativePath: string): boolean =>
+      !sameBackupContent(record.canonicalRoot, backupRoot, relativePath)
+    const stillFailed = failed.filter(differsFromBackup)
+    const stillLeftAlone = leftAlone.filter(differsFromBackup)
+    if (stillLeftAlone.length > 0) {
       record.warning = mergeWarning(
         record.warning,
         `Accept was interrupted. Later edits were left in place. Original files are in ${backupRoot}.`
       )
     }
-    const stillFailed = failed.filter(
-      (relativePath) => !sameBackupContent(record.canonicalRoot, backupRoot, relativePath)
-    )
     // A restored file is finished. Checking it again later could undo newer work that matches the run's output.
-    record.applyTargets = [...stillFailed, ...leftAlone]
-    return { failed: stillFailed, leftAlone }
+    record.applyTargets = [...stillFailed, ...stillLeftAlone]
+    return { failed: stillFailed, leftAlone: stillLeftAlone }
   }
 
   function drop(record: RunRecord): void {

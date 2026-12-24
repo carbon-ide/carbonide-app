@@ -282,6 +282,40 @@ describe('accept rollback', () => {
     expect(JSON.parse(readFileSync(metaPath, 'utf8')).applyTargets).toEqual(['app/page.tsx'])
   })
 
+  it('reports an unchanged project when a failed accept had started to replace a folder with a file', () => {
+    const project = initProject()
+    mkdirSync(join(project, 'config'))
+    writeFileSync(join(project, 'config/value.ts'), 'export const config = 1\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'config'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    rmSync(join(started.run.cwd, 'config'), { recursive: true })
+    writeFileSync(join(started.run.cwd, 'config'), 'file\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    let folderRemoved = false
+    faults.beforeCopy = (to) => {
+      if (to.startsWith(join(project, 'app'))) {
+        folderRemoved = !existsSync(join(project, 'config'))
+      }
+    }
+    faults.failRenameTo = join(project, 'app/page.tsx')
+    const accepted = host.accept(started.run.id, project)
+    expect(folderRemoved).toBe(true)
+    expect(accepted.ok ? '' : accepted.error).toContain('The open project is unchanged.')
+    expect(readFileSync(join(project, 'config/value.ts'), 'utf8')).toContain('config = 1')
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
+    expect(host.list()[0]?.warning ?? '').not.toContain('Later edits were left in place')
+    expect(JSON.parse(readFileSync(join(runsDir, started.run.id, 'run.json'), 'utf8')).applying).toBe(false)
+    expect(host.discard(started.run.id).ok).toBe(true)
+  })
+
   it('removes an added file on rollback when the isolated copy changed after staging', () => {
     const project = initProject()
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
