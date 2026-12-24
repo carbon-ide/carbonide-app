@@ -43,7 +43,7 @@ export function createCarbonideApi(): CarbonideApi {
       onFailed: (listener) => subscribe<GraphFailedEvent>(IPC_CHANNELS.graphFailed, listener)
     },
     layout: {
-      get: () => ipcRenderer.invoke(IPC_CHANNELS.layoutGet),
+      get: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutGet, root),
       set: (root: string, canvas: string, positions: LayoutPositions) =>
         ipcRenderer.invoke(IPC_CHANNELS.layoutSet, root, canvas, positions)
     },

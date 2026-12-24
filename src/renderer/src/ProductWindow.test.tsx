@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,12 +9,17 @@ import { Scene } from './scene'
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
     snapshot,
+    layout,
+    layoutEpoch,
     onLayoutChange
   }: {
     snapshot: GraphSnapshot
-    onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void
+    layout?: { canvases?: Record<string, Record<string, [number, number]>> }
+    layoutEpoch?: number
+    onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void | Promise<void>
   }) => {
     const scene = new Scene(snapshot.graph)
+    const [resetOutcome, setResetOutcome] = useState('')
     return (
       <div>
         {scene.visibleIds().map((id) => (
@@ -21,9 +27,30 @@ vi.mock('./GraphCanvas', () => ({
             {scene.groupInfo(id)?.label ?? scene.node(id)?.label ?? id}
           </button>
         ))}
-        <button type="button" onClick={() => onLayoutChange('app', { 'cap:pages': [1, 2] })}>
+        <button
+          type="button"
+          onClick={() => {
+            void Promise.resolve(onLayoutChange('app', { 'cap:pages': [1, 2] })).catch(() => undefined)
+          }}
+        >
           Save layout
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            void Promise.resolve(onLayoutChange('app', {})).then(
+              () => setResetOutcome('resolved'),
+              () => setResetOutcome('rejected')
+            )
+          }}
+        >
+          Reset layout
+        </button>
+        <span data-testid="reset-outcome">{resetOutcome}</span>
+        <span data-testid="layout-epoch">{layoutEpoch ?? 0}</span>
+        <span data-testid="saved-pages">
+          {JSON.stringify(layout?.canvases?.app?.['cap:pages'] ?? null)}
+        </span>
       </div>
     )
   }
@@ -44,7 +71,8 @@ const SAMPLE_GRAPH: GraphSnapshot = {
         snippet: '',
         badges: ['server'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:pages:(root)'
       },
       {
         id: 'endpoint:/api/hello',
@@ -55,7 +83,8 @@ const SAMPLE_GRAPH: GraphSnapshot = {
         snippet: '',
         badges: ['GET'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:api:hello'
       },
       {
         id: 'file:lib/greet.ts',
@@ -66,10 +95,19 @@ const SAMPLE_GRAPH: GraphSnapshot = {
         snippet: '',
         badges: ['server'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:shared:lib'
       }
     ],
-    edges: []
+    edges: [],
+    groups: [
+      { id: 'cap:pages', kind: 'cap', label: 'Pages', parent: null },
+      { id: 'feat:pages:(root)', kind: 'feat', label: '(root)', parent: 'cap:pages' },
+      { id: 'cap:api', kind: 'cap', label: 'API', parent: null },
+      { id: 'feat:api:hello', kind: 'feat', label: 'hello', parent: 'cap:api' },
+      { id: 'cap:shared', kind: 'cap', label: 'Shared', parent: null },
+      { id: 'feat:shared:lib', kind: 'feat', label: 'lib', parent: 'cap:shared' }
+    ]
   },
   unreadable: []
 }
@@ -105,8 +143,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onFailed: vi.fn().mockReturnValue(() => undefined)
     },
     layout: {
-      get: vi.fn().mockResolvedValue({ version: 3, canvases: {} }),
-      set: vi.fn().mockResolvedValue({ version: 3, canvases: {} })
+      get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
+      set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
     },
     settings: {
       get: vi.fn().mockResolvedValue({
@@ -168,6 +206,42 @@ describe('ProductWindow', () => {
     expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
+  })
+
+  it('reads and saves the layout for the project that is open', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(window.carbonide.layout.get).toHaveBeenLastCalledWith('/tmp/mini-next')
+
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    await waitFor(() => {
+      expect(window.carbonide.layout.set).toHaveBeenLastCalledWith('/tmp/mini-next', 'app', {
+        'cap:pages': [1, 2]
+      })
+    })
+
+    window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
+
+    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await waitFor(() => {
+      expect(screen.getByText('/tmp/other')).toBeInTheDocument()
+    })
+    expect(window.carbonide.layout.get).toHaveBeenLastCalledWith('/tmp/other')
+
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    await waitFor(() => {
+      expect(window.carbonide.layout.set).toHaveBeenLastCalledWith('/tmp/other', 'app', {
+        'cap:pages': [1, 2]
+      })
+    })
   })
 
   it('opens a project from the empty state and shows the path', async () => {
@@ -273,6 +347,310 @@ describe('ProductWindow', () => {
     expect(screen.getByText('Saved positions could not be read. The layout file could not be read.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
     expect(window.carbonide.layout.set).not.toHaveBeenCalled()
+  })
+
+  it('keeps the damaged-layout notice when opening also receives a graph update', async () => {
+    const notice =
+      'Saved positions could not be read. The damaged file was set aside at /tmp/layout.json.damaged.'
+    let reads = 0
+    let finishFirst: ((value: {
+      version: number
+      canvases: Record<string, never>
+      notices: string[]
+      writable: boolean
+    }) => void) | undefined
+    let updated: ((snapshot: GraphSnapshot) => void) | undefined
+    stubApi({
+      open: vi.fn().mockImplementation(async () => {
+        updated?.(SAMPLE_GRAPH)
+        await waitFor(() => {
+          expect(window.carbonide.layout.get).toHaveBeenCalled()
+        })
+        return { ok: true, root: '/tmp/mini-next' }
+      })
+    })
+    window.carbonide.graph.onUpdated = vi.fn().mockImplementation((listener) => {
+      updated = listener
+      return () => undefined
+    })
+    window.carbonide.layout.get = vi.fn().mockImplementation(() => {
+      reads += 1
+      if (reads === 1) {
+        return new Promise((resolve) => {
+          finishFirst = resolve
+        })
+      }
+      return Promise.resolve({ version: 4, canvases: {}, notices: [], writable: true })
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(window.carbonide.layout.get).toHaveBeenCalledTimes(2)
+    })
+    finishFirst?.({ version: 4, canvases: {}, notices: [notice], writable: true })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(screen.getByText(notice)).toBeInTheDocument()
+  })
+
+  it('names a damaged layout file in the console and still shows the map', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions could not be read. The damaged file was set aside at /tmp/layout.json.damaged.'],
+      writable: true
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(
+      screen.getByText(
+        'Saved positions could not be read. The damaged file was set aside at /tmp/layout.json.damaged.'
+      )
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).toHaveBeenCalled()
+  })
+
+  it('does not save over a newer layout file and names it in the console', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(
+      screen.getByText('Saved positions use a newer format and were left unchanged at /tmp/layout.json.')
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Reset layout' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('reset-outcome')).toHaveTextContent('resolved')
+    })
+    expect(window.carbonide.layout.set).not.toHaveBeenCalled()
+  })
+
+  it('names a damaged file discovered while saving', async () => {
+    const notice =
+      'Saved positions could not be read. The damaged file was set aside at /tmp/layout.json.damaged.'
+    stubApi()
+    window.carbonide.layout.set = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: { app: { 'cap:pages': [1, 2] } },
+      notices: [notice],
+      writable: true
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    await waitFor(() => {
+      expect(screen.getByText(notice)).toBeInTheDocument()
+    })
+  })
+
+  it('reloads recovered positions before writes are allowed again', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    const openedEpoch = screen.getByTestId('layout-epoch').textContent
+    expect(screen.getByTestId('saved-pages')).toHaveTextContent('null')
+
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: { app: { 'cap:pages': [40, 80] } },
+      notices: [],
+      writable: true
+    })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2 })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
+    })
+    expect(screen.getByTestId('layout-epoch').textContent).not.toBe(openedEpoch)
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).toHaveBeenCalled()
+  })
+
+  it('keeps cards moved while the layout was read-only when nothing was recovered', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    const openedEpoch = screen.getByTestId('layout-epoch').textContent
+
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: [],
+      writable: true
+    })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2 })
+    })
+
+    await waitFor(() => {
+      expect(window.carbonide.graph.get).toHaveBeenCalled()
+    })
+    expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).toHaveBeenCalled()
+  })
+
+  it('keeps cards moved while the layout was read-only when recovered canvases are empty', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    const openedEpoch = screen.getByTestId('layout-epoch').textContent
+
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: { app: {} },
+      notices: [],
+      writable: true
+    })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2 })
+    })
+
+    await waitFor(() => {
+      expect(window.carbonide.graph.get).toHaveBeenCalled()
+    })
+    expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).toHaveBeenCalled()
+  })
+
+  it('keeps the current canvas when a writable layout is read again', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: { app: { 'cap:pages': [40, 80] } },
+      notices: [],
+      writable: true
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
+    })
+    const openedEpoch = screen.getByTestId('layout-epoch').textContent
+
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2 })
+    })
+
+    await waitFor(() => {
+      expect(window.carbonide.graph.get).toHaveBeenCalled()
+    })
+    expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
+    expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
+  })
+
+  it('keeps a newer layout file stable across heartbeats', async () => {
+    const api = stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    const layoutReads = vi.mocked(window.carbonide.layout.get).mock.calls.length
+
+    act(() => {
+      api.emitHeartbeat(4)
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('Host 4')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(vi.mocked(window.carbonide.layout.get).mock.calls.length).toBe(layoutReads)
   })
 
   it('lists unreadable paths even when saved positions cannot be read', async () => {

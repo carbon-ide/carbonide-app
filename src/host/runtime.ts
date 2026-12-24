@@ -2,14 +2,12 @@ import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
   isAdapterHostRequest,
-  isLayoutPositions,
   type GraphSnapshot,
   type HeartbeatPayload,
   type HostEvent,
   type HostRequest,
   type HostResponse
 } from '../shared/ipc'
-import { LAYOUT_VERSION, type LayoutFile } from '../shared/graph'
 import { FAKE_CAPABILITIES } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
 import { createFakeAdapter } from './adapters/fake'
@@ -21,7 +19,6 @@ import {
   type GraphCompiler,
   type LoadResult
 } from './compilers'
-import { readLayout, writeLayoutCanvas } from './layout'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
@@ -53,7 +50,6 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
-const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -354,57 +350,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
-    if (request.type === 'layout.get') {
-      try {
-        send({
-          id: request.id,
-          type: 'layout.state',
-          layout: currentRoot ? readLayout(currentRoot) : EMPTY_LAYOUT
-        })
-      } catch (error) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: error instanceof Error ? error.message : 'The layout file could not be read.'
-        })
-      }
-      return
-    }
-
-    if (request.type === 'layout.set') {
-      if (!currentRoot) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: 'Open a project before saving layout.'
-        })
-        return
-      }
-      if (request.root !== currentRoot) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: 'The open project changed before the layout could be saved.'
-        })
-        return
-      }
-      if (!request.canvas || !isLayoutPositions(request.positions)) {
-        send({ id: request.id, type: 'layout.rejected', error: 'Layout positions were not valid.' })
-        return
-      }
-      try {
-        const layout = writeLayoutCanvas(currentRoot, request.canvas, request.positions)
-        send({ id: request.id, type: 'layout.saved', layout })
-      } catch (error) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: error instanceof Error ? error.message : 'The layout file could not be saved.'
-        })
-      }
-      return
-    }
-
     if (request.type === 'project.close') {
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
       await closeWatcher()
@@ -693,18 +638,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'heartbeat' ||
       request.type === 'project.get' ||
       request.type === 'project.close' ||
-      request.type === 'graph.get' ||
-      request.type === 'layout.get'
+      request.type === 'graph.get'
     ) {
       return true
-    }
-    if (request.type === 'layout.set') {
-      return (
-        typeof request.root === 'string' &&
-        request.root.length > 0 &&
-        typeof request.canvas === 'string' &&
-        isLayoutPositions(request.positions)
-      )
     }
     if (isAdapterHostRequest(request)) {
       return true
@@ -730,9 +666,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'project.open' ||
         request.type === 'project.close' ||
         request.type === 'project.get' ||
-        request.type === 'graph.get' ||
-        request.type === 'layout.get' ||
-        request.type === 'layout.set'
+        request.type === 'graph.get'
       ) {
         const receivedAt = Date.now()
         enqueueProjectWork(() => handleRequest(request, receivedAt))
