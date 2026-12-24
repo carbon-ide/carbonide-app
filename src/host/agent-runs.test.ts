@@ -23,8 +23,8 @@ import { describe, expect, it } from 'vitest'
 import { GIT_MISSING_WARNING, IGNORED_FOLDER_WARNING, NON_GIT_WARNING } from '../shared/agent-runs'
 import { createAgentRunHost } from './agent-runs'
 
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+function git(cwd: string, args: string[], env: Record<string, string> = {}): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...env } }).trim()
 }
 
 function writeNextFiles(root: string, marker: string): void {
@@ -3556,7 +3556,11 @@ describe('createAgentRunHost', () => {
     git(repo, ['init'])
     git(repo, ['config', 'user.email', 'carbonide@example.com'])
     git(repo, ['config', 'user.name', 'Carbonide'])
-    git(repo, ['-c', 'filter.lfs.clean=echo pointer', 'add', '.'])
+    // An installed git-lfs sets filter.lfs.process for the machine. Git prefers it over clean, even when it is empty.
+    git(repo, ['-c', 'filter.lfs.clean=echo pointer', 'add', '.'], {
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1'
+    })
     git(repo, ['commit', '-m', 'init'])
     expect(git(repo, ['show', 'HEAD:packages/assets/logo.png'])).toBe('pointer')
     const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
