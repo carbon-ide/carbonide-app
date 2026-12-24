@@ -911,7 +911,7 @@ describe('fallback review diff', () => {
       fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
       'utf8'
     )
-    expect(workflow).toContain('commits/${HEAD_SHA}/check-runs')
+    expect(workflow).toContain('commits/${HEAD_SHA}/check-runs?filter=all')
     expect(workflow).toContain('pulls/${PR_NUMBER}/reviews')
     expect(workflow).toContain('CHECK_RUNS_PATH=/tmp/check-runs.json')
     expect(workflow).toContain('PULL_REVIEWS_PATH=/tmp/pull-reviews.json')
@@ -928,6 +928,10 @@ describe('fallback review diff', () => {
     expect(workflow).toContain("always() && steps.pause.outputs.resume == 'true'")
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --paused')
     expect(workflow).toContain('--model claude-opus-5-6 --effort max')
+    expect(workflow).toContain('check-runs?filter=all')
+    expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
+    expect(workflow).toContain('CodeRabbit resumed pull request')
+    expect(workflow).not.toContain('Reviewing anyway')
   })
 })
 
@@ -964,7 +968,7 @@ describe('codeRabbitReviewsPaused', () => {
     ).toBe(false)
   })
 
-  it('uses the latest CodeRabbit check instead of an older pause check', () => {
+  it('keeps an earlier pause when a later rate-limit notice hides it', () => {
     expect(
       codeRabbitReviewsPaused({
         checks: [
@@ -1002,7 +1006,70 @@ describe('codeRabbitReviewsPaused', () => {
           }
         ]
       })
+    ).toBe(true)
+  })
+
+  it('treats a later CodeRabbit summary that is not paused as resumed', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            updated_at: '2026-12-24T02:00:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Walkthrough'
+          }
+        ]
+      })
     ).toBe(false)
+  })
+
+  it('keeps the pause when a later finished check arrives and the summary still says paused', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              },
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review completed' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 3,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Reviews paused'
+          }
+        ]
+      })
+    ).toBe(true)
   })
 
   it('treats a current pause comment as paused even if the latest check is the rate limit', () => {

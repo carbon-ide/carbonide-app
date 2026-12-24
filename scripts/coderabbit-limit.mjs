@@ -149,9 +149,55 @@ export function latestCodeRabbitComment(comments) {
   }).at(-1)
 }
 
+function isCodeRabbitSummary(comment) {
+  return (
+    isCodeRabbitLogin(comment?.user?.login) &&
+    String(comment?.body ?? '').includes('summarize by coderabbit')
+  )
+}
+
+function pauseSignalTime(value) {
+  return String(value ?? '')
+}
+
 export function codeRabbitReviewsPaused({ checks, comments }) {
-  if (checkIndicatesPausedReview(latestCodeRabbitCheck(checks))) return true
-  return commentIndicatesPausedReview(latestCodeRabbitComment(comments))
+  // Rate-limit notices hide an earlier pause. A later CodeRabbit summary that
+  // no longer says reviews are paused is the resume signal. A finished check
+  // does not clear a pause, because a one-off review can finish while the
+  // pull request stays paused.
+  const signals = []
+  for (const check of flattenCheckRuns(checks)) {
+    if (!checkIndicatesPausedReview(check)) continue
+    signals.push({
+      time: pauseSignalTime(check?.completed_at ?? check?.started_at),
+      id: Number(check?.id ?? 0),
+      paused: true
+    })
+  }
+  for (const comment of flattenComments(comments)) {
+    if (commentIndicatesPausedReview(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+        id: Number(comment?.id ?? 0),
+        paused: true
+      })
+      continue
+    }
+    if (!isCodeRabbitSummary(comment)) continue
+    if (commentIndicatesRateLimit(comment?.body)) continue
+    signals.push({
+      time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+      id: Number(comment?.id ?? 0),
+      paused: false
+    })
+  }
+  if (signals.length === 0) return false
+  signals.sort((left, right) => {
+    const byTime = left.time.localeCompare(right.time)
+    if (byTime !== 0) return byTime
+    return left.id - right.id
+  })
+  return signals.at(-1).paused
 }
 
 export function reviewedHeadDecision({ issueComments, checks, reviews, sha, baseSha }) {

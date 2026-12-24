@@ -20,10 +20,14 @@ name: Claude review fallback
 # The line comments are pinned to that head.
 #
 # When Claude is about to review, the job posts the documented CodeRabbit
-# pause comment and waits until CodeRabbit shows the review as paused. When
-# the job ends, including on failure, it posts the documented resume comment
-# if this job posted the pause. A pull request that was already paused stays
-# paused.
+# pause comment and waits until CodeRabbit shows the review as paused. If
+# CodeRabbit does not confirm the pause, Claude does not review. The pause
+# comment is posted as github-actions[bot]. If CodeRabbit ignores that
+# account, a user token is required, and this workflow does not add one.
+# When the job ends, including on failure, it posts the documented resume
+# comment if this job posted the pause, and waits until CodeRabbit stops
+# showing the pause. A pull request that was already paused stays paused.
+# A rate-limit notice does not hide that earlier pause.
 #
 # Model and effort are pinned in the Compose Claude args step:
 #   --model claude-opus-5-6 --effort max
@@ -175,7 +179,7 @@ jobs:
           set -euo pipefail
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" > /tmp/review-comments.json
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" > /tmp/check-runs.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/check-runs.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
           gh api graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
@@ -223,7 +227,7 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" > /tmp/pause-check-runs.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
           if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --paused; then
             echo "CodeRabbit is already paused on pull request ${PR_NUMBER}"
@@ -234,14 +238,16 @@ jobs:
           echo "resume=true" >> "$GITHUB_OUTPUT"
           for _ in $(seq 1 18); do
             sleep 10
-            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" > /tmp/pause-check-runs.json
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
             if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --paused; then
               echo "CodeRabbit paused pull request ${PR_NUMBER}"
               exit 0
             fi
           done
-          echo "CodeRabbit did not pause pull request ${PR_NUMBER}"
+          echo "CodeRabbit did not confirm the pause on pull request ${PR_NUMBER}"
+          echo "Claude does not review while CodeRabbit can still review. The pause comment was posted as github-actions[bot]."
+          echo "If CodeRabbit ignores that account, a user token is required. This workflow does not invent that secret."
           exit 1
 
       - uses: actions/checkout@v7
@@ -435,6 +441,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
           gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai resume'
+          for _ in $(seq 1 18); do
+            sleep 10
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/resume-check-runs.json
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-comments.json
+            if ! CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node scripts/coderabbit-limit.mjs --paused; then
+              echo "CodeRabbit resumed pull request ${PR_NUMBER}"
+              exit 0
+            fi
+          done
+          echo "CodeRabbit did not confirm the resume on pull request ${PR_NUMBER}"
+          exit 1
