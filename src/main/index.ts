@@ -59,7 +59,9 @@ async function assertLaunchRenderer(rendererDevUrl: string): Promise<void> {
     return
   }
 
-  const response = await fetch(rendererLaunchProbeUrl(rendererDevUrl))
+  const response = await fetch(rendererLaunchProbeUrl(rendererDevUrl), {
+    signal: AbortSignal.timeout(5000)
+  })
   const body = await response.text()
   if (!response.ok || !launchTokenMatches(expected, body)) {
     throw new Error('The renderer server did not match this launch.')

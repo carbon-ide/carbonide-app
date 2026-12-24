@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 const require = createRequire(import.meta.url)
@@ -23,6 +23,38 @@ async function wait(ms) {
 }
 
 const lock = `${dest}.lock`
+const lockPidPath = join(lock, 'pid')
+
+function ownerAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+async function lockOwnerStopped() {
+  try {
+    const raw = (await readFile(lockPidPath, 'utf8')).trim()
+    const pid = Number(raw)
+    if (Number.isInteger(pid) && pid > 0) {
+      return !ownerAlive(pid)
+    }
+  } catch {
+    // The owner may still be writing the pid file.
+  }
+
+  try {
+    const info = await stat(lock)
+    return Date.now() - info.mtimeMs > 5000
+  } catch {
+    return true
+  }
+}
 
 async function acquireLock() {
   await mkdir(dirname(dest), { recursive: true })
@@ -32,18 +64,15 @@ async function acquireLock() {
     }
     try {
       await mkdir(lock)
+      await writeFile(lockPidPath, `${process.pid}\n`)
       return true
     } catch (error) {
       if (error?.code !== 'EEXIST') {
+        await rm(lock, { recursive: true, force: true })
         throw error
       }
-      try {
-        const info = await stat(lock)
-        if (Date.now() - info.mtimeMs > 10 * 60 * 1000) {
-          await rm(lock, { recursive: true, force: true })
-          continue
-        }
-      } catch {
+      if (await lockOwnerStopped()) {
+        await rm(lock, { recursive: true, force: true })
         continue
       }
       await wait(500)
