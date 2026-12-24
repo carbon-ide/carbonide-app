@@ -13,6 +13,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -767,7 +768,7 @@ describe('createAgentRunHost', () => {
     }
     writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Moved() { return null }\n')
     host.stop(started.run.id)
-    rmSync(link)
+    unlinkSync(link)
     symlinkSync(second, link)
     const accepted = host.accept(started.run.id, link)
     expect(accepted.ok).toBe(false)
@@ -1438,7 +1439,7 @@ describe('createAgentRunHost', () => {
     symlinkSync('target', join(project, 'lib'))
     git(project, ['add', 'lib'])
     git(project, ['commit', '-m', 'link'])
-    rmSync(join(project, 'lib'))
+    unlinkSync(join(project, 'lib'))
     mkdirSync(join(project, 'lib'))
     writeFileSync(join(project, 'lib/a.ts'), 'export const a = 2\n')
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
@@ -1809,7 +1810,7 @@ describe('createAgentRunHost', () => {
     symlinkSync(join(project, 'src/lib'), join(project, 'lib'))
     git(project, ['add', 'lib'])
     git(project, ['commit', '-m', 'link'])
-    rmSync(join(project, 'lib'))
+    unlinkSync(join(project, 'lib'))
     mkdirSync(join(project, 'lib'))
     writeFileSync(join(project, 'lib/a.ts'), 'export const a = 2\n')
     git(project, ['add', 'lib'])

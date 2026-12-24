@@ -19,6 +19,7 @@ import {
   rmdirSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir, uptime } from 'node:os'
@@ -622,6 +623,17 @@ function ensureParent(path: string): void {
   mkdirSync(dirname(path), { recursive: true })
 }
 
+// Some Node versions make a non-recursive rmSync follow a link to a folder and throw. unlinkSync never follows it.
+function removeFileOrLink(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
+  }
+}
+
 function removeSymlinkAncestors(root: string, relativePath: string): void {
   const parts = relativePath.split('/').filter(Boolean)
   let current = root
@@ -629,7 +641,7 @@ function removeSymlinkAncestors(root: string, relativePath: string): void {
     current = join(current, part)
     try {
       if (lstatSync(current).isSymbolicLink()) {
-        rmSync(current, { force: true })
+        removeFileOrLink(current)
       }
     } catch {
       return
@@ -1176,11 +1188,11 @@ function rebaseEscapedLinks(gitRoot: string, destRoot: string, skipped: string[]
     const linkPath = join(destRoot, relativePath)
     if (isInside(gitRoot, canonicalPath(resolved))) {
       const rebased = rebaseLinkTarget(gitRoot, destRoot, relativePath, target)
-      rmSync(linkPath, { force: true })
+      removeFileOrLink(linkPath)
       symlinkSync(rebased, linkPath)
       continue
     }
-    rmSync(linkPath, { force: true })
+    removeFileOrLink(linkPath)
     skipped.push(relativePath)
   }
 }
@@ -1883,7 +1895,7 @@ function removeAcceptTemps(openRoot: string, paths: string[]): void {
         continue
       }
       try {
-        rmSync(join(folder, name), { force: true })
+        removeFileOrLink(join(folder, name))
       } catch {
         // A temp file that cannot be removed stays visible in git status.
       }
@@ -1916,7 +1928,7 @@ function applyIsolatedFile(
       const temp = join(parent, `.carbonide-rename-${randomUUID()}`)
       renameSync(join(parent, existing), temp)
       copyFile(isolatedPath, openPath)
-      rmSync(temp, { force: true })
+      removeFileOrLink(temp)
       return
     }
   }
@@ -2536,7 +2548,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           if (pathExistsExact(record.cwd, relativePath) && lstatSync(isolatedPath).isFile()) {
             applyIsolatedFile(openRoot, record.cwd, isolatedPath, relativePath, record.snapshot)
           } else if (pathExistsExact(openRoot, relativePath)) {
-            rmSync(openPath, { force: true })
+            removeFileOrLink(openPath)
             removeEmptyParents(openRoot, relativePath)
           }
         } catch (error) {
