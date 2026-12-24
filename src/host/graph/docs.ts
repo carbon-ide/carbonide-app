@@ -178,7 +178,7 @@ function ownedHeaderIndex(
 }
 
 function isFileTagComment(body: string): boolean {
-  return /^\s*@(?:fileoverview|file|overview)\b/i.test(body)
+  return /^\s*@(?:fileoverview|file|overview)\b/im.test(body)
 }
 
 function isTypeComment(body: string): boolean {
@@ -497,7 +497,12 @@ function expressionContinues(source: string, pos: number): boolean {
   if (source.startsWith('?.', cursor)) {
     return true
   }
-  if (/[\n\r]/.test(source.slice(pos, cursor)) && /^(?:!(?!=)|~|\+\+|--)/.test(source.slice(cursor, cursor + 2))) {
+  const newLine = /[\n\r]/.test(source.slice(pos, cursor))
+  // `as` and `satisfies` continue an expression only from the same line.
+  if (!newLine && /^(?:as|satisfies)(?![\p{ID_Continue}$])/u.test(source.slice(cursor, cursor + 10))) {
+    return true
+  }
+  if (newLine && /^(?:!(?!=)|~|\+\+|--)/.test(source.slice(cursor, cursor + 2))) {
     return false
   }
   return '.([{`+-*/%|&^!~?<>=,'.includes(source[cursor] ?? '')

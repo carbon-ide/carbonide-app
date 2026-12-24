@@ -270,9 +270,21 @@ export function overloadNameKey(name: ts.PropertyName): string {
     return `name:${value.text}`
   }
   if (ts.isComputedPropertyName(name)) {
-    return `computed:${value.getText()}`
+    return `computed:${tokenTexts(value).join(' ')}`
   }
   return ts.isPrivateIdentifier(name) ? `private:${name.text}` : `name:${name.text}`
+}
+
+/** Token texts without the whitespace and comments between them. Literals keep their exact text. */
+function tokenTexts(node: ts.Node): string[] {
+  if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
+    return []
+  }
+  const children = node.getChildren()
+  if (children.length > 0) {
+    return children.flatMap(tokenTexts)
+  }
+  return node.kind === ts.SyntaxKind.SyntaxList ? [] : [node.getText()]
 }
 
 function statementFor(node: ts.Node): ts.Node | undefined {

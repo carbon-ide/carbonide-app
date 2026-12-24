@@ -255,6 +255,17 @@ describe('doc comments', () => {
     expect(doc("'use client' /** Internal calculation. */ !.toUpperCase()")).toBeNull()
   })
 
+  it('treats same-line as and satisfies as part of the directive string expression', () => {
+    const doc = (...lines: string[]): string | null => parseFile('lib/mode.ts', lines.join('\n')).doc
+    for (const rest of ['as const;', 'satisfies string;', 'as/* type */const;']) {
+      expect(doc(`'use client' /** Internal calculation. */ ${rest}`)).toBeNull()
+    }
+    for (const statement of ['as(1)', 'satisfies(1)', 'assertReady()']) {
+      expect(doc("'use client'", '/** Real header. */', statement)).toBe('Real header.')
+    }
+    expect(doc("'use client'; /** Real header. */ assertReady()")).toBe('Real header.')
+  })
+
   it('keeps a file-tagged description off the declaration below it', () => {
     const docs = (...lines: string[]): Array<string | null | undefined> => {
       const parsed = parseFile('lib/date.ts', lines.join('\n'))
@@ -268,6 +279,13 @@ describe('doc comments', () => {
       expect(docs(...header, '/** Formats a date. */', fn)).toEqual(['Date helpers.', 'Formats a date.'])
     }
     expect(docs('/** @file Date helpers. */', fn)).toEqual(['Date helpers.', null])
+    for (const tag of ['@file lib/date.ts', '@fileoverview', '@overview']) {
+      expect(docs('/** Date helpers.', ` * ${tag}`, ' */', fn)).toEqual(['Date helpers.', null])
+    }
+    expect(docs('/** Formats a date from an @file tag.', ' * @returns text', ' */', fn)).toEqual([
+      null,
+      'Formats a date from an @file tag.'
+    ])
   })
 
   it('reads overload docs for quoted, private, numeric, and computed method names', () => {
@@ -291,6 +309,11 @@ describe('doc comments', () => {
     expect(doc("'#getUser'", '#getUser')).toBeNull()
     expect(doc('[first]', '[second]')).toBeNull()
     expect(doc('[first]', 'first')).toBeNull()
+    expect(doc('[Symbol.iterator]', '[Symbol . iterator]')).toBe('Finds a user.')
+    expect(doc('[Symbol.iterator]', '[Symbol /* key */ .iterator]')).toBe('Finds a user.')
+    expect(doc("[keys['a b']]", "[keys[ 'a b' ]]")).toBe('Finds a user.')
+    expect(doc("[keys['a b']]", "[keys['a  b']]")).toBeNull()
+    expect(doc('[Symbol.iterator]', '[Symbol.asyncIterator]')).toBeNull()
   })
 
   it('keeps prose that only mentions copyright, license, or eslint', () => {

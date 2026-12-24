@@ -502,6 +502,108 @@ describe('sourceHash', () => {
     )
   })
 
+  it('ignores optional statement terminators', () => {
+    const pairs = [
+      ['export function f() { return 1 }', 'export function f() { return 1; }'],
+      ['export function f() { return 1 }', 'export function f() { return 1 };'],
+      ['export function f() { return 1 }', 'export function f() { return 1 };;'],
+      ['export function f() {\n  let a = 1\n  a++\n  return\n}', 'export function f() { let a = 1; a++; return; }'],
+      ['export function f() { do { g() } while (x) }', 'export function f() { do { g(); } while (x); }'],
+      ['export function f() { for (;;) { break } }', 'export function f() { for (;;) { break; } }'],
+      ['export function f() { if (x) {}\n;[1].map(g) }', 'export function f() { if (x) {}\n[1].map(g); }'],
+      ['export function f() { a\n;(b) }', 'export function f() { a;\n(b); }'],
+      ['export function f(x: string): void\nexport function f(x) {}', 'export function f(x: string): void;\nexport function f(x) {}'],
+      ["import a from 'a'\nexport function f() {}\nexport { a }", "import a from 'a';\nexport function f() {}\nexport { a };"]
+    ]
+    for (const [bare = '', terminated = ''] of pairs) {
+      expect(sourceHash('lib/f.ts', terminated)).toBe(sourceHash('lib/f.ts', bare))
+      expect(sourceHash('lib/f.ts', terminated, 'f')).toBe(sourceHash('lib/f.ts', bare, 'f'))
+    }
+
+    const bareClass = 'export class A {\n  [key: string]: any\n  x = 1\n  m(a: string): void\n  m(a) {}\n}\n'
+    const terminatedClass =
+      'export class A {\n  [key: string]: any;\n  x = 1;\n  m(a: string): void;\n  m(a) {};\n}\n'
+    expect(sourceHash('lib/a.ts', terminatedClass)).toBe(sourceHash('lib/a.ts', bareClass))
+    expect(sourceHash('lib/a.ts', terminatedClass, 'A')).toBe(sourceHash('lib/a.ts', bareClass, 'A'))
+    expect(sourceHash('lib/a.ts', terminatedClass, 'A.m')).toBe(sourceHash('lib/a.ts', bareClass, 'A.m'))
+  })
+
+  it('changes when a semicolon changes the parse', () => {
+    const pairs = [
+      ['a;\n(b)', 'a\n(b)'],
+      ['a;\n[b]', 'a\n[b]'],
+      ['return;\na', 'return a'],
+      ['while (x);\ng()', 'while (x)\ng()'],
+      ['for (;;);\ng()', 'for (;;)\ng()'],
+      ['if (x);\ng()', 'if (x)\ng()'],
+      ['for (a;;) {}', 'for (;a;) {}'],
+      [";'use strict'", "'use strict'"]
+    ]
+    for (const [left, right] of pairs) {
+      const first = `export function f() { ${left} }\n`
+      const second = `export function f() { ${right} }\n`
+      expect(sourceHash('lib/f.ts', first)).not.toBe(sourceHash('lib/f.ts', second))
+      expect(sourceHash('lib/f.ts', first, 'f')).not.toBe(sourceHash('lib/f.ts', second, 'f'))
+    }
+  })
+
+  it('resolves a computed member name in the enclosing scope', () => {
+    const hash = (name: string, call = name): string | null =>
+      sourceHash(
+        'lib/f.ts',
+        `export function ${name}(n: number): any { return n ? { [${call}(0)](f: number) { return f } } : 'key' }\n`,
+        name
+      )
+    expect(hash('g')).toBe(hash('f'))
+    expect(hash('g', 'f')).not.toBe(hash('f'))
+
+    const method = (name: string): string | null =>
+      sourceHash(
+        'lib/api.ts',
+        `export class Api { static ${name}() { return { [Api.${name}.name](Api) { return Api.f } } } }\n`,
+        `Api.${name}`
+      )
+    expect(method('g')).toBe(method('f'))
+  })
+
+  it('keeps body variables out of parameter initializers', () => {
+    const sources: Array<(name: string) => string> = [
+      (name) => `export function ${name}(x = ${name}) { var f = 1; return f + x }`,
+      (name) => `export const ${name} = (x = ${name}) => { var f = 1; return f + x }`,
+      (name) => `export const ${name} = function (x = ${name}) { var f = 1; return f + x }`,
+      (name) => `export function ${name}() { return function (x = ${name}) { var f = 1; return f + x } }`,
+      (name) => `export function ${name}() { return (x = ${name}) => { var f = 1; return f + x } }`,
+      (name) => `export function ${name}() { return () => (x = ${name}) => { var f = 1; return f + x } }`,
+      (name) => `export function ${name}() { return { m(x = ${name}) { var f = 1; return f + x } } }`,
+      (name) => `export function ${name}() { return class { constructor(x = ${name}) { var f = 1; use(f, x) } } }`,
+      (name) => `export function ${name}(f, x = f) { return f + x }`
+    ]
+    for (const source of sources) {
+      expect(sourceHash('lib/f.js', source('g'), 'g')).toBe(sourceHash('lib/f.js', source('f'), 'f'))
+    }
+  })
+
+  it('tracks type parameters separately from values', () => {
+    const hash = (name: string, body: string): string | null =>
+      sourceHash('lib/user.ts', `export class ${name} { ${body.replaceAll('SELF', name)} }\n`, name)
+    for (const body of [
+      'id<User>(x: User): User { return x }',
+      'id<User>(x: User) { return new SELF(x) }',
+      'id<User>(x: typeof SELF): User { return x.make<User>() }',
+      'id(User: string): SELF { return find(User) }',
+      'id(x: <User>(value: User) => User): SELF { return x(this) }',
+      'id(x: { [User in Keys]: User }): SELF { return x.a }',
+      'id(x: Box extends Array<infer User> ? User : SELF): SELF { return x }',
+      'id() { type User = string; const x: User = ""; return new SELF(x) }',
+      'id() { return class<User> extends SELF implements Box<User> {} }'
+    ]) {
+      expect(hash('Account', body)).toBe(hash('User', body))
+    }
+    expect(hash('Account', 'id<User>(x: User) { return new User(x) }')).not.toBe(
+      hash('User', 'id<User>(x: User) { return new User(x) }')
+    )
+  })
+
   it('hashes a file with more tokens than the argument stack can spread', () => {
     const source = Array.from({ length: 40000 }, (_, idx) => `const v${idx} = ${idx}`).join('\n')
     expect(sourceHash('lib/huge.ts', source)).toMatch(/^[0-9a-f]{64}$/)

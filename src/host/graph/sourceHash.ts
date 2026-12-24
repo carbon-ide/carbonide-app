@@ -107,23 +107,9 @@ function tokenKeys(
   sourceFile: ts.SourceFile,
   selfRefs: ReadonlySet<number> = new Set()
 ): string[] {
-  const keys: string[] = []
-  for (let idx = 0; idx < tokens.length; idx += 1) {
-    const token = tokens[idx]
-    if (!token) {
-      continue
-    }
-    if (token === MEMBER_SEP) {
-      keys.push(MEMBER_SEP)
-      continue
-    }
-    const previous = tokens[idx - 1]
-    if (previous && previous !== MEMBER_SEP && insertsSemicolon(previous, token, sourceFile)) {
-      keys.push('asi')
-    }
-    keys.push(tokenKey(token, sourceFile, selfRefs))
-  }
-  return keys
+  return tokens.map((token) =>
+    typeof token === 'string' ? token : tokenKey(token, sourceFile, selfRefs)
+  )
 }
 
 function symbolTokens(
@@ -165,7 +151,7 @@ function symbolTokens(
   }
   return tokenKeys(
     tokens.filter(
-      (token) => token === MEMBER_SEP || !omitted.has(`${token.getStart(sourceFile)}:${token.end}`)
+      (token) => typeof token === 'string' || !omitted.has(`${token.getStart(sourceFile)}:${token.end}`)
     ),
     sourceFile,
     selfRefs
@@ -173,8 +159,10 @@ function symbolTokens(
 }
 
 const MEMBER_SEP = 'member'
+/** Ends every statement that takes a terminator, whether the source writes `;` or relies on a line break. */
+const STATEMENT_END = 'end'
 
-type HashPiece = ts.Node | typeof MEMBER_SEP
+type HashPiece = ts.Node | typeof MEMBER_SEP | typeof STATEMENT_END
 
 type FileIndex = {
   sourceFile: ts.SourceFile | null
@@ -305,7 +293,7 @@ function declaredNameRange(node: ts.Node): { pos: number; end: number } | null {
 }
 
 function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[] = []): HashPiece[] {
-  if (isCommentNode(node)) {
+  if (isCommentNode(node) || isRedundantSemicolon(node)) {
     return tokens
   }
   if (ts.isJsxExpression(node) && node.expression === undefined) {
@@ -347,7 +335,8 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
   }
   const skip = node.kind === ts.SyntaxKind.SyntaxList ? trailingCommaIndex(children) : -1
   const leading = node.kind === ts.SyntaxKind.SyntaxList ? leadingUnionBarIndex(node, children) : -1
-  const memberEnd = isTypeMember(node) ? typeMemberEndIndex(children) : -1
+  const terminated = takesTerminator(node)
+  const memberEnd = terminated || isTypeMember(node) ? terminatorIndex(children) : -1
   for (let idx = 0; idx < children.length; idx += 1) {
     if (idx === skip || idx === leading || idx === memberEnd) {
       continue
@@ -360,7 +349,73 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
       leafTokens(child, sourceFile, tokens)
     }
   }
+  if (terminated) {
+    tokens.push(STATEMENT_END)
+  }
   return tokens
+}
+
+function takesTerminator(node: ts.Node): boolean {
+  switch (node.kind) {
+    case ts.SyntaxKind.VariableStatement:
+    case ts.SyntaxKind.ExpressionStatement:
+    case ts.SyntaxKind.DoStatement:
+    case ts.SyntaxKind.ContinueStatement:
+    case ts.SyntaxKind.BreakStatement:
+    case ts.SyntaxKind.ReturnStatement:
+    case ts.SyntaxKind.ThrowStatement:
+    case ts.SyntaxKind.DebuggerStatement:
+    case ts.SyntaxKind.ImportDeclaration:
+    case ts.SyntaxKind.ImportEqualsDeclaration:
+    case ts.SyntaxKind.ExportDeclaration:
+    case ts.SyntaxKind.ExportAssignment:
+    case ts.SyntaxKind.NamespaceExportDeclaration:
+    case ts.SyntaxKind.TypeAliasDeclaration:
+    case ts.SyntaxKind.PropertyDeclaration:
+      return true
+    case ts.SyntaxKind.IndexSignature:
+      return ts.isClassLike(node.parent)
+    case ts.SyntaxKind.GetAccessor:
+    case ts.SyntaxKind.SetAccessor:
+      return ts.isClassLike(node.parent) && !(node as ts.AccessorDeclaration).body
+    case ts.SyntaxKind.FunctionDeclaration:
+    case ts.SyntaxKind.MethodDeclaration:
+    case ts.SyntaxKind.Constructor:
+    case ts.SyntaxKind.ModuleDeclaration:
+      return !(node as ts.FunctionLikeDeclaration | ts.ModuleDeclaration).body
+    default:
+      return false
+  }
+}
+
+/** A stray `;` between statements or class members. The empty body of a loop or `if` is not redundant. */
+function isRedundantSemicolon(node: ts.Node): boolean {
+  if (ts.isSemicolonClassElement(node)) {
+    return true
+  }
+  if (!ts.isEmptyStatement(node)) {
+    return false
+  }
+  const parent = node.parent
+  if (
+    !ts.isSourceFile(parent) &&
+    !ts.isBlock(parent) &&
+    !ts.isModuleBlock(parent) &&
+    !ts.isCaseOrDefaultClause(parent)
+  ) {
+    return false
+  }
+  // Without the `;`, a string after it could become a directive.
+  const index = parent.statements.indexOf(node)
+  const next = parent.statements.slice(index).find((item) => !ts.isEmptyStatement(item))
+  const inPrologue = parent.statements
+    .slice(0, index)
+    .every((item) => ts.isEmptyStatement(item) || isStringStatement(item))
+  return !next || !inPrologue || !isStringStatement(next)
+}
+
+function isStringStatement(node: ts.Statement): boolean {
+  return ts.isExpressionStatement(node) && ts.isStringLiteral(node.expression)
 }
 
 function isTypeMemberSyntaxList(list: ts.Node): boolean {
@@ -411,7 +466,7 @@ function isTypeMember(node: ts.Node): boolean {
   )
 }
 
-function typeMemberEndIndex(children: readonly ts.Node[]): number {
+function terminatorIndex(children: readonly ts.Node[]): number {
   for (let idx = children.length - 1; idx >= 0; idx -= 1) {
     const child = children[idx]
     if (!child || isCommentNode(child)) {
@@ -460,48 +515,6 @@ function tokenKey(token: ts.Node, sourceFile: ts.SourceFile, selfRefs: ReadonlyS
   return `${token.kind}:${normalizeNewlines(token.getText(sourceFile))}`
 }
 
-function insertsSemicolon(previous: ts.Node, next: ts.Node, sourceFile: ts.SourceFile): boolean {
-  const previousLine = sourceFile.getLineAndCharacterOfPosition(previous.getStart(sourceFile)).line
-  const nextLine = sourceFile.getLineAndCharacterOfPosition(next.getStart(sourceFile)).line
-  if (nextLine <= previousLine) {
-    return false
-  }
-  if (
-    (previous.kind === ts.SyntaxKind.ReturnKeyword ||
-      previous.kind === ts.SyntaxKind.ThrowKeyword ||
-      previous.kind === ts.SyntaxKind.YieldKeyword) &&
-    previous.parent &&
-    'expression' in previous.parent &&
-    previous.parent.expression
-  ) {
-    return false
-  }
-  if (previous.kind === ts.SyntaxKind.BreakKeyword || previous.kind === ts.SyntaxKind.ContinueKeyword) {
-    return next.kind === ts.SyntaxKind.Identifier
-  }
-  return (
-    (previous.kind === ts.SyntaxKind.ReturnKeyword ||
-      previous.kind === ts.SyntaxKind.ThrowKeyword ||
-      previous.kind === ts.SyntaxKind.YieldKeyword) &&
-    canStartExpression(next)
-  )
-}
-
-function canStartExpression(token: ts.Node): boolean {
-  switch (token.kind) {
-    case ts.SyntaxKind.CloseBraceToken:
-    case ts.SyntaxKind.CloseParenToken:
-    case ts.SyntaxKind.CloseBracketToken:
-    case ts.SyntaxKind.SemicolonToken:
-    case ts.SyntaxKind.CommaToken:
-    case ts.SyntaxKind.ColonToken:
-    case ts.SyntaxKind.EndOfFileToken:
-      return false
-    default:
-      return true
-  }
-}
-
 function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): Set<number> {
   const name = declaredName(declaration)
   const hits = new Set<number>()
@@ -514,7 +527,7 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
   const privateMethod = method && !!declaration.name && ts.isPrivateIdentifier(declaration.name)
   const visit = (
     node: ts.Node,
-    locals: ReadonlySet<string>,
+    scope: Scope,
     thisBound: boolean,
     nestedClass: boolean
   ): void => {
@@ -522,35 +535,50 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
       (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) &&
       node.text === name &&
       refersToDeclaredName(node, declaration, {
-        locals,
+        locals: scope.values,
         thisBound,
         nestedClass,
         className,
         staticMethod,
         privateMethod
       }) &&
-      (method || !locals.has(name))
+      (method || !(isTypeReferenceName(node) ? scope.types : scope.values).has(name))
     ) {
       hits.add(node.getStart(sourceFile))
     }
-    const nested = nestedLocals(node, declaration)
-    const scope = nested ? unionNames(locals, nested) : locals
+    const inner = innerScope(node, declaration, scope)
+    const childScope = (child: ts.Node): Scope => {
+      // A computed member name is evaluated before its member's scope exists.
+      if (ts.isComputedPropertyName(child)) {
+        return scope
+      }
+      // A class expression name is not in scope in its heritage clause, but type parameters are.
+      if (ts.isHeritageClause(child)) {
+        return { values: scope.values, types: inner.types }
+      }
+      if (ts.isFunctionLike(node) && 'body' in node && child === node.body) {
+        return bodyScope(child, inner)
+      }
+      if (ts.isConditionalTypeNode(node) && child === node.trueType) {
+        return inferScope(node, inner)
+      }
+      return inner
+    }
     const childThis = node !== declaration && bindsNewThis(node) ? false : thisBound
     const childClass =
       nestedClass ||
       (node !== declaration && (ts.isClassDeclaration(node) || ts.isClassExpression(node)))
     ts.forEachChild(node, (child) =>
-      // A class expression name is not in scope in its heritage clause.
       // A computed member name is evaluated before its member exists, so it keeps the outer `this`.
       visit(
         child,
-        ts.isHeritageClause(child) ? locals : scope,
+        childScope(child),
         ts.isComputedPropertyName(child) ? thisBound : childThis,
         ts.isHeritageClause(child) ? nestedClass : childClass
       )
     )
   }
-  visit(declaration, declarationLocals(declaration), true, false)
+  visit(declaration, { values: new Set(), types: new Set() }, true, false)
   return hits
 }
 
@@ -578,6 +606,12 @@ function declaredName(node: ts.Node): string | null {
     return node.name.text
   }
   return null
+}
+
+/** Values and types are separate namespaces: a type parameter does not shadow a class used as a value. */
+type Scope = {
+  values: ReadonlySet<string>
+  types: ReadonlySet<string>
 }
 
 type MethodSelfRef = {
@@ -636,7 +670,7 @@ function refersToDeclaredName(
     return false
   }
   if (!ts.isClassDeclaration(declaration) && ts.isIdentifier(node)) {
-    if (ts.isTypeReferenceNode(parent) && parent.typeName === node) {
+    if (isTypeReferenceName(node)) {
       return false
     }
     if (isJsxTagName(parent, node) && /^[a-z]/.test(node.text)) {
@@ -644,6 +678,18 @@ function refersToDeclaredName(
     }
   }
   return true
+}
+
+function isTypeReferenceName(node: ts.Node): boolean {
+  const parent = node.parent
+  if (ts.isTypeReferenceNode(parent)) {
+    return parent.typeName === node
+  }
+  if (!ts.isExpressionWithTypeArguments(parent) || !ts.isHeritageClause(parent.parent)) {
+    return false
+  }
+  const clause = parent.parent
+  return clause.token === ts.SyntaxKind.ImplementsKeyword || ts.isInterfaceDeclaration(clause.parent)
 }
 
 function isJsxTagName(parent: ts.Node, node: ts.Identifier): boolean {
@@ -663,77 +709,68 @@ function hashOrSkip(run: () => string | null): string | null {
   }
 }
 
-function declarationLocals(declaration: ts.Node): Set<string> {
-  const locals = new Set<string>()
-  if (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) {
-    addParameterNames(declaration, locals)
-    if (declaration.body) {
-      addVarNames(declaration.body, locals)
+/** Scope for the children of a node. Function body variables are added by `bodyScope`. */
+function innerScope(node: ts.Node, declaration: ts.Node, outer: Scope): Scope {
+  const values = new Set<string>()
+  const types = new Set<string>()
+  addTypeParameterNames(node, types)
+  if (ts.isFunctionLike(node)) {
+    if (
+      node !== declaration &&
+      (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
+      node.name
+    ) {
+      values.add(node.name.text)
     }
-    return locals
-  }
-  if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
-    const init = declaration.initializer
-    if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-      addParameterNames(init, locals)
-      addVarNames(init.body, locals)
-    }
-  }
-  return locals
-}
-
-function nestedLocals(node: ts.Node, declaration: ts.Node): Set<string> | null {
-  if (node === declaration) {
-    return null
-  }
-  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) {
-    const locals = new Set<string>()
-    if (node.name && ts.isIdentifier(node.name)) {
-      locals.add(node.name.text)
-    }
-    addParameterNames(node, locals)
-    if (node.body) {
-      addVarNames(node.body, locals)
-    }
-    return locals
-  }
-  if (ts.isClassExpression(node) && node.name) {
-    return new Set([node.name.text])
-  }
-  if (
-    ts.isMethodDeclaration(node) ||
-    ts.isConstructorDeclaration(node) ||
-    ts.isGetAccessorDeclaration(node) ||
-    ts.isSetAccessorDeclaration(node)
-  ) {
-    const locals = new Set<string>()
-    addParameterNames(node, locals)
-    if (node.body) {
-      addVarNames(node.body, locals)
-    }
-    return locals
-  }
-  if (ts.isBlock(node) || ts.isModuleBlock(node) || ts.isCaseBlock(node)) {
-    const locals = new Set<string>()
-    addLexicalNames(node, locals)
-    return locals
-  }
-  if (ts.isCatchClause(node) && node.variableDeclaration) {
-    const locals = new Set<string>()
-    addBindingNames(node.variableDeclaration.name, locals)
-    return locals
-  }
-  if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) {
-    const locals = new Set<string>()
+    addParameterNames(node, values)
+  } else if (ts.isClassExpression(node) && node.name) {
+    values.add(node.name.text)
+    types.add(node.name.text)
+  } else if (ts.isBlock(node) || ts.isModuleBlock(node) || ts.isCaseBlock(node)) {
+    addLexicalNames(node, values, types)
+  } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+    addBindingNames(node.variableDeclaration.name, values)
+  } else if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) {
     const initializer = node.initializer
     if (initializer && ts.isVariableDeclarationList(initializer)) {
       for (const decl of initializer.declarations) {
-        addBindingNames(decl.name, locals)
+        addBindingNames(decl.name, values)
       }
     }
-    return locals
   }
-  return null
+  return extendScope(outer, values, types)
+}
+
+function bodyScope(body: ts.Node, signature: Scope): Scope {
+  const values = new Set<string>()
+  if (ts.isBlock(body)) {
+    addVarNames(body, values)
+  }
+  return extendScope(signature, values, new Set())
+}
+
+/** `infer` names are visible only in the true branch of the conditional type that declares them. */
+function inferScope(node: ts.ConditionalTypeNode, outer: Scope): Scope {
+  const types = new Set<string>()
+  const visit = (child: ts.Node): void => {
+    if (ts.isInferTypeNode(child)) {
+      types.add(child.typeParameter.name.text)
+    }
+    ts.forEachChild(child, (next) => {
+      if (!ts.isConditionalTypeNode(child) || next !== child.extendsType) {
+        visit(next)
+      }
+    })
+  }
+  visit(node.extendsType)
+  return extendScope(outer, new Set(), types)
+}
+
+function extendScope(outer: Scope, values: ReadonlySet<string>, types: ReadonlySet<string>): Scope {
+  if (values.size === 0 && types.size === 0) {
+    return outer
+  }
+  return { values: unionNames(outer.values, values), types: unionNames(outer.types, types) }
 }
 
 function bindsNewThis(node: ts.Node): boolean {
@@ -749,13 +786,36 @@ function bindsNewThis(node: ts.Node): boolean {
   )
 }
 
+function addTypeParameterNames(node: ts.Node, types: Set<string>): void {
+  if (ts.isMappedTypeNode(node)) {
+    types.add(node.typeParameter.name.text)
+    return
+  }
+  if (
+    ts.isFunctionLike(node) ||
+    ts.isClassLike(node) ||
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node)
+  ) {
+    for (const parameter of node.typeParameters ?? []) {
+      if (ts.isTypeParameterDeclaration(parameter)) {
+        types.add(parameter.name.text)
+      }
+    }
+  }
+}
+
 function addParameterNames(node: ts.SignatureDeclaration, locals: Set<string>): void {
   for (const parameter of node.parameters) {
     addBindingNames(parameter.name, locals)
   }
 }
 
-function addLexicalNames(block: ts.Block | ts.ModuleBlock | ts.CaseBlock, locals: Set<string>): void {
+function addLexicalNames(
+  block: ts.Block | ts.ModuleBlock | ts.CaseBlock,
+  locals: Set<string>,
+  types: Set<string>
+): void {
   const statements = ts.isCaseBlock(block) ? block.clauses.flatMap((clause) => [...clause.statements]) : block.statements
   for (const statement of statements) {
     if (ts.isVariableStatement(statement) && !(statement.declarationList.flags & ts.NodeFlags.BlockScoped)) {
@@ -768,6 +828,14 @@ function addLexicalNames(block: ts.Block | ts.ModuleBlock | ts.CaseBlock, locals
     }
     if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) {
       locals.add(statement.name.text)
+    }
+    if (
+      (ts.isClassDeclaration(statement) ||
+        ts.isInterfaceDeclaration(statement) ||
+        ts.isTypeAliasDeclaration(statement)) &&
+      statement.name
+    ) {
+      types.add(statement.name.text)
     }
   }
 }
