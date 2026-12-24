@@ -1540,6 +1540,74 @@ describe('host graph loads', () => {
     expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
   })
 
+  it('releases the project when its watch and the replacement watch both fail during a reopen', async () => {
+    const root = writeNextApp('shared-fault')
+    let failWatch: (() => void) | undefined
+    let watchClosed = false
+    let replacementWatched = false
+    let rejectReady: ((error: Error) => void) | undefined
+    const replacementReady = new Promise<void>((_, reject) => {
+      rejectReady = reject
+    })
+    const host = createHostRuntime({
+      watch: (_root, _onChange, _debounceMs, onError) => {
+        if (failWatch) {
+          replacementWatched = true
+          return { ...silentWatch(), ready: replacementReady }
+        }
+        let failed = false
+        failWatch = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+        return {
+          ready: Promise.resolve(),
+          failed: () => failed,
+          close: async () => {
+            watchClosed = true
+          }
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Running when both watches failed',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find((response) => response.id === 'run')
+    if (started?.type !== 'adapter.started') {
+      throw new Error('The fake run did not start.')
+    }
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: root })
+    await waitFor(() => replacementWatched)
+    failWatch?.()
+    expect(watchClosed).toBe(false)
+    rejectReady?.(new Error('Project watch failed'))
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'Project watch failed'
+    })
+    expect(watchClosed).toBe(true)
+    await waitFor(() =>
+      recorder.adapterEvents.some(
+        (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+      )
+    )
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+  })
+
   it('does not let a delayed watch fault stop a run started after recovery', async () => {
     const root = writeNextApp('watch-fault')
     let failWatch: (() => void) | undefined
