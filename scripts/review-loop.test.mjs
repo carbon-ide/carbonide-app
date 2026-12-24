@@ -180,6 +180,7 @@ describe('apply prompt', () => {
     })
     expect(retry).toContain('This is a retry.')
     expect(retry).toContain('whose fix is still on the branch')
+    expect(retry).toContain('A withdrawal may also name an id from previousApplied')
     expect(retry).toContain('was never made')
     expect(prompt).not.toContain('decision file')
     const passed = buildApplyPrompt({
@@ -471,6 +472,34 @@ describe('decideReviewLoop', () => {
         threads: [coderabbitThread]
       }).action
     ).toBe(ACTIONS.IDLE)
+  })
+
+  it('does not apply comments when a newer CodeRabbit check is still running', () => {
+    expect(
+      decideReviewLoop({
+        headSha: 'abc123',
+        baseSha: 'base',
+        comments: [],
+        checks: [
+          {
+            name: 'CodeRabbit',
+            app: { slug: 'coderabbitai' },
+            status: 'completed',
+            conclusion: 'success',
+            head_sha: 'abc123',
+            output: { title: 'Finished' }
+          },
+          {
+            name: 'CodeRabbit',
+            app: { slug: 'coderabbitai' },
+            status: 'in_progress',
+            head_sha: 'abc123'
+          }
+        ],
+        reviews: [],
+        threads: [coderabbitThread]
+      })
+    ).toMatchObject({ action: ACTIONS.IDLE, reason: 'CodeRabbit is still reviewing this head' })
   })
 
   it('does not apply comments while CodeRabbit is still reviewing', () => {
@@ -811,6 +840,27 @@ describe('decideReviewLoop', () => {
       }
     ]
     expect(completeApplyDecision({ applied: [12], skipped: [], summary: 'mapped' }, threads).applied).toEqual([11])
+    expect(
+      completeApplyDecision(
+        { applied: [11], skipped: [{ id: 22, reason: 'withdrawn', reverted: true }], summary: 'retry' },
+        [{ id: 11 }],
+        [11, 22]
+      ).applied
+    ).toEqual([11])
+    expect(
+      completeApplyDecision(
+        { applied: [11], skipped: [{ id: 22, reason: 'withdrawn', reverted: true }], summary: 'retry' },
+        [{ id: 11 }],
+        [11, 22]
+      ).skipped
+    ).toEqual([{ id: 22, reason: 'withdrawn', reverted: true }])
+    expect(
+      completeApplyDecision(
+        { applied: [11], skipped: [{ id: 99, reason: 'withdrawn', reverted: true }], summary: 'retry' },
+        [{ id: 11 }],
+        [11]
+      ).applied
+    ).toEqual([11])
     expect(completeApplyDecision({ applied: [99], skipped: [], summary: 'unknown' }, threads)).toMatchObject({
       applied: [],
       skipped: [{ id: 11, reason: 'not selected' }]
@@ -1010,7 +1060,14 @@ describe('decideReviewLoop', () => {
     expect(
       decideReviewLoop({
         ...paused,
-        edits: [{ id: 5, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] Resume reviews' }]
+        edits: [{
+          id: 5,
+          editedAt: '2026-12-24T02:00:00Z',
+          diff: '- [x] Resume reviews',
+          login: 'coderabbitai[bot]',
+          body: '<!-- summarize by coderabbit.ai -->',
+          summary: true
+        }]
       }).reason
     ).not.toBe('CodeRabbit is paused while Claude reviews')
   })
@@ -1136,7 +1193,9 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('ref: ${{ github.event.repository.default_branch }}')
     expect(workflow).toContain('fetch-depth: 0')
     expect(workflow).toContain('Relay a loop start through workflow dispatch')
-    expect(workflow).toContain('collaborators/${login}/permission')
+    expect(workflow).toContain('--lookup-permissions')
+    expect(workflow).toContain('--pause-authors-readable')
+    expect(workflow).toContain('author { login }')
     expect(workflow).toContain('createdAt')
     expect(workflow).toContain('reviewBodySha')
     expect(workflow).toContain('VERDICT_RESULT_PATH')

@@ -24,9 +24,12 @@ import {
   flattenCheckRuns,
   isCodeRabbitLogin,
   isTrustedPauseAuthor,
+  permissionFromGhResult,
   permissionLoginFile,
+  readCommentEdits,
   permissionLogins,
   reviewedHeadDecision,
+  unreadablePauseCommandAuthors,
   trimReviewThreads,
   workflowOwnsPause
 } from './coderabbit-limit.mjs'
@@ -991,7 +994,9 @@ describe('fallback review diff', () => {
     expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
     expect(workflow).toContain('A person already paused pull request')
     expect(workflow).toContain("@coderabbitai review")
-    expect(workflow).toContain('collaborators/${login}/permission')
+    expect(workflow).toContain('--lookup-permissions')
+    expect(workflow).toContain('--pause-authors-readable')
+    expect(workflow).toContain('author { login }')
     expect(workflow).toContain('CodeRabbit resumed pull request')
     expect(workflow).not.toContain('Reviewing anyway')
     const saveHelper = workflow.indexOf('cp scripts/coderabbit-limit.mjs "$RUNNER_TEMP/coderabbit-limit.mjs"')
@@ -1597,7 +1602,14 @@ describe('codeRabbitReviewsPaused', () => {
             body: '@coderabbitai pause'
           }
         ],
-        [{ id: 2, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] ▶️ Resume reviews' }]
+        [{
+          id: 2,
+          editedAt: '2026-12-24T02:00:00Z',
+          diff: '- [x] ▶️ Resume reviews',
+          login: 'coderabbitai[bot]',
+          body: '<!-- summarize by coderabbit.ai -->',
+          summary: true
+        }]
       )
     ).toBe(false)
     expect(
@@ -1612,7 +1624,14 @@ describe('codeRabbitReviewsPaused', () => {
             body: '@coderabbitai pause'
           }
         ],
-        edits: [{ id: 2, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] ▶️ Resume reviews' }]
+        edits: [{
+          id: 2,
+          editedAt: '2026-12-24T02:00:00Z',
+          diff: '- [x] ▶️ Resume reviews',
+          login: 'coderabbitai[bot]',
+          body: '<!-- summarize by coderabbit.ai -->',
+          summary: true
+        }]
       })
     ).toBe(false)
     expect(
@@ -1632,9 +1651,73 @@ describe('codeRabbitReviewsPaused', () => {
             body: '@coderabbitai pause'
           }
         ],
-        [{ id: 2, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] ▶️ Resume reviews' }]
+        [{
+          id: 2,
+          editedAt: '2026-12-24T02:00:00Z',
+          diff: '- [x] ▶️ Resume reviews',
+          login: 'coderabbitai[bot]',
+          body: '<!-- summarize by coderabbit.ai -->',
+          summary: true
+        }]
       )
     ).toBe(true)
+    expect(
+      workflowOwnsPause(
+        [
+          {
+            id: 1,
+            created_at: '2026-12-24T01:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai pause'
+          }
+        ],
+        [{
+          id: 2,
+          editedAt: '2026-12-24T02:00:00Z',
+          diff: '- [x] ▶️ Resume reviews',
+          login: 'lejio',
+          body: 'ordinary comment',
+          summary: false
+        }]
+      )
+    ).toBe(true)
+  })
+
+  it('treats a missing collaborator as no access and a failed lookup as unreadable', () => {
+    expect(permissionFromGhResult({ status: 0, stdout: 'write\n', stderr: '' })).toEqual({
+      ok: true,
+      permission: 'write'
+    })
+    expect(permissionFromGhResult({ status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' })).toEqual({
+      ok: true,
+      permission: ''
+    })
+    expect(permissionFromGhResult({ status: 1, stdout: '', stderr: 'gh: HTTP 502' })).toEqual({
+      ok: false,
+      permission: ''
+    })
+    expect(
+      unreadablePauseCommandAuthors(
+        [
+          {
+            user: { login: 'lejio' },
+            body: '@coderabbitai pause'
+          }
+        ],
+        ['lejio']
+      )
+    ).toEqual(['lejio'])
+    expect(
+      unreadablePauseCommandAuthors(
+        [
+          {
+            user: { login: 'outsider' },
+            body: 'hello'
+          }
+        ],
+        ['outsider']
+      )
+    ).toEqual([])
   })
 
   it('writes every comment author, including the last one and a thread-only reply', () => {
@@ -1645,6 +1728,60 @@ describe('codeRabbitReviewsPaused', () => {
     expect(logins).toEqual(['coderabbitai[bot]', 'github-actions[bot]', 'lejio'])
     expect(permissionLoginFile(logins).endsWith('\n')).toBe(true)
     expect(permissionLoginFile(logins).trimEnd().split('\n').at(-1)).toBe('lejio')
+  })
+
+  it('keeps the parent comment author when reading checkbox edits', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-edits-'))
+    const path = join(dir, 'edits.json')
+    writeFileSync(
+      path,
+      JSON.stringify([
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                comments: {
+                  nodes: [
+                    {
+                      author: { login: 'coderabbitai[bot]' },
+                      body: '<!-- summarize by coderabbit.ai -->',
+                      userContentEdits: {
+                        nodes: [{ editedAt: '2026-12-24T02:00:00Z', diff: '- [x] Resume reviews' }]
+                      }
+                    },
+                    {
+                      author: { login: 'lejio' },
+                      body: 'ordinary comment\n- [x] Resume reviews',
+                      userContentEdits: {
+                        nodes: [{ editedAt: '2026-12-24T02:01:00Z', diff: '- [x] Resume reviews' }]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ])
+    )
+    expect(readCommentEdits(path)).toEqual([
+      {
+        id: 0,
+        editedAt: '2026-12-24T02:00:00Z',
+        diff: '- [x] Resume reviews',
+        login: 'coderabbitai[bot]',
+        body: '<!-- summarize by coderabbit.ai -->',
+        summary: true
+      },
+      {
+        id: 1000,
+        editedAt: '2026-12-24T02:01:00Z',
+        diff: '- [x] Resume reviews',
+        login: 'lejio',
+        body: 'ordinary comment\n- [x] Resume reviews',
+        summary: false
+      }
+    ])
   })
 
   it('ignores a pause title from another app', () => {

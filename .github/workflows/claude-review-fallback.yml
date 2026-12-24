@@ -253,6 +253,8 @@ jobs:
                   comments(first: 100, after: $endCursor) {
                     pageInfo { hasNextPage endCursor }
                     nodes {
+                      author { login }
+                      body
                       userContentEdits(first: 50) {
                         nodes { editedAt diff }
                       }
@@ -271,16 +273,18 @@ jobs:
             const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
             writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
           '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
+          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+            PERMISSIONS_PATH=/tmp/permissions.json \
+            FAILED_LOGINS_PATH=/tmp/failed-logins.json \
+            node scripts/coderabbit-limit.mjs --lookup-permissions
           COMMENTS_PATH=/tmp/pause-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
+          if ! ISSUE_COMMENTS_PATH=/tmp/pause-comments.json FAILED_LOGINS_PATH=/tmp/failed-logins.json node scripts/coderabbit-limit.mjs --pause-authors-readable; then
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="CodeRabbit stays paused on this pull request because a pause command author's permission could not be read."
+            echo "resume=false" >> "$GITHUB_OUTPUT"
+            echo "Could not read a pause command author's permission on pull request ${PR_NUMBER}"
+            exit 1
+          fi
           paused=false
           confirmed=false
           if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json node scripts/coderabbit-limit.mjs --paused; then
@@ -325,6 +329,8 @@ jobs:
                     comments(first: 100, after: $endCursor) {
                       pageInfo { hasNextPage endCursor }
                       nodes {
+                        author { login }
+                        body
                         userContentEdits(first: 50) {
                           nodes { editedAt diff }
                         }
@@ -619,6 +625,8 @@ jobs:
                   comments(first: 100, after: $endCursor) {
                     pageInfo { hasNextPage endCursor }
                     nodes {
+                      author { login }
+                      body
                       userContentEdits(first: 50) {
                         nodes { editedAt diff }
                       }
@@ -641,16 +649,16 @@ jobs:
             const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
             writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
           '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
+          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+            PERMISSIONS_PATH=/tmp/permissions.json \
+            FAILED_LOGINS_PATH=/tmp/failed-logins.json \
+            node "$RUNNER_TEMP/coderabbit-limit.mjs" --lookup-permissions
           COMMENTS_PATH=/tmp/resume-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --annotate-permissions
+          if ! ISSUE_COMMENTS_PATH=/tmp/resume-comments.json FAILED_LOGINS_PATH=/tmp/failed-logins.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --pause-authors-readable; then
+            note_resume_failure
+            echo "Could not read a pause command author's permission, so CodeRabbit stays paused"
+            exit 1
+          fi
           if ! ISSUE_COMMENTS_PATH=/tmp/resume-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/resume-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --owned-pause; then
             echo "A person paused pull request ${PR_NUMBER} during the Claude review, so CodeRabbit stays paused"
             exit 0

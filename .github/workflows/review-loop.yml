@@ -138,6 +138,8 @@ jobs:
                   comments(first: 100, after: $endCursor) {
                     pageInfo { hasNextPage endCursor }
                     nodes {
+                      author { login }
+                      body
                       userContentEdits(first: 50) {
                         nodes { editedAt diff }
                       }
@@ -196,17 +198,16 @@ jobs:
             const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
             writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
           '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
+          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+            PERMISSIONS_PATH=/tmp/permissions.json \
+            FAILED_LOGINS_PATH=/tmp/failed-logins.json \
+            node scripts/coderabbit-limit.mjs --lookup-permissions
           COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
           COMMENTS_PATH=/tmp/review-threads.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
+          if ! ISSUE_COMMENTS_PATH=/tmp/issue-comments.json FAILED_LOGINS_PATH=/tmp/failed-logins.json node scripts/coderabbit-limit.mjs --pause-authors-readable; then
+            echo "Could not read a pause command author's permission"
+            exit 1
+          fi
           cutoff=$(git log "$HEAD_SHA" --format='%cI%x09%an' | awk -F '\t' '!found && $2 != "github-actions[bot]" && $2 != "github-actions" { print $1; found = 1 }')
           export ROUND_CUTOFF="$cutoff"
           echo "round_cutoff=${cutoff}" >> "$GITHUB_OUTPUT"
@@ -316,6 +317,8 @@ jobs:
                   comments(first: 100, after: $endCursor) {
                     pageInfo { hasNextPage endCursor }
                     nodes {
+                      author { login }
+                      body
                       userContentEdits(first: 50) {
                         nodes { editedAt diff }
                       }
@@ -374,17 +377,16 @@ jobs:
             const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
             writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
           '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
+          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+            PERMISSIONS_PATH=/tmp/permissions.json \
+            FAILED_LOGINS_PATH=/tmp/failed-logins.json \
+            node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --lookup-permissions
           COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           COMMENTS_PATH=/tmp/review-threads.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
+          if ! ISSUE_COMMENTS_PATH=/tmp/issue-comments.json FAILED_LOGINS_PATH=/tmp/failed-logins.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --pause-authors-readable; then
+            echo "Could not read a pause command author's permission"
+            exit 1
+          fi
           printf '%s\n' '{"sender":{"login":"github-actions[bot]"}}' > /tmp/redecide-event.json
           HEAD_SHA="$head_sha" \
             BASE_SHA="$BASE_SHA" \
@@ -463,17 +465,16 @@ jobs:
             const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
             writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
           '
-          echo '{}' > /tmp/permissions.json
-          while IFS= read -r login; do
-            [ -z "$login" ] && continue
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
-            if [ -n "$permission" ]; then
-              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
-              mv /tmp/permissions.next.json /tmp/permissions.json
-            fi
-          done < /tmp/permission-logins.txt
+          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+            PERMISSIONS_PATH=/tmp/permissions.json \
+            FAILED_LOGINS_PATH=/tmp/failed-logins.json \
+            node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --lookup-permissions
           COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
           COMMENTS_PATH=/tmp/review-threads.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --annotate-permissions
+          if ! ISSUE_COMMENTS_PATH=/tmp/issue-comments.json FAILED_LOGINS_PATH=/tmp/failed-logins.json node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --pause-authors-readable; then
+            echo "Could not read a pause command author's permission"
+            exit 1
+          fi
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
             import { unresolvedCodeRabbitThreads, unresolvedClaudeReviewThreads, latestLoopState, flattenComments, appliedIds, roundAppliedIds, roundBodyApplied, codeRabbitReviewBodies, reviewBodySha, retryApplyThreads } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";

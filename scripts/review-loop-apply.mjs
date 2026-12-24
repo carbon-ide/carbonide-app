@@ -33,7 +33,7 @@ export function buildApplyPrompt({ source, threadsPath, latest, threads, reviewB
     `Unresolved review threads are in ${threadsPath}. Each thread includes the root comment and the replies from accounts with write access.`,
     'Reply with the decision JSON as your final message. Do not write it to a file. Use this shape:',
     `{"applied":[123],"skipped":[{"id":456,"reason":"why"}],"bodyApplied":false,"summary":"what changed"}`,
-    `applied and skipped ids must come from the unresolved threads.`,
+    `applied and skipped ids must come from the unresolved threads. A withdrawal may also name an id from previousApplied or the failed check findings.`,
     `Set bodyApplied to true only when you changed code for a finding that appears only in a CodeRabbit review body.`,
     bodies.length > 0
       ? `CodeRabbit review bodies for this round. Apply a body finding only when it is a clear request:\n${bodies.join('\n\n')}`

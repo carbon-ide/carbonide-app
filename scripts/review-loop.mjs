@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import {
   alreadyReviewedHead,
   checkIndicatesFinishedReview,
-  codeRabbitBusyHead,
+  checkIndicatesUnfinishedReview,
   codeRabbitFinishedHead,
   codeRabbitReviewsPaused,
   commentIndicatesRateLimit,
@@ -530,12 +530,20 @@ export function completeApplyDecision(decision, threads, previousApplied = []) {
     const root = rootIdForComment(threads, id)
     if (root) applied.add(root)
   }
+  const previous = new Set(
+    (Array.isArray(previousApplied) ? previousApplied : [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+  )
   const skipped = (Array.isArray(decision?.skipped) ? decision.skipped : [])
-    .map((entry) => ({
-      id: rootIdForComment(threads, entry?.id ?? entry),
-      reason: String(entry?.reason ?? 'skipped'),
-      reverted: entry?.reverted === true
-    }))
+    .map((entry) => {
+      const raw = Number(entry?.id ?? entry)
+      return {
+        id: rootIdForComment(threads, entry?.id ?? entry) ?? (previous.has(raw) ? raw : null),
+        reason: String(entry?.reason ?? 'skipped'),
+        reverted: entry?.reverted === true
+      }
+    })
     .filter((entry) => Number.isInteger(entry.id) && entry.id > 0)
   const reverted = new Set(skipped.filter((entry) => entry.reverted).map((entry) => entry.id))
   for (const id of previousApplied) {
@@ -635,9 +643,8 @@ export function claudeMayApply(source) {
   return source === 'coderabbit'
 }
 
-function codeRabbitReviewing({ checks, reviews, sha }) {
-  const busy = codeRabbitBusyHead({ checks, reviews, sha })
-  return busy.skip && String(busy.reason).includes('still reviewing')
+function codeRabbitReviewing({ checks, sha }) {
+  return flattenCheckRuns(checks).some((check) => checkIndicatesUnfinishedReview(check, sha))
 }
 
 function claudeReviewFinished({ comments, sha, baseSha }) {

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
@@ -144,7 +145,16 @@ export function commentIndicatesPausedReview(comment) {
 }
 
 function editIndicatesCheckboxResume(edit) {
-  return RESUME_CHECKBOX.test(String(edit?.body ?? edit?.diff ?? ''))
+  const login = edit?.login ?? edit?.user?.login ?? edit?.author?.login
+  if (!isCodeRabbitLogin(login)) return false
+  const summary =
+    edit?.summary === true ||
+    isCodeRabbitSummary({
+      user: { login },
+      body: edit?.commentBody ?? edit?.body ?? ''
+    })
+  if (!summary) return false
+  return RESUME_CHECKBOX.test(String(edit?.diff ?? edit?.body ?? ''))
 }
 
 function laterPauseSignal(left, right) {
@@ -690,14 +700,45 @@ export function readCommentEdits(path) {
   const responses = Array.isArray(pages) ? pages : [pages]
   return responses.flatMap((page) => {
     const nodes = page?.data?.repository?.pullRequest?.comments?.nodes ?? []
-    return nodes.flatMap((node, index) =>
-      (node?.userContentEdits?.nodes ?? []).map((edit, editIndex) => ({
+    return nodes.flatMap((node, index) => {
+      const login = String(node?.author?.login ?? node?.user?.login ?? '')
+      const body = String(node?.body ?? '')
+      return (node?.userContentEdits?.nodes ?? []).map((edit, editIndex) => ({
         id: index * 1000 + editIndex,
         editedAt: edit?.editedAt ?? '',
-        diff: edit?.diff ?? ''
+        diff: edit?.diff ?? '',
+        login,
+        body,
+        summary: isCodeRabbitSummary({ user: { login }, body })
       }))
-    )
+    })
   })
+}
+
+export function permissionFromGhResult({ status, stdout, stderr }) {
+  if (Number(status) === 0) {
+    return { ok: true, permission: String(stdout ?? '').trim() }
+  }
+  const text = `${stderr ?? ''}\n${stdout ?? ''}`
+  if (/\b404\b/.test(text) || /not found/i.test(text)) {
+    return { ok: true, permission: '' }
+  }
+  return { ok: false, permission: '' }
+}
+
+export function unreadablePauseCommandAuthors(comments, failedLogins) {
+  const failed = new Set((Array.isArray(failedLogins) ? failedLogins : []).map((login) => String(login ?? '')).filter(Boolean))
+  if (failed.size === 0) return []
+  const authors = []
+  for (const comment of flattenComments(comments)) {
+    const login = commentAuthorLogin(comment)
+    if (!login || !failed.has(login)) continue
+    if (WORKFLOW_COMMAND_LOGINS.has(login) || isCodeRabbitLogin(login)) continue
+    const body = commandText(comment)
+    if (body !== CODERABBIT_PAUSE_COMMENT && body !== CODERABBIT_RESUME_COMMENT) continue
+    if (!authors.includes(login)) authors.push(login)
+  }
+  return authors
 }
 
 function mainPaused(confirmOnly) {
@@ -743,6 +784,75 @@ function mainBusy() {
   writeDedupOutputs(decision)
 }
 
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+function lookupOnePermission(login) {
+  let last = { ok: false, permission: '' }
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const result = spawnSync(
+      'gh',
+      ['api', `repos/${process.env.GITHUB_REPOSITORY}/collaborators/${login}/permission`, '--jq', '.permission'],
+      { encoding: 'utf8' }
+    )
+    last = permissionFromGhResult({
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr
+    })
+    if (last.ok) return last
+    if (attempt < 5) sleepMs(2000)
+  }
+  return last
+}
+
+function mainLookupPermissions() {
+  const loginsPath = process.env.PERMISSION_LOGINS_PATH
+  const permissionsPath = process.env.PERMISSIONS_PATH
+  const failedPath = process.env.FAILED_LOGINS_PATH
+  if (!loginsPath || !permissionsPath || !failedPath) {
+    console.error('PERMISSION_LOGINS_PATH, PERMISSIONS_PATH, and FAILED_LOGINS_PATH are required')
+    process.exit(1)
+  }
+  if (!process.env.GITHUB_REPOSITORY) {
+    console.error('GITHUB_REPOSITORY is required')
+    process.exit(1)
+  }
+  const logins = readFileSync(loginsPath, 'utf8')
+    .split('\n')
+    .map((login) => login.trim())
+    .filter(Boolean)
+  const permissions = {}
+  const failed = []
+  for (const login of logins) {
+    const result = lookupOnePermission(login)
+    if (!result.ok) {
+      failed.push(login)
+      continue
+    }
+    if (result.permission) permissions[login] = result.permission
+  }
+  writeFileSync(permissionsPath, JSON.stringify(permissions))
+  writeFileSync(failedPath, JSON.stringify(failed))
+  if (failed.length > 0) {
+    console.error(`Could not read collaborator permission for: ${failed.join(', ')}`)
+  }
+}
+
+function mainPauseAuthorsReadable() {
+  const comments = readComments(process.env.ISSUE_COMMENTS_PATH)
+  const failedPath = process.env.FAILED_LOGINS_PATH
+  const failed = failedPath ? JSON.parse(readFileSync(failedPath, 'utf8')) : []
+  const authors = unreadablePauseCommandAuthors(comments, failed)
+  if (authors.length === 0) {
+    console.log('pause command authors are readable')
+    process.exit(0)
+  }
+  console.error(`Could not read the permission of pause command authors: ${authors.join(', ')}`)
+  process.exit(1)
+}
+
 function mainAnnotatePermissions() {
   const commentsPath = process.env.COMMENTS_PATH
   const permissionsPath = process.env.PERMISSIONS_PATH
@@ -775,6 +885,14 @@ function main() {
   }
   if (process.argv.includes('--annotate-permissions')) {
     mainAnnotatePermissions()
+    return
+  }
+  if (process.argv.includes('--lookup-permissions')) {
+    mainLookupPermissions()
+    return
+  }
+  if (process.argv.includes('--pause-authors-readable')) {
+    mainPauseAuthorsReadable()
     return
   }
   if (process.argv.includes('--dedup')) {
