@@ -15,6 +15,7 @@ const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
 const PAUSED_CHECK_TITLE = 'Review paused'
 const PAUSED_COMMENT = /^[> \t]*(?:#+[ \t]*)?reviews paused\.?[ \t]*$/im
+const RESUMED_COMMENT = /^[ \t]*reviews (?:have )?resumed\b/im
 const RELAY_DISPATCH_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
 export const CODERABBIT_PAUSE_COMMENT = '@coderabbitai pause'
 export const CODERABBIT_RESUME_COMMENT = '@coderabbitai resume'
@@ -144,6 +145,11 @@ export function commentIndicatesPausedReview(comment) {
   return PAUSED_COMMENT.test(String(comment?.body ?? ''))
 }
 
+export function commentIndicatesResumedReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  return RESUMED_COMMENT.test(String(comment?.body ?? ''))
+}
+
 function checkTime(check) {
   return String(check?.completed_at ?? check?.started_at ?? '')
 }
@@ -265,6 +271,18 @@ function collectPauseSignals({ checks, comments, edits }, includeCommands) {
         id: Number(comment?.id ?? 0),
         paused: true,
         confirmed: true
+      })
+      continue
+    }
+    // A command reply such as "Reviews have resumed." is not the summary
+    // comment. It still means CodeRabbit lifted the pause, including when
+    // the same reply also says the review is rate limited.
+    if (commentIndicatesResumedReview(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+        id: Number(comment?.id ?? 0),
+        paused: false,
+        confirmed: false
       })
       continue
     }

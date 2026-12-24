@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -10,6 +10,7 @@ import {
   checkIndicatesPausedReview,
   checkIndicatesRateLimit,
   codeRabbitAcknowledgedResume,
+  commentIndicatesResumedReview,
   codeRabbitBusyHead,
   codeRabbitConfirmsPaused,
   codeRabbitFinishedHead,
@@ -1472,6 +1473,151 @@ describe('fallback review diff', () => {
   })
 })
 
+function resumeStepScript() {
+  const workflow = readFileSync(
+    fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
+    'utf8'
+  )
+  const marker = '      - name: Resume CodeRabbit after the Claude review\n'
+  const start = workflow.indexOf(marker)
+  const runAt = workflow.indexOf('        run: |\n', start)
+  const body = workflow.slice(runAt + '        run: |\n'.length)
+  const next = body.search(/\n      - name:/)
+  const block = next === -1 ? body : body.slice(0, next)
+  return block
+    .split('\n')
+    .map((line) => (line.startsWith('          ') ? line.slice(10) : line))
+    .join('\n')
+}
+
+function runResumeStep(comments) {
+  const dir = mkdtempSync(join(tmpdir(), 'coderabbit-resume-step-'))
+  const bin = join(dir, 'bin')
+  const runnerTemp = join(dir, 'runner')
+  const log = join(dir, 'gh.log')
+  const commentsPath = join(dir, 'comments.json')
+  spawnSync('mkdir', ['-p', bin, runnerTemp])
+  writeFileSync(join(runnerTemp, 'coderabbit-limit.mjs'), readFileSync(script))
+  writeFileSync(commentsPath, JSON.stringify([comments]))
+  writeFileSync(log, '')
+  writeFileSync(
+    join(bin, 'sleep'),
+    '#!/usr/bin/env bash\nexit 0\n'
+  )
+  writeFileSync(
+    join(bin, 'gh'),
+    `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
+  printf '%s\\n' "$args" >> "$GH_LOG"
+  node -e '
+    const fs = require("node:fs")
+    const path = process.argv[1]
+    const body = process.argv[2]
+    const pages = JSON.parse(fs.readFileSync(path, "utf8"))
+    const comments = pages.flat()
+    const nextId = comments.reduce((max, comment) => Math.max(max, Number(comment.id || 0)), 0) + 1
+    comments.push({
+      id: nextId,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      user: { login: "github-actions[bot]" },
+      author_association: "NONE",
+      body
+    })
+    if (body === "@coderabbitai resume") {
+      comments.push({
+        id: nextId + 1,
+        created_at: new Date(Date.now() + 1000).toISOString(),
+        updated_at: new Date(Date.now() + 1000).toISOString(),
+        user: { login: "coderabbitai[bot]" },
+        body: "Reviews have resumed."
+      })
+    }
+    fs.writeFileSync(path, JSON.stringify([comments]))
+  ' "$GH_COMMENTS" "\${args#*-f body=}"
+  printf '{}\\n'
+  exit 0
+fi
+if [[ "$args" == *"check-runs"* ]]; then
+  printf '%s\\n' '[{"check_runs":[{"id":9,"name":"CodeRabbit","app":{"slug":"coderabbitai"},"completed_at":"2099-01-01T00:00:00Z","output":{"title":"Review rate limited"}}]}]'
+  exit 0
+fi
+if [[ "$args" == *"graphql"* ]]; then
+  printf '%s\\n' '[{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]}}}}}]'
+  exit 0
+fi
+if [[ "$args" == *"/pulls/"* ]]; then
+  printf '%s\\n' "abc123"
+  exit 0
+fi
+if [[ "$args" == *"/comments"* ]]; then
+  cat "$GH_COMMENTS"
+  exit 0
+fi
+echo "unexpected gh $args" >&2
+exit 1
+`
+  )
+  chmodSync(join(bin, 'sleep'), 0o755)
+  chmodSync(join(bin, 'gh'), 0o755)
+  const result = spawnSync('bash', ['-c', resumeStepScript()], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      GH_LOG: log,
+      GH_COMMENTS: commentsPath,
+      RUNNER_TEMP: runnerTemp,
+      PR_NUMBER: '17',
+      HEAD_SHA: 'abc123',
+      GITHUB_REPOSITORY: 'carbon-ide/carbonide-app',
+      GITHUB_REPOSITORY_OWNER: 'carbon-ide',
+      GITHUB_SERVER_URL: 'https://github.com',
+      GITHUB_RUN_ID: '1'
+    }
+  })
+  return { result, log: readFileSync(log, 'utf8'), output: `${result.stdout}${result.stderr}` }
+}
+
+describe('resume step', () => {
+  it('posts resume when this workflow owns the pause, and leaves someone else paused', () => {
+    const owned = runResumeStep([
+      {
+        id: 1,
+        created_at: '2026-12-24T06:00:00Z',
+        user: { login: 'github-actions[bot]' },
+        author_association: 'NONE',
+        body: '@coderabbitai pause'
+      }
+    ])
+    expect(owned.output).toContain('CodeRabbit resumed pull request 17')
+    expect(owned.result.status).toBe(0)
+    expect(owned.log).toContain("@coderabbitai resume")
+
+    const foreign = runResumeStep([
+      {
+        id: 1,
+        created_at: '2026-12-24T06:00:00Z',
+        user: { login: 'github-actions[bot]' },
+        author_association: 'NONE',
+        body: '@coderabbitai pause'
+      },
+      {
+        id: 2,
+        created_at: '2026-12-24T06:01:00Z',
+        user: { login: 'lejio' },
+        author_association: 'MEMBER',
+        body: '@coderabbitai pause'
+      }
+    ])
+    expect(foreign.result.status).toBe(0)
+    expect(foreign.output).toContain("is not this workflow's")
+    expect(foreign.log).not.toContain('@coderabbitai resume')
+  })
+})
+
 describe('codeRabbitReviewsPaused', () => {
   it('treats a CodeRabbit pause check or pause comment as paused', () => {
     expect(
@@ -1499,6 +1645,18 @@ describe('codeRabbitReviewsPaused', () => {
         body: 'Reviews paused because the rate limit was reached.'
       })
     ).toBe(false)
+    expect(
+      commentIndicatesPausedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews paused.'
+      })
+    ).toBe(true)
+    expect(
+      commentIndicatesResumedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews have resumed. Review rate limited. More included reviews will be available in 6 minutes.'
+      })
+    ).toBe(true)
     expect(
       codeRabbitReviewsPaused({
         checks: [
@@ -1779,6 +1937,39 @@ describe('codeRabbitReviewsPaused', () => {
         ]
       })
     ).toBe(true)
+  })
+
+  it('clears a late pause when CodeRabbit later says reviews have resumed', () => {
+    const comments = [
+      {
+        id: 1,
+        created_at: '2026-12-24T06:00:00Z',
+        user: { login: 'github-actions[bot]' },
+        body: '@coderabbitai pause'
+      },
+      {
+        id: 2,
+        created_at: '2026-12-24T06:03:00Z',
+        user: { login: 'github-actions[bot]' },
+        body: '@coderabbitai resume'
+      },
+      {
+        id: 3,
+        created_at: '2026-12-24T06:03:20Z',
+        updated_at: '2026-12-24T06:03:20Z',
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews paused.'
+      },
+      {
+        id: 4,
+        created_at: '2026-12-24T06:03:30Z',
+        updated_at: '2026-12-24T06:03:30Z',
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews have resumed. Review rate limited. More included reviews will be available in 6 minutes.'
+      }
+    ]
+    expect(codeRabbitConfirmsPaused({ checks: [], comments })).toBe(false)
+    expect(codeRabbitReviewsPaused({ checks: [], comments })).toBe(false)
   })
 
   it('treats a current pause comment as paused even if the latest check is the rate limit', () => {
