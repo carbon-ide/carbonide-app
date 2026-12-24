@@ -184,6 +184,31 @@ describe('sourceHash', () => {
     )
   })
 
+  it('keeps a self-reference distinct from an identifier named self', () => {
+    const returnsSelf = 'const self = 1;\nexport function f() { return f }\n'
+    const returnsValue = 'const self = 1;\nexport function f() { return self }\n'
+    expect(sourceHash('lib/f.ts', returnsSelf, 'f')).not.toBe(sourceHash('lib/f.ts', returnsValue, 'f'))
+    const renamed = 'const self = 1;\nexport function g() { return g }\n'
+    expect(sourceHash('lib/f.ts', renamed, 'g')).toBe(sourceHash('lib/f.ts', returnsSelf, 'f'))
+  })
+
+  it('does not treat a nested method receiver as the outer method', () => {
+    const original =
+      'export class Api { f() { return { f: 1, read() { return this.f } } } }\n'
+    const renamed = 'export class Api { g() { return { f: 1, read() { return this.f } } } }\n'
+    expect(sourceHash('lib/api.ts', renamed, 'Api.g')).toBe(sourceHash('lib/api.ts', original, 'Api.f'))
+  })
+
+  it('keeps a rename stable when a loop or catch binding shadows the function', () => {
+    const loop = 'export function f(xs: number[]) { for (const f of xs) { consume(f) } }\n'
+    const renamedLoop = 'export function g(xs: number[]) { for (const f of xs) { consume(f) } }\n'
+    expect(sourceHash('lib/f.ts', renamedLoop, 'g')).toBe(sourceHash('lib/f.ts', loop, 'f'))
+
+    const caught = 'export function f() { try { run() } catch ({ f }) { consume(f) } }\n'
+    const renamedCatch = 'export function g() { try { run() } catch ({ f }) { consume(f) } }\n'
+    expect(sourceHash('lib/f.ts', renamedCatch, 'g')).toBe(sourceHash('lib/f.ts', caught, 'f'))
+  })
+
   it('hashes the declaration each symbol names', () => {
     const source = [
       'export function greet() { return 1 }',

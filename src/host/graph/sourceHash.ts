@@ -289,7 +289,7 @@ function tokenKey(token: ts.Node, sourceFile: ts.SourceFile, selfRefs: ReadonlyS
     return `${token.kind}:${jsxTextValue(token, sourceFile) ?? ''}`
   }
   if (token.kind === ts.SyntaxKind.Identifier && selfRefs.has(token.getStart(sourceFile))) {
-    return `${token.kind}:self`
+    return `${token.kind}:#self`
   }
   if (token.kind === ts.SyntaxKind.PlusPlusToken || token.kind === ts.SyntaxKind.MinusMinusToken) {
     const fix = token.parent && ts.isPrefixUnaryExpression(token.parent) ? 'prefix' : 'postfix'
@@ -337,20 +337,21 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
     return hits
   }
   const method = ts.isMethodDeclaration(declaration)
-  const visit = (node: ts.Node, locals: ReadonlySet<string>): void => {
+  const visit = (node: ts.Node, locals: ReadonlySet<string>, thisBound: boolean): void => {
     if (
       ts.isIdentifier(node) &&
       node.text === name &&
-      refersToDeclaredName(node, method) &&
+      refersToDeclaredName(node, method && thisBound) &&
       (method || !locals.has(name))
     ) {
       hits.add(node.getStart(sourceFile))
     }
     const nested = nestedLocals(node, declaration)
     const scope = nested ? unionNames(locals, nested) : locals
-    ts.forEachChild(node, (child) => visit(child, scope))
+    const childThis = node !== declaration && bindsNewThis(node) ? false : thisBound
+    ts.forEachChild(node, (child) => visit(child, scope, childThis))
   }
-  visit(declaration, declarationLocals(declaration))
+  visit(declaration, declarationLocals(declaration), true)
   return hits
 }
 
@@ -445,10 +446,35 @@ function nestedLocals(node: ts.Node, declaration: ts.Node): Set<string> | null {
     addLexicalNames(node, locals)
     return locals
   }
-  if (ts.isCatchClause(node) && node.variableDeclaration && ts.isIdentifier(node.variableDeclaration.name)) {
-    return new Set([node.variableDeclaration.name.text])
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    const locals = new Set<string>()
+    addBindingNames(node.variableDeclaration.name, locals)
+    return locals
+  }
+  if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+    const locals = new Set<string>()
+    const initializer = node.initializer
+    if (initializer && ts.isVariableDeclarationList(initializer)) {
+      for (const decl of initializer.declarations) {
+        addBindingNames(decl.name, locals)
+      }
+    }
+    return locals
   }
   return null
+}
+
+function bindsNewThis(node: ts.Node): boolean {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isClassExpression(node)
+  )
 }
 
 function addParameterNames(node: ts.SignatureDeclaration, locals: Set<string>): void {

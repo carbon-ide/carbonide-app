@@ -39,8 +39,7 @@ export function firstSentence(text: string): string | null {
   if (collapsed.length === 0) {
     return null
   }
-  const match = collapsed.match(/^(.+?[.!?])(?:\s|$)/)
-  const sentence = (match?.[1] ?? collapsed).trim()
+  const sentence = (firstSentenceMatch(collapsed) ?? collapsed).trim()
   if (sentence.length === 0) {
     return null
   }
@@ -48,6 +47,19 @@ export function firstSentence(text: string): string | null {
     return sentence
   }
   return `${sentence.slice(0, DOC_LIMIT - 3)}...`
+}
+
+function firstSentenceMatch(text: string): string | null {
+  const pattern = /[.!?](?=\s|$)/g
+  let match = pattern.exec(text)
+  while (match) {
+    const end = match.index + 1
+    if (!/(?:^|[\s(])(?:e\.g|i\.e)\.$/i.test(text.slice(0, end))) {
+      return text.slice(0, end)
+    }
+    match = pattern.exec(text)
+  }
+  return null
 }
 
 function headerFromSource(source: string): string | null {
@@ -257,11 +269,38 @@ function readDirective(source: string, pos: number): number | null {
     return null
   }
   end += 1
+  if (expressionContinues(source, end)) {
+    return null
+  }
   end = skipSpace(source, end)
   if (source[end] === ';') {
     end += 1
   }
   return end
+}
+
+function expressionContinues(source: string, pos: number): boolean {
+  let cursor = pos
+  while (cursor < source.length) {
+    const char = source[cursor]
+    if (char === ' ' || char === '\t' || char === '\n' || char === '\r') {
+      cursor += 1
+      continue
+    }
+    const comment = readComment(source, cursor)
+    if (comment) {
+      cursor = comment.end
+      continue
+    }
+    break
+  }
+  if (cursor >= source.length) {
+    return false
+  }
+  if (source.startsWith('?.', cursor)) {
+    return true
+  }
+  return '.([{`+-*/%|&^!~?<>=,'.includes(source[cursor] ?? '')
 }
 
 function isFileDirective(value: string): boolean {

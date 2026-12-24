@@ -134,6 +134,24 @@ describe('doc comments', () => {
     expect(parsed.functions.find((fun) => fun.name === 'named')?.doc).toBeNull()
 
     expect(parseFile('next.config.mjs', "/** @type {import('next').NextConfig} */\nconst nextConfig = {}\n").doc).toBeNull()
+
+    expect(
+      parseFile(
+        'lib/abbrev.ts',
+        ['/** Formats a value, e.g. a date. Extra detail. */', 'export function format() { return null }'].join(
+          '\n'
+        )
+      ).functions[0]?.doc
+    ).toBe('Formats a value, e.g. a date.')
+  })
+
+  it('does not treat a continued string as a file directive', () => {
+    expect(
+      parseFile(
+        'lib/continued.ts',
+        ["'use client' /** Internal calculation. */ .toUpperCase();", '/** Real header. */'].join('\n')
+      ).doc
+    ).toBeNull()
   })
 
   it('keeps prose that only mentions copyright, license, or eslint', () => {
