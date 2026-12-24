@@ -1,6 +1,6 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -32,6 +32,8 @@ import {
 } from './coderabbit-limit.mjs'
 
 const script = fileURLToPath(new URL('./coderabbit-limit.mjs', import.meta.url))
+const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+const canRunWorkflowSteps = process.platform !== 'win32'
 
 describe('CodeRabbit identity', () => {
   it('accepts the CodeRabbit bot logins', () => {
@@ -1391,6 +1393,34 @@ describe('coderabbit-limit CLI', () => {
     expect(output).toContain('should_run=true')
     expect(output).toContain('pr_number=15')
   })
+
+  it('runs the CLI when the script path is a symlink', () => {
+    if (process.platform === 'win32') return
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-limit-link-'))
+    const copy = join(dir, 'coderabbit-limit.mjs')
+    const link = join(dir, 'coderabbit-limit-link.mjs')
+    writeFileSync(copy, readFileSync(script))
+    symlinkSync(copy, link)
+    const eventPath = join(dir, 'event.json')
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        issue: { number: 15, pull_request: {} },
+        comment: { user: { login: 'coderabbitai[bot]' }, body: 'Review limit reached' }
+      })
+    )
+    const { result, output } = runScript(
+      [],
+      {
+        GITHUB_EVENT_NAME: 'issue_comment',
+        GITHUB_EVENT_PATH: eventPath
+      },
+      link
+    )
+    expect(result.status).toBe(0)
+    expect(output).toContain('should_run=true')
+    expect(output).toContain('pr_number=15')
+  })
 })
 
 describe('fallback review diff', () => {
@@ -1473,12 +1503,12 @@ describe('fallback review diff', () => {
   })
 })
 
-function resumeStepScript() {
+function workflowStepScript(stepName) {
   const workflow = readFileSync(
     fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
     'utf8'
   )
-  const marker = '      - name: Resume CodeRabbit after the Claude review\n'
+  const marker = `      - name: ${stepName}\n`
   const start = workflow.indexOf(marker)
   const runAt = workflow.indexOf('        run: |\n', start)
   const body = workflow.slice(runAt + '        run: |\n'.length)
@@ -1490,20 +1520,20 @@ function resumeStepScript() {
     .join('\n')
 }
 
-function runResumeStep(comments) {
-  const dir = mkdtempSync(join(tmpdir(), 'coderabbit-resume-step-'))
+function runWorkflowStep(stepName, comments) {
+  const dir = mkdtempSync(join(tmpdir(), 'coderabbit-workflow-step-'))
   const bin = join(dir, 'bin')
   const runnerTemp = join(dir, 'runner')
   const log = join(dir, 'gh.log')
   const commentsPath = join(dir, 'comments.json')
-  spawnSync('mkdir', ['-p', bin, runnerTemp])
+  const outputPath = join(dir, 'github-output')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(runnerTemp, { recursive: true })
   writeFileSync(join(runnerTemp, 'coderabbit-limit.mjs'), readFileSync(script))
   writeFileSync(commentsPath, JSON.stringify([comments]))
   writeFileSync(log, '')
-  writeFileSync(
-    join(bin, 'sleep'),
-    '#!/usr/bin/env bash\nexit 0\n'
-  )
+  writeFileSync(outputPath, '')
+  writeFileSync(join(bin, 'sleep'), '#!/usr/bin/env bash\nexit 0\n')
   writeFileSync(
     join(bin, 'gh'),
     `#!/usr/bin/env bash
@@ -1526,6 +1556,15 @@ if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
       author_association: "NONE",
       body
     })
+    if (body === "@coderabbitai pause") {
+      comments.push({
+        id: nextId + 1,
+        created_at: new Date(Date.now() + 1000).toISOString(),
+        updated_at: new Date(Date.now() + 1000).toISOString(),
+        user: { login: "coderabbitai[bot]" },
+        body: "Reviews paused."
+      })
+    }
     if (body === "@coderabbitai resume") {
       comments.push({
         id: nextId + 1,
@@ -1541,7 +1580,7 @@ if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
   exit 0
 fi
 if [[ "$args" == *"check-runs"* ]]; then
-  printf '%s\\n' '[{"check_runs":[{"id":9,"name":"CodeRabbit","app":{"slug":"coderabbitai"},"completed_at":"2099-01-01T00:00:00Z","output":{"title":"Review rate limited"}}]}]'
+  printf '%s\\n' '[[]]'
   exit 0
 fi
 if [[ "$args" == *"graphql"* ]]; then
@@ -1562,55 +1601,93 @@ exit 1
   )
   chmodSync(join(bin, 'sleep'), 0o755)
   chmodSync(join(bin, 'gh'), 0o755)
-  const result = spawnSync('bash', ['-c', resumeStepScript()], {
+  const result = spawnSync('bash', ['-c', workflowStepScript(stepName)], {
     encoding: 'utf8',
+    cwd: repoRoot,
     env: {
       ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
       GH_LOG: log,
       GH_COMMENTS: commentsPath,
       RUNNER_TEMP: runnerTemp,
-      PR_NUMBER: '17',
+      GITHUB_OUTPUT: outputPath,
+      PR_NUMBER: '1',
       HEAD_SHA: 'abc123',
-      GITHUB_REPOSITORY: 'carbon-ide/carbonide-app',
-      GITHUB_REPOSITORY_OWNER: 'carbon-ide',
+      GITHUB_REPOSITORY: 'example/workflow-step-test',
+      GITHUB_REPOSITORY_OWNER: 'example',
       GITHUB_SERVER_URL: 'https://github.com',
       GITHUB_RUN_ID: '1'
     }
   })
-  return { result, log: readFileSync(log, 'utf8'), output: `${result.stdout}${result.stderr}` }
+  return {
+    result,
+    log: readFileSync(log, 'utf8'),
+    output: `${result.stdout}${result.stderr}`,
+    githubOutput: readFileSync(outputPath, 'utf8')
+  }
 }
 
-describe('resume step', () => {
-  it('posts resume when this workflow owns the pause, and leaves someone else paused', () => {
-    const owned = runResumeStep([
+const workflowPause = {
+  id: 1,
+  created_at: '2026-12-24T06:00:00Z',
+  user: { login: 'github-actions[bot]' },
+  author_association: 'NONE',
+  body: '@coderabbitai pause'
+}
+
+const foreignPause = {
+  id: 2,
+  created_at: '2026-12-24T06:01:00Z',
+  user: { login: 'reviewer' },
+  author_association: 'MEMBER',
+  body: '@coderabbitai pause'
+}
+
+describe.skipIf(!canRunWorkflowSteps)('pause and resume workflow steps', () => {
+  it('posts pause when CodeRabbit is not paused, and leaves a confirmed pause in place', () => {
+    const open = runWorkflowStep('Pause CodeRabbit for the Claude review', [])
+    expect(open.result.status).toBe(0)
+    expect(open.output).toContain('CodeRabbit paused pull request 1')
+    expect(open.log).toContain('@coderabbitai pause')
+    expect(open.githubOutput).toContain('resume=true')
+
+    const paused = runWorkflowStep('Pause CodeRabbit for the Claude review', [
       {
         id: 1,
         created_at: '2026-12-24T06:00:00Z',
-        user: { login: 'github-actions[bot]' },
-        author_association: 'NONE',
-        body: '@coderabbitai pause'
+        user: { login: 'coderabbitai[bot]' },
+        body: '## Reviews paused'
       }
     ])
-    expect(owned.output).toContain('CodeRabbit resumed pull request 17')
-    expect(owned.result.status).toBe(0)
-    expect(owned.log).toContain("@coderabbitai resume")
+    expect(paused.result.status).toBe(0)
+    expect(paused.output).toContain('CodeRabbit is already paused on pull request 1')
+    expect(paused.log).not.toContain('@coderabbitai pause')
+  })
 
-    const foreign = runResumeStep([
-      {
-        id: 1,
-        created_at: '2026-12-24T06:00:00Z',
-        user: { login: 'github-actions[bot]' },
-        author_association: 'NONE',
-        body: '@coderabbitai pause'
-      },
-      {
-        id: 2,
-        created_at: '2026-12-24T06:01:00Z',
-        user: { login: 'lejio' },
-        author_association: 'MEMBER',
-        body: '@coderabbitai pause'
-      }
+  it('resumes a leftover pause from this workflow, and leaves someone else paused', () => {
+    const owned = runWorkflowStep('Resume a pause this workflow left behind', [workflowPause])
+    expect(owned.result.status).toBe(0)
+    expect(owned.output).toContain('CodeRabbit resumed pull request 1')
+    expect(owned.log).toContain('@coderabbitai resume')
+
+    const foreign = runWorkflowStep('Resume a pause this workflow left behind', [
+      workflowPause,
+      foreignPause
+    ])
+    expect(foreign.result.status).toBe(0)
+    expect(foreign.output).toContain('No leftover pause from this workflow')
+    expect(foreign.log).not.toContain('@coderabbitai resume')
+  })
+
+  it('posts resume when this workflow owns the pause, and leaves someone else paused', () => {
+    const owned = runWorkflowStep('Resume CodeRabbit after the Claude review', [workflowPause])
+    expect(owned.output).toContain('CodeRabbit resumed pull request 1')
+    expect(owned.result.status).toBe(0)
+    expect(owned.log).toContain('@coderabbitai resume')
+
+    const foreign = runWorkflowStep('Resume CodeRabbit after the Claude review', [
+      workflowPause,
+      foreignPause
     ])
     expect(foreign.result.status).toBe(0)
     expect(foreign.output).toContain("is not this workflow's")
