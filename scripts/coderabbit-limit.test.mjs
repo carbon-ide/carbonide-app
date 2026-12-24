@@ -1232,11 +1232,13 @@ describe('fallback review diff', () => {
     expect(workflow).toContain('claude-review-fallback-failed:')
     expect(workflow).toContain('COMMENT_EDIT_GRAPHQL_PATH=')
     expect(workflow).toContain('userContentEdits')
-    expect(workflow.indexOf('echo "resume=true" >> "$GITHUB_OUTPUT"')).toBeLessThan(
+    expect(workflow.lastIndexOf('echo "resume=true" >> "$GITHUB_OUTPUT"')).toBeLessThan(
       workflow.indexOf(
-        "retry gh api \"repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments\" -f body='@coderabbitai pause'"
+        "gh api \"repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments\" -f body='@coderabbitai pause'"
       )
     )
+    expect(workflow).toContain('mv "${dest}.attempt" "$dest"')
+    expect(workflow).toContain('|| return 1')
     expect(workflow).toContain('CodeRabbit resumed pull request')
     expect(workflow).not.toContain('Reviewing anyway')
     const saveHelper = workflow.indexOf('cp scripts/coderabbit-limit.mjs "$RUNNER_TEMP/coderabbit-limit.mjs"')

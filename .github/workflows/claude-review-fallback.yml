@@ -246,20 +246,24 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          retry() {
+          fetch_to() {
+            local dest=$1
+            shift
             local attempt
             for attempt in 1 2 3 4 5; do
-              if "$@"; then
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
                 return 0
               fi
+              rm -f "${dest}.attempt"
               sleep 5
             done
             return 1
           }
           load_pause_state() {
-            retry gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
-            retry gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
-            retry gh api graphql --paginate --slurp \
+            fetch_to /tmp/pause-check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
+            fetch_to /tmp/pause-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            fetch_to /tmp/pause-comment-edits.json graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
@@ -277,7 +281,7 @@ jobs:
               }' \
               -f owner="${GITHUB_REPOSITORY_OWNER}" \
               -f name="${GITHUB_REPOSITORY#*/}" \
-              -F number="$PR_NUMBER" > /tmp/pause-comment-edits.json
+              -F number="$PR_NUMBER" || return 1
           }
           load_pause_state
           paused=false
@@ -308,7 +312,18 @@ jobs:
           else
             echo "resume=true" >> "$GITHUB_OUTPUT"
           fi
-          retry gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'
+          posted_pause=false
+          for _ in 1 2 3 4 5; do
+            if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'; then
+              posted_pause=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$posted_pause" != true ]; then
+            echo "Could not post the pause command on pull request ${PR_NUMBER}"
+            exit 1
+          fi
           for _ in $(seq 1 18); do
             sleep 10
             load_pause_state
@@ -330,12 +345,16 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          retry() {
+          fetch_to() {
+            local dest=$1
+            shift
             local attempt
             for attempt in 1 2 3 4 5; do
-              if "$@"; then
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
                 return 0
               fi
+              rm -f "${dest}.attempt"
               sleep 5
             done
             return 1
@@ -344,9 +363,9 @@ jobs:
             local checks_path=$1
             local comments_path=$2
             local edits_path=$3
-            retry gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > "$checks_path"
-            retry gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > "$comments_path"
-            retry gh api graphql --paginate --slurp \
+            fetch_to "$checks_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
+            fetch_to "$comments_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            fetch_to "$edits_path" graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
@@ -364,7 +383,7 @@ jobs:
               }' \
               -f owner="${GITHUB_REPOSITORY_OWNER}" \
               -f name="${GITHUB_REPOSITORY#*/}" \
-              -F number="$PR_NUMBER" > "$edits_path"
+              -F number="$PR_NUMBER" || return 1
           }
           if ! load_resume_state /tmp/leftover-check-runs.json /tmp/leftover-comments.json /tmp/leftover-comment-edits.json; then
             echo "Could not read pause state on pull request ${PR_NUMBER}"
@@ -646,12 +665,16 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          retry() {
+          fetch_to() {
+            local dest=$1
+            shift
             local attempt
             for attempt in 1 2 3 4 5; do
-              if "$@"; then
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
                 return 0
               fi
+              rm -f "${dest}.attempt"
               sleep 5
             done
             return 1
@@ -660,9 +683,9 @@ jobs:
             local checks_path=$1
             local comments_path=$2
             local edits_path=$3
-            retry gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > "$checks_path"
-            retry gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > "$comments_path"
-            retry gh api graphql --paginate --slurp \
+            fetch_to "$checks_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
+            fetch_to "$comments_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            fetch_to "$edits_path" graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
@@ -680,7 +703,7 @@ jobs:
               }' \
               -f owner="${GITHUB_REPOSITORY_OWNER}" \
               -f name="${GITHUB_REPOSITORY#*/}" \
-              -F number="$PR_NUMBER" > "$edits_path"
+              -F number="$PR_NUMBER" || return 1
           }
           listed=false
           for _ in 1 2 3 4 5; do
