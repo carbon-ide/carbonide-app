@@ -167,13 +167,43 @@ function commandText(comment) {
   return String(comment?.body ?? '').trim()
 }
 
-const TRUSTED_COMMAND_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
+const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write'])
 const WORKFLOW_COMMAND_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
+const REVIEW_BOT_LOGINS = new Set([
+  'coderabbitai',
+  'coderabbitai[bot]',
+  'github-actions',
+  'github-actions[bot]',
+  'claude',
+  'claude[bot]',
+  'cursor',
+  'cursor[bot]'
+])
+
+export function hasWritePermission(permission) {
+  return WRITE_PERMISSIONS.has(String(permission ?? ''))
+}
+
+export function isReviewBotLogin(login) {
+  return REVIEW_BOT_LOGINS.has(String(login ?? ''))
+}
 
 export function isTrustedPauseAuthor(comment) {
-  const login = String(comment?.user?.login ?? '')
+  const login = String(comment?.user?.login ?? comment?.user ?? '')
   if (WORKFLOW_COMMAND_LOGINS.has(login)) return true
-  return TRUSTED_COMMAND_ASSOCIATIONS.has(String(comment?.author_association ?? ''))
+  // author_association is not enough: a repository admin can be reported as
+  // CONTRIBUTOR when organization membership is private. The workflow copies
+  // the collaborator permission onto the comment before this runs.
+  return hasWritePermission(comment?.permission ?? comment?.author_permission)
+}
+
+export function annotateCommentPermissions(comments, permissionsByLogin) {
+  const permissions = permissionsByLogin && typeof permissionsByLogin === 'object' ? permissionsByLogin : {}
+  return flattenComments(comments).map((comment) => {
+    const login = String(comment?.user?.login ?? comment?.user ?? '')
+    const permission = permissions[login]
+    return permission ? { ...comment, permission } : comment
+  })
 }
 
 function isPauseOrResumeCommand(comment) {
@@ -195,11 +225,34 @@ export function latestTrustedPauseCommand(comments) {
   }).at(-1)
 }
 
+function pauseCommandsSinceResume(comments) {
+  const commands = flattenComments(comments)
+    .filter((comment) => isPauseOrResumeCommand(comment))
+    .sort((left, right) => {
+      const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
+        String(right?.created_at ?? right?.updated_at ?? '')
+      )
+      if (byTime !== 0) return byTime
+      return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+    })
+  let start = 0
+  for (let index = 0; index < commands.length; index += 1) {
+    if (commandText(commands[index]) === CODERABBIT_RESUME_COMMENT) start = index + 1
+  }
+  return commands.slice(start)
+}
+
 export function workflowOwnsPause(comments) {
-  const latest = latestTrustedPauseCommand(comments)
-  if (!latest) return false
-  if (commandText(latest) !== CODERABBIT_PAUSE_COMMENT) return false
-  return WORKFLOW_COMMAND_LOGINS.has(String(latest?.user?.login ?? ''))
+  // The workflow owns the pause only when every pause since the last resume
+  // came from this workflow. A person pause in that span stays in force.
+  const sinceResume = pauseCommandsSinceResume(comments)
+  const pauses = sinceResume.filter((comment) => commandText(comment) === CODERABBIT_PAUSE_COMMENT)
+  if (pauses.length === 0) return false
+  if (pauses.some((comment) => !WORKFLOW_COMMAND_LOGINS.has(String(comment?.user?.login ?? '')))) {
+    return false
+  }
+  const latest = sinceResume.at(-1)
+  return Boolean(latest && commandText(latest) === CODERABBIT_PAUSE_COMMENT)
 }
 
 function latestPauseSignal(signals) {
@@ -388,7 +441,10 @@ export function trimReviewThreads(comments) {
     line: comment?.line ?? comment?.original_line ?? null,
     original_commit_id: comment?.original_commit_id ?? '',
     isResolved: Boolean(comment?.isResolved),
-    body: comment?.body ?? ''
+    body: comment?.body ?? '',
+    created_at: comment?.created_at ?? comment?.createdAt ?? '',
+    author_association: comment?.author_association ?? '',
+    permission: comment?.permission ?? ''
   }))
 }
 
@@ -406,7 +462,10 @@ export function exportReviewThreads(pages) {
       line: comment?.line ?? comment?.originalLine ?? null,
       original_commit_id: comment?.originalCommit?.oid ?? '',
       isResolved: Boolean(thread?.isResolved),
-      body: comment?.body ?? ''
+      body: comment?.body ?? '',
+      created_at: comment?.createdAt ?? comment?.created_at ?? '',
+      author_association: comment?.authorAssociation ?? comment?.author_association ?? '',
+      permission: comment?.permission ?? ''
     }))
   )
 }
@@ -562,6 +621,18 @@ function mainBusy() {
   writeDedupOutputs(decision)
 }
 
+function mainAnnotatePermissions() {
+  const commentsPath = process.env.COMMENTS_PATH
+  const permissionsPath = process.env.PERMISSIONS_PATH
+  if (!commentsPath || !permissionsPath) {
+    console.error('COMMENTS_PATH and PERMISSIONS_PATH are required')
+    process.exit(1)
+  }
+  const comments = JSON.parse(readFileSync(commentsPath, 'utf8'))
+  const permissions = JSON.parse(readFileSync(permissionsPath, 'utf8'))
+  writeFileSync(commentsPath, JSON.stringify(annotateCommentPermissions(comments, permissions)))
+}
+
 function mainExportThreads() {
   const threadsPath = process.env.REVIEW_THREADS_PATH
   if (!threadsPath) {
@@ -578,6 +649,10 @@ function mainExportThreads() {
 function main() {
   if (process.argv.includes('--export-threads')) {
     mainExportThreads()
+    return
+  }
+  if (process.argv.includes('--annotate-permissions')) {
+    mainAnnotatePermissions()
     return
   }
   if (process.argv.includes('--dedup')) {

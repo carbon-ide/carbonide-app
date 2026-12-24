@@ -35,7 +35,8 @@ const prompt = [
   `Apply diff:`,
   diff,
   `Reply with JSON only, in this shape:`,
-  `{"pass":true,"applied":[{"id":123,"fixed":true}],"extraChanges":false,"reason":"what you checked"}`
+  `{"pass":true,"applied":[{"id":123,"fixed":true}],"extraChanges":false,"reason":"what you checked"}`,
+  'Each applied item must include the numeric comment id and whether that comment is fixed.'
 ].join('\n\n')
 
 writeFileSync(promptPath, prompt)

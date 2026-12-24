@@ -21,8 +21,10 @@ import {
   fallbackMarker,
   flattenCheckRuns,
   isCodeRabbitLogin,
+  isTrustedPauseAuthor,
   reviewedHeadDecision,
-  trimReviewThreads
+  trimReviewThreads,
+  workflowOwnsPause
 } from './coderabbit-limit.mjs'
 
 const script = fileURLToPath(new URL('./coderabbit-limit.mjs', import.meta.url))
@@ -542,7 +544,10 @@ describe('trimReviewThreads', () => {
         line: 12,
         original_commit_id: 'abc',
         isResolved: false,
-        body: 'finding'
+        body: 'finding',
+        created_at: '',
+        author_association: '',
+        permission: ''
       }
     ])
   })
@@ -608,7 +613,10 @@ describe('exportReviewThreads', () => {
         line: 12,
         original_commit_id: 'abc',
         isResolved: true,
-        body: 'resolved finding'
+        body: 'resolved finding',
+        created_at: '',
+        author_association: '',
+        permission: ''
       },
       {
         id: 10,
@@ -618,7 +626,10 @@ describe('exportReviewThreads', () => {
         line: 20,
         original_commit_id: 'abc',
         isResolved: false,
-        body: 'open finding'
+        body: 'open finding',
+        created_at: '',
+        author_association: '',
+        permission: ''
       }
     ])
   })
@@ -685,7 +696,10 @@ describe('coderabbit-limit CLI', () => {
         line: null,
         original_commit_id: 'abc',
         isResolved: false,
-        body: 'finding'
+        body: 'finding',
+        created_at: '',
+        author_association: '',
+        permission: ''
       }
     ])
   })
@@ -747,7 +761,10 @@ describe('coderabbit-limit CLI', () => {
         line: 8,
         original_commit_id: 'abc',
         isResolved: true,
-        body: 'resolved'
+        body: 'resolved',
+        created_at: '',
+        author_association: '',
+        permission: ''
       }
     ])
   })
@@ -948,6 +965,9 @@ describe('fallback review diff', () => {
     expect(workflow).toContain('--model claude-opus-5-6 --effort max')
     expect(workflow).toContain('check-runs?filter=all')
     expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
+    expect(workflow).toContain('A person already paused pull request')
+    expect(workflow).toContain("@coderabbitai review")
+    expect(workflow).toContain('collaborators/${login}/permission')
     expect(workflow).toContain('CodeRabbit resumed pull request')
     expect(workflow).not.toContain('Reviewing anyway')
     const saveHelper = workflow.indexOf('cp scripts/coderabbit-limit.mjs "$RUNNER_TEMP/coderabbit-limit.mjs"')
@@ -1200,7 +1220,8 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
-          author_association: 'OWNER',
+          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         },
         {
@@ -1465,6 +1486,52 @@ describe('codeRabbitReviewsPaused', () => {
     }
     expect(codeRabbitConfirmsPaused(input)).toBe(true)
     expect(codeRabbitAcknowledgedResume(input)).toBe(false)
+  })
+
+  it('trusts a pause from a repository admin reported as CONTRIBUTOR', () => {
+    expect(
+      isTrustedPauseAuthor({
+        user: { login: 'lejio' },
+        author_association: 'CONTRIBUTOR',
+        permission: 'admin'
+      })
+    ).toBe(true)
+    expect(
+      isTrustedPauseAuthor({
+        user: { login: 'lejio' },
+        author_association: 'CONTRIBUTOR'
+      })
+    ).toBe(false)
+  })
+
+  it('does not let the workflow own a pause after a person also paused', () => {
+    expect(
+      workflowOwnsPause([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        },
+        {
+          id: 2,
+          created_at: '2026-12-24T01:05:00Z',
+          user: { login: 'lejio' },
+          permission: 'admin',
+          body: '@coderabbitai pause'
+        }
+      ])
+    ).toBe(false)
+    expect(
+      workflowOwnsPause([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        }
+      ])
+    ).toBe(true)
   })
 
   it('ignores a pause title from another app', () => {

@@ -243,6 +243,23 @@ jobs:
           set -euo pipefail
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const pages = JSON.parse(readFileSync("/tmp/pause-comments.json", "utf8"));
+            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
+            const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
+            writeFileSync("/tmp/permission-logins.txt", logins.join("\n"));
+          '
+          echo '{}' > /tmp/permissions.json
+          while IFS= read -r login; do
+            [ -z "$login" ] && continue
+            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            if [ -n "$permission" ]; then
+              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
+              mv /tmp/permissions.next.json /tmp/permissions.json
+            fi
+          done < /tmp/permission-logins.txt
+          COMMENTS_PATH=/tmp/pause-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
           paused=false
           confirmed=false
           if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --paused; then
@@ -269,12 +286,18 @@ jobs:
             echo "resume=true" >> "$GITHUB_OUTPUT"
           else
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'
-            echo "resume=true" >> "$GITHUB_OUTPUT"
+            if [ "$paused" = true ] && [ "$owns" != true ]; then
+              echo "A person already paused pull request ${PR_NUMBER}, so it stays paused after this run"
+              echo "resume=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "resume=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
           for _ in $(seq 1 18); do
             sleep 10
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
+            COMMENTS_PATH=/tmp/pause-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
             if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
               echo "CodeRabbit paused pull request ${PR_NUMBER}"
               exit 0
@@ -504,15 +527,48 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-comments.json
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const pages = JSON.parse(readFileSync("/tmp/resume-comments.json", "utf8"));
+            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
+            const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
+            writeFileSync("/tmp/permission-logins.txt", logins.join("\n"));
+          '
+          echo '{}' > /tmp/permissions.json
+          while IFS= read -r login; do
+            [ -z "$login" ] && continue
+            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            if [ -n "$permission" ]; then
+              jq --arg login "$login" --arg permission "$permission" '.[$login]=$permission' /tmp/permissions.json > /tmp/permissions.next.json
+              mv /tmp/permissions.next.json /tmp/permissions.json
+            fi
+          done < /tmp/permission-logins.txt
+          COMMENTS_PATH=/tmp/resume-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --annotate-permissions
+          if ! node --input-type=module -e 'import { readFileSync } from "node:fs"; import { workflowOwnsPause, flattenComments } from "'"$RUNNER_TEMP"'/coderabbit-limit.mjs"; const comments = flattenComments(JSON.parse(readFileSync("/tmp/resume-comments.json", "utf8"))); process.exit(workflowOwnsPause(comments) ? 0 : 1)'; then
+            echo "A person paused pull request ${PR_NUMBER} during the Claude review, so CodeRabbit stays paused"
+            exit 0
+          fi
           gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai resume'
+          resumed=false
           for _ in $(seq 1 18); do
             sleep 10
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/resume-check-runs.json
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-comments.json
+            COMMENTS_PATH=/tmp/resume-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --annotate-permissions
             if CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
               echo "CodeRabbit resumed pull request ${PR_NUMBER}"
-              exit 0
+              resumed=true
+              break
             fi
           done
+          current_sha=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)
+          if [ "$current_sha" != "$HEAD_SHA" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review' || echo "Could not ask CodeRabbit to review ${current_sha}"
+            echo "Asked CodeRabbit to review ${current_sha}"
+          fi
+          if [ "$resumed" = true ]; then
+            exit 0
+          fi
           echo "CodeRabbit did not confirm the resume on pull request ${PR_NUMBER}"
           exit 1

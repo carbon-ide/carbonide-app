@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import {
   alreadyReviewedHead,
@@ -9,8 +9,11 @@ import {
   commentIndicatesRateLimit,
   flattenCheckRuns,
   flattenComments,
+  hasWritePermission,
   isCodeRabbitLogin,
-  reviewIndicatesFinishedHead
+  isReviewBotLogin,
+  reviewIndicatesFinishedHead,
+  workflowOwnsPause
 } from './coderabbit-limit.mjs'
 
 export { flattenComments }
@@ -18,6 +21,7 @@ export { flattenComments }
 export const MARKER_AUTHORS = new Set(['github-actions[bot]'])
 export const LOOP_MARKER = /<!-- review-loop:v1\n([\s\S]*?)\n-->/
 export const MAX_FIX_ATTEMPTS = 5
+export const MAX_REVIEW_ROUNDS = 5
 
 export const ACTIONS = {
   IDLE: 'idle',
@@ -145,6 +149,22 @@ export function groupReviewThreads(threads) {
   return [...groups.values()]
 }
 
+function commentLogin(comment) {
+  const user = comment?.user
+  if (user && typeof user === 'object') return String(user.login ?? '')
+  return String(user ?? '')
+}
+
+function commentCreatedAt(comment) {
+  return String(comment?.created_at ?? comment?.createdAt ?? '')
+}
+
+export function replyMayReachAgent(comment) {
+  const login = commentLogin(comment)
+  if (isReviewBotLogin(login) || isCodeRabbitLogin(login)) return true
+  return hasWritePermission(comment?.permission ?? comment?.author_permission)
+}
+
 function threadConversation(thread) {
   const comments = Array.isArray(thread?.comments) ? thread.comments : [thread]
   const root = comments.find((comment) => !parentId(comment)) ?? comments[0] ?? thread
@@ -154,13 +174,18 @@ function threadConversation(thread) {
     path: root?.path ?? thread?.path ?? '',
     line: root?.line ?? thread?.line ?? null,
     body: root?.body ?? thread?.body ?? '',
+    createdAt: commentCreatedAt(root) || commentCreatedAt(thread),
     isResolved: Boolean(thread?.isResolved ?? root?.isResolved),
-    comments: comments.map((comment) => ({
-      id: commentId(comment),
-      user: comment?.user ?? '',
-      body: comment?.body ?? '',
-      in_reply_to_id: parentId(comment)
-    }))
+    comments: comments
+      .filter((comment) => !parentId(comment) || replyMayReachAgent(comment))
+      .map((comment) => ({
+        id: commentId(comment),
+        user: comment?.user ?? '',
+        body: comment?.body ?? '',
+        createdAt: commentCreatedAt(comment),
+        permission: comment?.permission ?? '',
+        in_reply_to_id: parentId(comment)
+      }))
   }
 }
 
@@ -188,10 +213,14 @@ export function skippedThreadIds(comments) {
 }
 
 function threadHasReplyAfter(thread, state) {
-  const replies = (thread.comments ?? []).filter((comment) => comment.in_reply_to_id)
-  if (replies.length === 0) return false
-  const skipId = Number(state?.commentId ?? 0)
-  return replies.some((comment) => Number(comment.id ?? 0) > skipId)
+  const skipTime = String(state?.createdAt ?? '')
+  if (!skipTime) return false
+  return (thread.comments ?? []).some((comment) => {
+    if (!comment.in_reply_to_id) return false
+    if (!replyMayReachAgent(comment)) return false
+    const replyTime = String(comment.createdAt ?? comment.created_at ?? '')
+    return Boolean(replyTime) && replyTime > skipTime
+  })
 }
 
 export function unresolvedThreads(threads, predicate, { comments = [] } = {}) {
@@ -266,7 +295,14 @@ export function roundAppliedIds(comments, roundSha) {
     const phase = String(state.phase ?? '')
     if (!phase.includes('applied') && !phase.includes('check') && !phase.includes('skipped')) continue
     for (const id of appliedIds(state)) ids.add(id)
-    for (const id of skippedIds(state)) ids.delete(id)
+    for (const entry of Array.isArray(state?.skipped) ? state.skipped : []) {
+      const id = Number(entry?.id ?? entry)
+      if (!Number.isInteger(id) || id < 1) continue
+      const reason = String(entry?.reason ?? '')
+      // A retry that says a comment is already fixed must not drop the earlier fix.
+      if (/already fixed|still on the branch|fixed in the first pass/i.test(reason)) continue
+      ids.delete(id)
+    }
   }
   return [...ids]
 }
@@ -276,17 +312,80 @@ export function roundBodyApplied(comments, roundSha) {
   for (const state of loopStates(comments)) {
     if (String(state.roundSha ?? state.fromSha ?? '') !== String(roundSha ?? '')) continue
     if (state.bodyApplied === true) applied = true
-    if (state.bodyApplied === false && String(state.phase ?? '').includes('applied')) applied = false
   }
   return applied
 }
 
 export function isRetryOfHead(latest, headSha) {
+  const phase = String(latest?.phase ?? '')
+  const retryPhase =
+    phase.endsWith('-check-failed') ||
+    phase.endsWith('-apply-failed') ||
+    phase.endsWith('-check-error') ||
+    phase.endsWith('-retry-unchanged')
   return Boolean(
     latest &&
-      String(latest.phase ?? '').endsWith('-check-failed') &&
+      retryPhase &&
       String(latest.toSha ?? latest.fromSha ?? '') === String(headSha ?? '')
   )
+}
+
+export function reviewBodySha(latest, headSha) {
+  const head = String(headSha ?? '')
+  const phase = String(latest?.phase ?? '')
+  const round = String(latest?.roundSha ?? latest?.fromSha ?? head)
+  const waiting =
+    (phase.endsWith('-applied') || phase.endsWith('-check-failed') || phase.endsWith('-check-error')) &&
+    String(latest?.toSha ?? '') === head
+  return waiting ? round : head
+}
+
+export function reviewRoundCount(comments, sinceIso = '') {
+  const rounds = new Set()
+  for (const state of loopStates(comments)) {
+    if (sinceIso && String(state.createdAt ?? '') <= String(sinceIso)) continue
+    const round = String(state.roundSha ?? state.fromSha ?? '')
+    if (round) rounds.add(round)
+  }
+  return rounds.size
+}
+
+export function escapeLoopComment(text) {
+  return String(text ?? '').replaceAll('<!--', '&lt;!--')
+}
+
+export function completeApplyDecision(decision, threads) {
+  const applied = new Set(appliedIds(decision))
+  const skipped = (Array.isArray(decision?.skipped) ? decision.skipped : [])
+    .map((entry) => ({
+      id: Number(entry?.id ?? entry),
+      reason: String(entry?.reason ?? 'skipped')
+    }))
+    .filter((entry) => Number.isInteger(entry.id) && entry.id > 0)
+  const seen = new Set([...applied, ...skipped.map((entry) => entry.id)])
+  for (const thread of Array.isArray(threads) ? threads : []) {
+    const id = Number(thread?.id ?? 0)
+    if (!Number.isInteger(id) || id < 1 || seen.has(id)) continue
+    skipped.push({ id, reason: 'not selected' })
+    seen.add(id)
+  }
+  return {
+    ...decision,
+    applied: [...applied],
+    skipped
+  }
+}
+
+export function visibleSkippedSummary(skipped) {
+  const entries = Array.isArray(skipped) ? skipped : []
+  if (entries.length === 0) return 'No comments were skipped.'
+  return entries
+    .map((entry) => {
+      const id = Number(entry?.id ?? entry)
+      const reason = escapeLoopComment(entry?.reason ?? 'skipped')
+      return `- ${id}: ${reason}`
+    })
+    .join('\n')
 }
 
 export function evaluateCheckVerdict({ appliedIds: ids, verdict }) {
@@ -369,6 +468,10 @@ function roundShaOf(state) {
   return String(state?.roundSha ?? state?.fromSha ?? '')
 }
 
+function processRoundCutoff() {
+  return String(process.env.ROUND_CUTOFF ?? '')
+}
+
 export function decideReviewLoop({
   eventName,
   payload,
@@ -377,7 +480,8 @@ export function decideReviewLoop({
   comments,
   checks,
   reviews,
-  threads
+  threads,
+  roundCutoff
 }) {
   const head = String(headSha ?? '')
   const base = String(baseSha ?? '')
@@ -434,20 +538,28 @@ export function decideReviewLoop({
     )
   }
 
-  if (
-    (latest?.phase === 'claude-apply-failed' || latest?.phase === 'cursor-check-error') &&
-    String(latest.toSha ?? latest.fromSha ?? '') === head
-  ) {
+  if (latest?.phase === 'cursor-check-error' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
+    if (fixAttemptCount(comments, roundShaOf(latest), 'cursor-check') >= MAX_FIX_ATTEMPTS) {
+      return idle('Claude fix check failed too many times')
+    }
+    return act(ACTIONS.CURSOR_CHECK_CLAUDE_FIX, 'The Claude fix check did not finish and runs again', 'cursor')
+  }
+
+  if (latest?.phase === 'claude-check-error' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
+    if (fixAttemptCount(comments, roundShaOf(latest), 'claude-check') >= MAX_FIX_ATTEMPTS) {
+      return idle('Cursor fix check failed too many times')
+    }
+    return act(ACTIONS.CLAUDE_CHECK_CURSOR_FIX, 'The Cursor fix check did not finish and runs again', 'claude')
+  }
+
+  if (latest?.phase === 'claude-apply-failed' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
     if (fixAttemptCount(comments, roundShaOf(latest), 'claude-apply') >= MAX_FIX_ATTEMPTS) {
       return idle('Claude fix check failed too many times')
     }
     return act(ACTIONS.CLAUDE_APPLY_CODERABBIT, 'The CodeRabbit fix did not finish and goes back to Claude', 'claude')
   }
 
-  if (
-    (latest?.phase === 'cursor-apply-failed' || latest?.phase === 'claude-check-error') &&
-    String(latest.toSha ?? latest.fromSha ?? '') === head
-  ) {
+  if (latest?.phase === 'cursor-apply-failed' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
     if (fixAttemptCount(comments, roundShaOf(latest), 'cursor-apply') >= MAX_FIX_ATTEMPTS) {
       return idle('Cursor fix check failed too many times')
     }
@@ -460,6 +572,23 @@ export function decideReviewLoop({
 
   if (reviewing) {
     return idle('CodeRabbit is still reviewing this head')
+  }
+
+  if (
+    (latest?.phase === 'cursor-check-passed' || latest?.phase === 'claude-check-passed') &&
+    String(latest.toSha ?? '') === head &&
+    paused &&
+    !coderabbitDone &&
+    !claudeDone &&
+    !workflowOwnsPause(comments)
+  ) {
+    const decision = act(
+      ACTIONS.AWAIT_NEXT_REVIEW,
+      'the fix check passed, and CodeRabbit is paused, so this commit still needs a review',
+      null
+    )
+    decision.notice = 'needs-review'
+    return decision
   }
 
   if (paused && !claudeDone && !coderabbitDone) {
@@ -477,6 +606,15 @@ export function decideReviewLoop({
         String(state.fromSha ?? '') === head &&
         (state.bodyApplied === true || state.bodySkipped === true)
     )
+  const startingRound =
+    reviewFinished &&
+    (coderabbitOpen.length > 0 ||
+      bodiesOpen ||
+      unresolvedClaudeReviewThreads(threads, comments).length > 0)
+  if (startingRound && reviewRoundCount(comments, roundCutoff ?? processRoundCutoff()) >= MAX_REVIEW_ROUNDS) {
+    return idle('review loop ran too many times')
+  }
+
   if (reviewFinished && (coderabbitOpen.length > 0 || bodiesOpen)) {
     return act(
       ACTIONS.CLAUDE_APPLY_CODERABBIT,
@@ -498,15 +636,11 @@ export function decideReviewLoop({
     (latest?.phase === 'cursor-check-passed' || latest?.phase === 'claude-check-passed') &&
     String(latest.toSha ?? '') === head
   ) {
-    const decision = act(
+    return act(
       ACTIONS.AWAIT_NEXT_REVIEW,
-      paused && !coderabbitDone && !claudeDone
-        ? 'the fix check passed, and CodeRabbit is paused, so this commit still needs a review'
-        : 'the fix check passed, so the next review of this commit still runs',
+      'the fix check passed, so the next review of this commit still runs',
       null
     )
-    if (paused && !coderabbitDone && !claudeDone) decision.notice = 'needs-review'
-    return decision
   }
 
   if (rateLimited({ comments, checks }) && !coderabbitDone) {
@@ -554,7 +688,8 @@ function mainDecide() {
     comments: flattenComments(readJson(process.env.ISSUE_COMMENTS_PATH)),
     checks: readJson(process.env.CHECK_RUNS_PATH),
     reviews: flattenComments(readJson(process.env.PULL_REVIEWS_PATH)),
-    threads: readJson(process.env.REVIEW_THREADS_PATH)
+    threads: readJson(process.env.REVIEW_THREADS_PATH),
+    roundCutoff: process.env.ROUND_CUTOFF
   })
   console.log(`${decision.action}: ${decision.reason}`)
   writeOutputs(decision)
@@ -565,7 +700,8 @@ function mainVerdict() {
   const verdict = JSON.parse(readFileSync(process.env.VERDICT_PATH, 'utf8'))
   const result = evaluateCheckVerdict({ appliedIds: applied, verdict })
   console.log(result.reason)
-  const path = process.env.GITHUB_OUTPUT
+  const resultPath = process.env.VERDICT_RESULT_PATH
+  if (resultPath) writeFileSync(resultPath, JSON.stringify(result))
   process.exit(result.pass ? 0 : 1)
 }
 
