@@ -140,13 +140,7 @@ function parseCodexStatus(stdout: string, stderr: string, code: number | null): 
   if (text.includes('logged in') || text.includes('api key configured')) {
     return true
   }
-  if (code === 0) {
-    return true
-  }
-  if (code === 1) {
-    return false
-  }
-  return null
+  return code === 0 ? true : null
 }
 
 function parseCursorStatus(stdout: string): boolean | null {

@@ -53,6 +53,18 @@ describe('detectVendorLogin', () => {
     })
   })
 
+  it('reports a failed Codex credential lookup as unavailable', async () => {
+    const run = vi.fn<CommandRunner>(async () =>
+      result({ code: 1, stderr: 'Error checking login status: permission denied' })
+    )
+
+    await expect(detectVendorLogin('codex', { env: {}, run })).resolves.toEqual({
+      provider: 'codex',
+      state: 'unavailable',
+      hint: 'The vendor status check failed. Try again.'
+    })
+  })
+
   it('reads Cursor authentication from `agent status --format json`', async () => {
     const run = vi.fn<CommandRunner>(async (command, args) => {
       expect(command).toBe('agent')
