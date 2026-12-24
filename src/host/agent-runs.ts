@@ -549,7 +549,8 @@ function openPathHasLaterContents(
   openRoot: string,
   backupRoot: string,
   relativePath: string,
-  settled: Set<string>
+  settled: Set<string>,
+  runRoot?: string | null
 ): boolean {
   const openPath = exactOpenPath(openRoot, relativePath)
   if (!openPath) {
@@ -572,8 +573,26 @@ function openPathHasLaterContents(
   }
   return files.some((path) => {
     const nested = `${relativePath}/${path}`
-    return !settled.has(nested) && !sameBackupContent(openRoot, backupRoot, nested)
+    if (settled.has(nested) || sameBackupContent(openRoot, backupRoot, nested)) {
+      return false
+    }
+    // A nested file the run itself wrote is removed by this same recovery.
+    const runPath = runRoot ? exactOpenPath(runRoot, nested) : null
+    return !runPath || !sameEntryContent(join(openRoot, nested), runPath)
   })
+}
+
+function foldedRunPath(runRoot: string, openRoot: string, relativePath: string): string | null {
+  const exact = caseFoldedRelativePath(runRoot, relativePath)
+  if (exact) {
+    return exact
+  }
+  const openSpelling = caseFoldedRelativePath(openRoot, relativePath)
+  // A case-insensitive project disk can show the run's other spelling under the original name.
+  if (!openSpelling || openSpelling === relativePath) {
+    return null
+  }
+  return caseFoldedRelativePath(runRoot, openSpelling)
 }
 
 function snapshotTree(root: string, strict = false, skip?: (relativePath: string) => boolean): Record<string, string> {
@@ -2035,7 +2054,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     for (const relativePath of [...record.applyTargets].sort((left, right) => right.length - left.length)) {
       const startHash = record.snapshot[relativePath]
       const openFolded = caseFoldedRelativePath(record.canonicalRoot, relativePath)
-      const runFolded = existsSync(record.cwd) ? caseFoldedRelativePath(record.cwd, relativePath) : null
+      const runFolded = existsSync(record.cwd)
+        ? foldedRunPath(record.cwd, record.canonicalRoot, relativePath)
+        : null
       const matchesStart =
         sameBackupContent(record.canonicalRoot, backupRoot, relativePath) ||
         (startHash !== undefined && openHashExact(record.canonicalRoot, relativePath) === startHash)
@@ -2044,7 +2065,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         runFolded ? join(record.cwd, runFolded) : null
       )
       // Accept deletes the old spelling before it writes the new one. If it stops between those steps, the original is simply missing.
-      if (!matchesReview && !openFolded && pathPresent(join(backupRoot, relativePath))) {
+      // A file the run still has, and the open project no longer has, is a later deletion.
+      if (
+        !matchesReview &&
+        !openFolded &&
+        pathPresent(join(backupRoot, relativePath)) &&
+        !(existsSync(record.cwd) && pathExistsExact(record.cwd, relativePath))
+      ) {
         matchesReview = true
       }
       // A run that replaced this file with a folder can leave the path empty, or leave only the run's own nested files.
@@ -2054,7 +2081,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         reviewReplacedFileWithFolder(record.cwd, relativePath) &&
         Boolean(record.snapshot[relativePath]) &&
         pathPresent(join(backupRoot, relativePath)) &&
-        !openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, settled)
+        !openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, settled, record.cwd)
       ) {
         matchesReview = true
       }
