@@ -202,9 +202,12 @@ function GraphCanvasInner({
   )
 
   const onNodeDragStop: OnNodeDrag<CarbonFlowNode> = useCallback(
-    (_event, node) => {
+    (_event, node, draggedNodes) => {
       const scene = sceneRef.current
-      scene.commitDrag(node.id, [node.position.x, node.position.y])
+      const moved = draggedNodes.length > 0 ? draggedNodes : [node]
+      for (const dragged of moved) {
+        scene.commitDrag(dragged.id, [dragged.position.x, dragged.position.y])
+      }
       const canvas = scene.canvasKey()
       canvasRevision.current[canvas] = (canvasRevision.current[canvas] ?? 0) + 1
       void persist().catch(() => undefined)

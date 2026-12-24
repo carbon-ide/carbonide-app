@@ -163,6 +163,79 @@ describe('defaultLayout', () => {
     assertNoOverlap(positions)
   })
 
+  it('places a class above its methods on a file canvas', () => {
+    const graph: Graph = {
+      nodes: [
+        node({
+          id: 'file:app/cart.ts',
+          kind: 'module',
+          label: 'cart.ts',
+          file: 'app/cart.ts',
+          group: null,
+          showOnApp: false
+        }),
+        node({
+          id: 'class:app/cart.ts:Cart:0',
+          kind: 'class',
+          label: 'Cart',
+          file: 'app/cart.ts',
+          parent: 'file:app/cart.ts',
+          group: null,
+          showOnApp: false
+        }),
+        node({
+          id: 'fn:app/cart.ts:Cart:add:0',
+          kind: 'method',
+          label: 'add',
+          file: 'app/cart.ts',
+          parent: 'class:app/cart.ts:Cart:0',
+          group: null,
+          showOnApp: false
+        }),
+        node({
+          id: 'fn:app/cart.ts:Cart:clear:0',
+          kind: 'method',
+          label: 'clear',
+          file: 'app/cart.ts',
+          parent: 'class:app/cart.ts:Cart:0',
+          group: null,
+          showOnApp: false
+        }),
+        node({
+          id: 'fn:app/cart.ts:Cart:recalc:0',
+          kind: 'method',
+          label: 'recalc',
+          file: 'app/cart.ts',
+          parent: 'class:app/cart.ts:Cart:0',
+          group: null,
+          showOnApp: false
+        })
+      ],
+      edges: [
+        { kind: 'contains', from: 'class:app/cart.ts:Cart:0', to: 'fn:app/cart.ts:Cart:add:0', label: '' },
+        { kind: 'contains', from: 'class:app/cart.ts:Cart:0', to: 'fn:app/cart.ts:Cart:clear:0', label: '' },
+        { kind: 'contains', from: 'class:app/cart.ts:Cart:0', to: 'fn:app/cart.ts:Cart:recalc:0', label: '' },
+        { kind: 'calls', from: 'fn:app/cart.ts:Cart:add:0', to: 'fn:app/cart.ts:Cart:recalc:0', label: '' }
+      ],
+      groups: []
+    }
+    const focus = { type: 'file' as const, id: 'file:app/cart.ts' }
+    const positions = defaultLayout(graph, focus)
+    const cart = positions['class:app/cart.ts:Cart:0']
+    expect(cart).toBeDefined()
+    for (const id of [
+      'fn:app/cart.ts:Cart:add:0',
+      'fn:app/cart.ts:Cart:clear:0',
+      'fn:app/cart.ts:Cart:recalc:0'
+    ]) {
+      expect(positions[id]?.[1]).toBeGreaterThan(cart?.[1] ?? 0)
+    }
+    expect(positions['fn:app/cart.ts:Cart:recalc:0']?.[1]).toBeGreaterThan(
+      positions['fn:app/cart.ts:Cart:add:0']?.[1] ?? 0
+    )
+    assertNoOverlap(positions)
+  })
+
   it('places callers above callees on a file canvas', () => {
     const positions = defaultLayout(callGraph(), { type: 'file', id: 'file:app/page.tsx' })
     expect(positions['fn:app/page.tsx::Page:0']?.[1]).toBeLessThan(

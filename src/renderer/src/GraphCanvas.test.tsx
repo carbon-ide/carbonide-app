@@ -259,6 +259,32 @@ describe('GraphCanvas', () => {
     expect(onLayoutChange).toHaveBeenCalledTimes(1)
   })
 
+  it('saves every card moved by one drag', async () => {
+    const onLayoutChange = vi.fn()
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={onLayoutChange} />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Pages')).toBeInTheDocument()
+    })
+    const pages = { id: 'cap:pages', position: { x: 40, y: 80 } } as CarbonFlowNode
+    const api = { id: 'cap:api', position: { x: 12.4, y: 24.6 } } as CarbonFlowNode
+    act(() => {
+      dragStop?.({} as never, pages, [pages, api])
+    })
+
+    await waitFor(() => {
+      expect(onLayoutChange).toHaveBeenCalledWith('app', {
+        'cap:pages': [40, 80],
+        'cap:api': [12, 25]
+      })
+    })
+    expect(onLayoutChange).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps a drag made while Reset layout is still saving', async () => {
     const pending: Array<(error: Error) => void> = []
     const onLayoutChange = vi.fn().mockImplementation(
@@ -354,6 +380,10 @@ describe('GraphCanvas', () => {
     })
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
+    })
+    await waitFor(() => {
+      const pages = document.querySelector('.react-flow__node[data-id="cap:pages"]')
+      expect(pages?.getAttribute('style') ?? '').toContain('translate(40px,80px)')
     })
   })
 

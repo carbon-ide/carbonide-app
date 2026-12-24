@@ -200,6 +200,42 @@ describe('ProductWindow', () => {
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
   })
 
+  it('reads and saves the layout for the project that is open', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(window.carbonide.layout.get).toHaveBeenLastCalledWith('/tmp/mini-next')
+
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    await waitFor(() => {
+      expect(window.carbonide.layout.set).toHaveBeenLastCalledWith('/tmp/mini-next', 'app', {
+        'cap:pages': [1, 2]
+      })
+    })
+
+    window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
+
+    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await waitFor(() => {
+      expect(screen.getByText('/tmp/other')).toBeInTheDocument()
+    })
+    expect(window.carbonide.layout.get).toHaveBeenLastCalledWith('/tmp/other')
+
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    await waitFor(() => {
+      expect(window.carbonide.layout.set).toHaveBeenLastCalledWith('/tmp/other', 'app', {
+        'cap:pages': [1, 2]
+      })
+    })
+  })
+
   it('opens a project from the empty state and shows the path', async () => {
     stubApi()
     const user = userEvent.setup()

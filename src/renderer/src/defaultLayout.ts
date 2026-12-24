@@ -190,7 +190,7 @@ function layoutCalls(graph: Graph, ids: string[]): Record<string, [number, numbe
     incoming.set(id, 0)
   }
   for (const edge of graph.edges) {
-    if (edge.kind !== 'calls') {
+    if (edge.kind !== 'calls' && edge.kind !== 'contains') {
       continue
     }
     if (!idSet.has(edge.from) || !idSet.has(edge.to) || edge.from === edge.to) {
