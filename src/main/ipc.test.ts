@@ -89,11 +89,27 @@ describe('restoreLastProject', () => {
     rememberOpenedProject(dir, '/tmp/not-next')
     const context = contextFor(dir, async () => ({
       ok: false,
-      error: 'This folder is not a Next.js app.'
+      error: 'This folder is not a Next.js app.',
+      code: 'not-next'
     }))
 
     await restoreLastProject(context)
     expect(readSettings(dir).lastProjectPath).toBeNull()
+  })
+
+  it('does not clear the saved path when the rejection text mentions Next but the code does not', async () => {
+    const { restoreLastProject } = await import('./ipc')
+    const { rememberOpenedProject } = await import('./persist')
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
+    rememberOpenedProject(dir, '/tmp/mini-next')
+    const context = contextFor(dir, async () => ({
+      ok: false,
+      error: 'This folder is not a Next.js app.',
+      code: 'watch-failed'
+    }))
+
+    await restoreLastProject(context)
+    expect(readSettings(dir).lastProjectPath).toBe('/tmp/mini-next')
   })
 
   it('keeps the saved path when the host cannot start the watch', async () => {
@@ -116,8 +132,8 @@ describe('restoreLastProject', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
     rememberOpenedProject(dir, '/tmp/not-next')
 
-    let finish: ((value: { ok: false; error: string }) => void) | undefined
-    const pending = new Promise<{ ok: false; error: string }>((resolve) => {
+    let finish: ((value: { ok: false; error: string; code?: string }) => void) | undefined
+    const pending = new Promise<{ ok: false; error: string; code?: string }>((resolve) => {
       finish = resolve
     })
     const restore = restoreLastProject(
@@ -125,7 +141,7 @@ describe('restoreLastProject', () => {
     )
 
     rememberOpenedProject(dir, '/tmp/mini-next')
-    finish?.({ ok: false, error: 'This folder is not a Next.js app.' })
+    finish?.({ ok: false, error: 'This folder is not a Next.js app.', code: 'not-next' })
     await restore
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/mini-next')
   })
@@ -137,7 +153,8 @@ describe('restoreLastProject', () => {
     rememberOpenedProject(dir, '/tmp/not-next')
     const context = contextFor(dir, async () => ({
       ok: false,
-      error: 'This folder is not a Next.js app.'
+      error: 'This folder is not a Next.js app.',
+      code: 'not-next'
     }))
     context.host.getProject = async () => '/tmp/not-next'
 

@@ -170,7 +170,7 @@ export type HostRequest =
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
   | { id: string; type: 'project.opened'; root: string }
-  | { id: string; type: 'project.rejected'; error: string }
+  | { id: string; type: 'project.rejected'; error: string; code?: string }
   | { id: string; type: 'project.state'; root: string | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }

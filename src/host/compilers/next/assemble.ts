@@ -1,6 +1,6 @@
-import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeKind } from '../../shared/graph'
-import { isAsset, isCode, isStyle } from './discover'
-import { parseFile, type ParsedFile, type ParsedFn } from './parse'
+import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeKind } from '../../../shared/graph'
+import { isAsset, isCode, isStyle } from '../../graph/discover'
+import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
