@@ -777,6 +777,32 @@ describe('doc comments', () => {
     }
   })
 
+  it('skips commented-out declarations', () => {
+    const doc = (lines: string[]): string | null | undefined =>
+      parseFile('app/page.tsx', [...lines, "import Link from 'next/link'"].join('\n')).doc
+    for (const code of [
+      ['// function old() {}'],
+      ['// async function load(id) {', '//   return id', '// }'],
+      ['// class Old extends Base {', '//   id = 1', '// }'],
+      ['// interface Props {', '//   title: string', '// }'],
+      ['// type Props = { title: string }'],
+      ['// type Size =', "//   | 'small'", "//   | 'large'"],
+      ['// enum Size { Small }'],
+      ["// import Link from 'next/link'", '//', '// interface Props {', '//   title: string', '// }']
+    ]) {
+      expect(doc(code)).toBeNull()
+      expect(doc([...code, '', '/** Home page. */'])).toBe('Home page.')
+    }
+    for (const prose of [
+      'function signatures (and types) for the API.',
+      'class names for buttons.',
+      'interface between the host and the renderer.',
+      'type helpers for forms.'
+    ]) {
+      expect(doc([`// ${prose}`])).toBe(prose)
+    }
+  })
+
   it('reads an MDX comment after front matter', () => {
     expect(parseFile('content/intro.mdx', '{/* Product introduction. */}\n# Intro\n').doc).toBe(
       'Product introduction.'

@@ -368,6 +368,15 @@ function isCommentedOutStatement(body: string): boolean {
   if (/^(?:const|let|var)\s+(?:[{[]|[\w$]+\s*(?:[=:;,]|$))/.test(text)) {
     return true
   }
+  // Each pattern needs code punctuation, so prose such as "class names for buttons" stays a doc.
+  if (
+    /^(?:async\s+)?function\s*\*?\s*[\w$]+[(<]/.test(text) ||
+    /^(?:(?:abstract\s+)?class|interface)\s+[\w$]+(?:<|\s*\{|\s+(?:extends|implements)\s[^{]*\{)/.test(text) ||
+    /^type\s+[\w$]+(?:<.*>)?\s*=/.test(text) ||
+    /^(?:const\s+)?enum\s+[\w$]+\s*\{/.test(text)
+  ) {
+    return true
+  }
   const directive = /^(['"])(.*)\1;?$/.exec(text)
   return !!directive && isFileDirective(directive[2] ?? '')
 }
@@ -429,7 +438,7 @@ function readComment(
     const first = stripComment(source.slice(pos, end))
     if (shouldSkipComment(first) || isPathComment(path, first) || isCommentedOutStatement(first)) {
       const continues =
-        isLicenseComment(first) || (isCommentedOutStatement(first) && /[{([]$/.test(first))
+        isLicenseComment(first) || (isCommentedOutStatement(first) && /[{([=]$/.test(first))
       return { body: first, end: continues ? consumeLineCommentBlock(source, end) : end }
     }
     const lines = [first]
