@@ -1558,7 +1558,7 @@ if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
       author_association: "NONE",
       body
     })
-    if (body === "@coderabbitai pause") {
+    if (process.env.GH_SILENT !== "1" && body === "@coderabbitai pause") {
       comments.push({
         id: nextId + 1,
         created_at: new Date(Date.now() + 1000).toISOString(),
@@ -1567,7 +1567,7 @@ if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
         body: "Reviews paused."
       })
     }
-    if (body === "@coderabbitai resume") {
+    if (process.env.GH_SILENT !== "1" && body === "@coderabbitai resume") {
       comments.push({
         id: nextId + 1,
         created_at: new Date(Date.now() + 1000).toISOString(),
@@ -1594,7 +1594,7 @@ if [[ "$args" == *"graphql"* ]]; then
   exit 0
 fi
 if [[ "$args" == *"/pulls/"* ]]; then
-  printf '%s\\n' "abc123"
+  printf '%s\\n' "\${GH_HEAD_SHA:-abc123}"
   exit 0
 fi
 if [[ "$args" == *"/comments"* ]]; then
@@ -1616,6 +1616,8 @@ exit 1
       GH_LOG: log,
       GH_COMMENTS: commentsPath,
       GH_LOSE_RESPONSE: options.loseResponse ? '1' : '',
+      GH_SILENT: options.silent ? '1' : '',
+      GH_HEAD_SHA: options.headSha ?? 'abc123',
       GH_LOST: lostPath,
       RUNNER_TEMP: runnerTemp,
       GITHUB_OUTPUT: outputPath,
@@ -1738,6 +1740,57 @@ describe.skipIf(!canRunWorkflowSteps)('pause and resume workflow steps', () => {
     expect(resumed.result.status).toBe(0)
     expect(resumed.log).toContain('@coderabbitai resume')
   })
+
+  it('resumes when CodeRabbit confirms the pause in its summary', () => {
+    const pausedSummary = {
+      id: 2,
+      created_at: '2026-12-24T06:01:00Z',
+      updated_at: '2026-12-24T06:01:00Z',
+      user: { login: 'coderabbitai[bot]' },
+      body: '<!-- summarize by coderabbit -->\n## Reviews paused'
+    }
+    expect(codeRabbitPauseOwnedByWorkflow([workflowPause, pausedSummary])).toBe(true)
+    const resumed = runWorkflowStep('Resume CodeRabbit after the Claude review', [
+      workflowPause,
+      pausedSummary
+    ])
+    expect(resumed.result.status).toBe(0)
+    expect(resumed.log).toContain('@coderabbitai resume')
+  })
+
+  it('does not start the review path when CodeRabbit never confirms the pause', () => {
+    const paused = runWorkflowStep('Pause CodeRabbit for the Claude review', [], { silent: true })
+    expect(paused.result.status).not.toBe(0)
+    expect(paused.output).toContain('CodeRabbit did not confirm the pause')
+    expect(paused.log).toContain('@coderabbitai pause')
+  }, 20000)
+
+  it('asks CodeRabbit to review a head that changed during the pause', () => {
+    const changed = runWorkflowStep('Resume CodeRabbit after the Claude review', [workflowPause], {
+      headSha: 'fff999'
+    })
+    expect(changed.result.status).toBe(0)
+    expect(changed.log).toContain('@coderabbitai review')
+    expect(changed.output).toContain('Asked CodeRabbit to review fff999')
+
+    const same = runWorkflowStep('Resume CodeRabbit after the Claude review', [workflowPause])
+    expect(same.result.status).toBe(0)
+    expect(same.log).not.toContain('@coderabbitai review')
+  })
+
+  it('reports an unanswered resume on the pull request', () => {
+    const unanswered = runWorkflowStep('Resume CodeRabbit after the Claude review', [workflowPause], {
+      silent: true
+    })
+    expect(unanswered.result.status).not.toBe(0)
+    expect(unanswered.output).toContain('CodeRabbit did not confirm the resume')
+    expect(unanswered.log).toContain('@coderabbitai resume')
+    expect(
+      unanswered.comments.some((comment) =>
+        String(comment.body).includes('CodeRabbit may still be paused')
+      )
+    ).toBe(true)
+  }, 20000)
 
   it('records one fallback failure when GitHub stores the comment and the post still fails', () => {
     const marker = fallbackFailureMarker('abc123', 'def456')
@@ -2516,6 +2569,23 @@ describe('codeRabbitReviewsPaused', () => {
           body: '<!-- summarize by coderabbit -->\nReview completed'
         },
         comments[2]
+      ])
+    ).toBe(true)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        },
+        {
+          id: 2,
+          created_at: '2026-12-24T01:05:00Z',
+          updated_at: '2026-12-24T01:05:00Z',
+          user: { login: 'coderabbitai[bot]' },
+          body: '<!-- summarize by coderabbit -->\n## Reviews paused'
+        }
       ])
     ).toBe(true)
   })

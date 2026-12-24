@@ -328,7 +328,9 @@ function laterPauseSignal(left, right) {
 
 function commentResumeBoundary(comment) {
   // Same resume signals pause state uses, aside from pause and resume commands.
-  // A rate-limit notice and an in-progress summary do not clear a pause.
+  // A paused summary is a pause, not a resume. A rate-limit notice and an
+  // in-progress summary do not clear a pause.
+  if (commentIndicatesPausedReview(comment)) return false
   if (commentIndicatesResumedReview(comment)) return true
   if (!isCodeRabbitSummary(comment)) return false
   if (commentIndicatesRateLimit(comment?.body)) return false
