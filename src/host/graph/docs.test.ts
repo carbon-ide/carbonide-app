@@ -487,6 +487,10 @@ describe('doc comments', () => {
     expect(parseFile('lib/long.ts', [`/** ${body} */`, '', 'export const value = 1'].join('\n')).doc).toBe(
       `${'x'.repeat(237)}...`
     )
+    const spaced = `${'x'.repeat(240)} more`
+    expect(parseFile('lib/long.ts', [`/** ${spaced} */`, '', 'export const value = 1'].join('\n')).doc).toBe(
+      `${'x'.repeat(237)}...`
+    )
   })
 
   it('returns null when a declaration or file has no usable comment', () => {

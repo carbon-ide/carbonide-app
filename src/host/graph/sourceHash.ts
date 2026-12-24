@@ -368,7 +368,7 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
   const memberEnd = terminated || isTypeMember(node) ? terminatorIndex(children) : -1
   const plainArrow = hasPlainArrowParameter(node)
   for (let idx = 0; idx < children.length; idx += 1) {
-    if (idx === skip|| idx === leading || idx === memberEnd) {
+    if (idx === skip || idx === leading || idx === memberEnd) {
       continue
     }
     const child = children[idx]

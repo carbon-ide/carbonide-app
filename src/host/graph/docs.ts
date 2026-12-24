@@ -49,10 +49,7 @@ export function firstSentence(text: string): string | null {
   }
   // A sentence that ends past the limit is cut anyway, so the search stops there too.
   const searched = collapsed.slice(0, DOC_LIMIT + 1)
-  const sentence = (firstSentenceMatch(searched) ?? searched).trim()
-  if (sentence.length === 0) {
-    return null
-  }
+  const sentence = firstSentenceMatch(searched) ?? searched
   if (sentence.length <= DOC_LIMIT) {
     return sentence
   }
