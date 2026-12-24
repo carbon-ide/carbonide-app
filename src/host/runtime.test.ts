@@ -828,7 +828,9 @@ describe('agent run isolation', () => {
     host.attachPort(recorder.port)
 
     expect(recorder.runUpdates.length).toBeGreaterThan(0)
+    const updatesBeforeOpen = recorder.runUpdates.length
     await host.handleRequest({ id: 'open-run', type: 'project.open', path: root })
+    expect(recorder.runUpdates.length).toBeGreaterThan(updatesBeforeOpen)
     const before = recorder.snapshots.at(-1)?.generation
     await host.handleRequest({ id: 'start-run', type: 'agent-run.start' })
     const started = recorder.responses.find((response) => response.type === 'agent-run.started')
@@ -969,13 +971,15 @@ describe('agent run isolation', () => {
     const recorder = createRecorder()
     host.attachPort(recorder.port)
 
-    await host.handleRequest({ id: 'open-link', type: 'project.open', path: link })
+    await host.handleRequest({ id: 'open-real', type: 'project.open', path: root })
     await host.handleRequest({ id: 'start-link', type: 'agent-run.start' })
     const started = recorder.responses.find((response) => response.id === 'start-link')
     expect(started?.type).toBe('agent-run.started')
     if (started?.type !== 'agent-run.started') {
       return
     }
+    expect(started.run.projectRoot).toBe(root)
+    await host.handleRequest({ id: 'open-link', type: 'project.open', path: link })
     const published = recorder.runUpdates.at(-1)?.runs.find((run) => run.id === started.run.id)
     expect(published?.projectRoot).toBe(link)
     expect(realpathSync(published?.projectRoot ?? '')).toBe(realpathSync(root))

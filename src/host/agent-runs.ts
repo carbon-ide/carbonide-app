@@ -1677,7 +1677,8 @@ function caseFoldedRelativePath(root: string, relativePath: string): string | nu
   const resolved: string[] = []
   for (const [index, part] of parts.entries()) {
     const exact = exactEntry(current, part)
-    const name = exact ?? caseInsensitiveMatch(current, part)
+    // Only follow another spelling when this disk treats the requested name as that same entry.
+    const name = exact ?? (pathPresent(join(current, part)) ? caseInsensitiveMatch(current, part) : null)
     if (!name) {
       return null
     }
@@ -1708,10 +1709,21 @@ function restoreBackupSpelling(openRoot: string, relativePath: string): void {
       return
     }
     const from = join(current, occupant)
+    const to = join(current, part)
+    let occupantIsDirectory = false
+    try {
+      occupantIsDirectory = lstatSync(from).isDirectory()
+    } catch {
+      return
+    }
+    // A case-sensitive disk can keep button.tsx beside a missing Button.tsx. Rename only the same file, or a folder whose original spelling is gone.
+    if (!sameDirectoryEntry(from, to) && (!occupantIsDirectory || pathPresent(to))) {
+      return
+    }
     const temp = join(current, `.carbonide-rename-${randomUUID()}`)
     renameSync(from, temp)
-    renameSync(temp, join(current, part))
-    current = join(current, part)
+    renameSync(temp, to)
+    current = to
   }
 }
 
@@ -1991,14 +2003,17 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     const failed: string[] = []
     const leftAlone: string[] = []
     const settled = new Set<string>()
+    const restorePaths: string[] = []
     for (const relativePath of [...record.applyTargets].sort((left, right) => right.length - left.length)) {
       const startHash = record.snapshot[relativePath]
+      const openFolded = caseFoldedRelativePath(record.canonicalRoot, relativePath)
+      const runFolded = existsSync(record.cwd) ? caseFoldedRelativePath(record.cwd, relativePath) : null
       const matchesStart =
         sameBackupContent(record.canonicalRoot, backupRoot, relativePath) ||
         (startHash !== undefined && openHashExact(record.canonicalRoot, relativePath) === startHash)
       let matchesReview = sameEntryContent(
-        exactOpenPath(record.canonicalRoot, relativePath),
-        existsSync(record.cwd) ? exactOpenPath(record.cwd, relativePath) : null
+        openFolded ? join(record.canonicalRoot, openFolded) : null,
+        runFolded ? join(record.cwd, runFolded) : null
       )
       // A run that replaced this file with a folder can leave the path empty, or leave only the run's own nested files.
       if (
@@ -2024,35 +2039,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         leftAlone.push(relativePath)
         continue
       }
-      const folded = caseFoldedRelativePath(record.canonicalRoot, relativePath)
-      if (
-        folded &&
-        folded !== relativePath &&
-        occupantDiffersFromRun(record.canonicalRoot, existsSync(record.cwd) ? record.cwd : null, relativePath)
-      ) {
+      if (pathPresent(join(backupRoot, relativePath)) || !record.snapshot[relativePath]) {
+        restorePaths.push(relativePath)
+      } else {
+        // The original was in the start snapshot, so a missing backup must not delete the file.
         leftAlone.push(relativePath)
-        continue
       }
+    }
+    if (restorePaths.length > 0) {
       try {
-        if (pathPresent(join(backupRoot, relativePath))) {
-          const unrestored = restoreAcceptTargets(record.canonicalRoot, backupRoot, [relativePath], record.cwd)
-          if (unrestored.length > 0) {
+        const unrestored = restoreAcceptTargets(record.canonicalRoot, backupRoot, restorePaths, record.cwd)
+        for (const relativePath of restorePaths) {
+          if (unrestored.includes(relativePath)) {
             failed.push(relativePath)
           } else {
             settled.add(relativePath)
           }
-        } else if (!record.snapshot[relativePath] && pathExistsExact(record.canonicalRoot, relativePath)) {
-          rmSync(join(record.canonicalRoot, relativePath), { recursive: true, force: true })
-          removeEmptyParents(record.canonicalRoot, relativePath)
-          settled.add(relativePath)
-        } else if (!record.snapshot[relativePath] && !pathExistsExact(record.canonicalRoot, relativePath)) {
-          settled.add(relativePath)
-        } else {
-          // The original was in the start snapshot, so a missing backup must not delete the file.
-          leftAlone.push(relativePath)
         }
       } catch {
-        failed.push(relativePath)
+        failed.push(...restorePaths)
       }
     }
     if (leftAlone.length > 0) {

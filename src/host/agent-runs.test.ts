@@ -3236,4 +3236,85 @@ describe('createAgentRunHost', () => {
     expect(readdirSync(project).filter((name) => name.toLowerCase() === 'components')).toEqual(['components'])
     expect(recovered.list()[0]?.warning ?? '').not.toContain('were not restored')
   })
+
+  it('keeps a distinct case-variant file when a missing file is restored', () => {
+    const probe = mkdtempSync(join(tmpdir(), 'carbonide-case-probe-'))
+    writeFileSync(join(probe, 'CaseProbe'), '1')
+    if (existsSync(join(probe, 'caseprobe'))) {
+      return
+    }
+    const project = initGitProject('distinct-restore')
+    mkdirSync(join(project, 'components'))
+    writeFileSync(join(project, 'components/Button.tsx'), 'export function Button() { return null }\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'button'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'components/Button.tsx'), 'export function Button() { return "run" }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/components'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/components/Button.tsx'), 'export function Button() { return null }\n')
+    writeFileSync(join(project, 'components/Button.tsx'), 'export function Button() { return "run" }\n')
+    writeFileSync(join(project, 'components/button.tsx'), 'export function button() { return "keep" }\n')
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['components/Button.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'components/Button.tsx'), 'utf8')).toContain('return null')
+    expect(readFileSync(join(project, 'components/button.tsx'), 'utf8')).toContain('keep')
+  })
+
+  it('restores every file after a folder case rename when an interrupted accept is recovered', () => {
+    const project = initGitProject('folder-case-many')
+    mkdirSync(join(project, 'components'))
+    writeFileSync(join(project, 'components/Button.tsx'), 'export function Button() { return null }\n')
+    writeFileSync(join(project, 'components/Label.tsx'), 'export function Label() { return null }\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'files'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const button = readFileSync(join(started.run.cwd, 'components/Button.tsx'), 'utf8')
+    const label = readFileSync(join(started.run.cwd, 'components/Label.tsx'), 'utf8')
+    rmSync(join(started.run.cwd, 'components'), { recursive: true, force: true })
+    mkdirSync(join(started.run.cwd, 'Components'))
+    writeFileSync(join(started.run.cwd, 'Components/Button.tsx'), 'export function Button() { return "run" }\n')
+    writeFileSync(join(started.run.cwd, 'Components/Label.tsx'), 'export function Label() { return "run" }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/components'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/components/Button.tsx'), button)
+    writeFileSync(join(runDir, 'accept-backup/components/Label.tsx'), label)
+    rmSync(join(project, 'components'), { recursive: true, force: true })
+    mkdirSync(join(project, 'Components'))
+    writeFileSync(join(project, 'Components/Button.tsx'), 'export function Button() { return "run" }\n')
+    writeFileSync(join(project, 'Components/Label.tsx'), 'export function Label() { return "run" }\n')
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = [
+      'components/Button.tsx',
+      'components/Label.tsx',
+      'Components/Button.tsx',
+      'Components/Label.tsx'
+    ]
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    const recovered = createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'components/Button.tsx'), 'utf8')).toBe(button)
+    expect(readFileSync(join(project, 'components/Label.tsx'), 'utf8')).toBe(label)
+    expect(readdirSync(project).filter((name) => name.toLowerCase() === 'components')).toEqual(['components'])
+    expect(recovered.list()[0]?.warning ?? '').not.toContain('Later edits were left in place')
+  })
 })
