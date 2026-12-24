@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -446,7 +446,7 @@ describe('createSessionHost', () => {
       return
     }
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
-    rmSync(alias)
+    unlinkSync(alias)
     host.stopSessionsIn(project)
     const ended = await waitFor(
       events,

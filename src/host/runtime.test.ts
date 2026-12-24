@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1256,7 +1256,7 @@ describe('host graph loads', () => {
     const started = recorder.responses.find(
       (response) => response.id === 'run' && response.type === 'adapter.started'
     )
-    rmSync(alias)
+    unlinkSync(alias)
     await host.handleRequest({ id: 'close', type: 'project.close' })
 
     if (started?.type === 'adapter.started') {
@@ -1364,7 +1364,7 @@ describe('host graph loads', () => {
     const started = recorder.responses.find(
       (response) => response.id === 'during' && response.type === 'adapter.started'
     )
-    rmSync(alias)
+    unlinkSync(alias)
     release?.()
     await opening
 
