@@ -1910,13 +1910,18 @@ describe('earlierReviewedHeads', () => {
         events: [],
         sha: sha('e')
       })
-    ).toEqual([sha('b'), sha('a')])
+    ).toEqual([
+      { sha: sha('b'), base: '' },
+      { sha: sha('a'), base: sha('0') }
+    ])
   })
 
   it('drops reviews from before a base branch change, and lists nothing for the same head', () => {
     const comments = [marker(sha('a'), '2026-12-24T01:00:00Z'), marker(sha('b'), '2026-12-24T03:00:00Z')]
     const events = [[{ event: 'base_ref_changed', created_at: '2026-12-24T02:00:00Z' }]]
-    expect(earlierReviewedHeads({ comments, reviews: [], events, sha: sha('e') })).toEqual([sha('b')])
+    expect(earlierReviewedHeads({ comments, reviews: [], events, sha: sha('e') })).toEqual([
+      { sha: sha('b'), base: sha('0') }
+    ])
     expect(earlierReviewedHeads({ comments, reviews: [], events, sha: sha('b') })).toEqual([])
   })
 })
@@ -1944,12 +1949,12 @@ describe.skipIf(!canRunWorkflowSteps)('saved review diff', () => {
     git('checkout', '-q', '-b', 'feature')
     return { git, commit, base, dir }
   }
-  function save({ dir }, base, head, reviewed, events = '[[]]') {
+  function save({ dir }, base, head, reviewed, events = '[[]]', usedBase = base) {
     const out = mkdtempSync(join(tmpdir(), 'coderabbit-diff-'))
     const comments = reviewed.map((sha, index) => ({
       user: { login: 'github-actions[bot]' },
       created_at: `2026-12-24T0${index + 1}:00:00Z`,
-      body: fallbackMarker(sha, base)
+      body: fallbackMarker(sha, usedBase)
     }))
     writeFileSync(join(out, 'issue-comments.json'), JSON.stringify([comments]))
     writeFileSync(join(out, 'pull-reviews.json'), '[[]]')
@@ -1991,6 +1996,28 @@ describe.skipIf(!canRunWorkflowSteps)('saved review diff', () => {
     const later = save(r, base, head, [first])
     expect(later.diff).toContain('fixed change')
     expect(later.diff).not.toContain('already on main')
+  })
+
+  it('starts from an older reviewed commit when a force push dropped the newest one', () => {
+    const r = repo()
+    const first = r.commit('one.txt', 'first change')
+    const dropped = r.commit('two.txt', 'dropped change')
+    r.git('reset', '-q', '--hard', first)
+    const head = r.commit('two.txt', 'replacement change')
+    const later = save(r, r.base, head, [first, dropped])
+    expect(later.diff).toContain('replacement change')
+    expect(later.diff).not.toContain('first change')
+    expect(later.scope).toContain(`only the changes since ${first}`)
+  })
+
+  it('covers everything when the earlier review used a base outside the current one', () => {
+    const r = repo()
+    const newer = r.commit('stacked.txt', 'stacked change')
+    const first = r.commit('one.txt', 'first change')
+    const head = r.commit('two.txt', 'second change')
+    const run = save(r, r.base, head, [first], '[[]]', newer)
+    expect(run.diff).toBe(run.full)
+    expect(run.diff).toContain('stacked change')
   })
 
   it('covers everything after a force push, a base change, or an unreadable event list', () => {

@@ -20,8 +20,9 @@ name: Claude review fallback
 # The line comments are pinned to that head. The first review covers the whole
 # pull request. A later one covers what changed since the last commit that
 # Claude or CodeRabbit finished reviewing, and the code those changes affect.
-# It covers everything again after a force push or a new base branch. The job
-# saves the diff to a file, so the reviewer needs no shell.
+# It covers everything again after a new base branch, or when a force push
+# leaves no reviewed commit in the branch. The job saves the diff to a file, so
+# the reviewer needs no shell.
 #
 # When Claude is about to review, the job posts the documented CodeRabbit
 # pause comment and waits until CodeRabbit shows the review as paused. If
@@ -513,8 +514,13 @@ jobs:
             ISSUE_COMMENTS_PATH="$out/issue-comments.json" PULL_REVIEWS_PATH="$out/pull-reviews.json" \
               ISSUE_EVENTS_PATH="$out/issue-events.json" \
               node "$RUNNER_TEMP/coderabbit-limit.mjs" --earlier-heads > "$out/earlier-heads.txt"
-            while read -r sha; do
-              # A force push can leave a reviewed commit outside this branch.
+            while read -r sha used_base; do
+              # A review against a base outside the current one saw less than this pull request holds.
+              if [ -n "$used_base" ] && ! git merge-base --is-ancestor "$used_base" "$BASE_SHA" 2>/dev/null; then
+                continue
+              fi
+              # A force push can leave a reviewed commit outside this branch. An older
+              # reviewed commit still in the branch works, because all up to it was reviewed.
               if git merge-base --is-ancestor "$sha" "$HEAD_SHA" 2>/dev/null; then
                 since=$sha
                 break
