@@ -96,6 +96,18 @@ describe('layoutRootAllowed', () => {
     await expect(layoutRootAllowed(context, '/tmp/unknown-next')).resolves.toBe(false)
   })
 
+  it('still allows a recent project when the host cannot say what is open', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
+    rememberOpenedProject(dir, '/tmp/mini-next')
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = async () => {
+      throw new Error('Host request timed out')
+    }
+
+    await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/tmp/unknown-next')).resolves.toBe(false)
+  })
+
   it('still allows the open project when recents could not be saved', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))

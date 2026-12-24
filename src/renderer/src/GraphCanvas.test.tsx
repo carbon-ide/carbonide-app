@@ -6,6 +6,7 @@ import { GraphCanvas } from './GraphCanvas'
 import type { CarbonFlowNode } from './CarbonNode'
 
 let dragStop: OnNodeDrag<CarbonFlowNode> | undefined
+let flowNodes: CarbonFlowNode[] | undefined
 
 vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>()
@@ -13,6 +14,7 @@ vi.mock('@xyflow/react', async (importOriginal) => {
     ...actual,
     ReactFlow: (props: Parameters<typeof actual.ReactFlow>[0]) => {
       dragStop = props.onNodeDragStop as OnNodeDrag<CarbonFlowNode> | undefined
+      flowNodes = props.nodes as CarbonFlowNode[] | undefined
       return <actual.ReactFlow {...props} />
     }
   }
@@ -103,6 +105,7 @@ const LAYOUT: LayoutFile = { version: 4, canvases: {} }
 describe('GraphCanvas', () => {
   beforeEach(() => {
     dragStop = undefined
+    flowNodes = undefined
   })
 
   it('keeps the next stop on the canvas after a capability click', async () => {
@@ -357,6 +360,26 @@ describe('GraphCanvas', () => {
     })
     const pages = document.querySelector('.react-flow__node[data-id="cap:pages"]')
     expect(pages?.getAttribute('style') ?? '').toContain('translate(0px,130px)')
+  })
+
+  it('draws a moved card above the card whose default slot it covers', async () => {
+    const layout: LayoutFile = { version: 4, canvases: { app: { 'cap:api': [0, 130] } } }
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas snapshot={SNAPSHOT} layout={layout} onLayoutChange={vi.fn()} />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('API')).toBeInTheDocument()
+    })
+    const ids = flowNodes?.map((node) => node.id) ?? []
+    const api = flowNodes?.find((node) => node.id === 'cap:api')
+    const pages = flowNodes?.find((node) => node.id === 'cap:pages')
+    expect(ids.at(-1)).toBe('cap:api')
+    expect(api?.zIndex).toBeGreaterThan(pages?.zIndex ?? 0)
+    expect(api?.position).toEqual({ x: 0, y: 130 })
+    expect(pages?.position).toEqual({ x: 0, y: 130 })
   })
 
   it('reloads saved positions only when the layout epoch changes', async () => {

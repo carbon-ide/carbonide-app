@@ -163,6 +163,36 @@ describe('defaultLayout', () => {
     assertNoOverlap(positions)
   })
 
+  it('keeps the route as the anchor when a layout wraps it', () => {
+    const graph: Graph = {
+      nodes: [
+        node({
+          id: 'layout:app/layout.tsx',
+          kind: 'layout',
+          label: 'layout /',
+          file: 'app/layout.tsx',
+          group: 'feat:pages:(root)'
+        }),
+        node({
+          id: 'route:/',
+          kind: 'route',
+          label: '/',
+          file: 'app/page.tsx',
+          group: 'feat:pages:(root)'
+        })
+      ],
+      edges: [{ kind: 'wraps', from: 'layout:app/layout.tsx', to: 'route:/', label: '' }],
+      groups: [
+        { id: 'cap:pages', kind: 'cap', label: 'Pages', parent: null },
+        { id: 'feat:pages:(root)', kind: 'feat', label: '(root)', parent: 'cap:pages' }
+      ]
+    }
+    const positions = defaultLayout(graph, { type: 'feature', cap: 'pages', key: '(root)' })
+    expect(positions['route:/']?.[0]).toBe(0)
+    expect(positions['layout:app/layout.tsx']?.[0]).toBeGreaterThan(positions['route:/']?.[0] ?? 0)
+    assertNoOverlap(positions)
+  })
+
   it('places a class above its methods on a file canvas', () => {
     const graph: Graph = {
       nodes: [

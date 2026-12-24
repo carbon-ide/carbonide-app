@@ -102,6 +102,28 @@ describe('personal layout files', () => {
     error.mockRestore()
   })
 
+  it.each([
+    '[]',
+    '{"version":3,"canvases":{}}',
+    '{"version":4}',
+    '{"version":4,"canvases":{"app":{"cap:pages":[1]}}}',
+    '{"version":4,"canvases":{"app":{"cap:pages":[1.5,2]}}}'
+  ])('sets aside valid JSON it cannot use: %s', (text) => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    mkdirSync(join(userData, 'layouts'))
+    const path = layoutFilePath(userData, root)
+    writeFileSync(path, text)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const loaded = readProjectLayout(userData, root)
+    error.mockRestore()
+
+    expect(loaded.canvases).toEqual({})
+    expect(loaded.writable).toBe(true)
+    expect(loaded.notices[0]).toMatch(/set aside/)
+    expect(readFileSync(`${path}.damaged`, 'utf8')).toBe(text)
+  })
+
   it('returns the damaged-file notice when a save is the first read', () => {
     const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
