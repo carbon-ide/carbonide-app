@@ -107,6 +107,22 @@ describe('detectVendorLogin', () => {
     expect(commands).toEqual(['claude', 'codex', 'agent'])
   })
 
+  it('does not share one vendor key with another vendor command', async () => {
+    const seen: Array<{ command: string; env: NodeJS.ProcessEnv }> = []
+    const run: CommandRunner = async (command, _args, options) => {
+      seen.push({ command, env: options.env })
+      return result({ missing: true, code: null })
+    }
+    await detectAllVendorLogins({
+      env: { PATH: '/bin', ANTHROPIC_API_KEY: 'claude-key', CURSOR_API_KEY: ' ' },
+      run
+    })
+    expect(seen).toEqual([
+      { command: 'codex', env: { PATH: '/bin' } },
+      { command: 'agent', env: { PATH: '/bin', CURSOR_API_KEY: ' ' } }
+    ])
+  })
+
   it('finds a Windows npm shim for a vendor command', () => {
     const directory = mkdtempSync(join(tmpdir(), 'carbonide-login-shim-'))
     const shim = join(directory, 'claude.cmd')

@@ -123,6 +123,15 @@ function envHasLogin(provider: VendorProvider, env: NodeJS.ProcessEnv): boolean 
   })
 }
 
+function envForVendor(provider: VendorProvider, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const otherKeys = new Set(
+    Object.entries(VENDOR_ENV_KEYS)
+      .filter(([vendor]) => vendor !== provider)
+      .flatMap(([, keys]) => keys)
+  )
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !otherKeys.has(key.toUpperCase())))
+}
+
 function parseClaudeStatus(stdout: string): boolean | null {
   try {
     const parsed = JSON.parse(stdout) as { loggedIn?: unknown }
@@ -192,7 +201,10 @@ export async function detectVendorLogin(
 
   const run = options.run ?? runVendorCommand
   const spec = VENDOR_STATUS[provider]
-  const result = await run(spec.command, spec.args, { timeoutMs: STATUS_TIMEOUT_MS, env })
+  const result = await run(spec.command, spec.args, {
+    timeoutMs: STATUS_TIMEOUT_MS,
+    env: envForVendor(provider, env)
+  })
   const loggedIn = interpretStatus(provider, result)
   if (loggedIn === true) {
     return { provider, state: 'ready', hint: null }
