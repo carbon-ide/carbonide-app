@@ -101,7 +101,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function publishGraph(root: string, keepLastOnFailure: boolean): Promise<boolean> {
     const seq = ++loadSeq
     const owner = watchSeq
-    const loaded = await load(root)
+    let loaded: LoadResult
+    try {
+      loaded = await load(root)
+    } catch (error) {
+      loaded = {
+        ok: false,
+        error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
+      }
+    }
     if (owner !== watchSeq || currentRoot !== root) {
       return false
     }
@@ -152,12 +160,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     reloadLoop = loop
   }
 
-  async function awaitReloadFor(root: string): Promise<void> {
-    if (reloadLoop && reloadRoot === root && reloadWatchSeq === watchSeq) {
-      await reloadLoop
-    }
-  }
-
   function watchStillOwns(root: string, expected: ProjectWatcher): boolean {
     return watcher === expected && currentRoot === root && !expected.failed()
   }
@@ -171,12 +173,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   async function closeWatcher(): Promise<void> {
     invalidateLoads()
-    if (watcher) {
-      await watcher.close()
-      watcher = null
-    }
+    const closing = watcher
+    watcher = null
     currentRoot = null
     clearGraph()
+    if (closing) {
+      await closing.close()
+    }
   }
 
   async function handleRequest(request: HostRequest): Promise<void> {
@@ -285,7 +288,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     currentRoot = request.path
     watcher = nextWatcher
     await publishGraph(request.path, false)
-    await awaitReloadFor(request.path)
     if (!watchStillOwns(request.path, nextWatcher)) {
       if (watcher === nextWatcher) {
         await closeWatcher()
@@ -354,7 +356,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       currentRoot = path
       watcher = restored
       await publishGraph(path, false)
-      await awaitReloadFor(path)
       if (!watchStillOwns(path, restored)) {
         if (watcher === restored) {
           await closeWatcher()

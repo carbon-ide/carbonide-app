@@ -134,7 +134,8 @@ describe('host graph loads', () => {
           await gate
         }
         return loaded
-      }
+      },
+      watch: () => silentWatch()
     })
     hosts.push(host)
     const recorder = createRecorder()
@@ -380,6 +381,115 @@ describe('host graph loads', () => {
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
     expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+  })
+
+  it('ignores a close-time flush so the next project can reload immediately', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let firstLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === first) {
+          firstLoads += 1
+          if (firstLoads > 1) {
+            await gate
+          }
+        }
+        return loadCompiledProject(root)
+      },
+      watch: (root, onChange) => ({
+        ready: Promise.resolve(),
+        failed: () => false,
+        close: async () => {
+          if (root === first) {
+            onChange(['app/page.tsx'])
+          }
+        }
+      })
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    writeFileSync(
+      join(second, 'app/page.tsx'),
+      'export default function second() { return null }\nexport function extra() { return 1 }\n'
+    )
+    host.notifyChanged(second, ['app/page.tsx'])
+    await waitFor(() =>
+      recorder.snapshots.some(
+        (snapshot) =>
+          snapshot.root === second && snapshot.graph.nodes.some((node) => node.label === 'extra')
+      )
+    )
+
+    expect(firstLoads).toBe(1)
+    expect(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
+    release?.()
+  })
+
+  it('acknowledges an open without waiting for a reload started during the initial load', async () => {
+    const root = writeNextApp('one')
+    let releaseInitial: (() => void) | undefined
+    let releaseReload: (() => void) | undefined
+    const initialGate = new Promise<void>((resolve) => {
+      releaseInitial = resolve
+    })
+    const reloadGate = new Promise<void>((resolve) => {
+      releaseReload = resolve
+    })
+    let loads = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        const loaded = await loadCompiledProject(path)
+        if (loads === 1) {
+          await initialGate
+        } else {
+          await reloadGate
+        }
+        return loaded
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    const opening = host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => loads > 0)
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => loads > 1)
+    releaseInitial?.()
+    await opening
+
+    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    releaseReload?.()
+  })
+
+  it('replies when the initial compiler load rejects', async () => {
+    const root = writeNextApp('one')
+    const host = createHostRuntime({
+      load: async () => {
+        throw new Error('The compiler load rejected.')
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+
+    expect(recorder.responses[0]).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
   })
 })
 
