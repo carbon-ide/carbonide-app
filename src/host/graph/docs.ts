@@ -320,7 +320,30 @@ export function shouldSkipComment(body: string): boolean {
   ) {
     return true
   }
-  return isLicenseComment(text)
+  return isLicenseComment(text) && !describesMoreThanLicense(body)
+}
+
+/** True when a comment opens with a real description and only mentions its license later. */
+function describesMoreThanLicense(body: string): boolean {
+  const description = descriptionOf(body)
+  const sentence = firstSentence(description)
+  const firstLine = description.split('\n')[0] ?? ''
+  return (
+    !!sentence &&
+    !isLicenseComment(firstLine) &&
+    !isLicenseComment(sentence) &&
+    !isLicenseBoilerplate(sentence)
+  )
+}
+
+/** License titles and opening lines that carry no copyright or license marker of their own. */
+function isLicenseBoilerplate(sentence: string): boolean {
+  return (
+    /^(?:the\s+)?(?:mit|isc|bsd|apache|mozilla|gnu|boost)\b[^.]*\blicen[sc]ed?\b/i.test(sentence) ||
+    /^(?:this file is part of|this program is free software|permission is hereby granted|redistribution and use|unauthorized copying)\b/i.test(
+      sentence
+    )
+  )
 }
 
 function isPathComment(path: string, body: string): boolean {
@@ -359,6 +382,8 @@ function isLicenseComment(body: string): boolean {
     /^this source code form is subject to the terms\b/i.test(text) ||
     /\ball rights reserved\b/i.test(text) ||
     /\blicensed under\b/i.test(text) ||
+    // Apache and Elastic headers. Line comments wrap before "contributor license agreements".
+    /^licensed to\b.*\bunder one\b/i.test(text) ||
     /\B@license\b/i.test(text) ||
     /^license\s*:/i.test(text)
   )

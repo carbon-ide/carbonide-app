@@ -732,6 +732,51 @@ describe('doc comments', () => {
     ).toBe('Real header.')
   })
 
+  it('keeps a description that shares its comment with a license line', () => {
+    const doc = (lines: string[]): string | null | undefined =>
+      parseFile(
+        'lib/date.ts',
+        ['/**', ...lines.map((line) => ` * ${line}`), ' */', "import { format } from 'date-fns'"].join('\n')
+      ).doc
+    for (const license of [
+      '@license MIT',
+      '@copyright 2026 Acme',
+      'SPDX-License-Identifier: MIT',
+      'All rights reserved.'
+    ]) {
+      expect(doc(['Date helpers for the blog.', license])).toBe('Date helpers for the blog.')
+      expect(doc(['@file Date helpers for the blog.', license])).toBe('Date helpers for the blog.')
+    }
+    expect(doc(['The MIT License (MIT)', '', 'Copyright (c) 2026 Acme'])).toBeNull()
+    expect(doc(['This file is part of Acme.', '', 'Copyright (c) 2026 Acme'])).toBeNull()
+    expect(doc(['Acme Date', 'Copyright (c) 2026 Acme'])).toBeNull()
+    expect(doc(['@license MIT', 'Date helpers.'])).toBeNull()
+  })
+
+  it('skips contributor license agreement headers', () => {
+    const apache = [
+      'Licensed to the Apache Software Foundation (ASF) under one',
+      'or more contributor license agreements.  See the NOTICE file',
+      'distributed with this work for additional information'
+    ]
+    const elastic = [
+      'Licensed to Elasticsearch B.V. under one or more contributor',
+      'license agreements. Licensed under the Elastic License.'
+    ]
+    for (const header of [apache, elastic]) {
+      const block = ['/*', ...header.map((line) => ` * ${line}`), ' */']
+      const lines = header.map((line) => `// ${line}`)
+      for (const comment of [block, lines]) {
+        expect(
+          parseFile(
+            'lib/asf.ts',
+            [...comment, '', '/** Real header. */', '', 'export const value = 1'].join('\n')
+          ).doc
+        ).toBe('Real header.')
+      }
+    }
+  })
+
   it('reads an MDX comment after front matter', () => {
     expect(parseFile('content/intro.mdx', '{/* Product introduction. */}\n# Intro\n').doc).toBe(
       'Product introduction.'
