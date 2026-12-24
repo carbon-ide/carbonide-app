@@ -145,6 +145,23 @@ describe('doc comments', () => {
         )
       ).functions[0]?.doc
     ).toBe('Formats a value, e.g. a date.')
+
+    expect(
+      parseFile('server/trpc.ts', '/** 1. CONTEXT */\nexport const createContext = () => null\n').functions[0]
+        ?.doc
+    ).toBe('1. CONTEXT')
+    expect(
+      parseFile(
+        'server/trpc.ts',
+        "/** Don't edit this file, unless: 1. You want to change something. */\n\nexport const value = 1\n"
+      ).doc
+    ).toBe("Don't edit this file, unless: 1. You want to change something.")
+    expect(
+      parseFile(
+        'lib/top.ts',
+        ['/** Returns the top 10. Extra detail. */', 'export function top() { return null }'].join('\n')
+      ).functions[0]?.doc
+    ).toBe('Returns the top 10.')
   })
 
   it('does not treat a continued string as a file directive', () => {
@@ -187,6 +204,44 @@ describe('doc comments', () => {
       parseFile('app/globals.css', ['/* stylelint-disable */', '/* Shared colors. */', 'body {}'].join('\n'))
         .doc
     ).toBe('Shared colors.')
+
+    expect(
+      parseFile(
+        'lib/rules.ts',
+        ['/* eslint react/prop-types: 0 */', '/** Real header. */', '', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Real header.')
+    expect(
+      parseFile(
+        'lib/rules.ts',
+        ['// oxlint-disable no-console', '/** Real header. */', '', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Real header.')
+    expect(
+      parseFile(
+        'lib/rules.ts',
+        ['/* istanbul ignore file */', '/** Real header. */', '', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Real header.')
+    expect(
+      parseFile(
+        'app/page.tsx',
+        [
+          "// export const runtime = 'edge'",
+          '/** Home page. */',
+          '',
+          'export default function Page() { return null }'
+        ].join('\n')
+      ).doc
+    ).toBe('Home page.')
+    expect(
+      parseFile(
+        'app/page.tsx',
+        ['// app/page.tsx', '/** Home page. */', '', 'export default function Page() { return null }'].join(
+          '\n'
+        )
+      ).doc
+    ).toBe('Home page.')
   })
 
   it('caps a doc that has no sentence ending', () => {
@@ -236,6 +291,11 @@ describe('doc comments', () => {
         )
       ).doc
     ).toBe('Auth helpers')
+
+    expect(
+      parseFile('lib/auth.ts', "/** Auth helpers. */\nimport { cookies } from 'next/headers'\n").doc
+    ).toBe('Auth helpers.')
+    expect(parseFile('lib/index.ts', "/** Public API. */\nexport * from './auth'\n").doc).toBe('Public API.')
 
     expect(
       parseFile(
@@ -409,5 +469,17 @@ describe('doc comments', () => {
       null,
       'Greets a person.'
     ])
+  })
+
+  it('keeps a JSDoc header on a config file', () => {
+    expect(
+      parseFile(
+        'tailwind.config.js',
+        "/**\n * Theme for the marketing site.\n * @type {import('tailwindcss').Config}\n */\nmodule.exports = { content: [] }\n"
+      ).doc
+    ).toBe('Theme for the marketing site.')
+    expect(parseFile('theme.ts', '/** Theme for the marketing site. */\nexport default { content: [] }\n').doc).toBe(
+      'Theme for the marketing site.'
+    )
   })
 })

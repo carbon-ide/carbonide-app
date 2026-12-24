@@ -141,6 +141,26 @@ describe('sourceHash', () => {
     const shadowed = 'function f() { const f = 1; return f }\n'
     const renamedShadowed = 'function g() { const f = 1; return f }\n'
     expect(sourceHash('lib/f.ts', renamedShadowed, 'g')).toBe(sourceHash('lib/f.ts', shadowed, 'f'))
+
+    const row =
+      'export function row<T>(data: T[], render: (row: T) => string) { return data.map(render) }\n'
+    const tableRow =
+      'export function tableRow<T>(data: T[], render: (row: T) => string) { return data.map(render) }\n'
+    expect(sourceHash('lib/row.ts', tableRow, 'tableRow')).toBe(sourceHash('lib/row.ts', row, 'row'))
+
+    const walk =
+      'export class Tree { walk(nodes: Item[]) { nodes.forEach((node) => this.walk(node.children)) } }\n'
+    const visit =
+      'export class Tree { visit(nodes: Item[]) { nodes.forEach((node) => this.visit(node.children)) } }\n'
+    expect(sourceHash('lib/tree.ts', visit, 'Tree.visit')).toBe(sourceHash('lib/tree.ts', walk, 'Tree.walk'))
+
+    const privateWalk =
+      'export class Tree { #walk(nodes: Item[]) { nodes.forEach((node) => this.#walk(node.children)) } }\n'
+    const privateVisit =
+      'export class Tree { #visit(nodes: Item[]) { nodes.forEach((node) => this.#visit(node.children)) } }\n'
+    expect(sourceHash('lib/tree.ts', privateVisit, 'Tree.#visit')).toBe(
+      sourceHash('lib/tree.ts', privateWalk, 'Tree.#walk')
+    )
   })
 
   it('changes when a newline ends a return, and ignores a comment-only JSX expression', () => {
@@ -184,6 +204,24 @@ describe('sourceHash', () => {
     const propertyThenCall = 'type T = { a; (x): void }\nexport function f(value: T) { return value }\n'
     const method = 'type T = { a(x): void }\nexport function f(value: T) { return value }\n'
     expect(sourceHash('lib/t.ts', propertyThenCall)).not.toBe(sourceHash('lib/t.ts', method))
+
+    const inlineTable =
+      'interface Table<Row extends object, Key extends keyof Row> { rows: Row[]; key: Key }\n'
+    const wrappedTable =
+      'interface Table<\n  Row extends object,\n  Key extends keyof Row,\n> {\n  rows: Row[];\n  key: Key;\n}\n'
+    expect(sourceHash('lib/table.ts', wrappedTable)).toBe(sourceHash('lib/table.ts', inlineTable))
+
+    const inlineFlags = 'type Flags<T> = { [K in keyof T]: boolean }\n'
+    const wrappedFlags = 'type Flags<T> = {\n  [K in keyof T]: boolean;\n}\n'
+    expect(sourceHash('lib/flags.ts', wrappedFlags)).toBe(sourceHash('lib/flags.ts', inlineFlags))
+
+    const inlineTone = "type Tone = 'info' | 'danger'\n"
+    const wrappedTone = "type Tone =\n  | 'info'\n  | 'danger'\n"
+    expect(sourceHash('lib/tone.ts', wrappedTone)).toBe(sourceHash('lib/tone.ts', inlineTone))
+
+    const inlineBoth = 'type Both = { a: string } & { b: number }\n'
+    const wrappedBoth = 'type Both =\n  & { a: string }\n  & { b: number }\n'
+    expect(sourceHash('lib/both.ts', wrappedBoth)).toBe(sourceHash('lib/both.ts', inlineBoth))
   })
 
   it('keeps a method rename stable when the body calls a different function of the old name', () => {

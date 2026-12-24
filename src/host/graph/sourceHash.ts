@@ -297,7 +297,8 @@ function collectDeclarations(
 function declaredNameRange(node: ts.Node): { pos: number; end: number } | null {
   if (
     (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isClassDeclaration(node)) &&
-    node.name
+    node.name &&
+    (ts.isIdentifier(node.name) || ts.isPrivateIdentifier(node.name))
   ) {
     return { pos: node.name.getStart(), end: node.name.end }
   }
@@ -325,8 +326,10 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
     tokens.push(node)
     return tokens
   }
-  if (node.kind === ts.SyntaxKind.SyntaxList && isTypeMemberList(node.parent)) {
-    const members = children.filter((child) => !isCommentNode(child))
+  if (node.kind === ts.SyntaxKind.SyntaxList && isTypeMemberSyntaxList(node)) {
+    const members = children.filter(
+      (child) => !isCommentNode(child) && child.kind !== ts.SyntaxKind.CommaToken
+    )
     for (let idx = 0; idx < members.length; idx += 1) {
       const member = members[idx]
       if (member) {
@@ -339,12 +342,16 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
     return tokens
   }
   const skip = node.kind === ts.SyntaxKind.SyntaxList ? trailingCommaIndex(children) : -1
+  const leading = node.kind === ts.SyntaxKind.SyntaxList ? leadingUnionBarIndex(node, children) : -1
   const memberEnd = isTypeMember(node) ? typeMemberEndIndex(children) : -1
   for (let idx = 0; idx < children.length; idx += 1) {
-    if (idx === skip || idx === memberEnd) {
+    if (idx === skip || idx === leading || idx === memberEnd) {
       continue
     }
     const child = children[idx]
+    if (child && ts.isMappedTypeNode(node) && child.kind === ts.SyntaxKind.SemicolonToken) {
+      continue
+    }
     if (child) {
       leafTokens(child, sourceFile, tokens)
     }
@@ -352,13 +359,39 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
   return tokens
 }
 
-function isTypeMemberList(node: ts.Node | undefined): boolean {
-  return (
-    !!node &&
-    (ts.isTypeLiteralNode(node) ||
-      ts.isInterfaceDeclaration(node) ||
-      ts.isMappedTypeNode(node))
-  )
+function isTypeMemberSyntaxList(list: ts.Node): boolean {
+  const parent = list.parent
+  if (!parent) {
+    return false
+  }
+  if (ts.isTypeLiteralNode(parent) || ts.isMappedTypeNode(parent)) {
+    return true
+  }
+  if (!ts.isInterfaceDeclaration(parent)) {
+    return false
+  }
+  const members = parent.members
+  if (members.length === 0) {
+    return list.getChildCount() === 0
+  }
+  const first = members[0]
+  return !!first && list.pos <= first.pos && first.end <= list.end
+}
+
+function leadingUnionBarIndex(list: ts.Node, children: readonly ts.Node[]): number {
+  const parent = list.parent
+  if (!parent || (!ts.isUnionTypeNode(parent) && !ts.isIntersectionTypeNode(parent))) {
+    return -1
+  }
+  const leading = ts.isUnionTypeNode(parent) ? ts.SyntaxKind.BarToken : ts.SyntaxKind.AmpersandToken
+  for (let idx = 0; idx < children.length; idx += 1) {
+    const child = children[idx]
+    if (!child || isCommentNode(child)) {
+      continue
+    }
+    return child.kind === leading ? idx : -1
+  }
+  return -1
 }
 
 function isTypeMember(node: ts.Node): boolean {
@@ -407,7 +440,10 @@ function tokenKey(token: ts.Node, sourceFile: ts.SourceFile, selfRefs: ReadonlyS
   if (token.kind === ts.SyntaxKind.JsxText) {
     return `${token.kind}:${jsxTextValue(token, sourceFile) ?? ''}`
   }
-  if (token.kind === ts.SyntaxKind.Identifier && selfRefs.has(token.getStart(sourceFile))) {
+  if (
+    (token.kind === ts.SyntaxKind.Identifier || token.kind === ts.SyntaxKind.PrivateIdentifier) &&
+    selfRefs.has(token.getStart(sourceFile))
+  ) {
     return `${token.kind}:#self`
   }
   if (token.kind === ts.SyntaxKind.PlusPlusToken || token.kind === ts.SyntaxKind.MinusMinusToken) {
@@ -458,7 +494,7 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
   const method = ts.isMethodDeclaration(declaration)
   const visit = (node: ts.Node, locals: ReadonlySet<string>, thisBound: boolean): void => {
     if (
-      ts.isIdentifier(node) &&
+      (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) &&
       node.text === name &&
       refersToDeclaredName(node, declaration) &&
       (method ? thisBound : !locals.has(name))
@@ -478,7 +514,7 @@ function declaredName(node: ts.Node): string | null {
   if (
     (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isClassDeclaration(node)) &&
     node.name &&
-    ts.isIdentifier(node.name)
+    (ts.isIdentifier(node.name) || ts.isPrivateIdentifier(node.name))
   ) {
     return node.name.text
   }
@@ -488,7 +524,10 @@ function declaredName(node: ts.Node): string | null {
   return null
 }
 
-function refersToDeclaredName(node: ts.Identifier, declaration: ts.Node): boolean {
+function refersToDeclaredName(
+  node: ts.Identifier | ts.PrivateIdentifier,
+  declaration: ts.Node
+): boolean {
   const method = ts.isMethodDeclaration(declaration)
   const parent = node.parent
   if (!parent) {
@@ -500,17 +539,8 @@ function refersToDeclaredName(node: ts.Identifier, declaration: ts.Node): boolea
   if (method) {
     return false
   }
-  if (
-    (ts.isPropertyAssignment(parent) ||
-      ts.isPropertyDeclaration(parent) ||
-      ts.isPropertySignature(parent) ||
-      ts.isMethodDeclaration(parent) ||
-      ts.isMethodSignature(parent) ||
-      ts.isGetAccessorDeclaration(parent) ||
-      ts.isSetAccessorDeclaration(parent) ||
-      ts.isJsxAttribute(parent)) &&
-    parent.name === node
-  ) {
+  const named = parent as ts.Node & { name?: ts.Node }
+  if (parent !== declaration && named.name === node && !ts.isShorthandPropertyAssignment(parent)) {
     return false
   }
   if (ts.isBindingElement(parent) && parent.propertyName === node) {
@@ -519,7 +549,7 @@ function refersToDeclaredName(node: ts.Identifier, declaration: ts.Node): boolea
   if (ts.isQualifiedName(parent) && parent.right === node) {
     return false
   }
-  if (!ts.isClassDeclaration(declaration)) {
+  if (!ts.isClassDeclaration(declaration) && ts.isIdentifier(node)) {
     if (ts.isTypeReferenceNode(parent) && parent.typeName === node) {
       return false
     }

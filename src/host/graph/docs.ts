@@ -67,7 +67,7 @@ function firstSentenceMatch(text: string): string | null {
   let match = pattern.exec(text)
   while (match) {
     const end = match.index + 1
-    if (!/(?:^|[\s(])(?:e\.g|i\.e)\.$/i.test(text.slice(0, end))) {
+    if (!/(?:(?:^|[\s(])(?:e\.g|i\.e)|(?:^|:\s)\d+)\.$/i.test(text.slice(0, end))) {
       return text.slice(0, end)
     }
     match = pattern.exec(text)
@@ -84,7 +84,7 @@ function headerFromSource(path: string, source: string, existing?: ts.SourceFile
     if (pos >= source.length) {
       break
     }
-    const comment = readComment(source, pos)
+    const comment = readComment(source, pos, false, path)
     if (comment) {
       comments.push({
         body: comment.body,
@@ -103,7 +103,10 @@ function headerFromSource(path: string, source: string, existing?: ts.SourceFile
   }
   const owned = ownedHeaderIndex(path, source, comments, existing)
   const header = owned < 0 ? comments : comments.slice(0, owned)
-  return firstUsableComment(header.map((comment) => comment.body))
+  return firstUsableComment(
+    header.map((comment) => comment.body),
+    path
+  )
 }
 
 function headerFromText(path: string, source: string): string | null {
@@ -116,14 +119,14 @@ function headerFromText(path: string, source: string): string | null {
   const mdx = path.endsWith('.mdx')
   while (pos < source.length) {
     pos = skipSpace(source, pos)
-    const comment = readComment(source, pos, mdx)
+    const comment = readComment(source, pos, mdx, path)
     if (!comment) {
       break
     }
     comments.push(comment.body)
     pos = comment.end
   }
-  return firstUsableComment(comments)
+  return firstUsableComment(comments, path)
 }
 
 function ownedHeaderIndex(
@@ -160,7 +163,12 @@ function ownedHeaderIndex(
   }
   const sourceFile = existing ?? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
   const statement = firstCodeStatement(sourceFile)
-  if (!statement || isImportLike(statement)) {
+  if (
+    !statement ||
+    isImportLike(statement) ||
+    ts.isExportAssignment(statement) ||
+    ts.isExpressionStatement(statement)
+  ) {
     return -1
   }
   const start = statement.getStart(sourceFile)
@@ -194,9 +202,9 @@ function directiveBetween(source: string, from: number, to: number): boolean {
   return false
 }
 
-function firstUsableComment(comments: string[]): string | null {
+function firstUsableComment(comments: string[], path: string): string | null {
   for (const body of comments) {
-    if (shouldSkipComment(body)) {
+    if (shouldSkipComment(body) || isPathComment(path, body) || isCommentedOutStatement(body)) {
       continue
     }
     const sentence = docSentence(body)
@@ -266,14 +274,29 @@ export function shouldSkipComment(body: string): boolean {
     return true
   }
   if (
-    /^(?:eslint-disable|eslint-enable|eslint-env|tslint:|prettier-ignore|biome-ignore|stylelint-disable|stylelint-enable)\b/i.test(
+    /^(?:eslint-disable|eslint-enable|eslint-env|oxlint-disable|oxlint-enable|tslint:|prettier-ignore|biome-ignore|stylelint-disable|stylelint-enable)\b/i.test(
       text
     ) ||
-    /\beslint-disable(?:-next-line|-line)?\b/i.test(text)
+    /\beslint-disable(?:-next-line|-line)?\b/i.test(text) ||
+    /^eslint\s+["']?[@\w/-]+["']?\s*:/.test(text) ||
+    /^(?:istanbul|c8|v8)\s+ignore\b/.test(text)
   ) {
     return true
   }
   return isLicenseComment(text)
+}
+
+function isPathComment(path: string, body: string): boolean {
+  const text = body.replace(/\s+/g, ' ').trim().replace(/^\.\//, '')
+  const normalized = path.replace(/\\/g, '/')
+  const base = normalized.split('/').pop() ?? normalized
+  return text === normalized || text === base
+}
+
+function isCommentedOutStatement(body: string): boolean {
+  return /^(?:import\s|export\s+(?:default\b|const\b|let\b|var\b|function\b|class\b|async\b|type\b|interface\b|enum\b|\*|\{))/.test(
+    body.replace(/\s+/g, ' ').trim()
+  )
 }
 
 function isLicenseComment(body: string): boolean {
@@ -309,7 +332,12 @@ function stripComment(raw: string): string {
     .trim()
 }
 
-function readComment(source: string, pos: number, mdx = false): { body: string; end: number } | null {
+function readComment(
+  source: string,
+  pos: number,
+  mdx = false,
+  path = ''
+): { body: string; end: number } | null {
   if (mdx && source.startsWith('{/*', pos)) {
     const close = source.indexOf('*/}', pos + 3)
     const end = close < 0 ? source.length : close + 3
@@ -324,7 +352,7 @@ function readComment(source: string, pos: number, mdx = false): { body: string; 
       end += 1
     }
     const first = stripComment(source.slice(pos, end))
-    if (shouldSkipComment(first)) {
+    if (shouldSkipComment(first) || isPathComment(path, first) || isCommentedOutStatement(first)) {
       if (!isLicenseComment(first)) {
         return { body: first, end }
       }
@@ -342,7 +370,7 @@ function readComment(source: string, pos: number, mdx = false): { body: string; 
         lineEnd += 1
       }
       const line = stripComment(source.slice(next, lineEnd))
-      if (shouldSkipComment(line)) {
+      if (shouldSkipComment(line) || isPathComment(path, line) || isCommentedOutStatement(line)) {
         break
       }
       lines.push(line)
