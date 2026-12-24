@@ -1,4 +1,14 @@
-import { closeSync, fstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  type BigIntStats
+} from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { InstructionFile } from '../../shared/adapters'
 
@@ -6,6 +16,7 @@ const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', 'AGENT.md'] as const
 const RULE_DIRS = ['.claude/rules', '.cursor/rules'] as const
 const MAX_FILE_BYTES = 256_000
 const MAX_FILES = 32
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
 
 function containedPath(root: string, absolutePath: string): string | null {
   return containedRealPath(root, realpathSync(absolutePath))
@@ -20,12 +31,60 @@ function containedRealPath(root: string, realPath: string): string | null {
   return realPath
 }
 
-function openedRealPath(fd: number): string {
+function descriptorRealPath(fd: number): string | null {
+  if (process.platform !== 'linux') {
+    return null
+  }
   try {
     return realpathSync(`/proc/self/fd/${fd}`)
   } catch {
-    return realpathSync(`/dev/fd/${fd}`)
+    return null
   }
+}
+
+function sameFile(left: BigIntStats, right: BigIntStats): boolean {
+  if (left.ino === 0n || right.ino === 0n || left.ino !== right.ino) {
+    return false
+  }
+  if (left.dev !== 0n && right.dev !== 0n && left.dev !== right.dev) {
+    return false
+  }
+  return true
+}
+
+function openedFileStillNamed(fd: number, opened: BigIntStats, realPath: string): boolean {
+  const named = lstatSync(realPath, { bigint: true })
+  if (!named.isFile() || named.isSymbolicLink()) {
+    return false
+  }
+  const confirm = openSync(realPath, OPEN_FLAGS)
+  try {
+    const confirmed = fstatSync(confirm, { bigint: true })
+    const current = fstatSync(fd, { bigint: true })
+    const again = lstatSync(realPath, { bigint: true })
+    return (
+      confirmed.isFile() &&
+      sameFile(opened, confirmed) &&
+      sameFile(current, confirmed) &&
+      again.isFile() &&
+      !again.isSymbolicLink() &&
+      sameFile(confirmed, again)
+    )
+  } finally {
+    closeSync(confirm)
+  }
+}
+
+function openedFileIsInside(root: string, absolutePath: string, fd: number, opened: BigIntStats): boolean {
+  const descriptorPath = descriptorRealPath(fd)
+  if (descriptorPath) {
+    return containedRealPath(root, descriptorPath) !== null
+  }
+  const realPath = containedRealPath(root, realpathSync(absolutePath))
+  if (!realPath) {
+    return false
+  }
+  return openedFileStillNamed(fd, opened, realPath)
 }
 
 function readOpenedFile(fd: number, size: number): string {
@@ -44,15 +103,18 @@ function readOpenedFile(fd: number, size: number): string {
 function readBoundedFile(root: string, absolutePath: string): InstructionFile | null {
   let fd: number | undefined
   try {
-    fd = openSync(absolutePath, 'r')
-    const opened = fstatSync(fd)
-    if (!opened.isFile() || opened.size <= 0 || opened.size > MAX_FILE_BYTES) {
+    fd = openSync(absolutePath, OPEN_FLAGS)
+    const opened = fstatSync(fd, { bigint: true })
+    if (!opened.isFile() || opened.size <= 0n || opened.size > BigInt(MAX_FILE_BYTES)) {
       return null
     }
-    if (!containedRealPath(root, openedRealPath(fd))) {
+    if (!openedFileIsInside(root, absolutePath, fd, opened)) {
       return null
     }
-    const text = readOpenedFile(fd, opened.size)
+    const text = readOpenedFile(fd, Number(opened.size))
+    if (!openedFileIsInside(root, absolutePath, fd, opened)) {
+      return null
+    }
     const path = relative(root, absolutePath).replace(/\\/g, '/')
     if (!path || path === '..' || path.startsWith('../')) {
       return null

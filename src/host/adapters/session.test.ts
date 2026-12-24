@@ -1,4 +1,4 @@
-import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -388,6 +388,32 @@ describe('createSessionHost', () => {
       return
     }
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
+    host.stopSessionsIn(project)
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('stops a run after the alias used to start it is removed', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-adapter-alias-gone-')), 'project')
+    symlinkSync(project, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Leave after the alias disappears',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
+    rmSync(alias)
     host.stopSessionsIn(project)
     const ended = await waitFor(
       events,

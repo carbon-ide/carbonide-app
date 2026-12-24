@@ -42,6 +42,8 @@ export type SessionHost = {
   startedSessionCount: () => number
   close: () => void
   stopSessionsIn: (root: string) => void
+  nextRunId: () => number
+  stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
 
 type SessionRecord = {
@@ -53,6 +55,7 @@ type SessionRecord = {
 
 type LiveSession = SessionRecord & {
   runId: number
+  canonicalCwd: string
   handle: AdapterSessionHandle | null
   cancelRequested: boolean
   pendingPermission: string | null
@@ -75,8 +78,12 @@ function resolvedPath(path: string): string {
   }
 }
 
+function canonicalDirectory(path: string): string {
+  return resolvedPath(path)
+}
+
 function cwdBelongsTo(root: string, cwd: string): boolean {
-  const contained = relative(resolvedPath(root), resolvedPath(cwd))
+  const contained = relative(resolvedPath(root), cwd)
   return contained === '' || (contained !== '..' && !contained.startsWith(`..${sep}`) && !isAbsolute(contained))
 }
 
@@ -176,6 +183,7 @@ export function createSessionHost(
     const live: LiveSession = {
       ...record,
       runId,
+      canonicalCwd: canonicalDirectory(record.cwd),
       handle: null,
       cancelRequested: false,
       pendingPermission: null,
@@ -318,7 +326,16 @@ export function createSessionHost(
       stopLiveSessions(sessions, () => true)
     },
     stopSessionsIn: (root) => {
-      stopLiveSessions(sessions, (live) => cwdBelongsTo(root, live.cwd))
+      stopLiveSessions(sessions, (live) => cwdBelongsTo(root, live.canonicalCwd))
+    },
+    nextRunId: () => nextRunId,
+    stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
+      stopLiveSessions(sessions, (live) => {
+        if (live.runId < marker || !cwdBelongsTo(attemptedRoot, live.canonicalCwd)) {
+          return false
+        }
+        return !keptRoot || !cwdBelongsTo(keptRoot, live.canonicalCwd)
+      })
     }
   }
 }

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -85,6 +85,16 @@ while (Date.now() < end) {
     }
 
     expect(loadedTexts.has('Do not load this.')).toBe(false)
+  })
+
+  it('skips a FIFO at an instruction path without waiting for a writer', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-fifo-'))
+    execFileSync('mkfifo', [join(cwd, 'AGENTS.md')])
+    writeFileSync(join(cwd, 'CLAUDE.md'), 'Keep this.')
+
+    const started = Date.now()
+    expect(loadProjectInstructions(cwd)).toEqual([{ path: 'CLAUDE.md', text: 'Keep this.' }])
+    expect(Date.now() - started).toBeLessThan(1000)
   })
 
   it('loads an in-worktree instruction target whose name starts with two dots', () => {

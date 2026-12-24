@@ -410,6 +410,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    const openMarker = sessions.nextRunId()
     let check: Awaited<ReturnType<typeof detect>>
     let detectTimer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -450,6 +451,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           await closeWatcher()
           sessions.stopSessionsIn(failedDuringOpen)
         }
+        sessions.stopSessionsStartedIn(openMarker, request.path, currentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
@@ -467,6 +469,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         if (lostRoot) {
           sessions.stopSessionsIn(lostRoot)
         }
+        sessions.stopSessionsStartedIn(openMarker, request.path, currentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
@@ -486,6 +489,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         if (lostRoot) {
           sessions.stopSessionsIn(lostRoot)
         }
+        sessions.stopSessionsStartedIn(openMarker, request.path, currentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
