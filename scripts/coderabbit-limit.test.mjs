@@ -932,6 +932,14 @@ describe('fallback review diff', () => {
     expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
     expect(workflow).toContain('CodeRabbit resumed pull request')
     expect(workflow).not.toContain('Reviewing anyway')
+    const saveHelper = workflow.indexOf('cp scripts/coderabbit-limit.mjs "$RUNNER_TEMP/coderabbit-limit.mjs"')
+    const reviewCheckout = workflow.indexOf('ref: ${{ steps.pr.outputs.head_sha }}')
+    expect(saveHelper).toBeGreaterThan(-1)
+    expect(reviewCheckout).toBeGreaterThan(saveHelper)
+    expect(workflow).toContain('node "$RUNNER_TEMP/coderabbit-limit.mjs" --paused')
+    expect(workflow).not.toContain(
+      'ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node scripts/coderabbit-limit.mjs --paused'
+    )
   })
 })
 

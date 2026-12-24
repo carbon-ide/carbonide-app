@@ -156,6 +156,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Save the trusted CodeRabbit helper
+        if: steps.pr.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          cp scripts/coderabbit-limit.mjs "$RUNNER_TEMP/coderabbit-limit.mjs"
+
       - name: Pin the comparison base
         id: comparison
         if: steps.pr.outputs.skip != 'true'
@@ -449,7 +455,7 @@ jobs:
             sleep 10
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/resume-check-runs.json
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-comments.json
-            if ! CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node scripts/coderabbit-limit.mjs --paused; then
+            if ! CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --paused; then
               echo "CodeRabbit resumed pull request ${PR_NUMBER}"
               exit 0
             fi
