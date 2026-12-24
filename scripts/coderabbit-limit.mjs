@@ -255,12 +255,12 @@ export function codeRabbitPauseOwnedByWorkflow(comments) {
       if (byTime !== 0) return byTime
       return Number(left?.id ?? 0) - Number(right?.id ?? 0)
     })
+  let start = 0
+  for (let index = 0; index < commands.length; index += 1) {
+    if (commandText(commands[index]) === CODERABBIT_RESUME_COMMENT) start = index + 1
+  }
   let owned = false
-  for (const command of commands) {
-    if (commandText(command) === CODERABBIT_RESUME_COMMENT) {
-      owned = false
-      continue
-    }
+  for (const command of commands.slice(start)) {
     const login = String(command?.user?.login ?? '')
     if (login !== 'github-actions' && login !== 'github-actions[bot]') return false
     owned = true

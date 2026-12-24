@@ -1584,6 +1584,28 @@ describe('codeRabbitReviewsPaused', () => {
         }
       ])
     ).toBe(false)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'lejio' },
+          body: '@coderabbitai pause'
+        },
+        {
+          id: 2,
+          created_at: '2026-12-24T01:05:00Z',
+          user: { login: 'lejio' },
+          body: '@coderabbitai resume'
+        },
+        {
+          id: 3,
+          created_at: '2026-12-24T01:10:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        }
+      ])
+    ).toBe(true)
   })
 
   it('does not treat the resume command as CodeRabbit acknowledgement', () => {
