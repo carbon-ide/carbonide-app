@@ -135,6 +135,24 @@ jobs:
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
+                  comments(first: 100, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      userContentEdits(first: 50) {
+                        nodes { editedAt diff }
+                      }
+                    }
+                  }
+                }
+              }
+            }' \
+            -f owner="${GITHUB_REPOSITORY_OWNER}" \
+            -f name="${GITHUB_REPOSITORY#*/}" \
+            -F number="$PR_NUMBER" > /tmp/comment-edits.json
+          gh api graphql --paginate --slurp \
+            -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
                   reviewThreads(first: 100, after: $endCursor) {
                     pageInfo { hasNextPage endCursor }
                     nodes {
@@ -196,6 +214,7 @@ jobs:
             CHECK_RUNS_PATH=/tmp/check-runs.json \
             PULL_REVIEWS_PATH=/tmp/pull-reviews.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
+            COMMENT_EDIT_GRAPHQL_PATH=/tmp/comment-edits.json \
             node scripts/review-loop.mjs
           reason=$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const text = readFileSync(process.env.GITHUB_OUTPUT, "utf8"); const line = text.split("\n").find((entry) => entry.startsWith("reason=")); console.log(line ? line.slice(7) : "")')
           if [[ "$reason" == *"too many times"* ]] || [[ "$reason" == *"needs a person"* ]]; then
@@ -294,6 +313,24 @@ jobs:
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
+                  comments(first: 100, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      userContentEdits(first: 50) {
+                        nodes { editedAt diff }
+                      }
+                    }
+                  }
+                }
+              }
+            }' \
+            -f owner="${GITHUB_REPOSITORY_OWNER}" \
+            -f name="${GITHUB_REPOSITORY#*/}" \
+            -F number="$PR_NUMBER" > /tmp/comment-edits.json
+          gh api graphql --paginate --slurp \
+            -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
                   reviewThreads(first: 100, after: $endCursor) {
                     pageInfo { hasNextPage endCursor }
                     nodes {
@@ -358,6 +395,7 @@ jobs:
             CHECK_RUNS_PATH=/tmp/check-runs.json \
             PULL_REVIEWS_PATH=/tmp/pull-reviews.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
+            COMMENT_EDIT_GRAPHQL_PATH=/tmp/comment-edits.json \
             node "$RUNNER_TEMP/loop-scripts/review-loop.mjs" > /tmp/redecide.txt
           action=$(sed -n 's/^\([^:]*\):.*/\1/p' /tmp/redecide.txt | head -1)
           if [ "$action" != "$EXPECTED_ACTION" ]; then

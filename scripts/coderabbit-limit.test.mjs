@@ -978,6 +978,9 @@ describe('fallback review diff', () => {
     expect(workflow).toContain("always() && steps.pause.outputs.resume == 'true'")
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --paused')
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --confirmed-paused')
+    expect(workflow).toContain('COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json')
+    expect(workflow).toContain('node scripts/coderabbit-limit.mjs --owned-pause')
+    expect(workflow).toContain('/tmp/pause-comment-edits.json')
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --busy')
     expect(workflow.indexOf('Skip if CodeRabbit is still reviewing this head')).toBeGreaterThan(
       workflow.indexOf('Pause CodeRabbit for the Claude review')
@@ -1035,6 +1038,18 @@ describe('codeRabbitReviewsPaused', () => {
         body: 'The walkthrough says reviews paused after five commits.'
       })
     ).toBe(false)
+    expect(
+      commentIndicatesPausedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: 'The walkthrough says reviews have been paused after the command.'
+      })
+    ).toBe(false)
+    expect(
+      commentIndicatesPausedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: '> Reviews have been paused'
+      })
+    ).toBe(true)
     expect(
       codeRabbitReviewsPaused({
         checks: [

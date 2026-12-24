@@ -12,6 +12,7 @@ import {
   hasWritePermission,
   isCodeRabbitLogin,
   isReviewBotLogin,
+  readCommentEdits,
   reviewIndicatesFinishedHead,
   workflowOwnsPause
 } from './coderabbit-limit.mjs'
@@ -672,6 +673,7 @@ export function decideReviewLoop({
   checks,
   reviews,
   threads,
+  edits = [],
   roundCutoff
 }) {
   const head = String(headSha ?? '')
@@ -686,7 +688,7 @@ export function decideReviewLoop({
   }
 
   const latest = latestLoopState(comments)
-  const paused = codeRabbitReviewsPaused({ checks, comments })
+  const paused = codeRabbitReviewsPaused({ checks, comments, edits })
   const reviewing = codeRabbitReviewing({ checks, reviews, sha: head })
   const coderabbitDone = codeRabbitFinishedHead({ checks, reviews, sha: head })
   const claudeDone = claudeReviewFinished({ comments, sha: head, baseSha: base })
@@ -771,7 +773,7 @@ export function decideReviewLoop({
     paused &&
     !coderabbitDone &&
     !claudeDone &&
-    !workflowOwnsPause(comments)
+    !workflowOwnsPause(comments, edits)
   ) {
     const decision = act(
       ACTIONS.AWAIT_NEXT_REVIEW,
@@ -883,6 +885,7 @@ function mainDecide() {
     checks: readJson(process.env.CHECK_RUNS_PATH),
     reviews: flattenComments(readJson(process.env.PULL_REVIEWS_PATH)),
     threads: readJson(process.env.REVIEW_THREADS_PATH),
+    edits: readCommentEdits(process.env.COMMENT_EDIT_GRAPHQL_PATH),
     roundCutoff: process.env.ROUND_CUTOFF
   })
   console.log(`${decision.action}: ${decision.reason}`)

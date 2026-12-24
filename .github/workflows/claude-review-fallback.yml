@@ -246,6 +246,24 @@ jobs:
           set -euo pipefail
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
+          gh api graphql --paginate --slurp \
+            -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  comments(first: 100, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      userContentEdits(first: 50) {
+                        nodes { editedAt diff }
+                      }
+                    }
+                  }
+                }
+              }
+            }' \
+            -f owner="${GITHUB_REPOSITORY_OWNER}" \
+            -f name="${GITHUB_REPOSITORY#*/}" \
+            -F number="$PR_NUMBER" > /tmp/pause-comment-edits.json
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
             const pages = JSON.parse(readFileSync("/tmp/pause-comments.json", "utf8"));
@@ -265,14 +283,14 @@ jobs:
           COMMENTS_PATH=/tmp/pause-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
           paused=false
           confirmed=false
-          if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --paused; then
+          if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json node scripts/coderabbit-limit.mjs --paused; then
             paused=true
           fi
-          if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
+          if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
             confirmed=true
           fi
           owns=false
-          if node --input-type=module -e 'import { readFileSync } from "node:fs"; import { workflowOwnsPause, flattenComments } from "./scripts/coderabbit-limit.mjs"; const comments = flattenComments(JSON.parse(readFileSync("/tmp/pause-comments.json", "utf8"))); process.exit(workflowOwnsPause(comments) ? 0 : 1)'; then
+          if ISSUE_COMMENTS_PATH=/tmp/pause-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json node scripts/coderabbit-limit.mjs --owned-pause; then
             owns=true
           fi
           if [ "$paused" = true ] && [ "$confirmed" = true ]; then
@@ -300,8 +318,26 @@ jobs:
             sleep 10
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
+            gh api graphql --paginate --slurp \
+              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    comments(first: 100, after: $endCursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        userContentEdits(first: 50) {
+                          nodes { editedAt diff }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' \
+              -f owner="${GITHUB_REPOSITORY_OWNER}" \
+              -f name="${GITHUB_REPOSITORY#*/}" \
+              -F number="$PR_NUMBER" > /tmp/pause-comment-edits.json
             COMMENTS_PATH=/tmp/pause-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
-            if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
+            if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
               echo "CodeRabbit paused pull request ${PR_NUMBER}"
               exit 0
             fi

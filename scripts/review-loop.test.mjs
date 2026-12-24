@@ -986,6 +986,35 @@ describe('decideReviewLoop', () => {
     ).toMatchObject({ action: ACTIONS.IDLE, reason: 'review loop ran too many times' })
   })
 
+  it('does not treat a person pause as current after the Resume reviews box is checked', () => {
+    const paused = {
+      headSha: 'abc123',
+      baseSha: 'base',
+      comments: [
+        {
+          id: 4,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'lejio' },
+          permission: 'admin',
+          body: '@coderabbitai pause'
+        }
+      ],
+      checks: [],
+      reviews: [],
+      threads: [coderabbitThread]
+    }
+    expect(decideReviewLoop(paused)).toMatchObject({
+      action: ACTIONS.IDLE,
+      reason: 'CodeRabbit is paused while Claude reviews'
+    })
+    expect(
+      decideReviewLoop({
+        ...paused,
+        edits: [{ id: 5, editedAt: '2026-12-24T02:00:00Z', diff: '- [x] Resume reviews' }]
+      }).reason
+    ).not.toBe('CodeRabbit is paused while Claude reviews')
+  })
+
   it('does not apply comments while CodeRabbit is paused for a Claude review', () => {
     expect(
       decideReviewLoop({
@@ -1139,6 +1168,7 @@ describe('review loop workflow', () => {
     expect(workflow).not.toContain('Grep,Glob')
     expect(workflow).toContain('`${logins.join("\\n")}\\n`')
     expect(workflow).toContain('[...comments, ...threads]')
+    expect(workflow).toContain('COMMENT_EDIT_GRAPHQL_PATH=/tmp/comment-edits.json')
     expect(workflow).toContain('concurrency:')
     expect(workflow).toContain('cancel-in-progress: false')
     expect(workflow).toContain('if: failure() && steps.current.outputs.stale != \'true\'')

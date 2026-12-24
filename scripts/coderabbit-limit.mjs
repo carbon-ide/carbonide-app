@@ -9,7 +9,7 @@ const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
 const PAUSED_CHECK_TITLE = 'Review paused'
 const PAUSED_HEADING = /(?:^|\n)[> \t]*(?:#+[ \t]*)?reviews paused\b/i
-const PAUSED_REPLY = /\breviews (?:have been |have |are )paused\b/i
+const PAUSED_REPLY = /(?:^|\n)[> \t]*(?:#+[ \t]*)?reviews (?:have been |have |are )paused\b/i
 const RESUME_CHECKBOX = /\[[xX]\][^\n]*Resume reviews/
 const MAX_FALLBACK_FAILURES = 2
 const FALLBACK_FAILURE_WINDOW_MS = 60 * 60 * 1000
@@ -684,7 +684,7 @@ function mainDedup() {
   writeDedupOutputs(decision)
 }
 
-function readCommentEdits(path) {
+export function readCommentEdits(path) {
   if (!path) return []
   const pages = JSON.parse(readFileSync(path, 'utf8'))
   const responses = Array.isArray(pages) ? pages : [pages]
