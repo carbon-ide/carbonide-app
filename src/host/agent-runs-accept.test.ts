@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -153,6 +153,68 @@ describe('accept rollback', () => {
     expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
     expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
     host.discard(started.run.id)
+  })
+
+  it('removes an added file on rollback when the isolated copy changed after staging', () => {
+    const project = initProject()
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const added = join(started.run.cwd, 'app/new.tsx')
+    writeFileSync(added, 'export const added = 1\n')
+    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    faults.beforeCopy = (to) => {
+      if (to.includes('accept-backup')) {
+        writeFileSync(added, 'export const added = 2\n')
+      }
+    }
+    faults.failRenameTo = join(project, 'lib/value.ts')
+    const accepted = host.accept(started.run.id, project)
+    expect(readFileSync(added, 'utf8')).toContain('added = 2')
+    expect(accepted.ok).toBe(false)
+    if (!accepted.ok) {
+      expect(accepted.error).toContain('The open project is unchanged.')
+    }
+    expect(existsSync(join(project, 'app/new.tsx'))).toBe(false)
+    expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
+    expect(existsSync(join(runsDir, started.run.id, 'accept-staged'))).toBe(false)
+    host.discard(started.run.id)
+  })
+
+  it('recovers an interrupted accept after a restart when the isolated copy changed after staging', () => {
+    const project = initProject()
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const isolated = join(started.run.cwd, 'app/page.tsx')
+    writeFileSync(isolated, 'export default function Reviewed() { return null }\n')
+    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    faults.beforeCopy = (to) => {
+      if (to.includes('accept-backup')) {
+        writeFileSync(isolated, 'export default function Unreviewed() { return null }\n')
+      }
+    }
+    faults.failRenameTo = join(project, 'lib/value.ts')
+    faults.failRestoreTo = join(project, 'app/page.tsx')
+    expect(host.accept(started.run.id, project).ok).toBe(false)
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Reviewed')
+    faults.beforeCopy = null
+    faults.failRenameTo = ''
+    faults.failRestoreTo = ''
+    faults.failRestore = false
+    const restarted = createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
+    expect(restarted.discard(started.run.id).ok).toBe(true)
   })
 
   it('restores a file mode when a later accept write fails', () => {

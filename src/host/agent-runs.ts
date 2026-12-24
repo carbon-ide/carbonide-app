@@ -1846,7 +1846,8 @@ function restoreBackupSpelling(
   openRoot: string,
   relativePath: string,
   runRoot?: string | null,
-  startSnapshot?: Record<string, string> | null
+  startSnapshot?: Record<string, string> | null,
+  writtenRoot = runRoot
 ): void {
   const parts = relativePath.split('/').filter(Boolean)
   let current = openRoot
@@ -1883,7 +1884,8 @@ function restoreBackupSpelling(
       // Rename the other folder only when the run itself moved that folder to the new spelling.
       if (
         runRoot &&
-        (pathExistsExact(runRoot, originalRelative) || !sameEntryContent(from, join(runRoot, occupantRelative)))
+        writtenRoot &&
+        (pathExistsExact(runRoot, originalRelative) || !sameEntryContent(from, join(writtenRoot, occupantRelative)))
       ) {
         return
       }
@@ -1911,12 +1913,14 @@ function occupantDiffersFromRun(openRoot: string, runRoot: string | null | undef
   return !sameEntryContent(join(openRoot, openSpelling), join(runRoot, runSpelling))
 }
 
+// writtenRoot holds the bytes accept wrote. The live isolated copy can change after they were staged.
 function restoreAcceptTargets(
   openRoot: string,
   backupRoot: string,
   paths: string[],
   runRoot?: string | null,
-  startSnapshot?: Record<string, string> | null
+  startSnapshot?: Record<string, string> | null,
+  writtenRoot = runRoot
 ): string[] {
   const absent = paths.filter((relativePath) => !exactSpellingPresent(backupRoot, relativePath))
   const present = paths.filter((relativePath) => exactSpellingPresent(backupRoot, relativePath))
@@ -1933,10 +1937,10 @@ function restoreAcceptTargets(
     const backupPath = join(backupRoot, relativePath)
     try {
       if (exactSpellingPresent(backupRoot, relativePath)) {
-        if (occupantDiffersFromRun(openRoot, runRoot, relativePath)) {
+        if (occupantDiffersFromRun(openRoot, writtenRoot, relativePath)) {
           continue
         }
-        restoreBackupSpelling(openRoot, relativePath, runRoot, startSnapshot)
+        restoreBackupSpelling(openRoot, relativePath, runRoot, startSnapshot, writtenRoot)
         const parent = dirname(openPath)
         const base = relativePath.split('/').at(-1) ?? relativePath
         // A case-sensitive disk can keep Button.tsx beside button.tsx. Remove the other spelling only when both names are the same file.
@@ -1958,8 +1962,8 @@ function restoreAcceptTargets(
           copyFile(backupPath, openPath)
         }
       } else if (pathExistsExact(openRoot, relativePath)) {
-        if (runRoot) {
-          const runPath = exactOpenPath(runRoot, relativePath)
+        if (writtenRoot) {
+          const runPath = exactOpenPath(writtenRoot, relativePath)
           const currentPath = exactOpenPath(openRoot, relativePath)
           if (runPath && currentPath && !sameEntryContent(currentPath, runPath)) {
             continue
@@ -2153,6 +2157,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return join(runDirFor(runsDir, record), 'accept-backup')
   }
 
+  function stagedRootFor(record: RunRecord): string {
+    return join(runDirFor(runsDir, record), 'accept-staged')
+  }
+
   function restoreInterruptedAccept(record: RunRecord): { failed: string[]; leftAlone: string[] } {
     if (!record.applying || record.applyTargets.length === 0) {
       return { failed: [], leftAlone: [] }
@@ -2170,6 +2178,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       return { failed: [...record.applyTargets], leftAlone: [] }
     }
     removeAcceptTemps(record.canonicalRoot, record.applyTargets)
+    // Accept writes the staged copies. A run interrupted by an older version has only the isolated copy.
+    const stagedRoot = stagedRootFor(record)
+    const writtenRoot = existsSync(stagedRoot) ? stagedRoot : record.cwd
     const failed: string[] = []
     const leftAlone: string[] = []
     const settled = new Set<string>()
@@ -2177,15 +2188,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     for (const relativePath of [...record.applyTargets].sort((left, right) => right.length - left.length)) {
       const startHash = record.snapshot[relativePath]
       const openFolded = caseFoldedRelativePath(record.canonicalRoot, relativePath)
-      const runFolded = existsSync(record.cwd)
-        ? foldedRunPath(record.cwd, record.canonicalRoot, relativePath)
+      const runFolded = existsSync(writtenRoot)
+        ? foldedRunPath(writtenRoot, record.canonicalRoot, relativePath)
         : null
       const matchesStart =
         sameBackupContent(record.canonicalRoot, backupRoot, relativePath) ||
         (startHash !== undefined && openHashExact(record.canonicalRoot, relativePath) === startHash)
       let matchesReview = sameEntryContent(
         openFolded ? join(record.canonicalRoot, openFolded) : null,
-        runFolded ? join(record.cwd, runFolded) : null
+        runFolded ? join(writtenRoot, runFolded) : null
       )
       // Accept deletes the old spelling before it writes the new one. If it stops between those steps, the original is simply missing.
       // A file the run still has, and the open project no longer has, is a later deletion.
@@ -2193,24 +2204,24 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         !matchesReview &&
         !openFolded &&
         pathPresent(join(backupRoot, relativePath)) &&
-        !(existsSync(record.cwd) && pathExistsExact(record.cwd, relativePath))
+        !(existsSync(writtenRoot) && pathExistsExact(writtenRoot, relativePath))
       ) {
         matchesReview = true
       }
       // A run that replaced this file with a folder can leave the path empty, or leave only the run's own nested files.
       if (
         !matchesReview &&
-        existsSync(record.cwd) &&
-        reviewReplacedFileWithFolder(record.cwd, relativePath) &&
+        existsSync(writtenRoot) &&
+        reviewReplacedFileWithFolder(writtenRoot, relativePath) &&
         Boolean(record.snapshot[relativePath]) &&
         pathPresent(join(backupRoot, relativePath)) &&
-        !openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, settled, record.cwd)
+        !openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, settled, writtenRoot)
       ) {
         matchesReview = true
       }
       if (matchesStart) {
         const openPath = exactOpenPath(record.canonicalRoot, relativePath)
-        const runPath = existsSync(record.cwd) ? exactOpenPath(record.cwd, relativePath) : null
+        const runPath = existsSync(writtenRoot) ? exactOpenPath(writtenRoot, relativePath) : null
         // Contents already match the start. Put the original mode back only while the file still has the run's mode.
         if (openPath && runPath && entryMode(openPath) === entryMode(runPath)) {
           restoreBackupMode(record.canonicalRoot, backupRoot, relativePath)
@@ -2235,7 +2246,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           backupRoot,
           restorePaths,
           record.cwd,
-          record.snapshot
+          record.snapshot,
+          writtenRoot
         )
         for (const relativePath of restorePaths) {
           if (unrestored.includes(relativePath)) {
@@ -2627,7 +2639,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
       }
       const reviewed = record.reviewSnapshot
-      const stagedRoot = join(runDirFor(runsDir, record), 'accept-staged')
+      const stagedRoot = stagedRootFor(record)
       const removeStaged = (): void => {
         try {
           rmSync(stagedRoot, { recursive: true, force: true })
@@ -2688,8 +2700,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             removeEmptyParents(openRoot, relativePath)
           }
         } catch (error) {
-          removeStaged()
-          const unrestored = restoreAcceptTargets(openRoot, backupRoot, targets, record.cwd, record.snapshot)
+          const unrestored = restoreAcceptTargets(
+            openRoot,
+            backupRoot,
+            targets,
+            record.cwd,
+            record.snapshot,
+            stagedRoot
+          )
           if (unrestored.length === 0) {
             record.applying = false
             record.applyTargets = []
@@ -2698,6 +2716,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             } catch {
               // The project is restored. The next launch clears the flag if the record is stale.
             }
+            // A file that was not restored still needs the staged copies for the next recovery.
+            removeStaged()
           }
           const restored =
             unrestored.length > 0
