@@ -36,7 +36,10 @@ export function collectSourceHashes(
   for (const [path, source] of [...texts.entries()].sort(([left], [right]) =>
     left < right ? -1 : left > right ? 1 : 0
   )) {
-    files[path] = digest(fileTokens(path, source, indexes))
+    const hash = hashOrSkip(() => digest(fileTokens(path, source, indexes)))
+    if (hash) {
+      files[path] = hash
+    }
   }
 
   const symbols: Record<string, string> = {}
@@ -48,9 +51,14 @@ export function collectSourceHashes(
     if (source === undefined) {
       continue
     }
-    const tokens = symbolTokens(node.file, source, node.symbol, indexes)
-    if (tokens) {
-      symbols[node.id] = digest(tokens)
+    const file = node.file
+    const symbol = node.symbol
+    const hash = hashOrSkip(() => {
+      const tokens = symbolTokens(file, source, symbol, indexes)
+      return tokens ? digest(tokens) : null
+    })
+    if (hash) {
+      symbols[node.id] = hash
     }
   }
 
@@ -96,7 +104,7 @@ function tokenKeys(
       continue
     }
     const previous = tokens[idx - 1]
-    if (previous && insertsSemicolon(previous, token, tokens[idx - 2], sourceFile)) {
+    if (previous && insertsSemicolon(previous, token, sourceFile)) {
       keys.push('asi')
     }
     keys.push(tokenKey(token, sourceFile, selfRefs))
@@ -226,28 +234,46 @@ function declaredNameRange(node: ts.Node): { pos: number; end: number } | null {
   return null
 }
 
-function leafTokens(node: ts.Node, sourceFile: ts.SourceFile): ts.Node[] {
+function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: ts.Node[] = []): ts.Node[] {
   if (isCommentNode(node)) {
-    return []
+    return tokens
   }
   if (ts.isJsxExpression(node) && node.expression === undefined) {
-    return []
+    return tokens
   }
   const children = node.getChildren(sourceFile)
   if (children.length === 0) {
     if (node.kind === ts.SyntaxKind.EndOfFileToken || node.kind === ts.SyntaxKind.SyntaxList) {
-      return []
+      return tokens
     }
     if (node.kind === ts.SyntaxKind.JsxText && jsxTextValue(node, sourceFile) === null) {
-      return []
+      return tokens
     }
-    return [node]
+    tokens.push(node)
+    return tokens
   }
-  const tokens: ts.Node[] = []
-  for (const child of children) {
-    tokens.push(...leafTokens(child, sourceFile))
+  const skip = node.kind === ts.SyntaxKind.SyntaxList ? trailingCommaIndex(children) : -1
+  for (let idx = 0; idx < children.length; idx += 1) {
+    if (idx === skip) {
+      continue
+    }
+    const child = children[idx]
+    if (child) {
+      leafTokens(child, sourceFile, tokens)
+    }
   }
   return tokens
+}
+
+function trailingCommaIndex(children: readonly ts.Node[]): number {
+  for (let idx = children.length - 1; idx >= 0; idx -= 1) {
+    const child = children[idx]
+    if (!child || isCommentNode(child)) {
+      continue
+    }
+    return child.kind === ts.SyntaxKind.CommaToken ? idx : -1
+  }
+  return -1
 }
 
 function isCommentNode(node: ts.Node): boolean {
@@ -265,46 +291,43 @@ function tokenKey(token: ts.Node, sourceFile: ts.SourceFile, selfRefs: ReadonlyS
   if (token.kind === ts.SyntaxKind.Identifier && selfRefs.has(token.getStart(sourceFile))) {
     return `${token.kind}:self`
   }
+  if (token.kind === ts.SyntaxKind.PlusPlusToken || token.kind === ts.SyntaxKind.MinusMinusToken) {
+    const fix = token.parent && ts.isPrefixUnaryExpression(token.parent) ? 'prefix' : 'postfix'
+    return `${token.kind}:${fix}`
+  }
   return `${token.kind}:${normalizeNewlines(token.getText(sourceFile))}`
 }
 
-function insertsSemicolon(
-  previous: ts.Node,
-  next: ts.Node,
-  beforePrevious: ts.Node | undefined,
-  sourceFile: ts.SourceFile
-): boolean {
+function insertsSemicolon(previous: ts.Node, next: ts.Node, sourceFile: ts.SourceFile): boolean {
   const previousLine = sourceFile.getLineAndCharacterOfPosition(previous.getStart(sourceFile)).line
   const nextLine = sourceFile.getLineAndCharacterOfPosition(next.getStart(sourceFile)).line
   if (nextLine <= previousLine) {
     return false
   }
-  if (
-    previous.kind === ts.SyntaxKind.ReturnKeyword ||
-    previous.kind === ts.SyntaxKind.ThrowKeyword ||
-    previous.kind === ts.SyntaxKind.BreakKeyword ||
-    previous.kind === ts.SyntaxKind.ContinueKeyword ||
-    previous.kind === ts.SyntaxKind.YieldKeyword
-  ) {
-    return true
+  if (previous.kind === ts.SyntaxKind.BreakKeyword || previous.kind === ts.SyntaxKind.ContinueKeyword) {
+    return next.kind === ts.SyntaxKind.Identifier
   }
   return (
-    (previous.kind === ts.SyntaxKind.PlusPlusToken || previous.kind === ts.SyntaxKind.MinusMinusToken) &&
-    beforePrevious !== undefined &&
-    canEndExpression(beforePrevious)
+    (previous.kind === ts.SyntaxKind.ReturnKeyword ||
+      previous.kind === ts.SyntaxKind.ThrowKeyword ||
+      previous.kind === ts.SyntaxKind.YieldKeyword) &&
+    canStartExpression(next)
   )
 }
 
-function canEndExpression(token: ts.Node): boolean {
-  return (
-    token.kind === ts.SyntaxKind.Identifier ||
-    token.kind === ts.SyntaxKind.ThisKeyword ||
-    token.kind === ts.SyntaxKind.NumericLiteral ||
-    token.kind === ts.SyntaxKind.StringLiteral ||
-    token.kind === ts.SyntaxKind.CloseParenToken ||
-    token.kind === ts.SyntaxKind.CloseBracketToken ||
-    token.kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral
-  )
+function canStartExpression(token: ts.Node): boolean {
+  switch (token.kind) {
+    case ts.SyntaxKind.CloseBraceToken:
+    case ts.SyntaxKind.CloseParenToken:
+    case ts.SyntaxKind.CloseBracketToken:
+    case ts.SyntaxKind.SemicolonToken:
+    case ts.SyntaxKind.CommaToken:
+    case ts.SyntaxKind.ColonToken:
+    case ts.SyntaxKind.EndOfFileToken:
+      return false
+    default:
+      return true
+  }
 }
 
 function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): Set<number> {
@@ -318,8 +341,8 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
     if (
       ts.isIdentifier(node) &&
       node.text === name &&
-      !locals.has(name) &&
-      refersToDeclaredName(node, method)
+      refersToDeclaredName(node, method) &&
+      (method || !locals.has(name))
     ) {
       hits.add(node.getStart(sourceFile))
     }
@@ -353,12 +376,18 @@ function refersToDeclaredName(node: ts.Identifier, method: boolean): boolean {
   if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
     return method && parent.expression.kind === ts.SyntaxKind.ThisKeyword
   }
+  if (method) {
+    return false
+  }
   if (
     (ts.isPropertyAssignment(parent) ||
       ts.isPropertyDeclaration(parent) ||
+      ts.isPropertySignature(parent) ||
       ts.isMethodDeclaration(parent) ||
+      ts.isMethodSignature(parent) ||
       ts.isGetAccessorDeclaration(parent) ||
-      ts.isSetAccessorDeclaration(parent)) &&
+      ts.isSetAccessorDeclaration(parent) ||
+      ts.isJsxAttribute(parent)) &&
     parent.name === node
   ) {
     return false
@@ -367,6 +396,14 @@ function refersToDeclaredName(node: ts.Identifier, method: boolean): boolean {
     return false
   }
   return true
+}
+
+function hashOrSkip(run: () => string | null): string | null {
+  try {
+    return run()
+  } catch {
+    return null
+  }
 }
 
 function declarationLocals(declaration: ts.Node): Set<string> {

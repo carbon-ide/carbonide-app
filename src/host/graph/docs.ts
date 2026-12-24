@@ -1,20 +1,19 @@
 import * as ts from 'typescript'
 
 const DIRECTIVES = new Set(['use client', 'use strict', 'use server'])
+const DOC_LIMIT = 240
 
 export function fileHeaderDoc(path: string, source: string): string | null {
-  const kind = scriptKind(path)
-  if (kind !== undefined) {
-    const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
-    return headerFromSourceFile(sourceFile, source)
+  if (scriptKind(path) !== undefined) {
+    return headerFromSource(source)
   }
   return headerFromText(source)
 }
 
 export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string | null {
-  const jsDoc = jsDocFromNode(node)
-  if (jsDoc) {
-    return firstSentence(jsDoc)
+  const attached = (node as ts.Node & { jsDoc?: ts.JSDoc[] }).jsDoc
+  if (attached && attached.length > 0) {
+    return jsDocFromNode(attached)
   }
   const ranges = ts.getLeadingCommentRanges(sourceFile.text, node.getFullStart()) ?? []
   for (let idx = ranges.length - 1; idx >= 0; idx -= 1) {
@@ -30,7 +29,7 @@ export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string
     if (shouldSkipComment(body)) {
       continue
     }
-    return firstSentence(body)
+    return docSentence(body)
   }
   return null
 }
@@ -42,10 +41,16 @@ export function firstSentence(text: string): string | null {
   }
   const match = collapsed.match(/^(.+?[.!?])(?:\s|$)/)
   const sentence = (match?.[1] ?? collapsed).trim()
-  return sentence.length > 0 ? sentence : null
+  if (sentence.length === 0) {
+    return null
+  }
+  if (sentence.length <= DOC_LIMIT) {
+    return sentence
+  }
+  return `${sentence.slice(0, DOC_LIMIT - 3)}...`
 }
 
-function headerFromSourceFile(sourceFile: ts.SourceFile, source: string): string | null {
+function headerFromSource(source: string): string | null {
   let pos = skipBom(source)
   pos = skipShebang(source, pos)
   const comments: string[] = []
@@ -66,12 +71,6 @@ function headerFromSourceFile(sourceFile: ts.SourceFile, source: string): string
       continue
     }
     break
-  }
-  if (comments.length === 0) {
-    const leading = ts.getLeadingCommentRanges(source, sourceFile.getFullStart()) ?? []
-    for (const range of leading) {
-      comments.push(stripComment(source.slice(range.pos, range.end)))
-    }
   }
   return firstUsableComment(comments)
 }
@@ -97,7 +96,7 @@ function firstUsableComment(comments: string[]): string | null {
     if (shouldSkipComment(body)) {
       continue
     }
-    const sentence = firstSentence(body)
+    const sentence = docSentence(body)
     if (sentence) {
       return sentence
     }
@@ -105,11 +104,7 @@ function firstUsableComment(comments: string[]): string | null {
   return null
 }
 
-function jsDocFromNode(node: ts.Node): string | null {
-  const docs = (node as ts.Node & { jsDoc?: ts.JSDoc[] }).jsDoc
-  if (!docs || docs.length === 0) {
-    return null
-  }
+function jsDocFromNode(docs: ts.JSDoc[]): string | null {
   for (let idx = docs.length - 1; idx >= 0; idx -= 1) {
     const doc = docs[idx]
     if (!doc) {
@@ -119,20 +114,31 @@ function jsDocFromNode(node: ts.Node): string | null {
     if (!body || shouldSkipComment(body)) {
       continue
     }
-    return body
+    const sentence = docSentence(body)
+    if (sentence) {
+      return sentence
+    }
   }
   return null
 }
 
 function jsDocText(doc: ts.JSDoc): string | null {
-  const comment = doc.comment
-  if (typeof comment === 'string') {
-    return comment
+  return ts.getTextOfJSDocComment(doc.comment) ?? null
+}
+
+function docSentence(body: string): string | null {
+  return firstSentence(descriptionOf(body))
+}
+
+function descriptionOf(body: string): string {
+  const lines: string[] = []
+  for (const line of body.split('\n')) {
+    if (/^\s*@/.test(line)) {
+      break
+    }
+    lines.push(line)
   }
-  if (!comment) {
-    return null
-  }
-  return comment.map((part) => part.text).join('')
+  return lines.join('\n').trim()
 }
 
 export function shouldSkipComment(body: string): boolean {
@@ -143,8 +149,13 @@ export function shouldSkipComment(body: string): boolean {
   if (/^@ts-/i.test(text) || /\b@ts-(?:ignore|expect-error|nocheck|check)\b/i.test(text)) {
     return true
   }
+  if (/^\/\s*<(?:reference|amd-module|amd-dependency)\b/i.test(text)) {
+    return true
+  }
   if (
-    /^(?:eslint(?:-disable|-enable)?|tslint:|prettier-ignore|biome-ignore)\b/i.test(text) ||
+    /^(?:eslint-disable|eslint-enable|eslint-env|tslint:|prettier-ignore|biome-ignore|stylelint-disable|stylelint-enable)\b/i.test(
+      text
+    ) ||
     /\beslint-disable(?:-next-line|-line)?\b/i.test(text)
   ) {
     return true
@@ -155,12 +166,14 @@ export function shouldSkipComment(body: string): boolean {
 function isLicenseComment(body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim()
   return (
-    /\bcopyright\b/i.test(text) ||
+    /^copyright\b/i.test(text) ||
+    /(?:©|\(c\))\s*\d{4}/i.test(text) ||
+    /\bcopyright\s+(?:©|\(c\)|\d{4})/i.test(text) ||
     /\bspdx-license-identifier\b/i.test(text) ||
     /\ball rights reserved\b/i.test(text) ||
     /\blicensed under\b/i.test(text) ||
     /\B@license\b/i.test(text) ||
-    /^license\b/i.test(text)
+    /^license\s*:/i.test(text)
   )
 }
 
@@ -240,7 +253,7 @@ function readDirective(source: string, pos: number): number | null {
     return null
   }
   const value = source.slice(pos + 1, end)
-  if (!DIRECTIVES.has(value)) {
+  if (!isFileDirective(value)) {
     return null
   }
   end += 1
@@ -249,6 +262,10 @@ function readDirective(source: string, pos: number): number | null {
     end += 1
   }
   return end
+}
+
+function isFileDirective(value: string): boolean {
+  return DIRECTIVES.has(value) || value === 'use cache' || value.startsWith('use cache:')
 }
 
 function skipBom(source: string): number {

@@ -156,6 +156,56 @@ describe('sourceHash', () => {
     )
     expect(sourceHash('components/Box.tsx', noted)).toBe(sourceHash('components/Box.tsx', plain))
   })
+
+  it('keeps hashes stable when a bare return or call is only reformatted', () => {
+    const compact = 'export function f(user: unknown) { if (!user) { return } }\n'
+    const broken = 'export function f(user: unknown) {\n  if (!user) {\n    return\n  }\n}\n'
+    expect(sourceHash('lib/f.ts', broken, 'f')).toBe(sourceHash('lib/f.ts', compact, 'f'))
+    expect(sourceHash('lib/f.ts', broken)).toBe(sourceHash('lib/f.ts', compact))
+
+    const inline = 'export function joinNames(first: string, last: string) { return join(first, last) }\n'
+    const wrapped =
+      'export function joinNames(first: string, last: string) {\n  return join(\n    first,\n    last,\n  )\n}\n'
+    expect(sourceHash('lib/join.ts', wrapped, 'joinNames')).toBe(
+      sourceHash('lib/join.ts', inline, 'joinNames')
+    )
+  })
+
+  it('keeps a method rename stable when the body calls a different function of the old name', () => {
+    const original = 'export class Api { getUser(id: string) { return getUser(id) } }\n'
+    const renamed = 'export class Api { loadUser(id: string) { return getUser(id) } }\n'
+    expect(sourceHash('lib/api.ts', renamed, 'Api.loadUser')).toBe(
+      sourceHash('lib/api.ts', original, 'Api.getUser')
+    )
+
+    const recursive = 'export class Api { loadUser(id: string) { return loadUser(id) } }\n'
+    expect(sourceHash('lib/api.ts', recursive, 'Api.loadUser')).not.toBe(
+      sourceHash('lib/api.ts', original, 'Api.getUser')
+    )
+  })
+
+  it('hashes the declaration each symbol names', () => {
+    const source = [
+      'export function greet() { return 1 }',
+      'export class Button { render() { return 2 } }',
+      'export function greet() { return 3 }'
+    ].join('\n')
+    const changedBy = (from: string, to: string): string[] => {
+      const next = source.replace(from, to)
+      return ['Button', 'greet', 'Button.render', 'greet#2'].filter(
+        (symbol) =>
+          sourceHash('lib/mixed.ts', next, symbol) !== sourceHash('lib/mixed.ts', source, symbol)
+      )
+    }
+    expect(changedBy('return 1', 'return 9')).toEqual(['greet'])
+    expect(changedBy('return 2', 'return 9')).toEqual(['Button', 'Button.render'])
+    expect(changedBy('return 3', 'return 9')).toEqual(['greet#2'])
+  })
+
+  it('hashes a file with more tokens than the argument stack can spread', () => {
+    const source = Array.from({ length: 40000 }, (_, idx) => `const v${idx} = ${idx}`).join('\n')
+    expect(sourceHash('lib/huge.ts', source)).toMatch(/^[0-9a-f]{64}$/)
+  })
 })
 
 describe('groupSourceHash', () => {

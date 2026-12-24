@@ -119,14 +119,14 @@ describe('isGraph', () => {
     expect(isGraph(graph)).toBe(false)
   })
 
-  it('rejects a node that omits doc or symbol', () => {
+  it.each(['doc', 'symbol'])('rejects a node that omits %s', (field) => {
     const graph = validGraph()
     const home = graph.nodes[0]
     if (!home) {
       throw new Error('missing home node')
     }
     const incomplete = { ...home } as Record<string, unknown>
-    delete incomplete.doc
+    delete incomplete[field]
     graph.nodes[0] = incomplete as unknown as GraphNode
     expect(isGraph(graph)).toBe(false)
   })
