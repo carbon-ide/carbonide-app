@@ -370,10 +370,11 @@ function gitRootFor(
   }
   const prefix = git(projectRoot, ['rev-parse', '--show-prefix'])
   const head = git(projectRoot, ['rev-parse', '--verify', 'HEAD'])
+  const root = canonicalPath(top.stdout)
   return {
-    root: canonicalPath(top.stdout),
+    root,
     hasHead: head.ok,
-    prefix: prefix.ok ? prefix.stdout.replace(/\/+$/, '') : ''
+    prefix: prefix.ok ? onDiskRelativePath(root, prefix.stdout.replace(/\/+$/, ''), new Map()) : ''
   }
 }
 
@@ -989,6 +990,9 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
   const skipped: string[] = []
   const listings = new Map<string, string[]>()
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
+  if (prefix) {
+    matchDiskSpelling(gitRoot, destRoot, prefix, listings)
+  }
   copyTrackedWorkingFiles(gitRoot, destRoot, prefix, skipped, listings)
   const status = git(
     gitRoot,
@@ -1005,7 +1009,7 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
       continue
     }
     const diskPath = onDiskRelativePath(gitRoot, relativePath, listings)
-    matchDiskSpelling(destRoot, diskPath)
+    matchDiskSpelling(gitRoot, destRoot, diskPath, listings)
     overlayExistingPath(gitRoot, destRoot, diskPath, skipped)
   }
   copyCheckedOutSubmodules(gitRoot, destRoot, skipped)
@@ -1060,12 +1064,16 @@ function copyTrackedWorkingFiles(
   skipped: string[],
   listings = new Map<string, string[]>()
 ): void {
-  const args = prefix ? ['ls-files', '-z', '--', prefix] : ['ls-files', '-z']
+  // Git can record the opened folder in another case, and a plain pathspec would then match nothing.
+  const args = prefix ? ['ls-files', '-z', '--', `:(icase,literal)${prefix}`] : ['ls-files', '-z']
   const listed = git(gitRoot, args, GIT_STATUS_TIMEOUT_MS)
   if (!listed.ok) {
     throw new Error(listed.stderr || 'The tracked files could not be read.')
   }
-  const tracked = listed.stdout.split('\0').filter(Boolean)
+  // On a disk that keeps both spellings, the other one is a separate folder outside the opened one.
+  const tracked = listed.stdout
+    .split('\0')
+    .filter((path) => path && (!prefix || insideOpenedFolder(prefix, onDiskRelativePath(gitRoot, path, listings))))
   if (prefix) {
     // The checkout runs without the LFS filter, so LFS files outside the opened folder would stay pointer text.
     tracked.push(...gitPathList(gitRoot, ['ls-files', '-z', '--', ':(attr:filter=lfs)']))
@@ -1084,26 +1092,43 @@ function copyTrackedWorkingFiles(
     }
     const diskPath = onDiskRelativePath(gitRoot, relativePath, listings)
     if (diskPath !== relativePath) {
-      matchDiskSpelling(destRoot, diskPath)
+      matchDiskSpelling(gitRoot, destRoot, diskPath, listings)
     }
     overlayExistingPath(gitRoot, destRoot, diskPath, skipped)
   }
 }
 
-// On a disk that ignores case, the checkout uses git's spelling even when the project folder was renamed.
+// The checkout uses git's spelling even when the project folder was renamed on a disk that ignores case.
 // Accept compares exact names, so the isolated copy must start with the project's spelling.
-function matchDiskSpelling(destRoot: string, diskPath: string): void {
+function matchDiskSpelling(
+  sourceRoot: string,
+  destRoot: string,
+  diskPath: string,
+  listings: Map<string, string[]>
+): void {
+  let source = sourceRoot
   let current = destRoot
   for (const part of diskPath.split('/').filter(Boolean)) {
     const wanted = join(current, part)
-    if (!exactEntry(current, part)) {
-      const occupant = caseInsensitiveMatch(current, part)
-      if (!occupant || !sameDirectoryEntry(join(current, occupant), wanted)) {
-        return
+    let entries: string[] = []
+    try {
+      entries = readdirSync(current)
+    } catch {
+      return
+    }
+    for (const other of entries) {
+      if (other === part || other.toLowerCase() !== part.toLowerCase()) {
+        continue
       }
-      const temp = join(current, `.carbonide-rename-${randomUUID()}`)
-      renameSync(join(current, occupant), temp)
-      renameSync(temp, wanted)
+      const sameInCopy = !entries.includes(part) && sameDirectoryEntry(join(current, other), wanted)
+      // The runs disk can keep both spellings while the project disk has a single entry for them.
+      const sameInProject =
+        exactEntry(source, part, listings) !== null &&
+        exactEntry(source, other, listings) === null &&
+        pathPresent(join(source, other))
+      if (sameInCopy || sameInProject) {
+        mergeSpelling(join(current, other), wanted)
+      }
     }
     try {
       if (!lstatSync(wanted).isDirectory()) {
@@ -1112,20 +1137,37 @@ function matchDiskSpelling(destRoot: string, diskPath: string): void {
     } catch {
       return
     }
+    source = join(source, part)
     current = wanted
   }
 }
 
-function onDiskRelativePath(root: string, relativePath: string, listings: Map<string, string[]>): string {
-  // If git's spelling finds nothing, the path was deleted. On Linux the match could be a different file.
-  if (!pathPresent(join(root, relativePath))) {
-    return relativePath
+function mergeSpelling(from: string, to: string): void {
+  if (!pathPresent(to) || sameDirectoryEntry(from, to)) {
+    const temp = join(dirname(to), `.carbonide-rename-${randomUUID()}`)
+    renameSync(from, temp)
+    renameSync(temp, to)
+    return
   }
+  if (lstatSync(from).isDirectory() && lstatSync(to).isDirectory()) {
+    for (const name of readdirSync(from)) {
+      mergeSpelling(join(from, name), join(to, name))
+    }
+  }
+  rmSync(from, { recursive: true, force: true })
+}
+
+// A deleted path keeps git's spelling from the first missing part. On Linux another spelling could be a different file.
+function onDiskRelativePath(root: string, relativePath: string, listings: Map<string, string[]>): string {
   const parts = relativePath.split('/').filter(Boolean)
   let current = root
   const resolved: string[] = []
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     const exact = exactEntry(current, part, listings)
+    if (!exact && !pathPresent(join(current, part))) {
+      resolved.push(...parts.slice(index))
+      break
+    }
     const name = exact ?? caseInsensitiveMatch(current, part, listings) ?? part
     resolved.push(name)
     current = join(current, name)

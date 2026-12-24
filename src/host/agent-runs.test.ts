@@ -3620,6 +3620,100 @@ describe('createAgentRunHost', () => {
     }
   }, 30_000)
 
+  it.each([
+    { label: 'the repository root', opened: '', mixedIndex: false, sameDisk: true },
+    { label: 'the repository root with runs on another disk', opened: '', mixedIndex: false, sameDisk: false },
+    { label: 'a repository that records both spellings', opened: '', mixedIndex: true, sameDisk: true },
+    { label: 'both spellings with runs on another disk', opened: '', mixedIndex: true, sameDisk: false },
+    { label: 'the renamed folder itself', opened: 'Components', mixedIndex: false, sameDisk: true },
+    { label: 'the renamed folder with runs on another disk', opened: 'Components', mixedIndex: false, sameDisk: false }
+  ])('matches a renamed folder with a deleted file when opening $label', ({ opened, mixedIndex, sameDisk }) => {
+    const base = process.platform === 'linux' ? '/mnt/c/Users/Public' : tmpdir()
+    if (!existsSync(base)) {
+      return
+    }
+    const root = mkdtempSync(join(base, 'carbonide-folder-case-'))
+    const runsDir = sameDisk ? join(root, 'runs') : mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    try {
+      writeFileSync(join(root, 'CaseProbe'), '1')
+      if (!existsSync(join(root, 'caseprobe'))) {
+        return
+      }
+      const project = join(root, 'project')
+      mkdirSync(join(project, 'components'), { recursive: true })
+      writeNextFiles(project, 'folder-case')
+      writeFileSync(join(project, 'components/Button.tsx'), 'export const button = 1\n')
+      writeFileSync(join(project, 'components/Old.tsx'), 'export const old = 1\n')
+      git(project, ['init'])
+      git(project, ['config', 'core.ignoreCase', 'true'])
+      git(project, ['config', 'user.email', 'carbonide@example.com'])
+      git(project, ['config', 'user.name', 'Carbonide'])
+      git(project, ['add', '.'])
+      if (mixedIndex) {
+        const blob = git(project, ['rev-parse', ':components/Button.tsx']).trim()
+        git(project, ['update-index', '--force-remove', 'components/Button.tsx'])
+        git(project, [
+          '-c',
+          'core.ignoreCase=false',
+          'update-index',
+          '--add',
+          '--cacheinfo',
+          `100644,${blob},Components/Button.tsx`
+        ])
+        expect(git(project, ['ls-files'])).toContain('Components/Button.tsx')
+        expect(git(project, ['ls-files'])).toContain('components/Old.tsx')
+      }
+      git(project, ['commit', '-m', 'button'])
+      renameSync(join(project, 'components'), join(project, 'renaming'))
+      renameSync(join(project, 'renaming'), join(project, 'Components'))
+      rmSync(join(project, 'Components/Old.tsx'))
+      const openRoot = join(project, opened)
+      const host = createAgentRunHost({ runsDir })
+      const started = host.start(openRoot)
+      expect(started.ok, started.ok ? '' : started.error).toBe(true)
+      if (!started.ok) {
+        return
+      }
+      const tree = opened ? join(started.run.cwd, '..') : started.run.cwd
+      expect(readdirSync(tree).filter((name) => name.toLowerCase() === 'components')).toEqual(['Components'])
+      expect(readdirSync(join(tree, 'Components'))).toEqual(['Button.tsx'])
+      writeFileSync(join(tree, 'Components/Button.tsx'), 'export const button = 2\n')
+      expect(host.stop(started.run.id).ok).toBe(true)
+      const accepted = host.accept(started.run.id, openRoot)
+      expect(accepted.ok, accepted.ok ? '' : accepted.error).toBe(true)
+      expect(readFileSync(join(project, 'Components/Button.tsx'), 'utf8')).toContain('button = 2')
+      expect(existsSync(join(project, 'Components/Old.tsx'))).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      rmSync(runsDir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it('keeps separate folders that differ only in case when one of them is opened', () => {
+    const project = initGitProject('separate-case')
+    writeFileSync(join(project, 'CaseProbe'), '1')
+    const ignoresCase = existsSync(join(project, 'caseprobe'))
+    rmSync(join(project, 'CaseProbe'))
+    if (ignoresCase) {
+      return
+    }
+    mkdirSync(join(project, 'web'))
+    mkdirSync(join(project, 'Web'))
+    writeFileSync(join(project, 'web/page.tsx'), 'export const lower = 1\n')
+    writeFileSync(join(project, 'Web/page.tsx'), 'export const upper = 1\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'both'])
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(join(project, 'Web'))
+    expect(started.ok, started.ok ? '' : started.error).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    expect(readFileSync(join(started.run.cwd, 'page.tsx'), 'utf8')).toContain('upper')
+    expect(readFileSync(join(started.run.cwd, '../web/page.tsx'), 'utf8')).toContain('lower')
+    host.discard(started.run.id)
+  })
+
   it('restores a case rename when the project disk ignores case and the runs disk does not', () => {
     const parent = '/mnt/c/Users/Public'
     if (!existsSync(parent)) {
