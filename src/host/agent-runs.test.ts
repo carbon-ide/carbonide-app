@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -2671,6 +2672,91 @@ describe('createAgentRunHost', () => {
       expect(readFileSync(join(other, 'app/page.tsx'), 'utf8')).toBe(edited)
     }
     expect(JSON.parse(readFileSync(metaPath, 'utf8')).applying).toBe(true)
+  })
+
+  it.each(['edited', 'deleted'])('does not restore an %s file into another project at the same path', (kind) => {
+    const project = initGitProject('replaced-project')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const original = readFileSync(join(project, 'app/page.tsx'), 'utf8')
+    const edited = 'export default function Edited() { return null }\n'
+    const applyRun = (page: string): void => {
+      if (kind === 'edited') {
+        writeFileSync(page, edited)
+      } else {
+        rmSync(page)
+      }
+    }
+    applyRun(join(started.run.cwd, 'app/page.tsx'))
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/app'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/app/page.tsx'), original)
+    const page = join(project, 'app/page.tsx')
+    applyRun(page)
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['app/page.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+
+    const moved = `${project}-moved`
+    renameSync(project, moved)
+    mkdirSync(join(project, 'app'), { recursive: true })
+    if (kind === 'edited') {
+      writeFileSync(page, edited)
+    }
+    const recovered = createAgentRunHost({ runsDir })
+    expect(existsSync(page) ? readFileSync(page, 'utf8') : null).toBe(kind === 'edited' ? edited : null)
+    expect(recovered.list()[0]?.warning).toContain('accept-backup')
+    expect(recovered.accept(started.run.id, project).ok).toBe(false)
+    expect(JSON.parse(readFileSync(metaPath, 'utf8')).applying).toBe(true)
+
+    // The original project is restored once it is back at its path.
+    rmSync(project, { recursive: true, force: true })
+    renameSync(moved, project)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(page, 'utf8')).toBe(original)
+    expect(JSON.parse(readFileSync(metaPath, 'utf8')).applying).toBe(false)
+  })
+
+  it('recovers the folder that accept wrote to when the project was replaced after the run started', () => {
+    const project = initGitProject('cloned-again')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const page = join(project, 'app/page.tsx')
+    const isolatedPage = join(started.run.cwd, 'app/page.tsx')
+    const original = readFileSync(page, 'utf8')
+    writeFileSync(isolatedPage, 'export default function Edited() { return null }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    renameSync(project, `${project}-old`)
+    cpSync(`${project}-old`, project, { recursive: true })
+    // An edit after review makes this accept save the record and stop before it writes.
+    const later = 'export default function Later() { return null }\n'
+    writeFileSync(isolatedPage, later)
+    const stale = host.accept(started.run.id, project)
+    expect(stale.ok ? '' : stale.error).toContain('changed after this run was reviewed')
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/app'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/app/page.tsx'), original)
+    writeFileSync(page, later)
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['app/page.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(page, 'utf8')).toBe(original)
   })
 
   it('restores a file when accept stopped after writing only part of the replacement folder', () => {

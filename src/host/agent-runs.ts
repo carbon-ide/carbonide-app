@@ -50,10 +50,16 @@ export type AgentRunHost = {
   discard: (runId: string) => { ok: true; run: null } | { ok: false; error: string }
 }
 
+type FolderIdentity = {
+  ino: string
+  birthtime: string | null
+}
+
 type RunRecord = {
   id: string
   projectRoot: string
   canonicalRoot: string
+  rootIdentity: FolderIdentity | null
   cwd: string
   isolation: AgentRunIsolation
   warning: string | null
@@ -114,6 +120,45 @@ function canonicalPath(path: string): string {
     }
     return resolve(path)
   }
+}
+
+// The device number is left out because it can change when the computer restarts or a drive is mounted again.
+function folderIdentity(path: string): FolderIdentity | null {
+  try {
+    const stat = lstatSync(path, { bigint: true })
+    if (!stat.isDirectory()) {
+      return null
+    }
+    // Disks without a creation time report zero or the last change time, which does not identify the folder.
+    const hasBirthtime = stat.birthtimeNs > 0n && stat.birthtimeNs !== stat.ctimeNs
+    return { ino: String(stat.ino), birthtime: hasBirthtime ? String(stat.birthtimeNs) : null }
+  } catch {
+    return null
+  }
+}
+
+function isSameFolder(path: string, saved: FolderIdentity | null): boolean {
+  if (!saved) {
+    return false
+  }
+  try {
+    const stat = lstatSync(path, { bigint: true })
+    return (
+      stat.isDirectory() &&
+      String(stat.ino) === saved.ino &&
+      (saved.birthtime === null || String(stat.birthtimeNs) === saved.birthtime)
+    )
+  } catch {
+    return false
+  }
+}
+
+function isFolderIdentity(value: unknown): value is FolderIdentity {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const identity = value as Partial<FolderIdentity>
+  return typeof identity.ino === 'string' && (identity.birthtime === null || typeof identity.birthtime === 'string')
 }
 
 function processIsAlive(pid: number): boolean {
@@ -1600,6 +1645,7 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       canonicalRoot: typeof raw.canonicalRoot === 'string' && raw.canonicalRoot.length > 0
         ? raw.canonicalRoot
         : canonicalPath(raw.projectRoot),
+      rootIdentity: isFolderIdentity(raw.rootIdentity) ? raw.rootIdentity : null,
       reviewSnapshot: isHashMap(raw.reviewSnapshot) ? raw.reviewSnapshot : null,
       outsideChanges: Array.isArray(raw.outsideChanges) && raw.outsideChanges.every((path) => typeof path === 'string')
         ? raw.outsideChanges
@@ -2196,8 +2242,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       return { failed: [], leftAlone: [] }
     }
     const backupRoot = backupRootFor(record)
-    // A link at the saved path can lead to another project. Stay marked as interrupted and leave that project alone.
-    if (existsSync(record.canonicalRoot) && canonicalPath(record.canonicalRoot) !== record.canonicalRoot) {
+    // The saved path can lead to another project after a link, a move or a mount, and its files can still look like the
+    // run's output. Stay marked as interrupted and leave it alone unless it is the folder that accept wrote to.
+    if (
+      existsSync(record.canonicalRoot) &&
+      (canonicalPath(record.canonicalRoot) !== record.canonicalRoot ||
+        !isSameFolder(record.canonicalRoot, record.rootIdentity))
+    ) {
       return { failed: [...record.applyTargets], leftAlone: [] }
     }
     // Accept removes the backup only after it has finished. A missing folder means there is nothing safe to put back.
@@ -2340,6 +2391,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       const id = randomUUID()
       const runDir = join(runsDir, id)
       const canonicalProject = canonicalPath(projectRoot)
+      const rootIdentity = folderIdentity(canonicalProject)
       const probed = gitRootFor(canonicalProject)
       const gitMissing = Boolean(probed && 'missing' in probed)
       const gitInfo = probed && !('missing' in probed) ? probed : null
@@ -2367,6 +2419,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             id,
             projectRoot,
             canonicalRoot: canonicalProject,
+            rootIdentity,
             cwd,
             isolation: 'worktree',
             warning: null,
@@ -2419,6 +2472,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             id,
             projectRoot,
             canonicalRoot: canonicalProject,
+            rootIdentity,
             cwd,
             isolation: 'copy',
             warning,
@@ -2452,6 +2506,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           id,
           projectRoot,
           canonicalRoot: canonicalProject,
+          rootIdentity,
           cwd,
           isolation,
           warning,
@@ -2567,6 +2622,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         record.applyTargets = []
         persist(record)
       }
+      // The project may have been cloned again since the run started. Recovery must match the folder this accept writes to.
+      record.rootIdentity = folderIdentity(openRoot)
       if (record.status !== 'review') {
         return { ok: false, error: 'Stop this run and review its edits before accepting.' }
       }
