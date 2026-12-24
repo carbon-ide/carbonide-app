@@ -280,8 +280,8 @@ export class Scene {
       .filter((feature): feature is { cap: string; key: string } => {
         return feature !== undefined && this.featureLeaves(feature.cap, feature.key).length > 0
       })
-      .sort((left, right) => left.key.localeCompare(right.key))
       .map((feature) => `feat:${feature.cap}:${feature.key}`)
+      .sort()
   }
 
   private featureLeaves(cap: string, key: string): string[] {

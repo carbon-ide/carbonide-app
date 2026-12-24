@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import type { Graph, GraphGroup, GraphNode } from '../../shared/graph'
+import { isGraph, type Graph, type GraphGroup, type GraphNode } from '../../shared/graph'
 import { ROOT_FEATURE, Scene } from './scene'
 
 function node(partial: Partial<GraphNode> & Pick<GraphNode, 'id' | 'kind' | 'label'>): GraphNode {
@@ -211,6 +211,70 @@ describe('Scene', () => {
     scene.drill('cap:shared')
     expect(scene.visibleIds()).toContain('feat:shared:components')
     expect(scene.visibleIds()).toContain('feat:shared:lib')
+  })
+
+  it('draws and drills the committed mini-next graph', () => {
+    const golden = JSON.parse(
+      readFileSync(
+        join(dirname(fileURLToPath(import.meta.url)), '../../../fixtures/mini-next.graph.json'),
+        'utf8'
+      )
+    ) as unknown
+    expect(isGraph(golden)).toBe(true)
+    if (!isGraph(golden)) {
+      return
+    }
+    const scene = new Scene(golden)
+    expect(scene.visibleIds()).toEqual(['cap:pages', 'cap:api', 'cap:shared'])
+    scene.drill('cap:pages')
+    expect(scene.visibleIds()).toEqual([
+      `feat:pages:${ROOT_FEATURE}`,
+      'feat:pages:@modal',
+      'feat:pages:about',
+      'feat:pages:blog'
+    ])
+    scene.jump(0)
+    scene.drill('cap:api')
+    expect(scene.visibleIds()).toEqual([`feat:api:${ROOT_FEATURE}`, 'feat:api:hello'])
+    scene.jump(0)
+    scene.drill('cap:shared')
+    expect(scene.visibleIds()).toEqual([
+      'feat:shared:components',
+      'feat:shared:lib',
+      'feat:shared:next.config.ts'
+    ])
+    scene.drill('feat:shared:lib')
+    expect(scene.visibleIds()).toContain('file:lib/greet.ts')
+  })
+
+  it('orders features by feature id, not locale', () => {
+    const graph: Graph = {
+      nodes: [
+        node({
+          id: 'file:components/Button.tsx',
+          kind: 'module',
+          label: 'Button.tsx',
+          file: 'components/Button.tsx',
+          group: 'feat:shared:components'
+        }),
+        node({
+          id: 'file:Utils/format.ts',
+          kind: 'module',
+          label: 'format.ts',
+          file: 'Utils/format.ts',
+          group: 'feat:shared:Utils'
+        })
+      ],
+      edges: [],
+      groups: [
+        { id: 'cap:shared', kind: 'cap', label: 'Shared', parent: null },
+        { id: 'feat:shared:Utils', kind: 'feat', label: 'Utils', parent: 'cap:shared' },
+        { id: 'feat:shared:components', kind: 'feat', label: 'components', parent: 'cap:shared' }
+      ]
+    }
+    const scene = new Scene(graph)
+    scene.drill('cap:shared')
+    expect(scene.visibleIds()).toEqual(['feat:shared:Utils', 'feat:shared:components'])
   })
 
   it('draws and drills invented group names from the graph', () => {

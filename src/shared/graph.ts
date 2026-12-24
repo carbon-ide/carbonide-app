@@ -61,6 +61,10 @@ export type GraphEdge = {
   label: string
 }
 
+/**
+ * Group ids are `cap:<key>` and `feat:<cap key>:<key>`. A feature's parent is
+ * the matching capability id. The canvas drills and restores layouts from these ids.
+ */
 export type GraphGroup = {
   id: string
   kind: GroupKind
@@ -179,7 +183,7 @@ export function isGraph(value: unknown): value is Graph {
 
   for (const group of graph.groups) {
     if (group.kind === 'cap') {
-      if (group.parent !== null) {
+      if (group.parent !== null || capabilityKeyFromId(group.id) === undefined) {
         return false
       }
       continue
@@ -188,7 +192,12 @@ export function isGraph(value: unknown): value is Graph {
       return false
     }
     const parent = groups.get(group.parent)
-    if (!parent || parent.kind !== 'cap') {
+    const parentKey = parent ? capabilityKeyFromId(parent.id) : undefined
+    if (!parent || parent.kind !== 'cap' || parentKey === undefined) {
+      return false
+    }
+    const prefix = `feat:${parentKey}:`
+    if (!group.id.startsWith(prefix) || group.id.length <= prefix.length) {
       return false
     }
   }
@@ -249,6 +258,13 @@ export function nodeById(graph: Graph, id: string): GraphNode | undefined {
 
 export function groupById(graph: Graph, id: string): GraphGroup | undefined {
   return graph.groups.find((group) => group.id === id)
+}
+
+function capabilityKeyFromId(id: string): string | undefined {
+  if (!id.startsWith('cap:') || id.length <= 4) {
+    return undefined
+  }
+  return id.slice(4)
 }
 
 export function isFileLevel(kind: NodeKind): boolean {

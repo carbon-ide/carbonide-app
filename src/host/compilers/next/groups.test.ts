@@ -47,6 +47,18 @@ describe('applyNextGroups', () => {
         label: 'layout /blog',
         file: 'app/blog/layout.tsx'
       }),
+      node({
+        id: 'layout:app/(marketing)/layout.tsx',
+        kind: 'layout',
+        label: 'layout /',
+        file: 'app/(marketing)/layout.tsx'
+      }),
+      node({
+        id: 'conv:app/(marketing)/about/loading.tsx',
+        kind: 'convention',
+        label: 'loading',
+        file: 'app/(marketing)/about/loading.tsx'
+      }),
       node({ id: 'slot:app/@modal', kind: 'slot', label: '@modal', file: 'app/@modal/page.tsx' }),
       node({
         id: 'endpoint:/api/hello',
@@ -107,6 +119,8 @@ describe('applyNextGroups', () => {
     expect(byId.get('route:/blog/[slug]')).toBe('feat:pages:blog')
     expect(byId.get('layout:app/layout.tsx')).toBe(`feat:pages:${ROOT_FEATURE}`)
     expect(byId.get('layout:app/blog/layout.tsx')).toBe('feat:pages:blog')
+    expect(byId.get('layout:app/(marketing)/layout.tsx')).toBe(`feat:pages:${ROOT_FEATURE}`)
+    expect(byId.get('conv:app/(marketing)/about/loading.tsx')).toBe('feat:pages:about')
     expect(byId.get('slot:app/@modal')).toBe('feat:pages:@modal')
     expect(byId.get('endpoint:/api/hello')).toBe('feat:api:hello')
     expect(byId.get('endpoint:/health')).toBe('feat:api:health')

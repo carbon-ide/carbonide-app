@@ -58,4 +58,76 @@ describe('isGraph', () => {
   it('rejects a graph that omits groups', () => {
     expect(isGraph({ nodes: [], edges: [] })).toBe(false)
   })
+
+  it('rejects two groups with the same id', () => {
+    const graph = validGraph()
+    graph.groups.push({ id: 'cap:pages', kind: 'cap', label: 'Pages again', parent: null })
+    expect(isGraph(graph)).toBe(false)
+  })
+
+  it('rejects a capability that has a parent', () => {
+    const graph = validGraph()
+    const cap = graph.groups[0]
+    if (!cap) {
+      throw new Error('missing capability')
+    }
+    cap.parent = 'cap:pages'
+    expect(isGraph(graph)).toBe(false)
+  })
+
+  it('rejects a feature whose parent is another feature', () => {
+    const graph = validGraph()
+    graph.groups.push({
+      id: 'feat:pages:about',
+      kind: 'feat',
+      label: 'about',
+      parent: 'feat:pages:(root)'
+    })
+    const home = graph.nodes[0]
+    if (!home) {
+      throw new Error('missing home node')
+    }
+    home.group = 'feat:pages:about'
+    expect(isGraph(graph)).toBe(false)
+  })
+
+  it('rejects a node assigned to a capability instead of a feature', () => {
+    const graph = validGraph()
+    const home = graph.nodes[0]
+    if (!home) {
+      throw new Error('missing home node')
+    }
+    home.group = 'cap:pages'
+    expect(isGraph(graph)).toBe(false)
+  })
+
+  it('rejects a function, class, or method node that has a group', () => {
+    const graph = validGraph()
+    graph.nodes.push(
+      node({
+        id: 'fn:app/page.tsx::Page:0',
+        kind: 'function',
+        label: 'Page',
+        file: 'app/page.tsx',
+        parent: 'file:app/page.tsx',
+        showOnApp: false,
+        group: 'feat:pages:(root)'
+      })
+    )
+    expect(isGraph(graph)).toBe(false)
+  })
+
+  it('rejects group ids the canvas cannot draw', () => {
+    const graph = validGraph()
+    graph.groups = [
+      { id: 'cap:web', kind: 'cap', label: 'Web', parent: null },
+      { id: 'home', kind: 'feat', label: 'home', parent: 'cap:web' }
+    ]
+    const home = graph.nodes[0]
+    if (!home) {
+      throw new Error('missing home node')
+    }
+    home.group = 'home'
+    expect(isGraph(graph)).toBe(false)
+  })
 })
