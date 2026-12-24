@@ -18,6 +18,7 @@ import { createSessionHost } from './adapters/session'
 import { loadProject } from './graph/load'
 import { readLayout, writeLayoutCanvas } from './layout'
 import { inspectNextProject } from './project'
+import { outgoingProjectRoot } from './project-teardown'
 import { watchProject, type ProjectWatcher } from './watch'
 
 type HostPort = {
@@ -199,8 +200,9 @@ async function handleRequest(request: HostRequest): Promise<void> {
   if (nextWatcher.failed()) {
     await nextWatcher.close()
     await restoreWatch(previousRoot)
-    if (!currentRoot) {
-      sessions.close()
+    const lostRoot = outgoingProjectRoot(previousRoot, currentRoot)
+    if (lostRoot) {
+      sessions.stopSessionsIn(lostRoot)
     }
     send({
       id: request.id,
@@ -209,8 +211,9 @@ async function handleRequest(request: HostRequest): Promise<void> {
     })
     return
   }
-  if (previousRoot) {
-    sessions.stopSessionsIn(previousRoot)
+  const outgoing = outgoingProjectRoot(previousRoot, request.path)
+  if (outgoing) {
+    sessions.stopSessionsIn(outgoing)
   }
   currentRoot = request.path
   watcher = nextWatcher
@@ -235,7 +238,12 @@ async function startWatch(path: string): Promise<ProjectWatcher> {
     undefined,
     () => {
       if (watcher === nextWatcher) {
-        void closeWatcher()
+        const failedRoot = outgoingProjectRoot(currentRoot, null)
+        void closeWatcher(false).then(() => {
+          if (failedRoot) {
+            sessions.stopSessionsIn(failedRoot)
+          }
+        })
       }
     }
   )

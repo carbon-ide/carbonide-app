@@ -171,6 +171,7 @@ describe('createChildAdapter', () => {
     expect(nextPermission?.requestId).not.toBe(firstPermission)
     resumedHandle.cancel()
     await waitForEvent(resumed, 'session.ended')
+    expect(resumed.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
   })
 
   it('cancels the real harness when cancel arrives during startup', async () => {
