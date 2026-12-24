@@ -3,10 +3,10 @@ import { join } from 'node:path'
 import type { Graph } from '../../shared/graph'
 import { inspectNextProject } from '../project'
 import { assemble } from './assemble'
-import { inventory, isCode, readText } from './discover'
+import { inventory, isCode, probeReadable, readTextResult } from './discover'
 
 export type LoadProjectResult =
-  | { ok: true; graph: Graph }
+  | { ok: true; graph: Graph; unreadable: string[] }
   | { ok: false; error: string }
 
 export function loadProject(root: string): LoadProjectResult {
@@ -15,12 +15,41 @@ export function loadProject(root: string): LoadProjectResult {
     return { ok: false, error: check.error }
   }
   try {
-    const files = inventory(root)
-    const sources: Array<[string, string]> = files
-      .filter(isCode)
-      .map((path) => [path, readText(join(root, path)) ?? ''])
-    const tsconfig = readConfig(root)
-    return { ok: true, graph: assemble(files, sources, tsconfig) }
+    const listed = inventory(root)
+    const unreadable = new Set(listed.unreadable)
+    const files: string[] = []
+    const sources: Array<[string, string]> = []
+    for (const path of listed.files) {
+      const full = join(root, path)
+      if (!isCode(path)) {
+        const probe = probeReadable(full)
+        if (probe.status === 'missing') {
+          continue
+        }
+        files.push(path)
+        if (probe.status === 'unreadable') {
+          unreadable.add(path)
+        }
+        continue
+      }
+      const read = readTextResult(full)
+      if (read.status === 'missing') {
+        continue
+      }
+      files.push(path)
+      if (read.status === 'unreadable') {
+        unreadable.add(path)
+        sources.push([path, ''])
+        continue
+      }
+      sources.push([path, read.text])
+    }
+    const tsconfig = readConfig(root, unreadable)
+    return {
+      ok: true,
+      graph: assemble(files, sources, tsconfig),
+      unreadable: [...unreadable].sort()
+    }
   } catch (error) {
     return {
       ok: false,
@@ -29,18 +58,42 @@ export function loadProject(root: string): LoadProjectResult {
   }
 }
 
-function readConfig(root: string): string {
-  return readRegularText(join(root, 'tsconfig.json')) ?? readRegularText(join(root, 'jsconfig.json')) ?? ''
+function readConfig(root: string, unreadable: Set<string>): string {
+  return (
+    readRegularText(root, 'tsconfig.json', unreadable) ??
+    readRegularText(root, 'jsconfig.json', unreadable) ??
+    ''
+  )
 }
 
-function readRegularText(path: string): string | null {
+function readRegularText(root: string, name: string, unreadable: Set<string>): string | null {
+  const path = join(root, name)
   try {
     const stat = lstatSync(path)
     if (!stat.isFile()) {
       return null
     }
-  } catch {
+  } catch (error) {
+    if (isMissingError(error)) {
+      return null
+    }
+    unreadable.add(name)
     return null
   }
-  return readText(path)
+  const read = readTextResult(path)
+  if (read.status === 'ok') {
+    return read.text
+  }
+  if (read.status === 'unreadable') {
+    unreadable.add(name)
+  }
+  return null
+}
+
+function isMissingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('code' in error)) {
+    return false
+  }
+  const code = (error as { code: unknown }).code
+  return code === 'ENOENT' || code === 'ENOTDIR'
 }

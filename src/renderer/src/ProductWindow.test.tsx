@@ -32,6 +32,7 @@ vi.mock('./GraphCanvas', () => ({
 const SAMPLE_GRAPH: GraphSnapshot = {
   root: '/tmp/mini-next',
   generation: 1,
+  hostId: 'host-a',
   graph: {
     nodes: [
       {
@@ -69,7 +70,8 @@ const SAMPLE_GRAPH: GraphSnapshot = {
       }
     ],
     edges: []
-  }
+  },
+  unreadable: []
 }
 
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
@@ -273,6 +275,27 @@ describe('ProductWindow', () => {
     expect(window.carbonide.layout.set).not.toHaveBeenCalled()
   })
 
+  it('lists unreadable paths even when saved positions cannot be read', async () => {
+    stubApi()
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      unreadable: ['lib/secret.ts']
+    })
+    window.carbonide.layout.get = vi.fn().mockRejectedValue(new Error('The layout file could not be read.'))
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Saved positions could not be read. The layout file could not be read.')
+    ).toBeInTheDocument()
+  })
+
   it('shows Map unavailable when a project switch cannot load the layout', async () => {
     stubApi()
     const user = userEvent.setup()
@@ -343,6 +366,80 @@ describe('ProductWindow', () => {
       ).toBeGreaterThan(0)
     })
     expect(screen.getByText('No graph yet')).toBeInTheDocument()
+  })
+
+  it('reloads the map when a restarted host reuses the same generation', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      hostId: 'host-b',
+      unreadable: ['lib/secret.ts']
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, hostId: 'host-b', unreadable: ['lib/secret.ts'] })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+    expect(window.carbonide.graph.get).toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+  })
+
+  it('does not repeat the same unreadable paths after a later generation', async () => {
+    stubApi()
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      unreadable: ['lib/secret.ts']
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2,
+      unreadable: ['lib/secret.ts']
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2, unreadable: ['lib/secret.ts'] })
+    })
+
+    await waitFor(() => {
+      expect(window.carbonide.graph.get).toHaveBeenCalled()
+    })
+    expect(screen.getAllByText('unreadable lib/secret.ts')).toHaveLength(1)
+  })
+
+  it('lists unreadable paths in the console and still shows the map', async () => {
+    stubApi()
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      unreadable: ['lib/secret.ts']
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
   })
 
   it('writes project.changed lines into the debug console', async () => {

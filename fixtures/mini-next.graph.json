@@ -1,0 +1,491 @@
+{
+  "nodes": [
+    {
+      "id": "file:app/(marketing)/about/page.tsx",
+      "kind": "module",
+      "role": "",
+      "label": "page.tsx",
+      "file": "app/(marketing)/about/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "file:app/@modal/page.tsx",
+      "kind": "module",
+      "role": "",
+      "label": "page.tsx",
+      "file": "app/@modal/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "file:app/api/hello/route.ts",
+      "kind": "module",
+      "role": "",
+      "label": "route.ts",
+      "file": "app/api/hello/route.ts",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "file:app/blog/[slug]/page.tsx",
+      "kind": "module",
+      "role": "",
+      "label": "page.tsx",
+      "file": "app/blog/[slug]/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "file:app/layout.tsx",
+      "kind": "module",
+      "role": "",
+      "label": "layout.tsx",
+      "file": "app/layout.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "file:app/page.tsx",
+      "kind": "module",
+      "role": "",
+      "label": "page.tsx",
+      "file": "app/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "file:components/Button.tsx",
+      "kind": "module",
+      "role": "",
+      "label": "Button.tsx",
+      "file": "components/Button.tsx",
+      "snippet": "",
+      "badges": [
+        "client"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "file:lib/greet.ts",
+      "kind": "module",
+      "role": "",
+      "label": "greet.ts",
+      "file": "lib/greet.ts",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "file:middleware.ts",
+      "kind": "module",
+      "role": "",
+      "label": "middleware.ts",
+      "file": "middleware.ts",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "file:next.config.ts",
+      "kind": "module",
+      "role": "",
+      "label": "next.config.ts",
+      "file": "next.config.ts",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": false
+    },
+    {
+      "id": "config:next.config.ts",
+      "kind": "config",
+      "role": "",
+      "label": "next.config.ts",
+      "file": "next.config.ts",
+      "snippet": "",
+      "badges": [],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "route:/about",
+      "kind": "route",
+      "role": "",
+      "label": "/about",
+      "file": "app/(marketing)/about/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "slot:app/@modal",
+      "kind": "slot",
+      "role": "",
+      "label": "@modal",
+      "file": "app/@modal/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "endpoint:/api/hello",
+      "kind": "endpoint",
+      "role": "",
+      "label": "/api/hello",
+      "file": "app/api/hello/route.ts",
+      "snippet": "",
+      "badges": [
+        "server",
+        "GET",
+        "POST"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "route:/blog/[slug]",
+      "kind": "route",
+      "role": "",
+      "label": "/blog/[slug]",
+      "file": "app/blog/[slug]/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "layout:app/layout.tsx",
+      "kind": "layout",
+      "role": "",
+      "label": "layout /",
+      "file": "app/layout.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "route:/",
+      "kind": "route",
+      "role": "",
+      "label": "/",
+      "file": "app/page.tsx",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "middleware:middleware.ts",
+      "kind": "middleware",
+      "role": "",
+      "label": "middleware",
+      "file": "middleware.ts",
+      "snippet": "",
+      "badges": [
+        "server"
+      ],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "style:components/button.module.css",
+      "kind": "style",
+      "role": "",
+      "label": "button.module.css",
+      "file": "components/button.module.css",
+      "snippet": "",
+      "badges": [],
+      "parent": null,
+      "showOnApp": true
+    },
+    {
+      "id": "fn:app/(marketing)/about/page.tsx::About:0",
+      "kind": "function",
+      "role": "",
+      "label": "About",
+      "file": "app/(marketing)/about/page.tsx",
+      "snippet": "export default function About() { return <p>about</p>; }",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:app/(marketing)/about/page.tsx",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:app/@modal/page.tsx::Modal:0",
+      "kind": "function",
+      "role": "",
+      "label": "Modal",
+      "file": "app/@modal/page.tsx",
+      "snippet": "export default function Modal() { return <p>modal</p>; }",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:app/@modal/page.tsx",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:app/api/hello/route.ts::GET:0",
+      "kind": "function",
+      "role": "",
+      "label": "GET",
+      "file": "app/api/hello/route.ts",
+      "snippet": "export function GET() { return new Response(\"ok\"); }",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:app/api/hello/route.ts",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:app/api/hello/route.ts::POST:0",
+      "kind": "function",
+      "role": "",
+      "label": "POST",
+      "file": "app/api/hello/route.ts",
+      "snippet": "export function POST() { return new Response(\"no\"); }",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:app/api/hello/route.ts",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:app/blog/[slug]/page.tsx::Post:0",
+      "kind": "function",
+      "role": "",
+      "label": "Post",
+      "file": "app/blog/[slug]/page.tsx",
+      "snippet": "export default function Post() { return <p>post</p>; }",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:app/blog/[slug]/page.tsx",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:app/layout.tsx::RootLayout:0",
+      "kind": "function",
+      "role": "",
+      "label": "RootLayout",
+      "file": "app/layout.tsx",
+      "snippet": "export default function RootLayout({ children }: { children: React.ReactNode ...",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:app/layout.tsx",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:app/page.tsx::Page:0",
+      "kind": "function",
+      "role": "",
+      "label": "Page",
+      "file": "app/page.tsx",
+      "snippet": "export default function Page() { const name = \"world\"; if (name) { greet(name...",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:app/page.tsx",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:components/Button.tsx::Button:0",
+      "kind": "function",
+      "role": "",
+      "label": "Button",
+      "file": "components/Button.tsx",
+      "snippet": "export function Button({ label }: { label: string }) { return <button classNa...",
+      "badges": [
+        "component"
+      ],
+      "parent": "file:components/Button.tsx",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:lib/greet.ts::greet:0",
+      "kind": "function",
+      "role": "",
+      "label": "greet",
+      "file": "lib/greet.ts",
+      "snippet": "export function greet(name: string) { return name; }",
+      "badges": [],
+      "parent": "file:lib/greet.ts",
+      "showOnApp": false
+    },
+    {
+      "id": "fn:middleware.ts::middleware:0",
+      "kind": "function",
+      "role": "",
+      "label": "middleware",
+      "file": "middleware.ts",
+      "snippet": "export function middleware() { return; }",
+      "badges": [],
+      "parent": "file:middleware.ts",
+      "showOnApp": false
+    }
+  ],
+  "edges": [
+    {
+      "kind": "wraps",
+      "from": "layout:app/layout.tsx",
+      "to": "route:/about",
+      "label": ""
+    },
+    {
+      "kind": "wraps",
+      "from": "layout:app/layout.tsx",
+      "to": "slot:app/@modal",
+      "label": ""
+    },
+    {
+      "kind": "wraps",
+      "from": "layout:app/layout.tsx",
+      "to": "endpoint:/api/hello",
+      "label": ""
+    },
+    {
+      "kind": "wraps",
+      "from": "layout:app/layout.tsx",
+      "to": "route:/blog/[slug]",
+      "label": ""
+    },
+    {
+      "kind": "wraps",
+      "from": "layout:app/layout.tsx",
+      "to": "route:/",
+      "label": ""
+    },
+    {
+      "kind": "imports",
+      "from": "route:/",
+      "to": "file:components/Button.tsx",
+      "label": ""
+    },
+    {
+      "kind": "imports",
+      "from": "route:/",
+      "to": "file:lib/greet.ts",
+      "label": ""
+    },
+    {
+      "kind": "styles",
+      "from": "file:components/Button.tsx",
+      "to": "style:components/button.module.css",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:app/(marketing)/about/page.tsx",
+      "to": "fn:app/(marketing)/about/page.tsx::About:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:app/@modal/page.tsx",
+      "to": "fn:app/@modal/page.tsx::Modal:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:app/api/hello/route.ts",
+      "to": "fn:app/api/hello/route.ts::GET:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:app/api/hello/route.ts",
+      "to": "fn:app/api/hello/route.ts::POST:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:app/blog/[slug]/page.tsx",
+      "to": "fn:app/blog/[slug]/page.tsx::Post:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:app/layout.tsx",
+      "to": "fn:app/layout.tsx::RootLayout:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:app/page.tsx",
+      "to": "fn:app/page.tsx::Page:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:components/Button.tsx",
+      "to": "fn:components/Button.tsx::Button:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:lib/greet.ts",
+      "to": "fn:lib/greet.ts::greet:0",
+      "label": ""
+    },
+    {
+      "kind": "contains",
+      "from": "file:middleware.ts",
+      "to": "fn:middleware.ts::middleware:0",
+      "label": ""
+    },
+    {
+      "kind": "calls",
+      "from": "fn:app/page.tsx::Page:0",
+      "to": "fn:lib/greet.ts::greet:0",
+      "label": ""
+    }
+  ]
+}

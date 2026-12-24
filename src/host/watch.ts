@@ -32,6 +32,7 @@ export function watchProject(
   const watcher: FSWatcher = watch(root, {
     ignoreInitial: true,
     followSymlinks: false,
+    ignorePermissionErrors: true,
     ignored: (filePath: string) => isSkippedWatchPath(root, filePath),
     awaitWriteFinish: {
       stabilityThreshold: 50,

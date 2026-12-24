@@ -99,15 +99,53 @@ describe('isGraphSnapshot', () => {
       isGraphSnapshot({
         root: '/tmp/mini-next',
         generation: 1,
-        graph: { nodes: [], edges: [] }
+        hostId: 'host-a',
+        graph: { nodes: [], edges: [] },
+        unreadable: []
       })
     ).toBe(true)
   })
 
   it('rejects a missing root or a negative generation', () => {
-    expect(isGraphSnapshot({ root: '', generation: 1, graph: { nodes: [], edges: [] } })).toBe(false)
     expect(
-      isGraphSnapshot({ root: '/tmp/mini-next', generation: -1, graph: { nodes: [], edges: [] } })
+      isGraphSnapshot({
+        root: '',
+        generation: 1,
+        hostId: 'host-a',
+        graph: { nodes: [], edges: [] },
+        unreadable: []
+      })
+    ).toBe(false)
+    expect(
+      isGraphSnapshot({
+        root: '/tmp/mini-next',
+        generation: -1,
+        hostId: 'host-a',
+        graph: { nodes: [], edges: [] },
+        unreadable: []
+      })
+    ).toBe(false)
+  })
+
+  it('rejects a snapshot without unreadable paths', () => {
+    expect(
+      isGraphSnapshot({
+        root: '/tmp/mini-next',
+        generation: 1,
+        hostId: 'host-a',
+        graph: { nodes: [], edges: [] }
+      })
+    ).toBe(false)
+  })
+
+  it('rejects a snapshot without a host lifetime id', () => {
+    expect(
+      isGraphSnapshot({
+        root: '/tmp/mini-next',
+        generation: 1,
+        graph: { nodes: [], edges: [] },
+        unreadable: []
+      })
     ).toBe(false)
   })
 })

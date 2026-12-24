@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -59,5 +59,25 @@ describe('watchProject', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(sawSkip).toBe(false)
+  })
+
+  it('becomes ready when a directory cannot be watched for permission reasons', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      return
+    }
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-watch-perm-'))
+    writeFileSync(join(root, 'keep.txt'), 'keep')
+    const folder = join(root, 'lib')
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'greet.ts'), 'export function greet() { return 1 }\n')
+    chmodSync(folder, 0)
+    const watcher = watchProject(root, () => undefined, 50)
+    watchers.push(watcher)
+    try {
+      await watcher.ready
+      expect(watcher.failed()).toBe(false)
+    } finally {
+      chmodSync(folder, 0o755)
+    }
   })
 })

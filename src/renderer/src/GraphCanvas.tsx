@@ -82,6 +82,7 @@ function GraphCanvasInner({
   const loadedRoot = useRef<string | null>(null)
   const loadedEpoch = useRef(-1)
   const lastGeneration = useRef(0)
+  const lastHostId = useRef<string | null>(null)
   const lastFit = useRef(-1)
   const selectedIdRef = useRef<string | null>(null)
   selectedIdRef.current = selectedId
@@ -126,19 +127,30 @@ function GraphCanvasInner({
       loadedRoot.current = snapshot.root
       loadedEpoch.current = layoutEpoch
       lastGeneration.current = snapshot.generation
+      lastHostId.current = snapshot.hostId
       scene.ensureLayout()
       syncFlow(rootChanged ? null : selectedIdRef.current)
       requestFit()
       return
     }
-    if (snapshot.generation !== lastGeneration.current) {
+    if (snapshot.hostId !== lastHostId.current || snapshot.generation !== lastGeneration.current) {
       scene.replaceGraph(snapshot.graph)
       lastGeneration.current = snapshot.generation
+      lastHostId.current = snapshot.hostId
       scene.ensureLayout()
       syncFlow(selectedIdRef.current)
       requestFit()
     }
-  }, [layout.canvases, layoutEpoch, requestFit, snapshot.generation, snapshot.graph, snapshot.root, syncFlow])
+  }, [
+    layout.canvases,
+    layoutEpoch,
+    requestFit,
+    snapshot.generation,
+    snapshot.graph,
+    snapshot.hostId,
+    snapshot.root,
+    syncFlow
+  ])
 
   useEffect(() => {
     if (!nodesInitialized || fitToken === 0 || fitToken === lastFit.current) {
