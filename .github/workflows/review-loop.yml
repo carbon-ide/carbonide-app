@@ -736,6 +736,7 @@ jobs:
           git add -A
           git diff --cached --binary > /tmp/review-loop-artifact/apply.patch
           cp /tmp/review-loop-apply.json /tmp/review-loop-artifact/
+          cp /tmp/threads-loaded-at /tmp/review-loop-artifact/
           cp /tmp/issue-comments.json /tmp/review-loop-artifact/
           cp /tmp/latest-loop.json /tmp/review-loop-artifact/
           cp /tmp/coderabbit-threads.json /tmp/review-loop-artifact/ || true
@@ -772,12 +773,13 @@ jobs:
             const previous = previousAppliedIds(comments, latest, process.env.FROM_SHA);
             const decision = completeApplyDecision(rawDecision, JSON.parse(readFileSync(threadPath, "utf8")), previous);
             const changed = process.env.CHANGED === "true";
-            const phase = action === "claude_apply_coderabbit"
-              ? (changed ? "claude-applied" : "claude-apply-skipped")
-              : (changed ? "cursor-applied" : "cursor-apply-skipped");
             const retry = isRetryOfHead(latest, process.env.FROM_SHA);
             const applied = decision.applied ?? [];
             const bodyApplied = (retry && latest?.bodyApplied === true) || decision.bodyApplied === true;
+            const keepApplied = retry && !changed && (applied.length > 0 || bodyApplied);
+            const phase = action === "claude_apply_coderabbit"
+              ? (changed || keepApplied ? "claude-applied" : "claude-apply-skipped")
+              : (changed || keepApplied ? "cursor-applied" : "cursor-apply-skipped");
             const unchangedRetry = retry && !changed && applied.length === 0 && !bodyApplied;
             const recorded = unchangedRetry
               ? (action === "claude_apply_coderabbit" ? "claude-retry-unchanged" : "cursor-retry-unchanged")
@@ -1044,6 +1046,7 @@ jobs:
         run: |
           set -euo pipefail
           cp /tmp/review-loop-artifact/review-loop-apply.json /tmp/review-loop-apply.json
+          cp /tmp/review-loop-artifact/threads-loaded-at /tmp/threads-loaded-at
           cp /tmp/review-loop-artifact/issue-comments.json /tmp/issue-comments.json
           cp /tmp/review-loop-artifact/latest-loop.json /tmp/latest-loop.json
           cp /tmp/review-loop-artifact/coderabbit-threads.json /tmp/coderabbit-threads.json || echo '[]' > /tmp/coderabbit-threads.json
