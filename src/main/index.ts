@@ -13,6 +13,7 @@ import {
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
 import { readSettings, updateSettings } from './persist'
+import { reopenWindowOnSecondInstance } from './second-instance'
 import { createMainWindowOptions } from './window'
 
 let mainWindow: BrowserWindow | null = null
@@ -24,14 +25,10 @@ if (!singleInstance) {
 
 app.on('second-instance', () => {
   void app.whenReady().then(() => {
-    if (!mainWindow) {
-      createWindow()
-      return
-    }
-    if (mainWindow.isMinimized()) {
-      mainWindow.restore()
-    }
-    mainWindow.focus()
+    reopenWindowOnSecondInstance({
+      getWindow: () => mainWindow,
+      createWindow
+    })
   })
 })
 

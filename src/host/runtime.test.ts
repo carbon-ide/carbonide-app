@@ -858,7 +858,8 @@ describe('agent run isolation', () => {
             status: 'review',
             changed: [],
             changes: [],
-            canonicalRoot: root
+            canonicalRoot: root,
+            settled: null
           }
         }),
         stop: () => ({ ok: false, error: 'unused' }),

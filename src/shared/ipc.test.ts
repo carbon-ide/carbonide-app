@@ -150,7 +150,8 @@ describe('isGraphSnapshot', () => {
         status: 'review',
         changed: ['app/page.tsx'],
         changes: [{ path: 'app/page.tsx', kind: 'edited' }],
-        canonicalRoot: '/tmp/app'
+        canonicalRoot: '/tmp/app',
+        settled: null
       })
     ).toBe(true)
     expect(isAgentRunSnapshot({ id: 'run-1' })).toBe(false)

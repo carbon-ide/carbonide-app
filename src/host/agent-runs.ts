@@ -21,7 +21,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, uptime } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   GIT_MISSING_WARNING,
@@ -67,8 +67,12 @@ type RunRecord = {
   outsideChanges: string[] | null
   ignoredFiles: string[] | null
   ownerPid: number | null
+  startedAt: number | null
   starting: boolean
   settled: 'accepted' | 'discarded' | null
+  trackedIgnoredAtStart: string[]
+  applying: boolean
+  applyTargets: string[]
 }
 
 type TreeWalk = {
@@ -104,6 +108,17 @@ function processIsAlive(pid: number): boolean {
   }
 }
 
+function ownerStillRunning(record: RunRecord): boolean {
+  if (typeof record.ownerPid !== 'number' || record.ownerPid === process.pid || !processIsAlive(record.ownerPid)) {
+    return false
+  }
+  // A PID saved before this boot cannot belong to the app that started the run.
+  if (typeof record.startedAt === 'number' && record.startedAt < Date.now() - uptime() * 1000 - 2000) {
+    return false
+  }
+  return true
+}
+
 function shouldSkipRunEntry(name: string): boolean {
   return RUN_SKIP_DIRS.has(name)
 }
@@ -135,12 +150,17 @@ function gitPathList(repoCwd: string, args: string[]): string[] {
     .map((path) => path.replace(/\/+$/, ''))
 }
 
-function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string): string[] {
+function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnoredAtStart: string[]): string[] {
+  const kept = new Set(trackedIgnoredAtStart)
   const listed = [
     ...gitPathList(worktreeRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']),
     ...gitPathList(worktreeRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard'])
   ]
-  return [...new Set(listed.filter((path) => path && !insideNestedGit(nestedRoot, path)))].sort()
+  return [...new Set(listed.filter((path) => path && !kept.has(path) && !insideNestedGit(nestedRoot, path)))].sort()
+}
+
+function trackedIgnoredPaths(gitRoot: string): string[] {
+  return gitPathList(gitRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard'])
 }
 
 function pathIsIgnored(relativePath: string, ignored: string[]): boolean {
@@ -149,8 +169,12 @@ function pathIsIgnored(relativePath: string, ignored: string[]): boolean {
 
 function localGitFilters(gitRoot: string): string[] {
   const listed = git(gitRoot, ['config', '--show-scope', '--get-regexp', '^filter\\.'])
-  if (!listed.ok) {
+  // git config exits 1 when no key matches. Any other failure must not be treated as a clean repo.
+  if (listed.status === 1) {
     return []
+  }
+  if (!listed.ok) {
+    throw new Error(listed.stderr || 'The repository git config could not be checked for filters.')
   }
   return listed.stdout
     .split('\n')
@@ -183,10 +207,10 @@ function git(
   repoCwd: string,
   args: string[],
   timeout = 20_000
-): { ok: boolean; stdout: string; stderr: string; missing: boolean } {
+): { ok: boolean; stdout: string; stderr: string; missing: boolean; status: number | null } {
   const result = spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args], {
     cwd: tmpdir(),
-    env: { ...process.env, LC_ALL: 'C' },
+    env: { ...process.env, LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none' },
     encoding: 'utf8',
     timeout,
     maxBuffer: 64 * 1024 * 1024,
@@ -196,9 +220,13 @@ function git(
   const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code
   return {
     ok: result.status === 0,
+    status: result.status,
     // Porcelain -z records can start with a space. Trimming would drop that status byte.
     stdout: args.includes('-z') ? stdout : stdout.trim(),
-    stderr: (result.stderr ?? result.error?.message ?? '').trim(),
+    stderr:
+      errorCode === 'ETIMEDOUT'
+        ? `Git took longer than ${timeout / 1000} seconds.`
+        : (result.stderr || result.error?.message || '').trim(),
     missing: errorCode === 'ENOENT'
   }
 }
@@ -239,7 +267,8 @@ function walkTree(
   current = root,
   found: TreeWalk = { files: [], links: {} },
   strict = false,
-  skipPath?: (relativePath: string) => boolean
+  skipPath?: (relativePath: string) => boolean,
+  unreadable?: string[]
 ): TreeWalk {
   let entries
   try {
@@ -247,6 +276,10 @@ function walkTree(
   } catch (error) {
     if (strict) {
       throw error instanceof Error ? error : new Error('The isolated copy could not be read.')
+    }
+    const relativePath = relative(root, current).split(sep).join('/')
+    if (relativePath) {
+      unreadable?.push(relativePath)
     }
     return found
   }
@@ -259,6 +292,7 @@ function walkTree(
       if (strict) {
         throw error instanceof Error ? error : new Error('The isolated copy could not be read.')
       }
+      unreadable?.push(relative(root, absolute).split(sep).join('/'))
       continue
     }
     if ((stat.isDirectory() || stat.isSymbolicLink()) && shouldSkipRunEntry(entry.name)) {
@@ -282,7 +316,7 @@ function walkTree(
       continue
     }
     if (stat.isDirectory()) {
-      walkTree(root, absolute, found, strict, skipPath)
+      walkTree(root, absolute, found, strict, skipPath, unreadable)
       continue
     }
     if (stat.isFile()) {
@@ -601,10 +635,12 @@ function skippedPathsWarning(paths: string[]): string | null {
   return `${SKIPPED_PATHS_PREFIX} ${shown}${rest}.`
 }
 
-function syncTree(from: string, to: string): string[] {
+function syncTree(from: string, to: string, lenient = false): string[] {
   mkdirSync(to, { recursive: true })
   const skipped: string[] = []
-  const source = walkTree(from, from, { files: [], links: {} }, true)
+  const unreadable: string[] = []
+  const source = walkTree(from, from, { files: [], links: {} }, !lenient, undefined, lenient ? unreadable : undefined)
+  skipped.push(...unreadable)
   const sourceFiles = new Set(source.files)
   const sourceLinks = new Set(Object.keys(source.links))
   const destination = walkTree(to)
@@ -629,7 +665,14 @@ function syncTree(from: string, to: string): string[] {
     } catch {
       // Create the file when the destination path is missing.
     }
-    copyFile(join(from, relativePath), destPath)
+    try {
+      copyFile(join(from, relativePath), destPath)
+    } catch (error) {
+      if (!lenient) {
+        throw error
+      }
+      skipped.push(relativePath)
+    }
   }
   for (const relativePath of sourceLinks) {
     try {
@@ -645,7 +688,11 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
   const skipped: string[] = []
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
   copyTrackedWorkingFiles(gitRoot, destRoot, prefix, skipped)
-  const status = git(gitRoot, ['status', '--porcelain', '-z', '-uall', '--no-renames'], GIT_STATUS_TIMEOUT_MS)
+  const status = git(
+    gitRoot,
+    ['status', '--porcelain', '-z', '-uall', '--no-renames', '--ignore-submodules=dirty'],
+    GIT_STATUS_TIMEOUT_MS
+  )
   if (!status.ok) {
     throw new Error(status.stderr || 'The working tree could not be read.')
   }
@@ -655,7 +702,7 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
     if (!relativePath || pathSkipped(relativePath)) {
       continue
     }
-    overlayExistingPath(gitRoot, destRoot, relativePath, skipped)
+    overlayExistingPath(gitRoot, destRoot, onDiskRelativePath(gitRoot, relativePath), skipped)
   }
   copyCheckedOutSubmodules(gitRoot, destRoot, skipped)
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
@@ -720,8 +767,21 @@ function copyTrackedWorkingFiles(gitRoot: string, destRoot: string, prefix: stri
     } catch {
       // A missing tracked path is removed below.
     }
-    overlayExistingPath(gitRoot, destRoot, relativePath, skipped)
+    overlayExistingPath(gitRoot, destRoot, onDiskRelativePath(gitRoot, relativePath), skipped)
   }
+}
+
+function onDiskRelativePath(root: string, relativePath: string): string {
+  const parts = relativePath.split('/').filter(Boolean)
+  let current = root
+  const resolved: string[] = []
+  for (const part of parts) {
+    const exact = exactEntry(current, part)
+    const name = exact ?? caseInsensitiveMatch(current, part) ?? part
+    resolved.push(name)
+    current = join(current, name)
+  }
+  return resolved.join('/')
 }
 
 function copyCheckedOutSubmodules(gitRoot: string, destRoot: string, skipped: string[]): void {
@@ -746,7 +806,7 @@ function copyCheckedOutSubmodules(gitRoot: string, destRoot: string, skipped: st
     } catch {
       continue
     }
-    skipped.push(...syncTree(source, join(destRoot, relativePath)).map((path) => `${relativePath}/${path}`))
+    skipped.push(...syncTree(source, join(destRoot, relativePath), true).map((path) => `${relativePath}/${path}`))
   }
 }
 
@@ -794,8 +854,11 @@ function overlayPath(gitRoot: string, destRoot: string, relativePath: string, sk
       }
       copyFile(source, destPath)
     }
-  } catch {
-    // Skip a dirty path that disappeared or cannot be read.
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code && code !== 'ENOENT') {
+      skipped.push(relativePath)
+    }
   }
 }
 
@@ -834,7 +897,11 @@ function ignoredEntriesFor(record: RunRecord, root: 'cwd' | 'worktree'): string[
   if (record.isolation !== 'worktree' || !record.worktreeRoot) {
     return []
   }
-  const repoIgnored = ignoredRepoPaths(record.worktreeRoot, record.gitRoot ?? record.worktreeRoot)
+  const repoIgnored = ignoredRepoPaths(
+    record.worktreeRoot,
+    record.gitRoot ?? record.worktreeRoot,
+    record.trackedIgnoredAtStart
+  )
   if (root === 'worktree') {
     return repoIgnored
   }
@@ -848,12 +915,46 @@ function ignoredEntriesFor(record: RunRecord, root: 'cwd' | 'worktree'): string[
     .filter(Boolean)
 }
 
+function repoRelativePath(record: RunRecord, relativePath: string, root: 'cwd' | 'worktree'): string {
+  if (root === 'worktree') {
+    return relativePath
+  }
+  const prefix = worktreePrefix(record)
+  if (!prefix || prefix === '.') {
+    return relativePath
+  }
+  return `${prefix}/${relativePath}`
+}
+
+function deletedPathIsIgnored(record: RunRecord, relativePath: string, root: 'cwd' | 'worktree'): boolean {
+  if (!record.worktreeRoot) {
+    return false
+  }
+  const base = root === 'cwd' ? record.cwd : record.worktreeRoot
+  const snapshot = root === 'cwd' ? record.snapshot : record.worktreeSnapshot
+  if (!snapshot?.[relativePath] || pathExistsExact(base, relativePath)) {
+    return false
+  }
+  // --directory can list a folder as ignored when only ignored leftovers remain after a deletion.
+  return git(record.worktreeRoot, ['check-ignore', '-q', '--no-index', '--', repoRelativePath(record, relativePath, root)]).ok
+}
+
 function ignoredChanges(record: RunRecord, paths: string[], root: 'cwd' | 'worktree'): string[] {
   if (record.isolation !== 'worktree' || !record.worktreeRoot || paths.length === 0) {
     return []
   }
   const ignored = root === 'cwd' && record.ignoredFiles ? record.ignoredFiles : ignoredEntriesFor(record, root)
-  return paths.filter((path) => pathIsIgnored(path, ignored))
+  return paths.filter((path) => {
+    if (!pathIsIgnored(path, ignored)) {
+      return false
+    }
+    const base = root === 'cwd' ? record.cwd : record.worktreeRoot
+    const snapshot = root === 'cwd' ? record.snapshot : record.worktreeSnapshot
+    if (snapshot?.[path] && base && !pathExistsExact(base, path)) {
+      return deletedPathIsIgnored(record, path, root)
+    }
+    return true
+  })
 }
 
 function visibleChanges(record: RunRecord, paths: string[], root: 'cwd' | 'worktree'): string[] {
@@ -998,8 +1099,16 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
         ? raw.ignoredFiles
         : null,
       ownerPid: typeof raw.ownerPid === 'number' ? raw.ownerPid : null,
+      startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : null,
       starting: raw.starting === true,
-      settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null
+      settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null,
+      trackedIgnoredAtStart: Array.isArray(raw.trackedIgnoredAtStart) && raw.trackedIgnoredAtStart.every((path) => typeof path === 'string')
+        ? raw.trackedIgnoredAtStart
+        : [],
+      applying: raw.applying === true,
+      applyTargets: Array.isArray(raw.applyTargets) && raw.applyTargets.every((path) => typeof path === 'string')
+        ? raw.applyTargets
+        : []
     }
   } catch {
     return null
@@ -1097,7 +1206,8 @@ function toSnapshot(record: RunRecord): AgentRunSnapshot {
     warning,
     status: record.status,
     changed,
-    changes: changed.map((path) => ({ path, kind: changeKind(record, path) }))
+    changes: changed.map((path) => ({ path, kind: changeKind(record, path) })),
+    settled: record.settled
   }
 }
 
@@ -1121,18 +1231,22 @@ function destinationWritable(root: string, relativePath: string, targets: Set<st
   let current = dirname(join(root, relativePath))
   const resolvedRoot = resolve(root)
   while (resolve(current).startsWith(resolvedRoot)) {
+    let stat
     try {
-      const stat = lstatSync(current)
-      if (stat.isDirectory() && !stat.isSymbolicLink()) {
-        accessSync(current, constants.W_OK)
-        return true
-      }
-      const relativeParent = relative(root, current).split(sep).join('/')
-      if (!targets.has(relativeParent)) {
-        return false
-      }
+      stat = lstatSync(current)
     } catch {
       // Keep walking up until a folder that already exists.
+    }
+    if (stat?.isDirectory() && !stat.isSymbolicLink()) {
+      try {
+        accessSync(current, constants.W_OK)
+        return true
+      } catch {
+        return false
+      }
+    }
+    if (stat && !targets.has(relative(root, current).split(sep).join('/'))) {
+      return false
     }
     const parent = dirname(current)
     if (parent === current) {
@@ -1276,6 +1390,23 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
         continue
       }
+      if (record.applying) {
+        const unrestored = restoreInterruptedAccept(record)
+        if (unrestored.length === 0) {
+          record.applying = false
+          record.applyTargets = []
+          try {
+            writeMeta(join(runsDir, record.id), record)
+          } catch {
+            // Keep the restored project even if the record cannot be rewritten yet.
+          }
+        } else {
+          record.warning = mergeWarning(
+            record.warning,
+            `Accept was interrupted. Original files are in ${join(runDirFor(runsDir, record), 'accept-backup')}.`
+          )
+        }
+      }
       if (record.settled) {
         try {
           removeWorktree(runsDir, record)
@@ -1284,8 +1415,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
         continue
       }
-      const ownerAlive =
-        typeof record.ownerPid === 'number' && record.ownerPid !== process.pid && processIsAlive(record.ownerPid)
+      const ownerAlive = ownerStillRunning(record)
       let rewritten = false
       if (record.status === 'running' && !ownerAlive) {
         record.status = 'review'
@@ -1320,6 +1450,20 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   function persist(record: RunRecord): void {
     writeMeta(join(runsDir, record.id), record)
+  }
+
+  function backupRootFor(record: RunRecord): string {
+    return join(runDirFor(runsDir, record), 'accept-backup')
+  }
+
+  function restoreInterruptedAccept(record: RunRecord): string[] {
+    if (!record.applying || record.applyTargets.length === 0) {
+      return []
+    }
+    if (!existsSync(record.canonicalRoot)) {
+      return record.applyTargets
+    }
+    return restoreAcceptTargets(record.canonicalRoot, backupRootFor(record), record.applyTargets)
   }
 
   function drop(record: RunRecord): void {
@@ -1388,8 +1532,12 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             outsideChanges: null,
             ignoredFiles: null,
             ownerPid: process.pid,
+            startedAt: Date.now(),
             starting: true,
-            settled: null
+            settled: null,
+            trackedIgnoredAtStart: [],
+            applying: false,
+            applyTargets: []
           })
           if (localGitFilters(gitInfo.root).length > 0) {
             throw new Error('This repository defines a git filter in its own config, so a run cannot start until that filter is removed.')
@@ -1433,11 +1581,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             outsideChanges: null,
             ignoredFiles: null,
             ownerPid: process.pid,
+            startedAt: Date.now(),
             starting: true,
-            settled: null
+            settled: null,
+            trackedIgnoredAtStart: [],
+            applying: false,
+            applyTargets: []
           })
           mkdirSync(cwd, { recursive: true })
-          skipped = syncTree(canonicalProject, cwd)
+          skipped = syncTree(canonicalProject, cwd, true)
         }
 
         warning = mergeWarning(warning, skippedPathsWarning(skipped))
@@ -1463,8 +1615,12 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           outsideChanges: null,
           ignoredFiles: null,
           ownerPid: process.pid,
+          startedAt: Date.now(),
           starting: false,
-          settled: null
+          settled: null,
+          trackedIgnoredAtStart: gitRoot ? trackedIgnoredPaths(gitRoot) : [],
+          applying: false,
+          applyTargets: []
         }
         record.snapshot = snapshotRecordTree(record, cwd, 'cwd', true)
         record.worktreeSnapshot =
@@ -1489,11 +1645,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         return { ok: false, error: 'That agent run is not available.' }
       }
-      const ownedByOtherLiveProcess =
-        record.status === 'running' &&
-        typeof record.ownerPid === 'number' &&
-        record.ownerPid !== process.pid &&
-        processIsAlive(record.ownerPid)
+      const ownedByOtherLiveProcess = record.status === 'running' && ownerStillRunning(record)
       if (ownedByOtherLiveProcess) {
         return { ok: false, error: 'Another running app instance owns this run.' }
       }
@@ -1536,6 +1688,20 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       if (!openRoot || canonicalPath(openRoot) !== record.canonicalRoot) {
         return { ok: false, error: 'Open the project that this run belongs to before accepting.' }
+      }
+      // Later checks use lstat, which would see a linked project folder as a link.
+      openRoot = record.canonicalRoot
+      if (record.applying) {
+        const unrestored = restoreInterruptedAccept(record)
+        if (unrestored.length > 0) {
+          return {
+            ok: false,
+            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${backupRootFor(record)}.`
+          }
+        }
+        record.applying = false
+        record.applyTargets = []
+        persist(record)
       }
       if (record.status !== 'review') {
         return { ok: false, error: 'Stop this run and review its edits before accepting.' }
@@ -1649,7 +1815,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
       }
-      const backupRoot = join(runDirFor(runsDir, record), 'accept-backup')
+      const backupRoot = backupRootFor(record)
       try {
         backupAcceptTargets(openRoot, backupRoot, targets)
       } catch (error) {
@@ -1659,6 +1825,21 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             error instanceof Error
               ? `Could not back up the open project before accepting: ${error.message}`
               : 'Could not back up the open project before accepting.'
+        }
+      }
+      record.applying = true
+      record.applyTargets = targets
+      try {
+        persist(record)
+      } catch (error) {
+        record.applying = false
+        record.applyTargets = []
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? `Could not record the accept before writing: ${error.message}`
+              : 'Could not record the accept before writing.'
         }
       }
       for (const relativePath of targets) {
@@ -1673,9 +1854,18 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         } catch (error) {
           const unrestored = restoreAcceptTargets(openRoot, backupRoot, targets)
+          if (unrestored.length === 0) {
+            record.applying = false
+            record.applyTargets = []
+            try {
+              persist(record)
+            } catch {
+              // The project is restored. The next launch clears the flag if the record is stale.
+            }
+          }
           const restored =
             unrestored.length > 0
-              ? ` Could not restore: ${unrestored.join(', ')}.`
+              ? ` Could not restore: ${unrestored.join(', ')}. Original files are in ${backupRoot}.`
               : ' The open project is unchanged.'
           return {
             ok: false,
@@ -1686,9 +1876,23 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
       }
-      rmSync(backupRoot, { recursive: true, force: true })
+      record.applying = false
+      record.applyTargets = []
       record.settled = 'accepted'
-      persist(record)
+      try {
+        persist(record)
+      } catch {
+        try {
+          rmSync(join(runDirFor(runsDir, record), META_NAME), { force: true })
+        } catch {
+          // Continue with cleanup even if the record cannot be removed yet.
+        }
+      }
+      try {
+        rmSync(backupRoot, { recursive: true, force: true })
+      } catch {
+        // The run folder cleanup removes the backup when it can.
+      }
       try {
         drop(record)
       } catch (error) {
@@ -1709,6 +1913,17 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       if (!isInside(runsDir, join(runsDir, record.id)) || !isInside(join(runsDir, record.id), record.cwd)) {
         return { ok: false, error: 'That agent run record is not valid.' }
+      }
+      if (record.applying) {
+        const unrestored = restoreInterruptedAccept(record)
+        if (unrestored.length > 0) {
+          return {
+            ok: false,
+            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${backupRootFor(record)}.`
+          }
+        }
+        record.applying = false
+        record.applyTargets = []
       }
       if (record.settled !== 'accepted') {
         record.settled = 'discarded'

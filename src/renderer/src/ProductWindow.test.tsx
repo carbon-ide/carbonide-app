@@ -476,6 +476,7 @@ describe('ProductWindow', () => {
           id: 'run-1',
           projectRoot: '/tmp/plain',
           canonicalRoot: '/tmp/plain',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-1/workspace',
           isolation: 'copy',
           warning:
@@ -507,6 +508,7 @@ describe('ProductWindow', () => {
           id: 'run-running',
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
           isolation: 'worktree',
           warning: null,
@@ -518,6 +520,7 @@ describe('ProductWindow', () => {
           id: 'run-other',
           projectRoot: '/tmp/other',
           canonicalRoot: '/tmp/other',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-other/workspace',
           isolation: 'worktree',
           warning: null,
@@ -560,6 +563,7 @@ describe('ProductWindow', () => {
           id: 'run-1',
           projectRoot: '/tmp/plain',
           canonicalRoot: '/tmp/plain',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-1/workspace',
           isolation: 'copy',
           warning: null,
@@ -604,6 +608,7 @@ describe('ProductWindow', () => {
           id: 'run-running',
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
           isolation: 'worktree',
           warning: null,
@@ -633,6 +638,7 @@ describe('ProductWindow', () => {
           id: 'run-a',
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-a/tree',
           isolation: 'worktree',
           warning: null,
@@ -644,6 +650,7 @@ describe('ProductWindow', () => {
           id: 'run-b',
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-b/tree',
           isolation: 'worktree',
           warning: null,
@@ -685,6 +692,7 @@ describe('ProductWindow', () => {
           id: 'run-link',
           projectRoot: '/tmp/linked-app',
           canonicalRoot: '/tmp/mini-next',
+          settled: null,
           cwd: '/tmp/carbonide-runs/run-link/tree',
           isolation: 'worktree',
           warning: null,
@@ -698,5 +706,35 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     expect(await screen.findByRole('region', { name: 'Agent run review' })).toHaveTextContent('/tmp/linked-app')
+  })
+
+  it('offers only removing the copy after a discard could not delete it', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-settled',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: 'discarded',
+          cwd: '/tmp/carbonide-runs/run-settled/tree',
+          isolation: 'worktree',
+          warning: 'This run was discarded. The isolated copy still needs to be removed.',
+          status: 'review',
+          changed: [],
+          changes: []
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    expect(review).toHaveTextContent('Remove copy')
+    expect(review).not.toHaveTextContent('Accept')
+    expect(review).not.toHaveTextContent('Stop')
+    expect(review).not.toHaveTextContent('Discard')
+    await user.click(screen.getByRole('button', { name: 'Remove copy' }))
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled')
   })
 })

@@ -475,9 +475,11 @@ export function ProductWindow(): ReactElement {
                 <p className="product-shell__run-project">{run.projectRoot}</p>
                 <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>
                 <p className="product-shell__run-copy">
-                  {run.status === 'running'
-                    ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
-                    : 'Review the isolated edits, then accept or discard.'}
+                  {run.settled
+                    ? 'This run is finished. Remove the isolated copy.'
+                    : run.status === 'running'
+                      ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
+                      : 'Review the isolated edits, then accept or discard.'}
                 </p>
                 {run.changed.length > 0 ? (
                   <ul className="product-shell__run-files">
@@ -491,7 +493,27 @@ export function ProductWindow(): ReactElement {
                   </ul>
                 ) : null}
                 <div className="product-shell__run-actions">
-                  {run.status === 'running' ? (
+                  {run.settled ? (
+                    <Button
+                      kind="danger"
+                      size="small"
+                      disabled={busyRunIds.includes(run.id)}
+                      onClick={() => {
+                        setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
+                        void api?.agentRun.discard(run.id).then((result) => {
+                          if (!result.ok) {
+                            setRunError(result.error)
+                            return
+                          }
+                          setRunError(null)
+                        }).finally(() => {
+                          setBusyRunIds((current) => current.filter((id) => id !== run.id))
+                        })
+                      }}
+                    >
+                      Remove copy
+                    </Button>
+                  ) : run.status === 'running' ? (
                     <Button
                       kind="secondary"
                       size="small"
@@ -532,6 +554,7 @@ export function ProductWindow(): ReactElement {
                     Accept
                   </Button>
                   )}
+                  {run.settled ? null : (
                   <Button
                     kind="danger"
                     size="small"
@@ -551,6 +574,7 @@ export function ProductWindow(): ReactElement {
                   >
                     Discard
                   </Button>
+                  )}
                 </div>
               </section>
             ))}

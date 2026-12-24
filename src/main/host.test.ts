@@ -305,7 +305,8 @@ describe('createHostRuntime', () => {
           status: 'running',
           changed: [],
           changes: [],
-          canonicalRoot: '/tmp/mini-next'
+          canonicalRoot: '/tmp/mini-next',
+          settled: null
         }
       }
     })

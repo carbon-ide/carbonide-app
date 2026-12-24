@@ -46,6 +46,7 @@ export type AgentRunSnapshot = {
   changed: string[]
   changes: AgentRunChange[]
   canonicalRoot: string
+  settled: 'accepted' | 'discarded' | null
 }
 
 export type AgentRunList = {
@@ -93,7 +94,8 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
         (change.kind === 'added' || change.kind === 'edited' || change.kind === 'deleted')
     ) &&
     typeof run.canonicalRoot === 'string' &&
-    run.canonicalRoot.length > 0
+    run.canonicalRoot.length > 0 &&
+    (run.settled === null || run.settled === 'accepted' || run.settled === 'discarded')
   )
 }
 
