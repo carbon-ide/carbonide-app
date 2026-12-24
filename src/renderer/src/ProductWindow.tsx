@@ -86,7 +86,7 @@ export function ProductWindow(): ReactElement {
 
   const reportUnreadable = useCallback(
     (snapshot: GraphSnapshot) => {
-      const key = `${snapshot.hostId}:${snapshot.root}:${snapshot.generation}:${snapshot.unreadable.join('\0')}`
+      const key = `${snapshot.hostId}:${snapshot.root}:${snapshot.unreadable.join('\0')}`
       if (reportedUnreadable.current === key) {
         return
       }

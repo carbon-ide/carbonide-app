@@ -234,6 +234,110 @@ describe('Scene', () => {
     expect(scene.positions['layout:app/template.tsx']).not.toEqual(parked)
   })
 
+  it('keeps a dragged card when a returning node would cover it', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    const parked = scene.positions['route:/']
+    expect(parked).toBeDefined()
+    const graph = fixtureGraph()
+    scene.replaceGraph({
+      nodes: [
+        ...graph.nodes.filter((item) => item.id !== 'route:/'),
+        node({
+          id: 'layout:app/template.tsx',
+          kind: 'layout',
+          label: 'template /',
+          file: 'app/template.tsx'
+        })
+      ],
+      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/')
+    })
+    scene.ensureLayout()
+    scene.commitDrag('layout:app/template.tsx', parked ?? [0, 0])
+
+    scene.replaceGraph({
+      nodes: [
+        ...graph.nodes,
+        node({
+          id: 'layout:app/template.tsx',
+          kind: 'layout',
+          label: 'template /',
+          file: 'app/template.tsx'
+        })
+      ],
+      edges: graph.edges
+    })
+    scene.ensureLayout()
+    expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
+    expect(scene.positions['route:/']).not.toEqual(parked)
+  })
+
+  it('separates a returning card after leaving and reopening its canvas', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    const parked = scene.positions['route:/']
+    expect(parked).toBeDefined()
+    const graph = fixtureGraph()
+    const withTemplate: Graph = {
+      nodes: [
+        ...graph.nodes.filter((item) => item.id !== 'route:/'),
+        node({
+          id: 'layout:app/template.tsx',
+          kind: 'layout',
+          label: 'template /',
+          file: 'app/template.tsx'
+        })
+      ],
+      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/')
+    }
+    scene.replaceGraph(withTemplate)
+    scene.ensureLayout()
+    expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
+
+    scene.jump(0)
+    scene.ensureLayout()
+    scene.replaceGraph({
+      nodes: [
+        ...graph.nodes,
+        node({
+          id: 'layout:app/template.tsx',
+          kind: 'layout',
+          label: 'template /',
+          file: 'app/template.tsx'
+        })
+      ],
+      edges: graph.edges
+    })
+    scene.ensureLayout()
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    expect(scene.positions['route:/']).toBeDefined()
+    expect(scene.positions['layout:app/template.tsx']).toBeDefined()
+    expect(scene.positions['route:/']).not.toEqual(scene.positions['layout:app/template.tsx'])
+  })
+
+  it('separates overlapping saved cards when a canvas is restored', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.loadCanvases({
+      [`app/cap:pages/feat:pages:${ROOT_FEATURE}`]: {
+        'route:/': [320, 0],
+        'layout:app/layout.tsx': [320, 0]
+      }
+    })
+    scene.replaceGraph(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    expect(scene.positions['route:/']).toBeDefined()
+    expect(scene.positions['layout:app/layout.tsx']).toBeDefined()
+    expect(scene.positions['route:/']).not.toEqual(scene.positions['layout:app/layout.tsx'])
+  })
+
   it('pops focus when a focused file disappears', () => {
     const scene = new Scene(fixtureGraph())
     scene.drill('cap:pages')

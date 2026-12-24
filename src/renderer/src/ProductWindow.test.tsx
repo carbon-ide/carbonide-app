@@ -395,6 +395,36 @@ describe('ProductWindow', () => {
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
   })
 
+  it('does not repeat the same unreadable paths after a later generation', async () => {
+    stubApi()
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      unreadable: ['lib/secret.ts']
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
+    })
+
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2,
+      unreadable: ['lib/secret.ts']
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2, unreadable: ['lib/secret.ts'] })
+    })
+
+    await waitFor(() => {
+      expect(window.carbonide.graph.get).toHaveBeenCalled()
+    })
+    expect(screen.getAllByText('unreadable lib/secret.ts')).toHaveLength(1)
+  })
+
   it('lists unreadable paths in the console and still shows the map', async () => {
     stubApi()
     window.carbonide.graph.get = vi.fn().mockResolvedValue({

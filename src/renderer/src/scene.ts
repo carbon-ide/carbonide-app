@@ -42,6 +42,7 @@ export class Scene {
   canvases: Record<string, LayoutPositions>
   activeCanvas: string
   private nodeIdsBeforeReplace: Set<string> | null
+  private userPlaced: Set<string>
 
   constructor(graph: Graph = { nodes: [], edges: [] }) {
     this.graph = graph
@@ -50,6 +51,7 @@ export class Scene {
     this.canvases = {}
     this.activeCanvas = 'app'
     this.nodeIdsBeforeReplace = null
+    this.userPlaced = new Set()
   }
 
   focus(): Focus {
@@ -165,17 +167,19 @@ export class Scene {
     } else {
       this.ensureKindLayout(ids, currentIds)
     }
-    this.separateReturnedOverlaps(ids, currentIds)
+    this.separateVisibleOverlaps(ids, currentIds)
     this.nodeIdsBeforeReplace = null
   }
 
   commitDrag(id: string, pos: [number, number]): void {
     this.positions[id] = pos
+    this.userPlaced.add(id)
     this.canvases[this.activeCanvas] = { ...this.positions }
   }
 
   loadCanvases(canvases: Record<string, LayoutPositions>): void {
     this.canvases = {}
+    this.userPlaced = new Set()
     for (const [key, positions] of Object.entries(canvases)) {
       this.canvases[key] = { ...positions }
     }
@@ -377,64 +381,62 @@ export class Scene {
     this.positions[id] = [column * 300, row * 130]
   }
 
-  private separateReturnedOverlaps(ids: string[], currentIds: Set<string>): void {
-    const nodeIdsBefore = this.nodeIdsBeforeReplace
-    if (!nodeIdsBefore || nodeIdsBefore.size === 0) {
-      return
-    }
-    const returning = ids.filter((id) => {
-      if (!this.positions[id] || isGroupId(id)) {
-        return false
-      }
-      return !nodeIdsBefore.has(id)
-    })
-    if (returning.length === 0) {
-      return
-    }
-    const returningIds = new Set(returning)
+  private separateVisibleOverlaps(ids: string[], currentIds: Set<string>): void {
+    const returning = new Set(
+      ids.filter((id) => {
+        if (!this.positions[id] || isGroupId(id) || !this.nodeIdsBeforeReplace) {
+          return false
+        }
+        return this.nodeIdsBeforeReplace.size > 0 && !this.nodeIdsBeforeReplace.has(id)
+      })
+    )
     const focus = this.focus()
     const groupCanvas = focus.type === 'app' || focus.type === 'cap' || focus.type === 'feature'
-    for (const id of returning) {
-      const pos = this.positions[id]
-      if (!pos) {
-        continue
-      }
-      for (const other of ids) {
-        if (other === id || returningIds.has(other)) {
+    let moved = true
+    let guard = 0
+    while (moved && guard < ids.length * ids.length + 2) {
+      moved = false
+      guard += 1
+      for (let left = 0; left < ids.length; left += 1) {
+        const a = ids[left]
+        if (!a) {
           continue
         }
-        const otherPos = this.positions[other]
-        if (!otherPos || !cardsOverlap(pos, otherPos)) {
-          continue
-        }
-        delete this.positions[other]
-        if (groupCanvas) {
-          this.placeGroupCard(other, currentIds)
-        } else {
-          this.placeKindCard(other, currentIds)
+        for (let right = left + 1; right < ids.length; right += 1) {
+          const b = ids[right]
+          if (!b) {
+            continue
+          }
+          const pa = this.positions[a]
+          const pb = this.positions[b]
+          if (!pa || !pb || !cardsOverlap(pa, pb)) {
+            continue
+          }
+          const victim = this.overlapVictim(a, b, returning, ids)
+          delete this.positions[victim]
+          if (groupCanvas) {
+            this.placeGroupCard(victim, currentIds)
+          } else {
+            this.placeKindCard(victim, currentIds)
+          }
+          moved = true
         }
       }
     }
-    const keptReturning: string[] = []
-    for (const id of returning) {
-      const pos = this.positions[id]
-      if (!pos) {
-        continue
-      }
-      const overlapsKept = keptReturning.some((other) => {
-        const otherPos = this.positions[other]
-        return Boolean(otherPos && cardsOverlap(pos, otherPos))
-      })
-      if (overlapsKept) {
-        delete this.positions[id]
-        if (groupCanvas) {
-          this.placeGroupCard(id, currentIds)
-        } else {
-          this.placeKindCard(id, currentIds)
-        }
-      }
-      keptReturning.push(id)
+  }
+
+  private overlapVictim(a: string, b: string, returning: Set<string>, ids: string[]): string {
+    const aDragged = this.userPlaced.has(a)
+    const bDragged = this.userPlaced.has(b)
+    if (aDragged !== bDragged) {
+      return aDragged ? b : a
     }
+    const aReturning = returning.has(a)
+    const bReturning = returning.has(b)
+    if (aReturning !== bReturning) {
+      return aReturning ? b : a
+    }
+    return ids.indexOf(a) > ids.indexOf(b) ? a : b
   }
 
   private freeRow(columnX: number, step: number, currentIds: Set<string>): number {
