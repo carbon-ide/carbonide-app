@@ -488,30 +488,61 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
     return hits
   }
   const method = ts.isMethodDeclaration(declaration)
-  const visit = (node: ts.Node, locals: ReadonlySet<string>, thisBound: boolean): void => {
+  const className = enclosingClassName(declaration)
+  const staticMethod = method && isStaticMember(declaration)
+  const privateMethod = method && !!declaration.name && ts.isPrivateIdentifier(declaration.name)
+  const visit = (
+    node: ts.Node,
+    locals: ReadonlySet<string>,
+    thisBound: boolean,
+    nestedClass: boolean
+  ): void => {
     if (
       (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) &&
       node.text === name &&
-      refersToDeclaredName(node, declaration) &&
-      (method ? thisBound : !locals.has(name))
+      refersToDeclaredName(node, declaration, {
+        locals,
+        thisBound,
+        nestedClass,
+        className,
+        staticMethod,
+        privateMethod
+      }) &&
+      (method || !locals.has(name))
     ) {
       hits.add(node.getStart(sourceFile))
     }
     const nested = nestedLocals(node, declaration)
     const scope = nested ? unionNames(locals, nested) : locals
     const childThis = node !== declaration && bindsNewThis(node) ? false : thisBound
+    const childClass =
+      nestedClass ||
+      (node !== declaration && (ts.isClassDeclaration(node) || ts.isClassExpression(node)))
     ts.forEachChild(node, (child) =>
       // A class expression name is not in scope in its heritage clause.
       // A computed member name is evaluated before its member exists, so it keeps the outer `this`.
       visit(
         child,
         ts.isHeritageClause(child) ? locals : scope,
-        ts.isComputedPropertyName(child) ? thisBound : childThis
+        ts.isComputedPropertyName(child) ? thisBound : childThis,
+        ts.isHeritageClause(child) ? nestedClass : childClass
       )
     )
   }
-  visit(declaration, declarationLocals(declaration), true)
+  visit(declaration, declarationLocals(declaration), true, false)
   return hits
+}
+
+function enclosingClassName(declaration: ts.Node): string | null {
+  if (!ts.isMethodDeclaration(declaration) || !ts.isClassLike(declaration.parent)) {
+    return null
+  }
+  const name = declaration.parent.name
+  return name && ts.isIdentifier(name) ? name.text : null
+}
+
+function isStaticMember(node: ts.Node): boolean {
+  return (ts.getCombinedModifierFlags(node as ts.Declaration) & ts.ModifierFlags.Static) !== 0
 }
 
 function declaredName(node: ts.Node): string | null {
@@ -528,9 +559,19 @@ function declaredName(node: ts.Node): string | null {
   return null
 }
 
+type MethodSelfRef = {
+  locals: ReadonlySet<string>
+  thisBound: boolean
+  nestedClass: boolean
+  className: string | null
+  staticMethod: boolean
+  privateMethod: boolean
+}
+
 function refersToDeclaredName(
   node: ts.Identifier | ts.PrivateIdentifier,
-  declaration: ts.Node
+  declaration: ts.Node,
+  methodRef?: MethodSelfRef
 ): boolean {
   const method = ts.isMethodDeclaration(declaration)
   const parent = node.parent
@@ -538,7 +579,24 @@ function refersToDeclaredName(
     return false
   }
   if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
-    return method && parent.expression.kind === ts.SyntaxKind.ThisKeyword
+    if (!method || !methodRef) {
+      return false
+    }
+    if (methodRef.thisBound && parent.expression.kind === ts.SyntaxKind.ThisKeyword) {
+      return true
+    }
+    // Private names belong to this class, unless a nested class is in scope.
+    if (methodRef.privateMethod && !methodRef.nestedClass && ts.isPrivateIdentifier(node)) {
+      return true
+    }
+    // Static methods usually recurse through the class name, which nested scopes can shadow.
+    return (
+      methodRef.staticMethod &&
+      !!methodRef.className &&
+      !methodRef.locals.has(methodRef.className) &&
+      ts.isIdentifier(parent.expression) &&
+      parent.expression.text === methodRef.className
+    )
   }
   if (method) {
     return false

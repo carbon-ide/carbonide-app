@@ -161,6 +161,28 @@ describe('sourceHash', () => {
     expect(sourceHash('lib/tree.ts', privateVisit, 'Tree.#visit')).toBe(
       sourceHash('lib/tree.ts', privateWalk, 'Tree.#walk')
     )
+
+    const count =
+      'export class Tree { static count(node: Item) { return node.children.reduce((sum, child) => sum + Tree.count(child), 1) } }\n'
+    const size =
+      'export class Tree { static size(node: Item) { return node.children.reduce((sum, child) => sum + Tree.size(child), 1) } }\n'
+    expect(sourceHash('lib/tree.ts', size, 'Tree.size')).toBe(sourceHash('lib/tree.ts', count, 'Tree.count'))
+
+    const privateVisitBare =
+      'export class Tree { #visit(fn: () => void) { for (const child of this.children) child.#visit(fn) } }\n'
+    const privateWalkBare =
+      'export class Tree { #walk(fn: () => void) { for (const child of this.children) child.#walk(fn) } }\n'
+    expect(sourceHash('lib/tree.ts', privateWalkBare, 'Tree.#walk')).toBe(
+      sourceHash('lib/tree.ts', privateVisitBare, 'Tree.#visit')
+    )
+
+    const classShadowed =
+      'export class Tree { static count(Tree: { count(value: unknown): unknown }) { return Tree.count(Tree) } }\n'
+    const renamedClassShadowed =
+      'export class Tree { static size(Tree: { count(value: unknown): unknown }) { return Tree.count(Tree) } }\n'
+    expect(sourceHash('lib/tree.ts', renamedClassShadowed, 'Tree.size')).toBe(
+      sourceHash('lib/tree.ts', classShadowed, 'Tree.count')
+    )
   })
 
   it('changes when a newline ends a return, and ignores a comment-only JSX expression', () => {

@@ -32,7 +32,7 @@ export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string
     if (isFileTagComment(body) || shouldSkipComment(body)) {
       continue
     }
-    const sentence = docSentence(body)
+    const sentence = usableSentence(sourceFile.fileName, body)
     if (sentence) {
       return sentence
     }
@@ -136,7 +136,7 @@ function ownedHeaderIndex(
       !comment.jsdoc ||
       isFileTagComment(comment.body) ||
       shouldSkipComment(comment.body) ||
-      !docSentence(comment.body)
+      !usableSentence(path, comment.body)
     ) {
       continue
     }
@@ -201,12 +201,20 @@ function firstUsableComment(comments: string[], path: string): string | null {
     if (shouldSkipComment(body) || isPathComment(path, body) || isCommentedOutStatement(body)) {
       continue
     }
-    const sentence = docSentence(body)
+    const sentence = usableSentence(path, body)
     if (sentence) {
       return sentence
     }
   }
   return null
+}
+
+function usableSentence(path: string, body: string): string | null {
+  const sentence = docSentence(body)
+  if (!sentence || isPathComment(path, sentence)) {
+    return null
+  }
+  return sentence
 }
 
 function docSentence(body: string): string | null {
@@ -236,8 +244,16 @@ function descriptionOf(body: string): string {
   return lines.join('\n').trim()
 }
 
+const BANNER_RULE = String.raw`[-=*#~_/\u2500-\u257f]`
+
 function stripBanner(line: string): string {
-  return line.replace(/^\s*[^\p{L}\p{N}\s]{2,}\s+|\s+[^\p{L}\p{N}\s]{2,}\s*$/gu, '')
+  const start = new RegExp(String.raw`^\s*${BANNER_RULE}{2,}\s+`, 'u')
+  const started = start.test(line)
+  const title = line.replace(start, '')
+  const end = started
+    ? new RegExp(String.raw`\s+${BANNER_RULE}{2,}\s*$`, 'u')
+    : new RegExp(String.raw`\s+${BANNER_RULE}{4,}\s*$`, 'u')
+  return title.replace(end, '')
 }
 
 function descriptionTag(body: string): string | null {
@@ -250,7 +266,8 @@ function descriptionTag(body: string): string | null {
     const collected = [match[1] ?? '']
     for (let next = idx + 1; next < lines.length; next += 1) {
       const line = lines[next] ?? ''
-      if (/^\s*@/.test(line)) {
+      const started = collected.some((item) => item.trim().length > 0)
+      if (/^\s*@/.test(line) || (started && !/[\p{L}\p{N}]/u.test(line))) {
         break
       }
       collected.push(line)
@@ -288,7 +305,12 @@ export function shouldSkipComment(body: string): boolean {
 function isPathComment(path: string, body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim().replace(/^\.\//, '')
   const normalized = path.replace(/\\/g, '/')
-  return text.length > 0 && (text === normalized || normalized.endsWith(`/${text}`))
+  return (
+    text.length > 0 &&
+    (text === normalized ||
+      normalized.endsWith(`/${text}`) ||
+      (!/\s/.test(text) && text.endsWith(`/${normalized}`)))
+  )
 }
 
 function isCommentedOutStatement(body: string): boolean {

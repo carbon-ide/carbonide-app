@@ -212,6 +212,9 @@ describe('doc comments', () => {
         "/**\n * @file lib/date.ts\n * @description Date helpers for the blog.\n */\nimport { format } from 'date-fns'\n"
       ).doc
     ).toBe('Date helpers for the blog.')
+    expect(
+      parseFile('lib/date.ts', "/** @file lib/date.ts */\nimport { format } from 'date-fns'\n").doc
+    ).toBeNull()
 
     expect(
       parseFile('server/trpc.ts', '/** 1. CONTEXT */\nexport const createContext = () => null\n').functions[0]
@@ -369,6 +372,23 @@ describe('doc comments', () => {
     ).toBe('Home page.')
     expect(
       parseFile(
+        'app/page.tsx',
+        [
+          '// apps/web/app/page.tsx',
+          '/** Home page. */',
+          '',
+          "import { Hero } from '@/components/hero'"
+        ].join('\n')
+      ).doc
+    ).toBe('Home page.')
+    expect(
+      parseFile(
+        'app/page.tsx',
+        ['// /app/page.tsx', '/** Home page. */', '', "import { Hero } from '@/components/hero'"].join('\n')
+      ).doc
+    ).toBe('Home page.')
+    expect(
+      parseFile(
         'app/layout.tsx',
         [
           '// import {',
@@ -495,6 +515,49 @@ describe('doc comments', () => {
     expect(
       parseFile('lib/auth.ts', '// ─── Auth helpers ───\nexport function login() { return null }\n').doc
     ).toBe('Auth helpers')
+    expect(
+      parseFile(
+        'lib/headers.ts',
+        '/** Parses the headers, or returns []. */\nexport function parseHeaders() { return [] }\n'
+      ).functions[0]?.doc
+    ).toBe('Parses the headers, or returns [].')
+    expect(
+      parseFile(
+        'lib/headers.ts',
+        '/**\n * Returns the items, or []\n * when the response is empty.\n */\nexport function items() { return [] }\n'
+      ).functions[0]?.doc
+    ).toBe('Returns the items, or [] when the response is empty.')
+    expect(
+      parseFile('lib/compare.ts', '/** Compares with === */\nexport function same() { return true }\n')
+        .functions[0]?.doc
+    ).toBe('Compares with ===')
+    expect(
+      parseFile(
+        'app/layout.tsx',
+        [
+          '/**',
+          ' * @description Root layout',
+          ' *',
+          ' * Wraps every page with the theme and auth providers.',
+          ' */',
+          'export default function Layout() { return null }'
+        ].join('\n')
+      ).functions[0]?.doc
+    ).toBe('Root layout')
+    expect(
+      parseFile(
+        'app/layout.tsx',
+        [
+          '/**',
+          ' * @description Root layout',
+          ' *',
+          ' * Wraps every page with the theme and auth providers.',
+          ' */',
+          '',
+          'export default function Layout() { return null }'
+        ].join('\n')
+      ).doc
+    ).toBe('Root layout')
 
     expect(
       parseFile(
