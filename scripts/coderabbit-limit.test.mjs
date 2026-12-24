@@ -492,16 +492,25 @@ describe('codeRabbitFinishedHead', () => {
   it('detects a CodeRabbit pull request review of that head', () => {
     expect(
       codeRabbitFinishedHead({
-        reviews: [[{ user: { login: 'coderabbitai[bot]' }, commit_id: 'abc123', state: 'COMMENTED' }]],
+        reviews: [[{ user: { login: 'coderabbitai[bot]' }, commit_id: 'abc123', state: 'COMMENTED', body: 'Review completed' }]],
         sha: 'abc123'
       })
     ).toBe(true)
   })
 
+  it('does not treat an empty CodeRabbit reply review as a finished review', () => {
+    expect(
+      codeRabbitFinishedHead({
+        reviews: [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'abc123', state: 'COMMENTED', body: '' }],
+        sha: 'abc123'
+      })
+    ).toBe(false)
+  })
+
   it('ignores a CodeRabbit review of a different head', () => {
     expect(
       codeRabbitFinishedHead({
-        reviews: [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'older', state: 'COMMENTED' }],
+        reviews: [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'older', state: 'COMMENTED', body: 'Review completed' }],
         sha: 'abc123'
       })
     ).toBe(false)
@@ -1154,6 +1163,23 @@ describe('codeRabbitReviewsPaused', () => {
     ).toBe(false)
   })
 
+  it('ignores a pause command from an account with no repository role', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [],
+        comments: [
+          {
+            id: 1,
+            created_at: '2026-12-24T01:00:00Z',
+            user: { login: 'outsider' },
+            author_association: 'NONE',
+            body: '@coderabbitai pause'
+          }
+        ]
+      })
+    ).toBe(false)
+  })
+
   it('keeps a pause command when the summary was replaced and this head has no pause check', () => {
     const input = {
       checks: [
@@ -1174,6 +1200,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
+          author_association: 'OWNER',
           body: '@coderabbitai pause'
         },
         {

@@ -29,8 +29,8 @@ export const ACTIONS = {
 }
 
 const CLAUDE_APPLY_PHASES = new Set(['claude-applied', 'claude-apply-skipped'])
-const CURSOR_APPLY_PHASES = new Set(['cursor-applied', 'cursor-apply-skipped'])
 const PASSED_PHASES = new Set(['cursor-check-passed', 'claude-check-passed'])
+const STOP_PHASES = new Set(['claude-retry-unchanged', 'cursor-retry-unchanged'])
 
 export function encodeLoopMarker(state) {
   return `<!-- review-loop:v1\n${JSON.stringify(state)}\n-->`
@@ -173,12 +173,39 @@ export function passedAppliedIds(comments) {
   return ids
 }
 
+function skippedIds(state) {
+  return (Array.isArray(state?.skipped) ? state.skipped : [])
+    .map((entry) => Number(entry?.id ?? entry))
+    .filter((value) => Number.isInteger(value) && value > 0)
+}
+
+export function skippedThreadIds(comments) {
+  const skipped = new Map()
+  for (const state of loopStates(comments)) {
+    for (const id of skippedIds(state)) skipped.set(id, state)
+  }
+  return skipped
+}
+
+function threadHasReplyAfter(thread, state) {
+  const replies = (thread.comments ?? []).filter((comment) => comment.in_reply_to_id)
+  if (replies.length === 0) return false
+  const skipId = Number(state?.commentId ?? 0)
+  return replies.some((comment) => Number(comment.id ?? 0) > skipId)
+}
+
 export function unresolvedThreads(threads, predicate, { comments = [] } = {}) {
   const done = passedAppliedIds(comments)
+  const skipped = skippedThreadIds(comments)
   return groupReviewThreads(threads)
     .filter((thread) => !thread?.isResolved)
     .map((thread) => threadConversation(thread))
-    .filter((thread) => thread.id != null && predicate(thread) && !done.has(thread.id))
+    .filter((thread) => {
+      if (thread.id == null || !predicate(thread) || done.has(thread.id)) return false
+      const skip = skipped.get(thread.id)
+      if (skip && !threadHasReplyAfter(thread, skip)) return false
+      return true
+    })
 }
 
 export function unresolvedCodeRabbitThreads(threads, comments = []) {
@@ -236,12 +263,30 @@ export function roundAppliedIds(comments, roundSha) {
   const ids = new Set()
   for (const state of loopStates(comments)) {
     if (String(state.roundSha ?? state.fromSha ?? '') !== String(roundSha ?? '')) continue
-    if (!String(state.phase ?? '').includes('applied') && !String(state.phase ?? '').includes('check')) {
-      continue
-    }
+    const phase = String(state.phase ?? '')
+    if (!phase.includes('applied') && !phase.includes('check') && !phase.includes('skipped')) continue
     for (const id of appliedIds(state)) ids.add(id)
+    for (const id of skippedIds(state)) ids.delete(id)
   }
   return [...ids]
+}
+
+export function roundBodyApplied(comments, roundSha) {
+  let applied = false
+  for (const state of loopStates(comments)) {
+    if (String(state.roundSha ?? state.fromSha ?? '') !== String(roundSha ?? '')) continue
+    if (state.bodyApplied === true) applied = true
+    if (state.bodyApplied === false && String(state.phase ?? '').includes('applied')) applied = false
+  }
+  return applied
+}
+
+export function isRetryOfHead(latest, headSha) {
+  return Boolean(
+    latest &&
+      String(latest.phase ?? '').endsWith('-check-failed') &&
+      String(latest.toSha ?? latest.fromSha ?? '') === String(headSha ?? '')
+  )
 }
 
 export function evaluateCheckVerdict({ appliedIds: ids, verdict }) {
@@ -367,7 +412,7 @@ export function decideReviewLoop({
     )
   }
 
-  if (latest?.phase === 'cursor-check-failed' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
+  if (isRetryOfHead(latest, head) && latest.phase === 'cursor-check-failed') {
     if (fixAttemptCount(comments, roundShaOf(latest), 'claude-applied') >= MAX_FIX_ATTEMPTS) {
       return idle('Claude fix check failed too many times')
     }
@@ -378,7 +423,7 @@ export function decideReviewLoop({
     )
   }
 
-  if (latest?.phase === 'claude-check-failed' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
+  if (isRetryOfHead(latest, head) && latest.phase === 'claude-check-failed') {
     if (fixAttemptCount(comments, roundShaOf(latest), 'cursor-applied') >= MAX_FIX_ATTEMPTS) {
       return idle('Cursor fix check failed too many times')
     }
@@ -389,6 +434,30 @@ export function decideReviewLoop({
     )
   }
 
+  if (
+    (latest?.phase === 'claude-apply-failed' || latest?.phase === 'cursor-check-error') &&
+    String(latest.toSha ?? latest.fromSha ?? '') === head
+  ) {
+    if (fixAttemptCount(comments, roundShaOf(latest), 'claude-apply') >= MAX_FIX_ATTEMPTS) {
+      return idle('Claude fix check failed too many times')
+    }
+    return act(ACTIONS.CLAUDE_APPLY_CODERABBIT, 'The CodeRabbit fix did not finish and goes back to Claude', 'claude')
+  }
+
+  if (
+    (latest?.phase === 'cursor-apply-failed' || latest?.phase === 'claude-check-error') &&
+    String(latest.toSha ?? latest.fromSha ?? '') === head
+  ) {
+    if (fixAttemptCount(comments, roundShaOf(latest), 'cursor-apply') >= MAX_FIX_ATTEMPTS) {
+      return idle('Cursor fix check failed too many times')
+    }
+    return act(ACTIONS.CURSOR_APPLY_CLAUDE, 'The Claude-review fix did not finish and goes back to Cursor', 'cursor')
+  }
+
+  if (STOP_PHASES.has(String(latest?.phase ?? '')) && String(latest?.toSha ?? '') === head) {
+    return idle('a retry left the failed fix unchanged and needs a person')
+  }
+
   if (reviewing) {
     return idle('CodeRabbit is still reviewing this head')
   }
@@ -397,29 +466,30 @@ export function decideReviewLoop({
     return idle('CodeRabbit is paused while Claude reviews')
   }
 
+  const reviewFinished = coderabbitDone || claudeDone
   const coderabbitOpen = unresolvedCodeRabbitThreads(threads, comments)
   const reviewBodies = codeRabbitReviewBodies(reviews, head)
-  if (
-    coderabbitDone &&
-    (coderabbitOpen.length > 0 || reviewBodiesNeedPerson(reviewBodies)) &&
-    !(latest && CLAUDE_APPLY_PHASES.has(latest.phase) && String(latest.fromSha ?? '') === head)
-  ) {
+  const bodiesOpen =
+    reviewBodiesNeedPerson(reviewBodies) &&
+    !loopStates(comments).some(
+      (state) =>
+        CLAUDE_APPLY_PHASES.has(String(state.phase ?? '')) &&
+        String(state.fromSha ?? '') === head &&
+        (state.bodyApplied === true || state.bodySkipped === true)
+    )
+  if (reviewFinished && (coderabbitOpen.length > 0 || bodiesOpen)) {
     return act(
       ACTIONS.CLAUDE_APPLY_CODERABBIT,
-      'CodeRabbit finished and Claude applies the chosen comments',
+      'A review finished and Claude applies the chosen CodeRabbit comments',
       'claude'
     )
   }
 
   const claudeOpen = unresolvedClaudeReviewThreads(threads, comments)
-  if (
-    claudeDone &&
-    claudeOpen.length > 0 &&
-    !(latest && CURSOR_APPLY_PHASES.has(latest.phase) && String(latest.fromSha ?? '') === head)
-  ) {
+  if (reviewFinished && claudeOpen.length > 0) {
     return act(
       ACTIONS.CURSOR_APPLY_CLAUDE,
-      'Claude finished the fallback review and Cursor applies the chosen comments',
+      'A review finished and Cursor applies the chosen Claude comments',
       'cursor'
     )
   }
@@ -428,11 +498,15 @@ export function decideReviewLoop({
     (latest?.phase === 'cursor-check-passed' || latest?.phase === 'claude-check-passed') &&
     String(latest.toSha ?? '') === head
   ) {
-    return act(
+    const decision = act(
       ACTIONS.AWAIT_NEXT_REVIEW,
-      'the fix check passed, so the next review of this commit still runs',
+      paused && !coderabbitDone && !claudeDone
+        ? 'the fix check passed, and CodeRabbit is paused, so this commit still needs a review'
+        : 'the fix check passed, so the next review of this commit still runs',
       null
     )
+    if (paused && !coderabbitDone && !claudeDone) decision.notice = 'needs-review'
+    return decision
   }
 
   if (rateLimited({ comments, checks }) && !coderabbitDone) {
@@ -458,7 +532,8 @@ function writeOutputs(decision) {
     [
       `action=${decision.action}`,
       `actor=${decision.actor ?? ''}`,
-      `reason=${decision.reason}`
+      `reason=${String(decision.reason ?? '').replace(/\s+/g, ' ')}`,
+      `notice=${decision.notice ?? ''}`
     ].join('\n') + '\n'
   )
 }
@@ -491,9 +566,6 @@ function mainVerdict() {
   const result = evaluateCheckVerdict({ appliedIds: applied, verdict })
   console.log(result.reason)
   const path = process.env.GITHUB_OUTPUT
-  if (path) {
-    appendFileSync(path, `pass=${result.pass ? 'true' : 'false'}\nreason=${result.reason}\n`)
-  }
   process.exit(result.pass ? 0 : 1)
 }
 

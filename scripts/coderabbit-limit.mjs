@@ -69,7 +69,10 @@ export function reviewIndicatesFinishedHead(review, sha) {
   if (!head) return false
   if (!isCodeRabbitLogin(review?.user?.login)) return false
   if (String(review?.state ?? '') === 'PENDING') return false
-  return String(review?.commit_id ?? '') === head
+  if (String(review?.commit_id ?? '') !== head) return false
+  // A thread reply is also stored as a review, with an empty body. That is
+  // not a finished review of the commit.
+  return String(review?.body ?? '').trim().length > 0
 }
 
 export function codeRabbitFinishedHead({ checks, reviews, sha }) {
@@ -164,10 +167,39 @@ function commandText(comment) {
   return String(comment?.body ?? '').trim()
 }
 
+const TRUSTED_COMMAND_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
+const WORKFLOW_COMMAND_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
+
+export function isTrustedPauseAuthor(comment) {
+  const login = String(comment?.user?.login ?? '')
+  if (WORKFLOW_COMMAND_LOGINS.has(login)) return true
+  return TRUSTED_COMMAND_ASSOCIATIONS.has(String(comment?.author_association ?? ''))
+}
+
 function isPauseOrResumeCommand(comment) {
   if (isCodeRabbitLogin(comment?.user?.login)) return false
+  if (!isTrustedPauseAuthor(comment)) return false
   const body = commandText(comment)
   return body === CODERABBIT_PAUSE_COMMENT || body === CODERABBIT_RESUME_COMMENT
+}
+
+export function latestTrustedPauseCommand(comments) {
+  const matches = flattenComments(comments).filter((comment) => isPauseOrResumeCommand(comment))
+  if (matches.length === 0) return null
+  return matches.sort((left, right) => {
+    const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
+      String(right?.created_at ?? right?.updated_at ?? '')
+    )
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+export function workflowOwnsPause(comments) {
+  const latest = latestTrustedPauseCommand(comments)
+  if (!latest) return false
+  if (commandText(latest) !== CODERABBIT_PAUSE_COMMENT) return false
+  return WORKFLOW_COMMAND_LOGINS.has(String(latest?.user?.login ?? ''))
 }
 
 function latestPauseSignal(signals) {
@@ -242,7 +274,7 @@ export function codeRabbitReviewsPaused(input) {
 function latestResumeCommand(comments) {
   const matches = flattenComments(comments).filter(
     (comment) =>
-      !isCodeRabbitLogin(comment?.user?.login) &&
+      isPauseOrResumeCommand(comment) &&
       commandText(comment) === CODERABBIT_RESUME_COMMENT
   )
   if (matches.length === 0) return null

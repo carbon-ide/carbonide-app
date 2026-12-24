@@ -25,10 +25,11 @@ name: Claude review fallback
 # comment is posted as github-actions[bot]. If CodeRabbit ignores that
 # account, a user token is required, and this workflow does not add one.
 # When the job ends, including on failure, it posts the documented resume
-# comment if this job posted the pause, and waits until CodeRabbit posts a
+# comment if this workflow posted the pause, and waits until CodeRabbit posts a
 # newer check or comment that is not a pause. The resume command itself does
-# not count as that acknowledgement. A pull request that was already paused
-# stays paused.
+# not count as that acknowledgement. A pull request that a person paused
+# stays paused. A pause or resume command counts only from this workflow or
+# from an owner, member, or collaborator.
 # A rate-limit notice does not hide that earlier pause. A pause or resume
 # command stays visible after CodeRabbit replaces its summary. A pause
 # command does not confirm itself. After CodeRabbit confirms the pause,
@@ -250,14 +251,22 @@ jobs:
           if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
             confirmed=true
           fi
+          owns=false
+          if node --input-type=module -e 'import { readFileSync } from "node:fs"; import { workflowOwnsPause, flattenComments } from "./scripts/coderabbit-limit.mjs"; const comments = flattenComments(JSON.parse(readFileSync("/tmp/pause-comments.json", "utf8"))); process.exit(workflowOwnsPause(comments) ? 0 : 1)'; then
+            owns=true
+          fi
           if [ "$paused" = true ] && [ "$confirmed" = true ]; then
             echo "CodeRabbit is already paused on pull request ${PR_NUMBER}"
-            echo "resume=false" >> "$GITHUB_OUTPUT"
+            if [ "$owns" = true ]; then
+              echo "resume=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "resume=false" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
-          if [ "$paused" = true ]; then
-            echo "A pause command is already on pull request ${PR_NUMBER}"
-            echo "resume=false" >> "$GITHUB_OUTPUT"
+          if [ "$paused" = true ] && [ "$owns" = true ]; then
+            echo "A pause from this workflow is already on pull request ${PR_NUMBER}"
+            echo "resume=true" >> "$GITHUB_OUTPUT"
           else
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'
             echo "resume=true" >> "$GITHUB_OUTPUT"

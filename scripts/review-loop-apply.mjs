@@ -1,12 +1,14 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-export function previousCheckFailed(latest) {
-  return String(latest?.phase ?? '').endsWith('-check-failed')
+export function previousCheckFailed(latest, headSha) {
+  if (!String(latest?.phase ?? '').endsWith('-check-failed')) return false
+  if (!headSha) return true
+  return String(latest?.toSha ?? latest?.fromSha ?? '') === String(headSha)
 }
 
-export function buildApplyPrompt({ source, threadsPath, decisionPath, latest, threads, reviewBodies }) {
-  const checkFindings = previousCheckFailed(latest) ? JSON.stringify(latest) : ''
+export function buildApplyPrompt({ source, threadsPath, latest, threads, reviewBodies, headSha }) {
+  const checkFindings = previousCheckFailed(latest, headSha) ? JSON.stringify(latest) : ''
   const bodies = Array.isArray(reviewBodies) ? reviewBodies.filter(Boolean) : []
   return [
     `You are applying review comments on a GitHub pull request.`,
@@ -14,6 +16,7 @@ export function buildApplyPrompt({ source, threadsPath, decisionPath, latest, th
     `Read the current code yourself and decide which unresolved comments to apply.`,
     `Apply only clear, still-valid findings with the smallest correct change.`,
     `Do not change something a chosen comment did not ask for.`,
+    `Do not change files under .github/workflows. List those comments as skipped so a person can handle them.`,
     `Do not merge the pull request. Do not approve it.`,
     source === 'coderabbit'
       ? 'These comments came from CodeRabbit. Cursor does not apply CodeRabbit comments.'
@@ -22,13 +25,12 @@ export function buildApplyPrompt({ source, threadsPath, decisionPath, latest, th
       ? `A previous fix check failed. Read these findings and correct only what they name:\n${checkFindings}`
       : 'This is the first apply pass for this review.',
     `Unresolved review threads are in ${threadsPath}. Each thread includes the root comment and the replies.`,
-    source === 'claude'
-      ? 'Reply with the decision JSON as your final message. You may also write that JSON to the decision file.'
-      : `When you finish, write JSON to ${decisionPath} with this shape:`,
-    `{"applied":[123],"skipped":[{"id":456,"reason":"why"}],"summary":"what changed"}`,
+    'Reply with the decision JSON as your final message. Do not write it to a file. Use this shape:',
+    `{"applied":[123],"skipped":[{"id":456,"reason":"why"}],"bodyApplied":false,"summary":"what changed"}`,
     `applied and skipped ids must come from the unresolved threads.`,
+    `Set bodyApplied to true only when you changed code for a finding that appears only in a CodeRabbit review body.`,
     bodies.length > 0
-      ? `CodeRabbit review bodies for this head. Apply a body finding only when it is a clear request:\n${bodies.join('\n\n')}`
+      ? `CodeRabbit review bodies for this round. Apply a body finding only when it is a clear request:\n${bodies.join('\n\n')}`
       : 'No CodeRabbit review body was included.',
     `JSON threads:`,
     JSON.stringify(threads)
@@ -63,10 +65,10 @@ function main() {
   const prompt = buildApplyPrompt({
     source,
     threadsPath,
-    decisionPath,
     latest: readLatest(checkPath),
     threads,
-    reviewBodies
+    reviewBodies,
+    headSha: process.env.HEAD_SHA
   })
   writeFileSync(process.env.APPLY_PROMPT_PATH, prompt)
   console.log(`wrote apply prompt for ${source}`)

@@ -11,9 +11,11 @@ import {
   encodeLoopMarker,
   evaluateCheckVerdict,
   groupReviewThreads,
+  isRetryOfHead,
   latestLoopState,
   parseJsonObject,
   parseLoopMarker,
+  roundAppliedIds,
   unresolvedClaudeReviewThreads,
   unresolvedCodeRabbitThreads
 } from './review-loop.mjs'
@@ -109,7 +111,8 @@ describe('apply prompt', () => {
     })
     expect(prompt).toContain('This is the first apply pass for this review.')
     expect(prompt).not.toContain('A previous fix check failed')
-    expect(prompt).toContain('Reply with the decision JSON as your final message.')
+    expect(prompt).toContain('Reply with the decision JSON as your final message. Do not write it to a file.')
+    expect(prompt).not.toContain('decision file')
     const passed = buildApplyPrompt({
       source: 'coderabbit',
       threadsPath: '/tmp/coderabbit-threads.json',
@@ -119,6 +122,16 @@ describe('apply prompt', () => {
       reviewBodies: []
     })
     expect(passed).toContain('This is the first apply pass for this review.')
+    const stale = buildApplyPrompt({
+      source: 'coderabbit',
+      threadsPath: '/tmp/coderabbit-threads.json',
+      latest: { phase: 'cursor-check-failed', toSha: 'old' },
+      headSha: 'new',
+      threads: [],
+      reviewBodies: []
+    })
+    expect(stale).toContain('This is the first apply pass for this review.')
+    expect(stale).not.toContain('A previous fix check failed')
   })
 })
 
@@ -464,6 +477,64 @@ describe('decideReviewLoop', () => {
     ).toMatchObject({ action: ACTIONS.CLAUDE_APPLY_CODERABBIT })
   })
 
+  it('does not treat a failed check on an earlier commit as a retry of a new head', () => {
+    expect(
+      isRetryOfHead({ phase: 'cursor-check-failed', toSha: 'fix456' }, 'new789')
+    ).toBe(false)
+    expect(
+      decideReviewLoop({
+        headSha: 'new789',
+        baseSha: 'base',
+        comments: [
+          loopComment(
+            { phase: 'cursor-check-failed', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456', applied: [11] },
+            1
+          )
+        ],
+        checks: [{ ...finishedCheck, head_sha: 'new789' }],
+        reviews: [],
+        threads: [{ ...coderabbitThread, id: 44 }]
+      })
+    ).toMatchObject({ action: ACTIONS.CLAUDE_APPLY_CODERABBIT })
+  })
+
+  it('lets a retry withdraw a comment that a later pass skipped', () => {
+    expect(
+      roundAppliedIds(
+        [
+          loopComment({ phase: 'claude-applied', roundSha: 'abc123', applied: [1, 2] }, 1),
+          loopComment(
+            { phase: 'claude-applied', roundSha: 'abc123', applied: [1], skipped: [{ id: 2, reason: 'reverted' }] },
+            2
+          )
+        ],
+        'abc123'
+      )
+    ).toEqual([1])
+  })
+
+  it('applies open Claude comments after CodeRabbit reviews a later head', () => {
+    expect(
+      decideReviewLoop({
+        headSha: 'new789',
+        baseSha: 'base',
+        comments: [],
+        checks: [{ ...finishedCheck, head_sha: 'new789' }],
+        reviews: [],
+        threads: [claudeThread]
+      })
+    ).toMatchObject({ action: ACTIONS.CURSOR_APPLY_CLAUDE })
+  })
+
+  it('leaves a skipped comment out until someone replies', () => {
+    expect(
+      unresolvedCodeRabbitThreads(
+        [coderabbitThread],
+        [loopComment({ phase: 'claude-apply-skipped', skipped: [{ id: 11, reason: 'already handled' }] }, 3)]
+      )
+    ).toEqual([])
+  })
+
   it('does not apply comments while CodeRabbit is paused for a Claude review', () => {
     expect(
       decideReviewLoop({
@@ -516,7 +587,10 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('Save the trusted loop scripts')
     expect(workflow).toContain('ref: ${{ github.event.repository.default_branch }}')
     expect(workflow).toContain('fetch-depth: 0')
-    expect(workflow).toContain('Relay a CodeRabbit check through workflow dispatch')
+    expect(workflow).toContain('Relay a loop start through workflow dispatch')
+    expect(workflow).toContain('author_association')
+    expect(workflow).not.toContain('Bash(git diff *)')
+    expect(workflow).toContain('claude-retry-unchanged')
     expect(workflow).toContain('CURSOR_AGENT_PROMPT_PATH')
     expect(workflow).toContain('git status --porcelain')
     expect(workflow).toContain('GH_TOKEN: ${{ github.token }}')
