@@ -187,7 +187,8 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = '
     ignored.push(...submoduleIgnoredRepoPaths(checkout, copy, repoPrefix))
     let files: string[] = []
     try {
-      files = walkTree(copy, copy, { files: [], links: {} }).files
+      const walked = walkTree(copy, copy, { files: [], links: {} })
+      files = [...walked.files, ...Object.keys(walked.links)]
     } catch {
       continue
     }

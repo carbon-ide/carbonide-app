@@ -2364,6 +2364,7 @@ describe('createAgentRunHost', () => {
     }
     mkdirSync(join(started.run.cwd, 'libs/ui/dist'), { recursive: true })
     writeFileSync(join(started.run.cwd, 'libs/ui/dist/out.js'), 'built\n')
+    symlinkSync('out.js', join(started.run.cwd, 'libs/ui/dist/latest.js'))
     writeFileSync(join(started.run.cwd, 'libs/ui/index.ts'), 'export const ui = 2\n')
     const stopped = host.stop(started.run.id)
     expect(stopped.ok).toBe(true)
@@ -2372,9 +2373,11 @@ describe('createAgentRunHost', () => {
     }
     expect(stopped.run.changed).toContain('libs/ui/index.ts')
     expect(stopped.run.changed).not.toContain('libs/ui/dist/out.js')
+    expect(stopped.run.changed).not.toContain('libs/ui/dist/latest.js')
     expect(host.accept(started.run.id, parent).ok).toBe(true)
     expect(readFileSync(join(parent, 'libs/ui/index.ts'), 'utf8')).toContain('ui = 2')
     expect(existsSync(join(parent, 'libs/ui/dist/out.js'))).toBe(false)
+    expect(existsSync(join(parent, 'libs/ui/dist/latest.js'))).toBe(false)
   })
 
   it('still deletes a listed file when ignored output appears after stop', () => {
