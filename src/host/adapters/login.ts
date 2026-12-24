@@ -53,6 +53,11 @@ export function resolveVendorCommand(
   return command
 }
 
+export function windowsShimCommand(resolved: string, args: string[]): string {
+  const quoted = [`"${resolved.replace(/"/g, '')}"`, ...args.map((arg) => `"${arg.replace(/"/g, '')}"`)]
+  return `"${quoted.join(' ')}"`
+}
+
 export function runVendorCommand(
   command: string,
   args: string[],
@@ -64,7 +69,7 @@ export function runVendorCommand(
     const child = spawn(
       windowsShim ? (options.env.ComSpec ?? 'cmd.exe') : resolved,
       windowsShim
-        ? ['/d', '/s', '/c', [`"${resolved.replace(/"/g, '')}"`, ...args.map((arg) => `"${arg.replace(/"/g, '')}"`)].join(' ')]
+        ? ['/d', '/s', '/c', windowsShimCommand(resolved, args)]
         : args,
       {
         env: options.env,

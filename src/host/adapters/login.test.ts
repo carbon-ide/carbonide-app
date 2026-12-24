@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { detectAllVendorLogins, detectVendorLogin, resolveVendorCommand } from './login'
+import { detectAllVendorLogins, detectVendorLogin, resolveVendorCommand, windowsShimCommand } from './login'
 import type { CommandResult, CommandRunner } from './types'
 
 function result(partial: Partial<CommandResult>): CommandResult {
@@ -103,5 +103,8 @@ describe('detectVendorLogin', () => {
       resolveVendorCommand('claude', { PATH: directory, PATHEXT: '.COM;.EXE;.BAT;.CMD' }, 'win32')
     ).toBe(shim)
     expect(resolveVendorCommand('claude', { PATH: directory }, 'linux')).toBe('claude')
+    expect(windowsShimCommand('C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\claude.cmd', ['auth', 'status'])).toBe(
+      '""C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\claude.cmd" "auth" "status""'
+    )
   })
 })

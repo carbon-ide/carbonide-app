@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1378,6 +1378,64 @@ describe('host graph loads', () => {
     expect(started?.type).toBe('adapter.started')
   })
 
+  it('rejects an open when the project alias changes during detection', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    const third = writeNextApp('third')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-retarget-')), 'project')
+    symlinkSync(second, alias)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detect: async (root) => {
+        if (root === alias) {
+          await gate
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Started before the alias moved',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    unlinkSync(alias)
+    symlinkSync(third, alias)
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project path changed while it was opening.'
+    })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(started?.type).toBe('adapter.started')
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+  })
+
   it('does not let a delayed watch fault stop a run started after recovery', async () => {
     const root = writeNextApp('watch-fault')
     let failWatch: (() => void) | undefined
@@ -1414,6 +1472,7 @@ describe('host graph loads', () => {
     const before = recorder.responses.find(
       (response) => response.id === 'before' && response.type === 'adapter.started'
     )
+    expect(before?.type).toBe('adapter.started')
     failWatch?.()
     if (before?.type === 'adapter.started') {
       await waitFor(() =>
@@ -1423,6 +1482,11 @@ describe('host graph loads', () => {
       )
     }
     await host.handleRequest({ id: 'reopen', type: 'project.open', path: root })
+    expect(recorder.responses.find((response) => response.id === 'reopen')).toEqual({
+      id: 'reopen',
+      type: 'project.opened',
+      root
+    })
     await host.handleRequest({
       id: 'after',
       type: 'adapter.start',

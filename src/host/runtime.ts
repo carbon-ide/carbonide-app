@@ -455,6 +455,24 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    const stopAttemptedRuns = (): void => {
+      sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
+      const currentCanonical = canonicalRoot(request.path)
+      if (currentCanonical !== attemptedCanonical) {
+        sessions.stopSessionsStartedIn(openMarker, currentCanonical, canonicalCurrentRoot)
+      }
+    }
+    const pathChanged = (): boolean => canonicalRoot(request.path) !== attemptedCanonical
+    if (pathChanged()) {
+      stopAttemptedRuns()
+      send({
+        id: request.id,
+        type: 'project.rejected',
+        error: 'The project path changed while it was opening.'
+      })
+      return
+    }
+
     pendingOpenRoot = request.path
     deferredWatchFault = null
     try {
@@ -472,6 +490,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           id: request.id,
           type: 'project.rejected',
           error: error instanceof Error ? error.message : 'The project could not be watched.'
+        })
+        return
+      }
+
+      if (pathChanged()) {
+        await nextWatcher.close()
+        stopAttemptedRuns()
+        send({
+          id: request.id,
+          type: 'project.rejected',
+          error: 'The project path changed while it was opening.'
         })
         return
       }
@@ -502,6 +531,22 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         (typeof request.deadline === 'number'
           ? Date.now() > request.deadline
           : Date.now() - receivedAt > openCommitDeadlineMs)
+      if (opened === 'owned' && !lateCommit && pathChanged()) {
+        if (watcher === nextWatcher) {
+          await closeWatcher()
+        }
+        await restoreWatch(previousRoot)
+        if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
+          sessions.stopSessionsIn(previousCanonical)
+        }
+        stopAttemptedRuns()
+        send({
+          id: request.id,
+          type: 'project.rejected',
+          error: 'The project path changed while it was opening.'
+        })
+        return
+      }
       if (opened !== 'owned' || lateCommit) {
         if (watcher === nextWatcher) {
           await closeWatcher()
