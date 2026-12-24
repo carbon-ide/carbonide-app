@@ -126,6 +126,7 @@ describe('personal layout files', () => {
     expect(loaded.canvases).toEqual({})
     expect(loaded.writable).toBe(false)
     expect(loaded.notices[0]).toContain(path)
+    expect(loaded.notices[0]).toContain('Cards you move now will not be saved.')
     expect(() => writeProjectLayoutCanvas(userData, root, 'app', { 'cap:pages': [2, 2] })).toThrow(
       /newer format/
     )
@@ -144,6 +145,30 @@ describe('personal layout files', () => {
     writeProjectLayoutCanvas(userData, root, 'app', { 'cap:pages': [4, 5] })
     expect(readProjectLayout(userData, root).canvases.app?.['cap:pages']).toEqual([4, 5])
     expect(readFileSync(oldPath, 'utf8')).toBe(original)
+  })
+
+  it('keeps a damaged layout read-only when it cannot be set aside', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      return
+    }
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    const layouts = join(userData, 'layouts')
+    mkdirSync(layouts)
+    const path = layoutFilePath(userData, root)
+    writeFileSync(path, '{nope')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    chmodSync(layouts, 0o555)
+    try {
+      const loaded = readProjectLayout(userData, root)
+      expect(loaded.writable).toBe(false)
+      expect(loaded.notices[0]).toContain('could not be set aside')
+      expect(loaded.notices[0]).toContain('Cards you move now will not be saved.')
+      expect(existsSync(path)).toBe(true)
+    } finally {
+      chmodSync(layouts, 0o755)
+      error.mockRestore()
+    }
   })
 
   it('refuses a linked personal layout file by setting it aside', () => {

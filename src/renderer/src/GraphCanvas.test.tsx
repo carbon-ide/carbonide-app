@@ -359,6 +359,35 @@ describe('GraphCanvas', () => {
     expect(pages?.getAttribute('style') ?? '').toContain('translate(0px,130px)')
   })
 
+  it('reloads saved positions only when the layout epoch changes', async () => {
+    const saved: LayoutFile = { version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }
+    const canvas = (layout: LayoutFile, layoutEpoch: number) => (
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas
+          snapshot={SNAPSHOT}
+          layout={layout}
+          layoutEpoch={layoutEpoch}
+          onLayoutChange={vi.fn()}
+        />
+      </div>
+    )
+    const pagesStyle = () =>
+      document.querySelector('.react-flow__node[data-id="cap:pages"]')?.getAttribute('style') ?? ''
+
+    const { rerender } = render(canvas(LAYOUT, 1))
+    await waitFor(() => {
+      expect(pagesStyle()).toContain('translate(0px,130px)')
+    })
+
+    rerender(canvas(saved, 1))
+    expect(pagesStyle()).toContain('translate(0px,130px)')
+
+    rerender(canvas(saved, 2))
+    await waitFor(() => {
+      expect(pagesStyle()).toContain('translate(40px,80px)')
+    })
+  })
+
   it('puts moved cards back when Reset layout cannot be saved', async () => {
     const onLayoutChange = vi.fn().mockRejectedValue(new Error('The layout could not be saved.'))
     render(

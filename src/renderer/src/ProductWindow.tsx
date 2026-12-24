@@ -148,7 +148,8 @@ export function ProductWindow(): ReactElement {
           layoutRootRef.current === nextRoot &&
           layoutReadyRef.current &&
           !layoutWritableRef.current &&
-          nextLayout.writable
+          nextLayout.writable &&
+          Object.keys(nextLayout.canvases).length > 0
         const shouldReloadLayout =
           layoutError === null &&
           (layoutRootRef.current !== nextRoot || !layoutReadyRef.current || recoveredWritable)

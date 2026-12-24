@@ -2,13 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   writeFileSync
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import {
   LAYOUT_VERSION,
   isLayoutPositions,
@@ -51,7 +50,7 @@ function readLayoutFile(path: string): LayoutLoad {
   }
   const record = parsed as { version?: unknown; canvases?: unknown }
   if (typeof record.version === 'number' && Number.isInteger(record.version) && record.version > LAYOUT_VERSION) {
-    const notice = `Saved positions use a newer format and were left unchanged at ${path}.`
+    const notice = `Saved positions use a newer format and were left unchanged at ${path}. Cards you move now will not be saved.`
     console.error(notice)
     return { ...EMPTY_LAYOUT, canvases: {}, notices: [notice], writable: false }
   }
@@ -116,9 +115,19 @@ function isCanvasMap(value: unknown): value is Record<string, LayoutPositions> {
 
 function damagedLayout(path: string, reason: string): LayoutLoad {
   const aside = setAside(path)
+  if (aside === 'missing') {
+    const notice = `${reason} The damaged file at ${path} is no longer there.`
+    console.error(notice)
+    return {
+      ...EMPTY_LAYOUT,
+      canvases: {},
+      notices: [notice],
+      writable: true
+    }
+  }
   const notice = aside
     ? `${reason} The damaged file was set aside at ${aside}.`
-    : `${reason} The damaged file at ${path} could not be set aside.`
+    : `${reason} The damaged file at ${path} could not be set aside. Cards you move now will not be saved.`
   console.error(notice)
   return {
     ...EMPTY_LAYOUT,
@@ -128,9 +137,7 @@ function damagedLayout(path: string, reason: string): LayoutLoad {
   }
 }
 
-function setAside(path: string): string | null {
-  const dir = dirname(path)
-  const base = basename(path)
+function setAside(path: string): string | 'missing' | null {
   let aside = `${path}.damaged`
   if (pathExists(aside)) {
     aside = `${path}.${randomUUID()}.damaged`
@@ -139,15 +146,7 @@ function setAside(path: string): string | null {
     renameSync(path, aside)
     return aside
   } catch {
-    try {
-      const names = readdirSync(dir)
-      if (names.includes(base)) {
-        return null
-      }
-    } catch {
-      return null
-    }
-    return null
+    return pathExists(path) ? null : 'missing'
   }
 }
 
