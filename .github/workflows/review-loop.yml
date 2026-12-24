@@ -587,7 +587,13 @@ jobs:
             const bodySha = reviewBodySha(latest, process.env.HEAD_SHA);
             writeFileSync("/tmp/coderabbit-threads.json", JSON.stringify(retryApplyThreads(unresolvedCodeRabbitThreads(threads, comments), comments, latest, process.env.HEAD_SHA)));
             writeFileSync("/tmp/claude-threads.json", JSON.stringify(retryApplyThreads(unresolvedClaudeReviewThreads(threads, comments), comments, latest, process.env.HEAD_SHA)));
-            writeFileSync("/tmp/coderabbit-bodies.json", JSON.stringify(codeRabbitReviewBodies(reviews, bodySha)));
+            const bodies = codeRabbitReviewBodies(reviews, bodySha);
+            if (bodySha !== process.env.HEAD_SHA) {
+              for (const body of codeRabbitReviewBodies(reviews, process.env.HEAD_SHA)) {
+                if (!bodies.includes(body)) bodies.push(body);
+              }
+            }
+            writeFileSync("/tmp/coderabbit-bodies.json", JSON.stringify(bodies));
             writeFileSync("/tmp/latest-loop.json", JSON.stringify(latest));
             writeFileSync("/tmp/body-applied.txt", roundBodyApplied(comments, round) ? "true" : "false");
             console.log("body_applied=" + (roundBodyApplied(comments, round) ? "true" : "false"));

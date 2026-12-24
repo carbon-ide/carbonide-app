@@ -822,10 +822,10 @@ export function decideReviewLoop({
             String(item.createdAt ?? '') >= String(state.createdAt ?? '')
         )
         if (!passed) return false
-        if (latestBodyReviewAt && latestBodyReviewAt > String(state.createdAt ?? '')) return false
+        if (latestBodyReviewAt && latestBodyReviewAt > String(state.loadedAt || state.createdAt || '')) return false
         return true
       }
-      if (latestBodyReviewAt && latestBodyReviewAt > String(state.createdAt ?? '')) return false
+      if (latestBodyReviewAt && latestBodyReviewAt > String(state.loadedAt || state.createdAt || '')) return false
       return true
     })
   const startingRound =

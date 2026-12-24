@@ -1082,6 +1082,29 @@ describe('decideReviewLoop', () => {
         threads: []
       })
     ).toMatchObject({ action: ACTIONS.CLAUDE_APPLY_CODERABBIT })
+    expect(
+      decideReviewLoop({
+        headSha: 'fix456',
+        baseSha: 'base',
+        comments: [
+          loopComment({ phase: 'claude-applied', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456', applied: [11], bodyApplied: false }, 1),
+          loopComment({ phase: 'cursor-check-failed', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix456', applied: [11] }, 2),
+          loopComment({
+            phase: 'claude-applied',
+            roundSha: 'abc123',
+            fromSha: 'fix456',
+            toSha: 'fix456',
+            applied: [11],
+            bodyApplied: true,
+            loadedAt: '2026-12-24T00:00:02Z'
+          }, 4),
+          loopComment({ phase: 'cursor-check-passed', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix456', applied: [11] }, 5)
+        ],
+        checks: [{ ...finishedCheck, head_sha: 'fix456' }],
+        reviews: [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'fix456', submitted_at: '2026-12-24T00:00:03Z', body }],
+        threads: []
+      })
+    ).toMatchObject({ action: ACTIONS.CLAUDE_APPLY_CODERABBIT })
   })
 
   it('counts review rounds by instant, not by timestamp text', () => {
@@ -1293,6 +1316,7 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('author { login }')
     expect(workflow).toContain('createdAt')
     expect(workflow).toContain('reviewBodySha')
+    expect(workflow).toContain('codeRabbitReviewBodies(reviews, process.env.HEAD_SHA)')
     expect(workflow).toContain('VERDICT_RESULT_PATH')
     expect(workflow).toContain('Read(./**)')
     expect(workflow).not.toContain('allowedTools "Read,Grep,Glob')
