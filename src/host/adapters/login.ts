@@ -35,7 +35,8 @@ export function resolveVendorCommand(
     .split(';')
     .map((extension) => extension.trim())
     .filter(Boolean)
-  for (const directory of pathValue.split(';')) {
+  for (const entry of pathValue.split(';')) {
+    const directory = entry.trim().replace(/^"(.*)"$/, '$1')
     if (!directory) {
       continue
     }

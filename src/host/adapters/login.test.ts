@@ -102,6 +102,7 @@ describe('detectVendorLogin', () => {
     expect(
       resolveVendorCommand('claude', { PATH: directory, PATHEXT: '.COM;.EXE;.BAT;.CMD' }, 'win32')
     ).toBe(shim)
+    expect(resolveVendorCommand('claude', { PATH: `"${directory}"`, PATHEXT: '.CMD' }, 'win32')).toBe(shim)
     expect(resolveVendorCommand('claude', { PATH: directory }, 'linux')).toBe('claude')
     expect(windowsShimCommand('C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\claude.cmd', ['auth', 'status'])).toBe(
       '""C:\\Users\\Jane Doe\\AppData\\Roaming\\npm\\claude.cmd" "auth" "status""'
