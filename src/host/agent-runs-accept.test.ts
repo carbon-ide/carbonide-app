@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -118,6 +118,32 @@ describe('accept rollback', () => {
     }
     expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
     expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
+    host.discard(started.run.id)
+  })
+
+  it('restores a file mode when a later accept write fails', () => {
+    if (process.platform === 'win32') {
+      return
+    }
+    const project = initProject()
+    const originalMode = statSync(join(project, 'app/page.tsx')).mode & 0o777
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    chmodSync(join(started.run.cwd, 'app/page.tsx'), 0o755)
+    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    faults.failRenameTo = join(project, 'lib/value.ts')
+    const accepted = host.accept(started.run.id, project)
+    faults.failRenameTo = ''
+    expect(accepted.ok).toBe(false)
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
+    expect(statSync(join(project, 'app/page.tsx')).mode & 0o777).toBe(originalMode)
     host.discard(started.run.id)
   })
 

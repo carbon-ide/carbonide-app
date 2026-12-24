@@ -2588,6 +2588,84 @@ describe('createAgentRunHost', () => {
     writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
     createAgentRunHost({ runsDir })
     expect(readFileSync(join(project, 'config/value.ts'), 'utf8')).toContain('value = 1')
+    expect(JSON.parse(readFileSync(metaPath, 'utf8')).applying).toBe(false)
+  })
+
+  it('restores a file when accept stops after replacing it with a folder', () => {
+    const project = initGitProject('file-folder-partial')
+    writeFileSync(join(project, 'notes.txt'), 'keep\n')
+    git(project, ['add', 'notes.txt'])
+    git(project, ['commit', '-m', 'notes'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    rmSync(join(started.run.cwd, 'notes.txt'))
+    mkdirSync(join(started.run.cwd, 'notes.txt'))
+    writeFileSync(join(started.run.cwd, 'notes.txt/inside'), 'folder\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/notes.txt'), 'keep\n')
+    rmSync(join(project, 'notes.txt'))
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['notes.txt', 'notes.txt/inside']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'notes.txt'), 'utf8')).toBe('keep\n')
+  })
+
+  it('starts a run when a submodule contains another submodule', () => {
+    const inner = mkdtempSync(join(tmpdir(), 'carbonide-sub-inner-'))
+    const mid = mkdtempSync(join(tmpdir(), 'carbonide-sub-mid-'))
+    const parent = mkdtempSync(join(tmpdir(), 'carbonide-sub-nested-'))
+    writeFileSync(join(inner, 'n.ts'), 'export const n = 1\n')
+    git(inner, ['init'])
+    git(inner, ['config', 'user.email', 'carbonide@example.com'])
+    git(inner, ['config', 'user.name', 'Carbonide'])
+    git(inner, ['add', '.'])
+    git(inner, ['commit', '-m', 'inner'])
+    writeFileSync(join(mid, 'm.ts'), 'export const m = 1\n')
+    writeFileSync(join(mid, '.gitignore'), 'dist/\n')
+    git(mid, ['init'])
+    git(mid, ['config', 'user.email', 'carbonide@example.com'])
+    git(mid, ['config', 'user.name', 'Carbonide'])
+    git(mid, ['add', '.'])
+    git(mid, ['commit', '-m', 'mid'])
+    git(mid, ['-c', 'protocol.file.allow=always', 'submodule', 'add', inner, 'vendor/inner'])
+    git(mid, ['commit', '-m', 'nested'])
+    writeNextFiles(parent, 'parent')
+    git(parent, ['init'])
+    git(parent, ['config', 'user.email', 'carbonide@example.com'])
+    git(parent, ['config', 'user.name', 'Carbonide'])
+    git(parent, ['add', '.'])
+    git(parent, ['commit', '-m', 'parent'])
+    git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', mid, 'libs/ui'])
+    git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive'])
+    git(parent, ['commit', '-m', 'submodule'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(parent)
+    expect(started.ok, started.ok ? '' : started.error).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    mkdirSync(join(started.run.cwd, 'libs/ui/dist'), { recursive: true })
+    writeFileSync(join(started.run.cwd, 'libs/ui/dist/out.js'), 'built\n')
+    writeFileSync(join(started.run.cwd, 'libs/ui/vendor/inner/n.ts'), 'export const n = 2\n')
+    const stopped = host.stop(started.run.id)
+    expect(stopped.ok).toBe(true)
+    if (!stopped.ok) {
+      return
+    }
+    expect(stopped.run.changed).toContain('libs/ui/vendor/inner/n.ts')
+    expect(stopped.run.changed).not.toContain('libs/ui/dist/out.js')
+    host.discard(started.run.id)
   })
 
   it('matches recovered files by content when the mode differs', () => {

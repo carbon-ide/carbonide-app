@@ -174,20 +174,26 @@ function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnor
   return [...new Set(listed.filter((path) => path && !kept.has(path) && !insideNestedGit(nestedRoot, path)))].sort()
 }
 
-function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string): string[] {
+function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = ''): string[] {
   const ignored: string[] = []
   for (const submodule of checkedOutSubmodulePaths(gitRoot)) {
     const checkout = join(gitRoot, submodule)
     const copy = join(treeRoot, submodule)
+    const repoPrefix = prefix ? `${prefix}/${submodule}` : submodule
     if (!existsSync(checkout) || !existsSync(copy)) {
       continue
     }
+    ignored.push(...submoduleIgnoredRepoPaths(checkout, copy, repoPrefix))
     let files: string[] = []
     try {
       files = walkTree(copy, copy, { files: [], links: {} }).files
     } catch {
       continue
     }
+    const nested = checkedOutSubmodulePaths(checkout)
+    files = files.filter(
+      (path) => !nested.some((entry) => path === entry || path.startsWith(`${entry}/`))
+    )
     if (files.length === 0) {
       continue
     }
@@ -204,7 +210,7 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string): string[] 
       throw new Error(listed.stderr || 'Ignored files could not be listed.')
     }
     for (const path of listed.stdout.split('\0').filter(Boolean)) {
-      ignored.push(`${submodule}/${path.replace(/\/+$/, '')}`)
+      ignored.push(`${repoPrefix}/${path.replace(/\/+$/, '')}`)
     }
   }
   return ignored
@@ -461,6 +467,64 @@ function reviewReplacedFileWithFolder(recordCwd: string, relativePath: string): 
   } catch {
     return false
   }
+}
+
+function entryMode(path: string): number | null {
+  try {
+    return lstatSync(path).mode & 0o777
+  } catch {
+    return null
+  }
+}
+
+function restoreBackupMode(openRoot: string, backupRoot: string, relativePath: string): void {
+  const openPath = exactOpenPath(openRoot, relativePath)
+  const backupPath = exactOpenPath(backupRoot, relativePath)
+  if (!openPath || !backupPath) {
+    return
+  }
+  try {
+    if (!lstatSync(openPath).isFile() || !lstatSync(backupPath).isFile()) {
+      return
+    }
+    const backupMode = entryMode(backupPath)
+    if (backupMode !== null && entryMode(openPath) !== backupMode) {
+      chmodSync(openPath, backupMode)
+    }
+  } catch {
+    // Keep the restored bytes even if the mode cannot be put back.
+  }
+}
+
+function openPathHasLaterContents(
+  openRoot: string,
+  backupRoot: string,
+  relativePath: string,
+  settled: Set<string>
+): boolean {
+  const openPath = exactOpenPath(openRoot, relativePath)
+  if (!openPath) {
+    return false
+  }
+  let stat
+  try {
+    stat = lstatSync(openPath)
+  } catch {
+    return false
+  }
+  if (!stat.isDirectory()) {
+    return !sameBackupContent(openRoot, backupRoot, relativePath)
+  }
+  let files: string[] = []
+  try {
+    files = walkTree(openPath, openPath, { files: [], links: {} }).files
+  } catch {
+    return true
+  }
+  return files.some((path) => {
+    const nested = `${relativePath}/${path}`
+    return !settled.has(nested) && !sameBackupContent(openRoot, backupRoot, nested)
+  })
 }
 
 function snapshotTree(root: string, strict = false, skip?: (relativePath: string) => boolean): Record<string, string> {
@@ -1464,6 +1528,7 @@ function pathPresent(path: string): boolean {
 function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: string[]): string[] {
   for (const relativePath of [...paths].sort((left, right) => right.length - left.length)) {
     if (sameBackupContent(openRoot, backupRoot, relativePath)) {
+      restoreBackupMode(openRoot, backupRoot, relativePath)
       continue
     }
     const openPath = join(openRoot, relativePath)
@@ -1655,17 +1720,16 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         exactOpenPath(record.canonicalRoot, relativePath),
         existsSync(record.cwd) ? exactOpenPath(record.cwd, relativePath) : null
       )
-      // A run that replaced this file with a folder leaves the file path empty after the nested files are removed.
+      // A run that replaced this file with a folder can leave the path empty, or leave only the run's own nested files.
       if (
         !matchesReview &&
-        !exactOpenPath(record.canonicalRoot, relativePath) &&
         existsSync(record.cwd) &&
         reviewReplacedFileWithFolder(record.cwd, relativePath) &&
         Boolean(record.snapshot[relativePath]) &&
-        pathPresent(join(backupRoot, relativePath))
+        pathPresent(join(backupRoot, relativePath)) &&
+        !openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, settled)
       ) {
-        const nested = record.applyTargets.filter((path) => path.startsWith(`${relativePath}/`))
-        matchesReview = nested.length > 0 && nested.every((path) => settled.has(path))
+        matchesReview = true
       }
       if (matchesStart) {
         continue
@@ -1702,7 +1766,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         `Accept was interrupted. Later edits were left in place. Original files are in ${backupRoot}.`
       )
     }
-    return { failed, leftAlone }
+    return {
+      failed: failed.filter((relativePath) => !sameBackupContent(record.canonicalRoot, backupRoot, relativePath)),
+      leftAlone
+    }
   }
 
   function drop(record: RunRecord): void {
