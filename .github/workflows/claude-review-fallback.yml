@@ -532,21 +532,27 @@ jobs:
             if [ "$old_base" = "$BASE_SHA" ]; then
               diff "$since" "$HEAD_SHA" > "$out/new.diff"
             else
-              # The base branch was merged in. Keep to files this pull request changes,
-              # so the review does not repeat work already merged there.
-              {
-                diff --no-renames --name-only -z "$old_base" "$since"
-                diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA"
-              } | sort -zu > "$out/files.txt"
-              mapfile -d '' -t files < "$out/files.txt"
+              # The base branch was merged in. For files it changed, review all this pull
+              # request does to them, because a merge can drop a base change without touching
+              # the file. For the rest, review only what is new. Work already merged on the
+              # base branch stays out.
+              names() { diff --no-renames --name-only -z "$@" | sort -z; }
+              names "$old_base" "$BASE_SHA" > "$out/base-files.txt"
+              names "$since" "$HEAD_SHA" | comm -z -23 - "$out/base-files.txt" > "$out/new-files.txt"
+              names "$BASE_SHA" "$HEAD_SHA" | comm -z -12 - "$out/base-files.txt" > "$out/shared-files.txt"
+              mapfile -d '' -t new_files < "$out/new-files.txt"
+              mapfile -d '' -t shared_files < "$out/shared-files.txt"
               : > "$out/new.diff"
-              if [ "${#files[@]}" -gt 0 ]; then
-                diff "$since" "$HEAD_SHA" -- "${files[@]}" > "$out/new.diff"
+              if [ "${#new_files[@]}" -gt 0 ]; then
+                diff "$since" "$HEAD_SHA" -- "${new_files[@]}" >> "$out/new.diff"
+              fi
+              if [ "${#shared_files[@]}" -gt 0 ]; then
+                diff "$BASE_SHA" "$HEAD_SHA" -- "${shared_files[@]}" >> "$out/new.diff"
               fi
             fi
             if [ -s "$out/new.diff" ]; then
               mv "$out/new.diff" "$out/review.diff"
-              scope="These are only the changes since ${since}, which was already reviewed. Also read the code those changes touch or that depends on them, and report anything they break."
+              scope="These are only the changes since ${since}, which was already reviewed, plus the whole change to any file the base branch also changed. Also read the code those changes touch or that depends on them, and report anything they break."
             fi
           fi
           echo "$scope"
