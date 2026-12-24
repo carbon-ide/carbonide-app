@@ -22,8 +22,10 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
+  IGNORED_FOLDER_WARNING,
   NO_COMMITS_WARNING,
   NON_GIT_WARNING,
+  ignoredFilesWarning,
   isAgentRunIsolation,
   isAgentRunStatus,
   type AgentRunIsolation,
@@ -58,6 +60,8 @@ type RunRecord = {
   startLinks: Record<string, string>
   reviewSnapshot: Record<string, string> | null
   ownerPid: number | null
+  starting: boolean
+  settled: 'accepted' | 'discarded' | null
 }
 
 type TreeWalk = {
@@ -94,6 +98,39 @@ function shouldSkipRunEntry(name: string): boolean {
   return RUN_SKIP_DIRS.has(name)
 }
 
+function pathSkipped(relativePath: string): boolean {
+  return relativePath.split('/').some((part) => shouldSkipRunEntry(part))
+}
+
+function gitIgnoredPaths(repoCwd: string, paths: string[]): Set<string> {
+  const ignored = new Set<string>()
+  if (paths.length === 0) {
+    return ignored
+  }
+  const result = spawnSync('git', ['-C', repoCwd, 'check-ignore', '-z', '--stdin'], {
+    cwd: tmpdir(),
+    encoding: 'utf8',
+    input: `${paths.join('\0')}\0`,
+    timeout: 20_000,
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true
+  })
+  for (const path of (result.stdout ?? '').split('\0')) {
+    if (path) {
+      ignored.add(path)
+    }
+  }
+  return ignored
+}
+
+function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
+  const relativePath = relative(gitRoot, projectRoot).split(sep).join('/')
+  if (!relativePath || relativePath.startsWith('..')) {
+    return false
+  }
+  return git(gitRoot, ['check-ignore', '-q', '--', relativePath]).ok
+}
+
 function isInside(parent: string, child: string): boolean {
   const from = canonicalPath(parent)
   const to = canonicalPath(child)
@@ -110,6 +147,7 @@ function git(
     cwd: tmpdir(),
     encoding: 'utf8',
     timeout,
+    maxBuffer: 64 * 1024 * 1024,
     windowsHide: true
   })
   const stdout = result.stdout ?? ''
@@ -424,33 +462,93 @@ function syncTree(from: string, to: string): void {
   }
 }
 
-function overlayWorkingTree(gitRoot: string, destRoot: string): void {
-  const status = git(gitRoot, ['status', '--porcelain', '-z', '-uall'])
+function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): void {
+  const status = git(gitRoot, ['status', '--porcelain', '-z', '-uall', '--no-renames'])
   if (!status.ok) {
     throw new Error(status.stderr || 'The working tree could not be read.')
   }
   const entries = status.stdout.split('\0').filter(Boolean)
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index] ?? ''
-    const code = entry.slice(0, 2)
+  for (const entry of entries) {
     const relativePath = entry.slice(3)
-    if (!relativePath) {
+    if (!relativePath || pathSkipped(relativePath)) {
       continue
     }
-    if (code[0] === 'R' || code[0] === 'C') {
-      const originalPath = entries[index + 1]
-      index += 1
-      if (originalPath) {
-        removeDestinationPath(destRoot, originalPath)
-      }
+    overlayExistingPath(gitRoot, destRoot, relativePath)
+  }
+  copyTrackedWorkingFiles(gitRoot, destRoot, prefix)
+  copyCheckedOutSubmodules(gitRoot, destRoot)
+  rebaseEscapedLinks(gitRoot, destRoot)
+}
+
+function overlayExistingPath(gitRoot: string, destRoot: string, relativePath: string): void {
+  const source = join(gitRoot, relativePath)
+  try {
+    const stat = lstatSync(source)
+    if (stat.isFile() || stat.isSymbolicLink()) {
       overlayPath(gitRoot, destRoot, relativePath)
+      return
+    }
+  } catch {
+    // A missing path was deleted in the working tree.
+  }
+  removeDestinationPath(destRoot, relativePath)
+}
+
+function copyTrackedWorkingFiles(gitRoot: string, destRoot: string, prefix: string): void {
+  const args = prefix ? ['ls-files', '-z', '--', prefix] : ['ls-files', '-z']
+  const listed = git(gitRoot, args)
+  if (!listed.ok) {
+    throw new Error(listed.stderr || 'The tracked files could not be read.')
+  }
+  for (const relativePath of listed.stdout.split('\0').filter(Boolean)) {
+    if (pathSkipped(relativePath)) {
       continue
     }
-    if (code.includes('D')) {
-      removeDestinationPath(destRoot, relativePath)
+    overlayExistingPath(gitRoot, destRoot, relativePath)
+  }
+}
+
+function copyCheckedOutSubmodules(gitRoot: string, destRoot: string): void {
+  const listed = git(gitRoot, ['ls-files', '-z', '-s'])
+  if (!listed.ok) {
+    throw new Error(listed.stderr || 'The tracked files could not be read.')
+  }
+  for (const entry of listed.stdout.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t')
+    if (tab < 0 || !entry.startsWith('160000 ')) {
       continue
     }
-    overlayPath(gitRoot, destRoot, relativePath)
+    const relativePath = entry.slice(tab + 1)
+    if (!relativePath || pathSkipped(relativePath)) {
+      continue
+    }
+    const source = join(gitRoot, relativePath)
+    try {
+      if (!lstatSync(source).isDirectory()) {
+        continue
+      }
+    } catch {
+      continue
+    }
+    syncTree(source, join(destRoot, relativePath))
+  }
+}
+
+function rebaseEscapedLinks(gitRoot: string, destRoot: string): void {
+  const links = walkTree(destRoot, destRoot, { files: [], links: {} }, true).links
+  for (const [relativePath, target] of Object.entries(links)) {
+    if (!isAbsolute(target)) {
+      continue
+    }
+    const resolved = resolvedLinkTarget(destRoot, relativePath, target)
+    const linkPath = join(destRoot, relativePath)
+    if (isInside(gitRoot, canonicalPath(resolved))) {
+      const rebased = rebaseLinkTarget(gitRoot, destRoot, relativePath, target)
+      rmSync(linkPath, { force: true })
+      symlinkSync(rebased, linkPath)
+      continue
+    }
+    rmSync(linkPath, { force: true })
   }
 }
 
@@ -494,20 +592,49 @@ function linkChanges(root: string, startLinks: Record<string, string>): string[]
   return [...names].filter((path) => startLinks[path] !== current[path]).sort()
 }
 
+function worktreePrefix(record: RunRecord): string {
+  if (!record.worktreeRoot) {
+    return ''
+  }
+  return relative(record.worktreeRoot, record.cwd).split(sep).join('/')
+}
+
+function insideOpenedFolder(prefix: string, path: string): boolean {
+  return !prefix || prefix === '.' || path === prefix || path.startsWith(`${prefix}/`)
+}
+
+function ignoredChanges(record: RunRecord, paths: string[], root: 'cwd' | 'worktree'): string[] {
+  if (record.isolation !== 'worktree' || !record.worktreeRoot || paths.length === 0) {
+    return []
+  }
+  const prefix = worktreePrefix(record)
+  const repoPaths = paths.map((path) => {
+    if (root === 'worktree' || !prefix || prefix === '.') {
+      return path
+    }
+    return `${prefix}/${path}`
+  })
+  const ignored = gitIgnoredPaths(record.worktreeRoot, repoPaths)
+  return paths.filter((path, index) => ignored.has(repoPaths[index] ?? path))
+}
+
+function visibleChanges(record: RunRecord, paths: string[], root: 'cwd' | 'worktree'): string[] {
+  const ignored = new Set(ignoredChanges(record, paths, root))
+  return paths.filter((path) => !ignored.has(path))
+}
+
 function extraWorktreeChanges(record: RunRecord): string[] {
   if (!record.worktreeRoot || !record.worktreeSnapshot || !existsSync(record.worktreeRoot)) {
     return []
   }
-  const prefix = relative(record.worktreeRoot, record.cwd).split(sep).join('/')
-  return changedPaths(record.worktreeRoot, record.worktreeSnapshot, true).filter((path) => {
-    if (!prefix || prefix === '.') {
-      return false
-    }
-    if (path === prefix || path.startsWith(`${prefix}/`)) {
-      return false
-    }
-    return !git(record.worktreeRoot as string, ['check-ignore', '-q', '--', path]).ok
-  })
+  const prefix = worktreePrefix(record)
+  if (!prefix || prefix === '.') {
+    return []
+  }
+  const outside = changedPaths(record.worktreeRoot, record.worktreeSnapshot, true).filter(
+    (path) => !insideOpenedFolder(prefix, path)
+  )
+  return visibleChanges(record, outside, 'worktree')
 }
 
 function outsideWarning(paths: string[]): string | null {
@@ -595,7 +722,9 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
         ? raw.canonicalRoot
         : canonicalPath(raw.projectRoot),
       reviewSnapshot: isHashMap(raw.reviewSnapshot) ? raw.reviewSnapshot : null,
-      ownerPid: typeof raw.ownerPid === 'number' ? raw.ownerPid : null
+      ownerPid: typeof raw.ownerPid === 'number' ? raw.ownerPid : null,
+      starting: raw.starting === true,
+      settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null
     }
   } catch {
     return null
@@ -623,21 +752,30 @@ function removeWorktree(runsDir: string, record: RunRecord): void {
 
 function toSnapshot(record: RunRecord): AgentRunSnapshot {
   let changed: string[] = []
-  if (record.status === 'review' && existsSync(record.cwd)) {
+  let ignored: string[] = []
+  if (record.status === 'review' && !record.settled && existsSync(record.cwd)) {
     try {
-      changed = record.reviewSnapshot
+      const raw = record.reviewSnapshot
         ? changedPathsFromSnapshots(record.snapshot, record.reviewSnapshot)
         : changedPaths(record.cwd, record.snapshot, true)
+      ignored = ignoredChanges(record, raw, 'cwd')
+      changed = raw.filter((path) => !ignored.includes(path))
     } catch {
       changed = []
     }
   }
   let warning = record.warning
-  if (record.status === 'review' && !existsSync(record.cwd)) {
+  if (record.settled === 'accepted') {
+    warning = mergeWarning(warning, 'The edits were applied. The isolated copy still needs to be removed.')
+  } else if (record.settled === 'discarded') {
+    warning = mergeWarning(warning, 'This run was discarded. The isolated copy still needs to be removed.')
+  }
+  if (record.status === 'review' && !record.settled && !existsSync(record.cwd)) {
     warning = mergeWarning(warning, 'The isolated copy for this run no longer exists.')
   }
-  if (record.status === 'review') {
+  if (record.status === 'review' && !record.settled) {
     try {
+      warning = mergeWarning(warning, ignoredFilesWarning(ignored))
       warning = mergeWarning(warning, outsideWarning(extraWorktreeChanges(record)))
     } catch {
       warning = mergeWarning(warning, 'The isolated worktree could not be fully read.')
@@ -658,7 +796,16 @@ function openHashExact(root: string, relativePath: string): string | undefined {
   if (!pathExistsExact(root, relativePath)) {
     return undefined
   }
-  return hashFile(join(root, relativePath)) ?? undefined
+  const path = join(root, relativePath)
+  const hash = hashFile(path)
+  if (hash) {
+    return hash
+  }
+  try {
+    return lstatSync(path).isDirectory() ? undefined : 'unreadable'
+  } catch {
+    return 'unreadable'
+  }
 }
 
 function applyIsolatedFile(
@@ -716,6 +863,26 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     for (const name of entries) {
       const record = readMeta(runsDir, name)
       if (!record) {
+        continue
+      }
+      if (record.starting) {
+        const ownerAlive =
+          typeof record.ownerPid === 'number' && record.ownerPid !== process.pid && processIsAlive(record.ownerPid)
+        if (!ownerAlive) {
+          try {
+            removeWorktree(runsDir, record)
+          } catch {
+            // Leave a start that cannot be removed. The next launch tries again.
+          }
+        }
+        continue
+      }
+      if (record.settled) {
+        try {
+          removeWorktree(runsDir, record)
+        } catch {
+          runs.set(record.id, record)
+        }
         continue
       }
       const ownerAlive =
@@ -797,10 +964,30 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         } catch {
           // Keep going if the platform ignores POSIX modes.
         }
-        if (gitInfo?.hasHead) {
+        const ignoredFolder = Boolean(gitInfo?.hasHead && folderIgnoredByGit(gitInfo.root, canonicalProject))
+        if (gitInfo?.hasHead && !ignoredFolder) {
           const tree = join(runDir, 'tree')
           gitRoot = gitInfo.root
           worktreeRoot = tree
+          cwd = gitInfo.prefix ? join(tree, ...gitInfo.prefix.split('/').filter(Boolean)) : tree
+          persist({
+            id,
+            projectRoot,
+            canonicalRoot: canonicalProject,
+            cwd,
+            isolation: 'worktree',
+            warning: null,
+            status: 'running',
+            gitRoot,
+            worktreeRoot,
+            snapshot: {},
+            worktreeSnapshot: null,
+            startLinks: {},
+            reviewSnapshot: null,
+            ownerPid: process.pid,
+            starting: true,
+            settled: null
+          })
           const added = git(
             gitInfo.root,
             ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', tree, 'HEAD'],
@@ -809,20 +996,37 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           if (!added.ok) {
             throw new Error(added.stderr || 'The agent worktree could not be created.')
           }
-          cwd = gitInfo.prefix
-            ? join(tree, ...gitInfo.prefix.split('/').filter(Boolean))
-            : tree
           if (!isInside(tree, cwd)) {
             throw new Error('The agent worktree path is not inside the isolated copy.')
           }
           isolation = 'worktree'
           warning = null
           mkdirSync(cwd, { recursive: true })
-          overlayWorkingTree(gitInfo.root, tree)
+          overlayWorkingTree(gitInfo.root, tree, gitInfo.prefix)
         } else {
-          if (gitInfo && !gitInfo.hasHead) {
+          if (ignoredFolder) {
+            warning = IGNORED_FOLDER_WARNING
+          } else if (gitInfo && !gitInfo.hasHead) {
             warning = NO_COMMITS_WARNING
           }
+          persist({
+            id,
+            projectRoot,
+            canonicalRoot: canonicalProject,
+            cwd,
+            isolation: 'copy',
+            warning,
+            status: 'running',
+            gitRoot: null,
+            worktreeRoot: null,
+            snapshot: {},
+            worktreeSnapshot: null,
+            startLinks: {},
+            reviewSnapshot: null,
+            ownerPid: process.pid,
+            starting: true,
+            settled: null
+          })
           mkdirSync(cwd, { recursive: true })
           syncTree(canonicalProject, cwd)
         }
@@ -841,7 +1045,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           worktreeSnapshot: worktreeRoot ? snapshotTree(worktreeRoot, true) : null,
           startLinks: walkTree(cwd, cwd, { files: [], links: {} }, true).links,
           reviewSnapshot: null,
-          ownerPid: process.pid
+          ownerPid: process.pid,
+          starting: false,
+          settled: null
         }
         persist(record)
         runs.set(id, record)
@@ -881,6 +1087,23 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         return { ok: false, error: 'That agent run is not available.' }
       }
+      if (record.settled === 'accepted') {
+        try {
+          drop(record)
+          return { ok: true, run: null, changed: [] }
+        } catch (error) {
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? `The edits were applied, but the isolated copy could not be removed: ${error.message}`
+                : 'The edits were applied, but the isolated copy could not be removed.'
+          }
+        }
+      }
+      if (record.settled === 'discarded') {
+        return { ok: false, error: 'This run was discarded. Remove the isolated copy before starting another accept.' }
+      }
       if (!openRoot || canonicalPath(openRoot) !== record.canonicalRoot) {
         return { ok: false, error: 'Open the project that this run belongs to before accepting.' }
       }
@@ -892,14 +1115,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       let changed: string[]
       try {
-        const isolatedLinks = linkChanges(record.cwd, record.startLinks)
+        const isolatedLinks = visibleChanges(record, linkChanges(record.cwd, record.startLinks), 'cwd')
         if (isolatedLinks.length > 0) {
           return {
             ok: false,
             error: `This run changed a symbolic link (${isolatedLinks[0]}). Discard it or restore the file before accepting.`
           }
         }
-        changed = changedPaths(record.cwd, record.snapshot, true)
+        changed = visibleChanges(record, changedPaths(record.cwd, record.snapshot, true), 'cwd')
         if (!record.reviewSnapshot) {
           return { ok: false, error: 'Stop this run and review its edits before accepting.' }
         }
@@ -992,6 +1215,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
       }
+      record.settled = 'accepted'
+      persist(record)
       try {
         drop(record)
       } catch (error) {
@@ -1012,6 +1237,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       if (!isInside(runsDir, join(runsDir, record.id)) || !isInside(join(runsDir, record.id), record.cwd)) {
         return { ok: false, error: 'That agent run record is not valid.' }
+      }
+      if (record.settled !== 'accepted') {
+        record.settled = 'discarded'
+        persist(record)
       }
       drop(record)
       return { ok: true, run: null }

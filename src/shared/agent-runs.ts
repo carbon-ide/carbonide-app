@@ -12,6 +12,18 @@ export const NON_GIT_WARNING =
 export const NO_COMMITS_WARNING =
   'This git repository has no commits, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
 
+export const IGNORED_FOLDER_WARNING =
+  'This folder is ignored by the enclosing git repository, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
+
+const IGNORED_FILES_PREFIX = 'These ignored files will not be copied:'
+
+export function ignoredFilesWarning(paths: string[]): string | null {
+  if (paths.length === 0) {
+    return null
+  }
+  return `${IGNORED_FILES_PREFIX} ${paths.join(', ')}.`
+}
+
 export type AgentRunSnapshot = {
   id: string
   projectRoot: string

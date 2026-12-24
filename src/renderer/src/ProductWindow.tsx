@@ -72,7 +72,7 @@ export function ProductWindow(): ReactElement {
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<string | null>(null)
-  const [busyRunId, setBusyRunId] = useState<string | null>(null)
+  const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -470,6 +470,7 @@ export function ProductWindow(): ReactElement {
                   </p>
                 ) : null}
                 <p className="product-shell__run-project">{run.projectRoot}</p>
+                <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>
                 <p className="product-shell__run-copy">
                   {run.status === 'running'
                     ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
@@ -487,15 +488,17 @@ export function ProductWindow(): ReactElement {
                     <Button
                       kind="secondary"
                       size="small"
-                      disabled={busyRunId === run.id}
+                      disabled={busyRunIds.includes(run.id)}
                       onClick={() => {
-                        setBusyRunId(run.id)
+                        setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
                         void api?.agentRun.stop(run.id).then((result) => {
                           if (!result.ok) {
                             setRunError(result.error)
+                            return
                           }
+                          setRunError(null)
                         }).finally(() => {
-                          setBusyRunId(null)
+                          setBusyRunIds((current) => current.filter((id) => id !== run.id))
                         })
                       }}
                     >
@@ -505,9 +508,9 @@ export function ProductWindow(): ReactElement {
                   <Button
                     kind="primary"
                     size="small"
-                    disabled={busyRunId === run.id}
+                    disabled={busyRunIds.includes(run.id)}
                     onClick={() => {
-                      setBusyRunId(run.id)
+                      setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
                       void api?.agentRun.accept(run.id).then((result) => {
                         if (!result.ok) {
                           setRunError(result.error)
@@ -515,7 +518,7 @@ export function ProductWindow(): ReactElement {
                         }
                         setRunError(null)
                       }).finally(() => {
-                        setBusyRunId(null)
+                        setBusyRunIds((current) => current.filter((id) => id !== run.id))
                       })
                     }}
                   >
@@ -525,9 +528,9 @@ export function ProductWindow(): ReactElement {
                   <Button
                     kind="danger"
                     size="small"
-                    disabled={busyRunId === run.id}
+                    disabled={busyRunIds.includes(run.id)}
                     onClick={() => {
-                      setBusyRunId(run.id)
+                      setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
                       void api?.agentRun.discard(run.id).then((result) => {
                         if (!result.ok) {
                           setRunError(result.error)
@@ -535,7 +538,7 @@ export function ProductWindow(): ReactElement {
                         }
                         setRunError(null)
                       }).finally(() => {
-                        setBusyRunId(null)
+                        setBusyRunIds((current) => current.filter((id) => id !== run.id))
                       })
                     }}
                   >

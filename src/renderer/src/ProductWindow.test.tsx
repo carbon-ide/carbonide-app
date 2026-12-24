@@ -489,6 +489,7 @@ describe('ProductWindow', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('not a git repository')
     expect(screen.getByText('/tmp/plain')).toBeInTheDocument()
+    expect(screen.getByText('Isolated copy: /tmp/carbonide-runs/run-1/workspace')).toBeInTheDocument()
     expect(screen.getByText('app/page.tsx')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
@@ -611,5 +612,53 @@ describe('ProductWindow', () => {
     const review = await screen.findByRole('region', { name: 'Agent run review' })
     await user.click(within(review).getByRole('button', { name: 'Stop' }))
     expect(await screen.findByText('The isolated copy could not be read.')).toBeInTheDocument()
+  })
+
+  it('keeps each run busy on its own and clears a stop error after a later success', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-a',
+          projectRoot: '/tmp/mini-next',
+          cwd: '/tmp/carbonide-runs/run-a/tree',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx']
+        },
+        {
+          id: 'run-b',
+          projectRoot: '/tmp/mini-next',
+          cwd: '/tmp/carbonide-runs/run-b/tree',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/other.tsx']
+        }
+      ]
+    })
+    let finishAccept: ((result: { ok: true; run: null }) => void) | undefined
+    window.carbonide.agentRun.accept = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishAccept = resolve
+        })
+    )
+    window.carbonide.agentRun.discard = vi.fn().mockResolvedValue({ ok: true, run: null })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    const reviews = await screen.findAllByRole('region', { name: 'Agent run review' })
+    const acceptA = within(reviews[0]!).getByRole('button', { name: 'Accept' })
+    await user.click(acceptA)
+    expect(acceptA).toBeDisabled()
+    await user.click(within(reviews[1]!).getByRole('button', { name: 'Discard' }))
+    expect(acceptA).toBeDisabled()
+    finishAccept?.({ ok: true, run: null })
+    await waitFor(() => {
+      expect(acceptA).not.toBeDisabled()
+    })
   })
 })
