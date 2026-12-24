@@ -2790,6 +2790,37 @@ describe('createAgentRunHost', () => {
     expect(readFileSync(join(parent, 'libs/ui/.env'), 'utf8')).toBe('SECRET=1\n')
   })
 
+  it('does not warn when a tracked submodule file was deleted', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'carbonide-sub-deleted-'))
+    const child = mkdtempSync(join(tmpdir(), 'carbonide-sub-deleted-child-'))
+    writeFileSync(join(child, 'index.ts'), 'export const ui = 1\n')
+    writeFileSync(join(child, 'gone.ts'), 'export const gone = 1\n')
+    git(child, ['init'])
+    git(child, ['config', 'user.email', 'carbonide@example.com'])
+    git(child, ['config', 'user.name', 'Carbonide'])
+    git(child, ['add', '.'])
+    git(child, ['commit', '-m', 'child'])
+    writeNextFiles(parent, 'parent')
+    git(parent, ['init'])
+    git(parent, ['config', 'user.email', 'carbonide@example.com'])
+    git(parent, ['config', 'user.name', 'Carbonide'])
+    git(parent, ['add', '.'])
+    git(parent, ['commit', '-m', 'parent'])
+    git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'libs/ui'])
+    git(parent, ['commit', '-m', 'submodule'])
+    rmSync(join(parent, 'libs/ui/gone.ts'))
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(parent)
+    expect(started.ok, started.ok ? '' : started.error).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    expect(started.run.warning ?? '').not.toContain('libs/ui/gone.ts')
+    expect(existsSync(join(started.run.cwd, 'libs/ui/gone.ts'))).toBe(false)
+    host.discard(started.run.id)
+  })
+
   it('accepts an ignored symlink created inside a submodule', () => {
     if (!canCreateSymlink()) {
       return

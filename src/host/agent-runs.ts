@@ -1090,7 +1090,13 @@ function copyListedCheckout(sourceRoot: string, destRoot: string, skipped: strin
       if (stat.isFile()) {
         copyFile(source, join(destRoot, relativePath))
       }
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      // A tracked file deleted in the working tree is absent from the copy. It was not left out.
+      if (code === 'ENOENT') {
+        removeDestinationPath(destRoot, relativePath)
+        continue
+      }
       skipped.push(label)
     }
   }
