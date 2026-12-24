@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { outgoingProjectRoot } from './project-teardown'
+import { outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 
 describe('outgoingProjectRoot', () => {
   it('keeps sessions when the current project is reopened', () => {
@@ -21,5 +21,21 @@ describe('outgoingProjectRoot', () => {
 
   it('releases only the closed project', () => {
     expect(outgoingProjectRoot('/tmp/app', null)).toBe('/tmp/app')
+  })
+})
+
+describe('shouldStopSessionsOnWatchFault', () => {
+  it('keeps sessions while a same-root reopen is pending', () => {
+    expect(shouldStopSessionsOnWatchFault('/tmp/app', '/tmp/app')).toBe(false)
+  })
+
+  it('stops the failed project when no same-root open is pending', () => {
+    expect(shouldStopSessionsOnWatchFault('/tmp/app', null)).toBe(true)
+    expect(shouldStopSessionsOnWatchFault('/tmp/app', '/tmp/other')).toBe(true)
+  })
+
+  it('stops nothing when no project watch failed', () => {
+    expect(shouldStopSessionsOnWatchFault(null, '/tmp/app')).toBe(false)
+    expect(shouldStopSessionsOnWatchFault(null, null)).toBe(false)
   })
 })

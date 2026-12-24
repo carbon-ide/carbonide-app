@@ -18,7 +18,7 @@ import { createSessionHost } from './adapters/session'
 import { loadProject } from './graph/load'
 import { readLayout, writeLayoutCanvas } from './layout'
 import { inspectNextProject } from './project'
-import { outgoingProjectRoot } from './project-teardown'
+import { outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectWatcher } from './watch'
 
 type HostPort = {
@@ -33,6 +33,8 @@ const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 let count = 0
 let currentRoot: string | null = null
+let pendingOpenRoot: string | null = null
+let deferredWatchFault: string | null = null
 let watcher: ProjectWatcher | null = null
 let port: HostPort | null = null
 let projectQueue: Promise<void> = Promise.resolve()
@@ -184,42 +186,54 @@ async function handleRequest(request: HostRequest): Promise<void> {
     return
   }
 
-  let nextWatcher: ProjectWatcher
+  pendingOpenRoot = request.path
+  deferredWatchFault = null
   try {
-    nextWatcher = await startWatch(request.path)
-  } catch (error) {
-    send({
-      id: request.id,
-      type: 'project.rejected',
-      error: error instanceof Error ? error.message : 'The project could not be watched.'
-    })
-    return
-  }
-
-  const previousRoot = currentRoot
-  await closeWatcher()
-  if (nextWatcher.failed()) {
-    await nextWatcher.close()
-    await restoreWatch(previousRoot)
-    const lostRoot = outgoingProjectRoot(previousRoot, currentRoot)
-    if (lostRoot) {
-      sessions.stopSessionsIn(lostRoot)
+    let nextWatcher: ProjectWatcher
+    try {
+      nextWatcher = await startWatch(request.path)
+    } catch (error) {
+      const failedDuringOpen = deferredWatchFault
+      if (failedDuringOpen) {
+        await closeWatcher()
+        sessions.stopSessionsIn(failedDuringOpen)
+      }
+      send({
+        id: request.id,
+        type: 'project.rejected',
+        error: error instanceof Error ? error.message : 'The project could not be watched.'
+      })
+      return
     }
-    send({
-      id: request.id,
-      type: 'project.rejected',
-      error: 'The project could not be watched.'
-    })
-    return
+
+    const previousRoot = currentRoot
+    await closeWatcher()
+    if (nextWatcher.failed()) {
+      await nextWatcher.close()
+      await restoreWatch(previousRoot)
+      const lostRoot = outgoingProjectRoot(previousRoot, currentRoot)
+      if (lostRoot) {
+        sessions.stopSessionsIn(lostRoot)
+      }
+      send({
+        id: request.id,
+        type: 'project.rejected',
+        error: 'The project could not be watched.'
+      })
+      return
+    }
+    const outgoing = outgoingProjectRoot(previousRoot, request.path)
+    if (outgoing) {
+      sessions.stopSessionsIn(outgoing)
+    }
+    currentRoot = request.path
+    watcher = nextWatcher
+    publishGraph(request.path, false)
+    send({ id: request.id, type: 'project.opened', root: request.path })
+  } finally {
+    pendingOpenRoot = null
+    deferredWatchFault = null
   }
-  const outgoing = outgoingProjectRoot(previousRoot, request.path)
-  if (outgoing) {
-    sessions.stopSessionsIn(outgoing)
-  }
-  currentRoot = request.path
-  watcher = nextWatcher
-  publishGraph(request.path, false)
-  send({ id: request.id, type: 'project.opened', root: request.path })
 }
 
 async function startWatch(path: string): Promise<ProjectWatcher> {
@@ -240,6 +254,10 @@ async function startWatch(path: string): Promise<ProjectWatcher> {
     () => {
       if (watcher === nextWatcher) {
         const failedRoot = outgoingProjectRoot(currentRoot, null)
+        if (failedRoot && !shouldStopSessionsOnWatchFault(failedRoot, pendingOpenRoot)) {
+          deferredWatchFault = failedRoot
+          return
+        }
         void closeWatcher().then(() => {
           if (failedRoot) {
             sessions.stopSessionsIn(failedRoot)

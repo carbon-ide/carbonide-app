@@ -7,3 +7,10 @@ export function outgoingProjectRoot(
   }
   return previousRoot
 }
+
+export function shouldStopSessionsOnWatchFault(
+  failedRoot: string | null,
+  pendingOpenRoot: string | null
+): boolean {
+  return Boolean(failedRoot) && pendingOpenRoot !== failedRoot
+}
