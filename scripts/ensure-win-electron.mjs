@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync, readlinkSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 const require = createRequire(import.meta.url)
@@ -8,6 +9,8 @@ const dest = process.argv[2]
 const platform = process.argv[3] || 'win32'
 const arch = process.argv[4] || 'x64'
 const readyName = '.carbonide-complete'
+const missingMetadataGraceMs = 5000
+const foreignHeartbeatStaleMs = 20000
 
 if (!dest) {
   console.error('Usage: node scripts/ensure-win-electron.mjs <dest-dir> [platform] [arch]')
@@ -23,7 +26,20 @@ async function wait(ms) {
 }
 
 const lock = `${dest}.lock`
-const lockPidPath = join(lock, 'pid')
+const ownerPath = join(lock, 'owner.json')
+const legacyPidPath = join(lock, 'pid')
+
+let heldToken = ''
+let heldIno = 0
+let heartbeat = null
+
+function currentNamespace() {
+  return {
+    bootId: readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(),
+    pidNs: readlinkSync('/proc/self/ns/pid'),
+    distro: process.env.WSL_DISTRO_NAME || ''
+  }
+}
 
 function ownerAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -37,23 +53,157 @@ function ownerAlive(pid) {
   }
 }
 
-async function lockOwnerStopped() {
+function sameNamespace(owner) {
+  const current = currentNamespace()
+  return Boolean(owner?.bootId) && Boolean(owner?.pidNs) && owner.bootId === current.bootId && owner.pidNs === current.pidNs
+}
+
+async function readOwner() {
   try {
-    const raw = (await readFile(lockPidPath, 'utf8')).trim()
-    const pid = Number(raw)
-    if (Number.isInteger(pid) && pid > 0) {
-      return !ownerAlive(pid)
+    const owner = JSON.parse(await readFile(ownerPath, 'utf8'))
+    if (!owner || typeof owner.token !== 'string' || owner.token.length === 0) {
+      return { status: 'unreadable' }
     }
-  } catch {
-    // The owner may still be writing the pid file.
+    return { status: 'ok', owner }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      return { status: 'unreadable' }
+    }
   }
 
   try {
-    const info = await stat(lock)
-    return Date.now() - info.mtimeMs > 5000
-  } catch {
-    return true
+    const pid = Number((await readFile(legacyPidPath, 'utf8')).trim())
+    if (!Number.isInteger(pid) || pid <= 0) {
+      return { status: 'unreadable' }
+    }
+    return { status: 'legacy', owner: { pid } }
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { status: 'missing' }
+    }
+    return { status: 'unreadable' }
   }
+}
+
+async function lockAgeMs() {
+  try {
+    const info = await stat(lock)
+    return { status: 'ok', ageMs: Date.now() - info.mtimeMs, ino: info.ino }
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { status: 'missing' }
+    }
+    return { status: 'unreadable' }
+  }
+}
+
+async function staleLock() {
+  const owner = await readOwner()
+  if (owner.status === 'unreadable') {
+    return null
+  }
+
+  const age = await lockAgeMs()
+  if (age.status !== 'ok') {
+    return null
+  }
+
+  if (owner.status === 'missing') {
+    return age.ageMs > missingMetadataGraceMs ? { token: '', ino: age.ino } : null
+  }
+
+  if (owner.status === 'ok' && sameNamespace(owner.owner)) {
+    return ownerAlive(owner.owner.pid) ? null : { token: owner.owner.token, ino: age.ino }
+  }
+
+  if (owner.status === 'legacy' && ownerAlive(owner.owner.pid)) {
+    return null
+  }
+
+  return age.ageMs > foreignHeartbeatStaleMs ? { token: owner.owner?.token || '', ino: age.ino } : null
+}
+
+async function removeCheckedLock(checked) {
+  const age = await lockAgeMs()
+  if (age.status !== 'ok' || age.ino !== checked.ino) {
+    return false
+  }
+
+  if (checked.token) {
+    const owner = await readOwner()
+    if (owner.status !== 'ok' || owner.owner.token !== checked.token) {
+      return false
+    }
+  }
+
+  const parked = `${lock}.reclaim-${checked.token || checked.ino}-${process.pid}`
+  try {
+    await rename(lock, parked)
+  } catch {
+    return false
+  }
+
+  try {
+    const parkedInfo = await stat(parked)
+    if (parkedInfo.ino !== checked.ino) {
+      await rename(parked, lock).catch(() => {})
+      return false
+    }
+    if (checked.token) {
+      const parkedOwner = JSON.parse(await readFile(join(parked, 'owner.json'), 'utf8'))
+      if (parkedOwner.token !== checked.token) {
+        await rename(parked, lock).catch(() => {})
+        return false
+      }
+    }
+  } catch {
+    await rename(parked, lock).catch(() => {})
+    return false
+  }
+
+  await rm(parked, { recursive: true, force: true })
+  return true
+}
+
+async function writeOwner(token) {
+  const namespace = currentNamespace()
+  const payload = `${JSON.stringify({
+    token,
+    pid: process.pid,
+    bootId: namespace.bootId,
+    pidNs: namespace.pidNs,
+    distro: namespace.distro
+  })}\n`
+  const tempPath = join(lock, `owner.${process.pid}.tmp`)
+  await writeFile(tempPath, payload)
+  await rename(tempPath, ownerPath)
+}
+
+function startHeartbeat() {
+  heartbeat = setInterval(() => {
+    const now = new Date()
+    void utimes(lock, now, now).catch(() => {})
+  }, 2000)
+  heartbeat.unref?.()
+}
+
+function stopHeartbeat() {
+  if (heartbeat) {
+    clearInterval(heartbeat)
+    heartbeat = null
+  }
+}
+
+async function releaseHeldLock() {
+  stopHeartbeat()
+  if (!heldToken) {
+    return
+  }
+  const token = heldToken
+  const ino = heldIno
+  heldToken = ''
+  heldIno = 0
+  await removeCheckedLock({ token, ino })
 }
 
 async function acquireLock() {
@@ -64,15 +214,24 @@ async function acquireLock() {
     }
     try {
       await mkdir(lock)
-      await writeFile(lockPidPath, `${process.pid}\n`)
-      return true
-    } catch (error) {
-      if (error?.code !== 'EEXIST') {
+      const token = randomBytes(16).toString('hex')
+      try {
+        await writeOwner(token)
+      } catch (error) {
         await rm(lock, { recursive: true, force: true })
         throw error
       }
-      if (await lockOwnerStopped()) {
-        await rm(lock, { recursive: true, force: true })
+      heldToken = token
+      heldIno = (await stat(lock)).ino
+      startHeartbeat()
+      return true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') {
+        throw error
+      }
+      const stale = await staleLock()
+      if (stale) {
+        await removeCheckedLock(stale)
         continue
       }
       await wait(500)
@@ -130,7 +289,7 @@ async function publishElectron() {
     if (staging) {
       await rm(staging, { recursive: true, force: true })
     }
-    await rm(lock, { recursive: true, force: true })
+    await releaseHeldLock()
   }
 }
 
