@@ -106,6 +106,34 @@ describe('accept rollback', () => {
     }
   })
 
+  it('keeps an unchanged case-variant file when the isolated copy loses it during accept', () => {
+    const project = initProject()
+    writeFileSync(join(project, 'lib/Button.tsx'), 'export const upper = 1\n')
+    if (existsSync(join(project, 'lib/button.tsx'))) {
+      // A disk that ignores case cannot hold both spellings.
+      return
+    }
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'lib/button.tsx'), 'export const lower = 1\n')
+    const stopped = host.stop(started.run.id)
+    expect(stopped.ok && stopped.run.changed).toEqual(['lib/button.tsx'])
+    faults.beforeCopy = (to) => {
+      if (to.includes('accept-staged')) {
+        rmSync(join(started.run.cwd, 'lib/Button.tsx'), { force: true })
+      }
+    }
+    const accepted = host.accept(started.run.id, project)
+    expect(existsSync(join(started.run.cwd, 'lib/Button.tsx'))).toBe(false)
+    expect(accepted.ok, accepted.ok ? '' : accepted.error).toBe(true)
+    expect(readFileSync(join(project, 'lib/Button.tsx'), 'utf8')).toContain('upper')
+    expect(readFileSync(join(project, 'lib/button.tsx'), 'utf8')).toContain('lower')
+  })
+
   it('leaves the open project unchanged when a backup copy fails', () => {
     const project = initProject()
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))

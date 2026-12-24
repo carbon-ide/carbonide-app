@@ -799,7 +799,8 @@ function caseSpellingConflict(
   openRoot: string,
   isolatedRoot: string,
   relativePath: string,
-  startSnapshot: Record<string, string>
+  startSnapshot: Record<string, string>,
+  reviewed: Record<string, string>
 ): boolean {
   const parts = relativePath.split('/').filter(Boolean)
   let current = openRoot
@@ -820,10 +821,11 @@ function caseSpellingConflict(
       return true
     }
     const otherRelative = relative ? `${relative}/${actual}` : actual
-    const existedAtStart =
-      Boolean(startSnapshot[otherRelative]) ||
-      Object.keys(startSnapshot).some((path) => path.startsWith(`${otherRelative}/`))
-    const renamedAway = existedAtStart && !pathExistsExact(isolatedRoot, otherRelative)
+    // The review leaves ignored files out, so a name missing from it must also be gone from the isolated copy.
+    const renamedAway =
+      spellingPresentInSnapshot(startSnapshot, otherRelative) &&
+      !spellingPresentInSnapshot(reviewed, otherRelative) &&
+      !pathExistsExact(isolatedRoot, otherRelative)
     if (!renamedAway) {
       return true
     }
@@ -2020,10 +2022,10 @@ function removeAcceptTemps(openRoot: string, paths: string[]): void {
 
 function applyIsolatedFile(
   openRoot: string,
-  isolatedRoot: string,
   isolatedPath: string,
   relativePath: string,
-  startSnapshot: Record<string, string>
+  startSnapshot: Record<string, string>,
+  reviewed: Record<string, string>
 ): void {
   const openPath = join(openRoot, relativePath)
   const isolatedHash = hashFile(isolatedPath)
@@ -2033,12 +2035,17 @@ function applyIsolatedFile(
   const parent = dirname(openPath)
   const base = relativePath.split('/').at(-1) ?? relativePath
   const existing = caseInsensitiveMatch(parent, base)
-  if (existing && existing !== base) {
+  // On a case-sensitive disk the other spelling is a separate file, and accept deletes it only when the review lists it.
+  if (
+    existing &&
+    existing !== base &&
+    !exactEntry(parent, base) &&
+    sameDirectoryEntry(join(parent, existing), openPath)
+  ) {
     const originalRelative = [...relativePath.split('/').slice(0, -1), existing].join('/')
-    const existedAtStart =
-      Boolean(startSnapshot[originalRelative]) ||
-      Object.keys(startSnapshot).some((path) => path.startsWith(`${originalRelative}/`))
-    const renamedAway = existedAtStart && !pathExistsExact(isolatedRoot, originalRelative)
+    const renamedAway =
+      spellingPresentInSnapshot(startSnapshot, originalRelative) &&
+      !spellingPresentInSnapshot(reviewed, originalRelative)
     if (renamedAway) {
       const temp = join(parent, `.carbonide-rename-${randomUUID()}`)
       renameSync(join(parent, existing), temp)
@@ -2583,6 +2590,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           error: `This run edited files outside the opened folder: ${extra.join(', ')}.`
         }
       }
+      // The isolated copy can change from here on, so every decision about what to write or delete uses the review.
+      const reviewed = record.reviewSnapshot
       for (const relativePath of changed) {
         if (!destinationIsSafe(openRoot, relativePath)) {
           return {
@@ -2590,7 +2599,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             error: `The open project path ${relativePath} is not safe to update.`
           }
         }
-        if (caseSpellingConflict(openRoot, record.cwd, relativePath, record.snapshot)) {
+        if (caseSpellingConflict(openRoot, record.cwd, relativePath, record.snapshot, reviewed)) {
           return {
             ok: false,
             error: `The open project changed ${relativePath} while this run was isolated.`
@@ -2598,13 +2607,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
         const startHash = record.snapshot[relativePath]
         const openHash = openHashExact(openRoot, relativePath)
-        const isolatedHash = pathExistsExact(record.cwd, relativePath)
-          ? hashFile(join(record.cwd, relativePath)) ?? undefined
-          : undefined
-        if (isolatedHash && openHash === isolatedHash) {
+        const reviewedHash: string | undefined = reviewed[relativePath]
+        if (reviewedHash && openHash === reviewedHash) {
           continue
         }
-        if (!isolatedHash && !openHash && startHash !== undefined && !pathExistsExact(openRoot, relativePath)) {
+        if (!reviewedHash &&!openHash && startHash !== undefined && !pathExistsExact(openRoot, relativePath)) {
           continue
         }
         const openMatchesStart = startHash === undefined ? openHash === undefined : openHash === startHash
@@ -2616,9 +2623,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
       }
       const deletions = changed
-        .filter((relativePath) => !pathExistsExact(record.cwd, relativePath))
+        .filter((relativePath) => !reviewed[relativePath])
         .sort((left, right) => right.length - left.length)
-      const writes = changed.filter((relativePath) => pathExistsExact(record.cwd, relativePath))
+      const writes = changed.filter((relativePath) => reviewed[relativePath])
       const deletionSet = new Set(deletions)
       for (const relativePath of writes) {
         if (directoryHasUnrelatedFiles(openRoot, relativePath, deletionSet)) {
@@ -2638,7 +2645,6 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
       }
-      const reviewed = record.reviewSnapshot
       const stagedRoot = stagedRootFor(record)
       const removeStaged = (): void => {
         try {
@@ -2694,7 +2700,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         try {
           const openPath = join(openRoot, relativePath)
           if (reviewed[relativePath]) {
-            applyIsolatedFile(openRoot, record.cwd, join(stagedRoot, relativePath), relativePath, record.snapshot)
+            applyIsolatedFile(openRoot, join(stagedRoot, relativePath), relativePath, record.snapshot, reviewed)
           } else if (pathExistsExact(openRoot, relativePath)) {
             removeFileOrLink(openPath)
             removeEmptyParents(openRoot, relativePath)
