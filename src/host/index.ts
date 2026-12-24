@@ -91,16 +91,13 @@ function publishGraph(root: string, keepLastOnFailure: boolean): boolean {
   return true
 }
 
-async function closeWatcher(endSessions = true): Promise<void> {
+async function closeWatcher(): Promise<void> {
   if (watcher) {
     await watcher.close()
     watcher = null
   }
   currentRoot = null
   clearGraph()
-  if (endSessions) {
-    sessions.close()
-  }
 }
 
 async function handleRequest(request: HostRequest): Promise<void> {
@@ -172,7 +169,11 @@ async function handleRequest(request: HostRequest): Promise<void> {
   }
 
   if (request.type === 'project.close') {
+    const releasedRoot = outgoingProjectRoot(currentRoot, null)
     await closeWatcher()
+    if (releasedRoot) {
+      sessions.stopSessionsIn(releasedRoot)
+    }
     send({ id: request.id, type: 'project.closed' })
     return
   }
@@ -196,7 +197,7 @@ async function handleRequest(request: HostRequest): Promise<void> {
   }
 
   const previousRoot = currentRoot
-  await closeWatcher(false)
+  await closeWatcher()
   if (nextWatcher.failed()) {
     await nextWatcher.close()
     await restoreWatch(previousRoot)
@@ -239,7 +240,7 @@ async function startWatch(path: string): Promise<ProjectWatcher> {
     () => {
       if (watcher === nextWatcher) {
         const failedRoot = outgoingProjectRoot(currentRoot, null)
-        void closeWatcher(false).then(() => {
+        void closeWatcher().then(() => {
           if (failedRoot) {
             sessions.stopSessionsIn(failedRoot)
           }

@@ -370,6 +370,42 @@ describe('createSessionHost', () => {
     expect(keptQuestion.type).toBe('question')
     expect(host.cancel(kept.sessionId)).toEqual({ ok: true })
   })
+
+  it('keeps host-wide cancellation separate from a project-scoped stop', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const first = worktree()
+    const second = worktree()
+    const kept = await host.start({
+      provider: 'fake',
+      cwd: first,
+      prompt: 'Stay until shutdown',
+      permissionMode: 'auto'
+    })
+    const other = await host.start({
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Also stay until shutdown',
+      permissionMode: 'auto'
+    })
+    expect(kept.ok && other.ok).toBe(true)
+    if (!kept.ok || !other.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === kept.sessionId)
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === other.sessionId)
+    host.stopSessionsIn(first)
+    await waitFor(events, (event) => event.type === 'session.ended' && event.sessionId === kept.sessionId)
+    expect(events.some((event) => event.type === 'session.ended' && event.sessionId === other.sessionId)).toBe(
+      false
+    )
+    host.close()
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === other.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+  })
 })
 
 describe('handleAdapterRequest', () => {

@@ -18,4 +18,8 @@ describe('outgoingProjectRoot', () => {
     expect(outgoingProjectRoot(null, '/tmp/app')).toBeNull()
     expect(outgoingProjectRoot(null, null)).toBeNull()
   })
+
+  it('releases only the closed project', () => {
+    expect(outgoingProjectRoot('/tmp/app', null)).toBe('/tmp/app')
+  })
 })
