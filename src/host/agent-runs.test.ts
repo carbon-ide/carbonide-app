@@ -3518,6 +3518,29 @@ describe('createAgentRunHost', () => {
     }
   })
 
+  it('warns that committed files in skipped folders are not carried over', () => {
+    const project = initGitProject('tracked-skipped')
+    mkdirSync(join(project, '.vercel'))
+    writeFileSync(join(project, '.vercel/project.json'), '{"projectId":"one"}\n')
+    git(project, ['add', '-f', '.vercel/project.json'])
+    git(project, ['commit', '-m', 'vercel'])
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started.ok, started.ok ? '' : started.error).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    expect(started.run.warning).toContain('.vercel/project.json')
+    writeFileSync(join(started.run.cwd, '.vercel/project.json'), '{"projectId":"two"}\n')
+    const stopped = host.stop(started.run.id)
+    expect(stopped.ok).toBe(true)
+    if (stopped.ok) {
+      expect(stopped.run.warning).toContain('.vercel/project.json')
+      expect(stopped.run.warning).toContain('not reviewed or accepted')
+    }
+    host.discard(started.run.id)
+  })
+
   it('copies git lfs files outside the opened monorepo folder', () => {
     const repo = mkdtempSync(join(tmpdir(), 'carbonide-lfs-mono-'))
     const project = join(repo, 'apps/web')

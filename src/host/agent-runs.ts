@@ -86,6 +86,7 @@ const META_NAME = 'run.json'
 const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
 const SKIPPED_PATHS_PREFIX = 'These paths were left out of the isolated copy:'
+const TRACKED_SKIPPED_PREFIX = 'Git tracks files in tool folders that runs do not carry over:'
 const GIT_SAFE_ARGS = [
   '-c',
   'core.fsmonitor=false',
@@ -917,14 +918,22 @@ function removeDestinationPath(root: string, relativePath: string): void {
   removeEmptyParents(root, relativePath)
 }
 
-function skippedPathsWarning(paths: string[]): string | null {
-  if (paths.length === 0) {
-    return null
-  }
+function shortPathList(paths: string[]): string {
   const unique = [...new Set(paths)].sort()
   const shown = unique.slice(0, 5).join(', ')
-  const rest = unique.length > 5 ? ` and ${unique.length - 5} more` : ''
-  return `${SKIPPED_PATHS_PREFIX} ${shown}${rest}.`
+  return unique.length > 5 ? `${shown} and ${unique.length - 5} more` : shown
+}
+
+function skippedPathsWarning(paths: string[]): string | null {
+  return paths.length === 0 ? null : `${SKIPPED_PATHS_PREFIX} ${shortPathList(paths)}.`
+}
+
+// Snapshots never enter these folders, so a committed file inside one cannot be reviewed or accepted.
+function trackedSkippedWarning(gitRoot: string): string | null {
+  const paths = gitPathList(gitRoot, ['ls-files', '-z']).filter((path) => pathSkipped(dirname(path)))
+  return paths.length === 0
+    ? null
+    : `${TRACKED_SKIPPED_PREFIX} ${shortPathList(paths)}. The isolated copy has the committed version, and edits to these files are not reviewed or accepted.`
 }
 
 function syncTree(from: string, to: string, lenient = false): string[] {
@@ -2322,6 +2331,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
 
         warning = mergeWarning(warning, skippedPathsWarning(skipped))
+        warning = mergeWarning(warning, gitRoot ? trackedSkippedWarning(gitRoot) : null)
         const prefix = gitInfo?.prefix ?? ''
         const record: RunRecord = {
           id,
