@@ -32,6 +32,14 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: 'Supreme';
+  src: url('./fonts/supreme/Supreme-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --color-label: #a2a8b0;
   --color-primary-hover: #c7c9cf;
@@ -1768,10 +1776,19 @@ body,
 }
 
 .product-shell__wordmark {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
   color: var(--color-text);
-  font-size: 13px;
-  font-weight: 600;
+  font-family: "Supreme", sans-serif;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.product-shell__wordmark img {
+  width: 18px;
+  height: 18px;
 }
 
 .product-shell__top-end {

@@ -9,6 +9,7 @@ import type {
   ProjectChangedEvent,
   ThemeName
 } from '../../shared/ipc'
+import logoMark from './assets/logo-mark.svg'
 import { GraphCanvas } from './GraphCanvas'
 import {
   CommandPalette,
@@ -367,7 +368,10 @@ export function ProductWindow(): ReactElement {
   return (
     <div className="product-shell">
       <header className="product-shell__top">
-        <p className="product-shell__wordmark">Carbonide</p>
+        <p className="product-shell__wordmark">
+          <img src={logoMark} alt="" width={18} height={18} />
+          Carbonide
+        </p>
         <div className="product-shell__top-end">
           <label className="product-shell__search">
             <SearchField

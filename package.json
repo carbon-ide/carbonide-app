@@ -13,6 +13,7 @@
     "postinstall": "node node_modules/electron/install.js && node scripts/fetch-switzer.mjs",
     "fonts": "node scripts/fetch-switzer.mjs",
     "dev": "node scripts/fetch-switzer.mjs && electron-vite dev",
+    "launch": "node scripts/launch.mjs",
     "build": "node scripts/fetch-switzer.mjs && electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json --composite false && tsc --noEmit -p tsconfig.web.json --composite false",

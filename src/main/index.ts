@@ -5,6 +5,8 @@ import hostModulePath from '../host/index?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
   isAllowedRendererUrl,
+  launchTokenMatches,
+  rendererLaunchProbeUrl,
   resolveDevRendererUrl,
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
@@ -51,15 +53,31 @@ function persistBounds(window: BrowserWindow): void {
   })
 }
 
-function loadRenderer(window: BrowserWindow): void {
-  const rendererDevUrl = getDevRendererUrl()
-
-  if (rendererDevUrl) {
-    void window.loadURL(rendererDevUrl)
+async function assertLaunchRenderer(rendererDevUrl: string): Promise<void> {
+  const expected = process.env.CARBONIDE_DEV_LAUNCH_TOKEN
+  if (!expected) {
     return
   }
 
-  void window.loadFile(getBundledRendererPath())
+  const response = await fetch(rendererLaunchProbeUrl(rendererDevUrl), {
+    signal: AbortSignal.timeout(5000)
+  })
+  const body = await response.text()
+  if (!response.ok || !launchTokenMatches(expected, body)) {
+    throw new Error('The renderer server did not match this launch.')
+  }
+}
+
+async function loadRenderer(window: BrowserWindow): Promise<void> {
+  const rendererDevUrl = getDevRendererUrl()
+
+  if (rendererDevUrl) {
+    await assertLaunchRenderer(rendererDevUrl)
+    await window.loadURL(rendererDevUrl)
+    return
+  }
+
+  await window.loadFile(getBundledRendererPath())
 }
 
 function createWindow(): void {
@@ -99,7 +117,11 @@ function createWindow(): void {
   mainWindow.webContents.on('will-navigate', blockDisallowedNavigation)
   mainWindow.webContents.on('will-redirect', blockDisallowedNavigation)
 
-  loadRenderer(mainWindow)
+  void loadRenderer(mainWindow).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'The renderer failed to load.'
+    console.error(message)
+    app.quit()
+  })
 }
 
 app.whenReady().then(() => {

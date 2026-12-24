@@ -15,13 +15,21 @@ This is the Stage 2 product window: a branded Carbonide app that talks to a loca
 npm install
 ```
 
-`npm install` also downloads Switzer from Fontshare into `src/renderer/src/fonts/switzer/`. Those font files stay local and are not committed. Run `npm run fonts` to fetch them again.
+`npm install` also downloads Switzer and Supreme Regular from Fontshare into `src/renderer/src/fonts/`. Those font files stay local and are not committed. Run `npm run fonts` to fetch them again. The window icon is the chosen atom-orbit mark.
 
 ## Run
 
 ```bash
 npm run dev
 ```
+
+Or use the launcher. It detects the current OS, prepares Electron for that OS, and starts the app:
+
+```bash
+npm run launch
+```
+
+On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--linux` or `--windows` to skip the prompt. `./scripts/run-wsl.sh` runs the same launcher.
 
 The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Dragged node positions are stored in `.carbonide/layout.json`.
 
@@ -32,6 +40,8 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start the Electron app with hot reload |
+| `npm run launch` | Detect the OS, prepare Electron, and launch the app. On WSL, choose Linux or Windows |
+| `./scripts/run-wsl.sh` | Same launcher as `npm run launch` |
 | `npm run build` | Compile main, host, preload, and renderer to `out/` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests |
@@ -49,4 +59,4 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
-Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the console uses JetBrains Mono.
+Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the wordmark uses Supreme Regular; the console uses JetBrains Mono.
