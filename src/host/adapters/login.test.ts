@@ -64,6 +64,15 @@ describe('detectVendorLogin', () => {
     })
   })
 
+  it('reports a failed status probe as unavailable instead of a missing login', async () => {
+    const run = vi.fn<CommandRunner>(async () => result({ timedOut: true, code: null }))
+    await expect(detectVendorLogin('claude', { env: {}, run })).resolves.toEqual({
+      provider: 'claude',
+      state: 'unavailable',
+      hint: 'The vendor status check failed. Try again.'
+    })
+  })
+
   it('tells the user to install the vendor tool when the status command is missing', async () => {
     const run = vi.fn<CommandRunner>(async () => result({ missing: true, code: null }))
     await expect(detectVendorLogin('codex', { env: {}, run })).resolves.toMatchObject({

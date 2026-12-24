@@ -135,7 +135,7 @@ describe('createSessionHost', () => {
 
   it('lists honest capabilities and does not start a session after a project change', async () => {
     const host = createSessionHost({
-      adapters: [createFakeAdapter({ ...FAKE_CAPABILITIES, rewind: false, attachments: false })],
+      adapters: [createFakeAdapter()],
       env: {},
       run: async () => ({ code: null, stdout: '', stderr: '', timedOut: false, missing: true })
     })
@@ -143,6 +143,7 @@ describe('createSessionHost', () => {
     const fake = listed.find((entry) => entry.provider === 'fake')
     const claude = listed.find((entry) => entry.provider === 'claude')
     expect(fake?.available).toBe(true)
+    expect(fake?.capabilities.steer).toBe(false)
     expect(fake?.capabilities.rewind).toBe(false)
     expect(fake?.capabilities.attachments).toBe(false)
     expect(claude?.available).toBe(false)
@@ -179,6 +180,158 @@ describe('createSessionHost', () => {
       events,
       (event) => event.type === 'text' && event.text.includes('Second turn') && event.text.includes(cwd)
     )
+  })
+
+  it('rejects an answer for a request from an earlier turn', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'First turn',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const firstQuestion = await waitFor(events, (event) => event.type === 'question')
+    if (firstQuestion.type !== 'question') {
+      return
+    }
+    expect(host.answerQuestion(started.sessionId, firstQuestion.requestId, 'README.md')).toEqual({ ok: true })
+    await waitFor(events, (event) => event.type === 'session.ended')
+
+    const resumed = await host.resume({ sessionId: started.sessionId, prompt: 'Second turn' })
+    expect(resumed.ok).toBe(true)
+    const secondQuestion = await waitFor(
+      events,
+      (event) => event.type === 'question' && event.requestId !== firstQuestion.requestId
+    )
+    if (secondQuestion.type !== 'question') {
+      return
+    }
+    expect(host.answerQuestion(started.sessionId, firstQuestion.requestId, 'stale')).toEqual({
+      ok: false,
+      error: 'That question is not waiting for an answer.'
+    })
+    expect(host.answerQuestion(started.sessionId, secondQuestion.requestId, 'AGENTS.md')).toEqual({ ok: true })
+  })
+
+  it('keeps a finished startup from being stored as a running session', async () => {
+    const host = createSessionHost({
+      adapters: [
+        {
+          provider: 'fake',
+          capabilities: () => FAKE_CAPABILITIES,
+          start: async (context) => {
+            context.emit({
+              type: 'session.ended',
+              sessionId: context.sessionId,
+              reason: 'completed'
+            })
+            return {
+              sessionId: context.sessionId,
+              cwd: context.cwd,
+              answerPermission: () => undefined,
+              answerQuestion: () => undefined,
+              cancel: () => undefined
+            }
+          },
+          resume: async (context) => {
+            context.emit({
+              type: 'text',
+              sessionId: context.sessionId,
+              text: 'resumed'
+            })
+            return {
+              sessionId: context.sessionId,
+              cwd: context.cwd,
+              answerPermission: () => undefined,
+              answerQuestion: () => undefined,
+              cancel: () => undefined
+            }
+          }
+        }
+      ]
+    })
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'End immediately',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'Again' })).resolves.toEqual({
+      ok: true,
+      sessionId: started.sessionId
+    })
+  })
+
+  it('does not let a closed run clear a later run of the same session', async () => {
+    let finish: (() => void) | undefined
+    const host = createSessionHost({
+      adapters: [
+        {
+          provider: 'fake',
+          capabilities: () => FAKE_CAPABILITIES,
+          start: async (context) => ({
+            sessionId: context.sessionId,
+            cwd: context.cwd,
+            answerPermission: () => undefined,
+            answerQuestion: () => undefined,
+            cancel: () => {
+              finish = () => {
+                context.emit({
+                  type: 'session.ended',
+                  sessionId: context.sessionId,
+                  reason: 'cancelled'
+                })
+              }
+            }
+          }),
+          resume: async (context) => ({
+            sessionId: context.sessionId,
+            cwd: context.cwd,
+            answerPermission: () => undefined,
+            answerQuestion: () => undefined,
+            cancel: () => {
+              context.emit({
+                type: 'session.ended',
+                sessionId: context.sessionId,
+                reason: 'cancelled'
+              })
+            }
+          })
+        }
+      ]
+    })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'Hold',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    host.close()
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'Too soon' })).resolves.toEqual({
+      ok: false,
+      error: 'That session is already running.'
+    })
+    finish?.()
+    await waitFor(events, (event) => event.type === 'session.ended')
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'After stop' })).resolves.toEqual({
+      ok: true,
+      sessionId: started.sessionId
+    })
+    expect(host.cancel(started.sessionId)).toEqual({ ok: true })
   })
 })
 

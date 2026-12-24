@@ -50,7 +50,11 @@ type SessionRecord = {
 }
 
 type LiveSession = SessionRecord & {
-  handle: AdapterSessionHandle
+  runId: number
+  handle: AdapterSessionHandle | null
+  cancelRequested: boolean
+  pendingPermission: string | null
+  pendingQuestion: string | null
 }
 
 function directoryExists(path: string): boolean {
@@ -77,13 +81,11 @@ export function createSessionHost(
   const records = new Map<string, SessionRecord>()
   const listeners = new Set<(event: AdapterEvent) => void>()
   let started = 0
+  let nextRunId = 1
 
-  function emit(event: AdapterEvent): void {
+  function publish(event: AdapterEvent): void {
     for (const listener of listeners) {
       listener(event)
-    }
-    if (event.type === 'session.ended') {
-      sessions.delete(event.sessionId)
     }
   }
 
@@ -137,6 +139,40 @@ export function createSessionHost(
     }
 
     const sessionId = resumeSessionId ?? randomUUID()
+    if (sessions.has(sessionId)) {
+      return { ok: false, error: 'That session is already running.' }
+    }
+
+    const runId = nextRunId
+    nextRunId += 1
+    const live: LiveSession = {
+      ...record,
+      runId,
+      handle: null,
+      cancelRequested: false,
+      pendingPermission: null,
+      pendingQuestion: null
+    }
+    sessions.set(sessionId, live)
+    records.set(sessionId, record)
+
+    const emitRun = (event: AdapterEvent): void => {
+      const current = sessions.get(event.sessionId)
+      if (!current || current.runId !== runId) {
+        return
+      }
+      if (event.type === 'permission') {
+        current.pendingPermission = event.requestId
+      }
+      if (event.type === 'question') {
+        current.pendingQuestion = event.requestId
+      }
+      if (event.type === 'session.ended') {
+        sessions.delete(event.sessionId)
+      }
+      publish(event)
+    }
+
     const context = {
       sessionId,
       cwd: record.cwd,
@@ -144,24 +180,34 @@ export function createSessionHost(
       permissionMode: record.permissionMode,
       model: record.model ?? adapter.capabilities().models[0]?.id ?? null,
       instructions: loadProjectInstructions(record.cwd),
-      emit
+      emit: emitRun
     }
 
     try {
       started += 1
-      records.set(sessionId, record)
-      emit({ type: 'session.started', sessionId, provider: record.provider, cwd: record.cwd })
+      emitRun({ type: 'session.started', sessionId, provider: record.provider, cwd: record.cwd })
       const handle = resumeSessionId ? await adapter.resume(context) : await adapter.start(context)
-      sessions.set(sessionId, { ...record, handle })
+      const current = sessions.get(sessionId)
+      if (!current || current.runId !== runId) {
+        handle.cancel()
+        return { ok: true, sessionId }
+      }
+      current.handle = handle
+      if (current.cancelRequested) {
+        handle.cancel()
+      }
       return { ok: true, sessionId }
     } catch (error) {
-      sessions.delete(sessionId)
-      emit({
-        type: 'session.ended',
-        sessionId,
-        reason: 'error',
-        error: error instanceof Error ? error.message : 'The adapter could not start.'
-      })
+      const current = sessions.get(sessionId)
+      if (current && current.runId === runId) {
+        sessions.delete(sessionId)
+        publish({
+          type: 'session.ended',
+          sessionId,
+          reason: 'error',
+          error: error instanceof Error ? error.message : 'The adapter could not start.'
+        })
+      }
       return {
         ok: false,
         error: error instanceof Error ? error.message : 'The adapter could not start.'
@@ -199,7 +245,8 @@ export function createSessionHost(
       if (!live) {
         return { ok: false, error: 'That session is not running.' }
       }
-      live.handle.cancel()
+      live.cancelRequested = true
+      live.handle?.cancel()
       return { ok: true }
     },
     answerPermission: (sessionId, requestId, decision) => {
@@ -210,6 +257,10 @@ export function createSessionHost(
       if (!isPermissionDecision(decision)) {
         return { ok: false, error: 'Permission answers must be allow or deny.' }
       }
+      if (!live.handle || live.pendingPermission !== requestId) {
+        return { ok: false, error: 'That permission request is not waiting for an answer.' }
+      }
+      live.pendingPermission = null
       live.handle.answerPermission(requestId, decision)
       return { ok: true }
     },
@@ -221,6 +272,10 @@ export function createSessionHost(
       if (typeof answer !== 'string') {
         return { ok: false, error: 'Question answers must be text.' }
       }
+      if (!live.handle || live.pendingQuestion !== requestId) {
+        return { ok: false, error: 'That question is not waiting for an answer.' }
+      }
+      live.pendingQuestion = null
       live.handle.answerQuestion(requestId, answer)
       return { ok: true }
     },
@@ -233,9 +288,9 @@ export function createSessionHost(
     startedSessionCount: () => started,
     close: () => {
       for (const live of sessions.values()) {
-        live.handle.cancel()
+        live.cancelRequested = true
+        live.handle?.cancel()
       }
-      sessions.clear()
     }
   }
 }

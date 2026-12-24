@@ -90,14 +90,16 @@ function publishGraph(root: string, keepLastOnFailure: boolean): boolean {
   return true
 }
 
-async function closeWatcher(): Promise<void> {
+async function closeWatcher(endSessions = true): Promise<void> {
   if (watcher) {
     await watcher.close()
     watcher = null
   }
   currentRoot = null
   clearGraph()
-  sessions.close()
+  if (endSessions) {
+    sessions.close()
+  }
 }
 
 async function handleRequest(request: HostRequest): Promise<void> {
@@ -193,10 +195,13 @@ async function handleRequest(request: HostRequest): Promise<void> {
   }
 
   const previousRoot = currentRoot
-  await closeWatcher()
+  await closeWatcher(false)
   if (nextWatcher.failed()) {
     await nextWatcher.close()
     await restoreWatch(previousRoot)
+    if (!currentRoot) {
+      sessions.close()
+    }
     send({
       id: request.id,
       type: 'project.rejected',
@@ -204,6 +209,7 @@ async function handleRequest(request: HostRequest): Promise<void> {
     })
     return
   }
+  sessions.close()
   currentRoot = request.path
   watcher = nextWatcher
   publishGraph(request.path, false)

@@ -34,12 +34,15 @@ type ChildCancel = {
 const adapter = createFakeAdapter()
 let handle: AdapterSessionHandle | null = null
 let buffer = ''
+let ready: Promise<void> = Promise.resolve()
 
 function writeEvent(event: { type?: string }): void {
-  process.stdout.write(`${JSON.stringify({ type: HARNESS_CHILD_MESSAGE.event, event })}\n`)
-  if (event.type === 'session.ended') {
-    process.exit(0)
-  }
+  const line = `${JSON.stringify({ type: HARNESS_CHILD_MESSAGE.event, event })}\n`
+  process.stdout.write(line, () => {
+    if (event.type === 'session.ended') {
+      process.exit(0)
+    }
+  })
 }
 
 async function start(message: ChildStart): Promise<void> {
@@ -71,17 +74,7 @@ function isStart(value: unknown): value is ChildStart {
   )
 }
 
-function handleLine(line: string): void {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(line) as unknown
-  } catch {
-    return
-  }
-  if (isStart(parsed)) {
-    void start(parsed)
-    return
-  }
+function dispatch(parsed: unknown): void {
   if (!parsed || typeof parsed !== 'object' || !handle) {
     return
   }
@@ -97,6 +90,24 @@ function handleLine(line: string): void {
   if (message.type === HARNESS_CHILD_MESSAGE.cancel) {
     handle.cancel()
   }
+}
+
+function handleLine(line: string): void {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line) as unknown
+  } catch {
+    return
+  }
+  if (isStart(parsed)) {
+    ready = start(parsed).catch(() => {
+      process.exit(1)
+    })
+    return
+  }
+  void ready.then(() => {
+    dispatch(parsed)
+  })
 }
 
 process.stdin.setEncoding('utf8')

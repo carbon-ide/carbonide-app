@@ -29,7 +29,11 @@ function markCancelled(state: FakeSessionState): void {
   state.cancelWaiters = []
 }
 
-async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionState): Promise<void> {
+async function runFakeTurn(
+  context: AdapterSessionContext,
+  state: FakeSessionState,
+  turn: number
+): Promise<void> {
   context.emit({
     type: 'text',
     sessionId: context.sessionId,
@@ -47,7 +51,7 @@ async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionSta
   }
 
   if (context.permissionMode === 'supervised' || context.permissionMode === 'accept-edits') {
-    const requestId = `${context.sessionId}:permission`
+    const requestId = `${context.sessionId}:${turn}:permission`
     context.emit({
       type: 'permission',
       sessionId: context.sessionId,
@@ -79,7 +83,7 @@ async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionSta
     return
   }
 
-  const questionId = `${context.sessionId}:question`
+  const questionId = `${context.sessionId}:${turn}:question`
   context.emit({
     type: 'question',
     sessionId: context.sessionId,
@@ -108,7 +112,12 @@ async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionSta
   })
 }
 
-async function startSession(context: AdapterSessionContext): Promise<AdapterSessionHandle> {
+async function startSession(
+  context: AdapterSessionContext,
+  turns: Map<string, number>
+): Promise<AdapterSessionHandle> {
+  const turn = (turns.get(context.sessionId) ?? 0) + 1
+  turns.set(context.sessionId, turn)
   const state: FakeSessionState = {
     cancelled: false,
     cancelWaiters: [],
@@ -116,7 +125,7 @@ async function startSession(context: AdapterSessionContext): Promise<AdapterSess
     question: null
   }
 
-  void runFakeTurn(context, state).then(
+  void runFakeTurn(context, state, turn).then(
     () => {
       context.emit({
         type: 'session.ended',
@@ -154,15 +163,16 @@ async function startSession(context: AdapterSessionContext): Promise<AdapterSess
 }
 
 export function createFakeAdapter(capabilities: AdapterCapabilities = FAKE_CAPABILITIES): AgentAdapter {
+  const turns = new Map<string, number>()
   return {
     provider: 'fake',
     capabilities: () => capabilities,
-    start: startSession,
+    start: (context) => startSession(context, turns),
     resume: async (context) => {
       if (!capabilities.resume) {
         throw new Error('The fake adapter cannot resume.')
       }
-      return startSession(context)
+      return startSession(context, turns)
     }
   }
 }

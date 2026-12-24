@@ -158,10 +158,17 @@ export async function detectVendorLogin(
   if (loggedIn === false) {
     return { provider, state: 'missing', hint: VENDOR_LOGIN_HINTS[provider] }
   }
+  if (result.missing) {
+    return {
+      provider,
+      state: 'unavailable',
+      hint: missingHint(provider, result)
+    }
+  }
   return {
     provider,
-    state: result.missing ? 'unavailable' : 'missing',
-    hint: missingHint(provider, result)
+    state: 'unavailable',
+    hint: 'The vendor status check failed. Try again.'
   }
 }
 

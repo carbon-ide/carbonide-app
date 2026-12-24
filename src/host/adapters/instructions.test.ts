@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -26,5 +26,35 @@ describe('loadProjectInstructions', () => {
   it('returns an empty list when the worktree has no instruction files', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-empty-'))
     expect(loadProjectInstructions(cwd)).toEqual([])
+  })
+
+  it('ignores instruction files and rule directories that resolve outside the worktree', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-link-'))
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-instructions-outside-'))
+    writeFileSync(join(outside, 'secret.md'), 'Do not load this.')
+    mkdirSync(join(outside, 'rules'))
+    writeFileSync(join(outside, 'rules', 'escape.md'), 'Stay outside.')
+    symlinkSync(join(outside, 'secret.md'), join(cwd, 'AGENTS.md'))
+    mkdirSync(join(cwd, '.claude'))
+    symlinkSync(join(outside, 'rules'), join(cwd, '.claude/rules'))
+    writeFileSync(join(cwd, 'CLAUDE.md'), 'Keep this.')
+
+    expect(loadProjectInstructions(cwd)).toEqual([{ path: 'CLAUDE.md', text: 'Keep this.' }])
+  })
+
+  it('stops reading rule files once the instruction budget is full', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-budget-'))
+    writeFileSync(join(cwd, 'AGENTS.md'), 'Root first.')
+    mkdirSync(join(cwd, '.claude/rules'), { recursive: true })
+    for (let index = 0; index < 40; index += 1) {
+      const name = `rule-${String(index).padStart(2, '0')}.md`
+      writeFileSync(join(cwd, '.claude/rules', name), `Rule ${index}`)
+    }
+
+    const loaded = loadProjectInstructions(cwd)
+    expect(loaded).toHaveLength(32)
+    expect(loaded[0]).toEqual({ path: 'AGENTS.md', text: 'Root first.' })
+    expect(loaded[1]?.path).toBe('.claude/rules/rule-00.md')
+    expect(loaded.at(-1)?.path).toBe('.claude/rules/rule-30.md')
   })
 })

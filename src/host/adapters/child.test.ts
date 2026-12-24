@@ -1,9 +1,46 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { build } from 'vite'
 import { FAKE_CAPABILITIES } from '../../shared/adapters'
 import { createChildAdapter, HARNESS_CHILD_MESSAGE, startHarnessChild } from './child'
+
+const here = dirname(fileURLToPath(import.meta.url))
+
+async function buildHarnessChild(): Promise<string> {
+  const outDir = mkdtempSync(join(tmpdir(), 'carbonide-harness-build-'))
+  await build({
+    configFile: false,
+    logLevel: 'silent',
+    build: {
+      ssr: resolve(here, 'harness-child.ts'),
+      outDir,
+      emptyOutDir: true,
+      minify: false,
+      rollupOptions: {
+        output: {
+          format: 'cjs',
+          entryFileNames: 'harness-child.cjs',
+          codeSplitting: false
+        }
+      }
+    }
+  })
+  return join(outDir, 'harness-child.cjs')
+}
+
+async function waitForEvent(
+  events: Array<{ type: string }>,
+  type: string,
+  timeoutMs = 4000
+): Promise<void> {
+  const started = Date.now()
+  while (!events.some((event) => event.type === type) && Date.now() - started < timeoutMs) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 20))
+  }
+}
 
 describe('startHarnessChild', () => {
   it('runs a harness as its own child, streams an event, and can be cancelled', async () => {
@@ -74,51 +111,16 @@ describe('startHarnessChild', () => {
 })
 
 describe('createChildAdapter', () => {
-  it('starts the fake harness in a child, waits for permission and a question, then finishes', async () => {
+  it('starts the real fake harness, waits for permission and a question, then finishes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-adapter-'))
     writeFileSync(join(dir, 'AGENTS.md'), 'Stay in the worktree.')
-    const script = join(dir, 'child-adapter.cjs')
-    writeFileSync(
-      script,
-      `
-        const adapterEvents = []
-        let pending = null
-        process.stdin.setEncoding('utf8')
-        let buffer = ''
-        function emit(event) {
-          process.stdout.write(JSON.stringify({ type: 'carbonide.harness.event', event }) + '\\n')
-        }
-        process.stdin.on('data', (chunk) => {
-          buffer += chunk
-          const lines = buffer.split('\\n')
-          buffer = lines.pop() ?? ''
-          for (const line of lines) {
-            if (!line.trim()) continue
-            const message = JSON.parse(line)
-            if (message.type === 'carbonide.harness.start') {
-              emit({ type: 'text', sessionId: message.sessionId, text: 'child-start' })
-              emit({ type: 'permission', sessionId: message.sessionId, requestId: 'p1', tool: 'Write', detail: 'worktree' })
-              pending = 'permission'
-            }
-            if (message.type === 'carbonide.harness.permission' && pending === 'permission') {
-              emit({ type: 'question', sessionId: 's-child', requestId: 'q1', prompt: 'Which file?' })
-              pending = 'question'
-            }
-            if (message.type === 'carbonide.harness.question' && pending === 'question') {
-              emit({ type: 'text', sessionId: 's-child', text: 'answered ' + message.answer })
-              emit({ type: 'session.ended', sessionId: 's-child', reason: 'completed' })
-            }
-          }
-        })
-      `
-    )
-
+    const modulePath = await buildHarnessChild()
     const adapter = createChildAdapter({
       provider: 'fake',
       capabilities: FAKE_CAPABILITIES,
-      modulePath: script
+      modulePath
     })
-    const events: Array<{ type: string; text?: string; reason?: string }> = []
+    const events: Array<{ type: string; text?: string; reason?: string; requestId?: string }> = []
     const handle = await adapter.start({
       sessionId: 's-child',
       cwd: dir,
@@ -131,25 +133,157 @@ describe('createChildAdapter', () => {
       }
     })
 
-    const started = Date.now()
-    while (!events.some((event) => event.type === 'permission') && Date.now() - started < 2000) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
-    handle.answerPermission('p1', 'allow')
-    while (!events.some((event) => event.type === 'question') && Date.now() - started < 2000) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
-    handle.answerQuestion('q1', 'AGENTS.md')
-    while (!events.some((event) => event.type === 'session.ended') && Date.now() - started < 2000) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
+    await waitForEvent(events, 'permission')
+    const permission = events.find((event) => event.type === 'permission')
+    expect(permission?.requestId).toBeTruthy()
+    handle.answerPermission(permission?.requestId ?? '', 'allow')
+    await waitForEvent(events, 'question')
+    const question = events.find((event) => event.type === 'question')
+    handle.answerQuestion(question?.requestId ?? '', 'AGENTS.md')
+    await waitForEvent(events, 'session.ended')
     expect(events.map((event) => event.type)).toEqual([
       'text',
+      'tool',
       'permission',
       'question',
       'text',
       'session.ended'
     ])
+    expect(events.at(-1)).toMatchObject({ reason: 'completed' })
+    expect(events.some((event) => event.text?.includes('Loaded AGENTS.md'))).toBe(true)
+  })
+
+  it('cancels the real harness when cancel arrives during startup', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-cancel-'))
+    const modulePath = await buildHarnessChild()
+    const adapter = createChildAdapter({
+      provider: 'fake',
+      capabilities: FAKE_CAPABILITIES,
+      modulePath
+    })
+    const events: Array<{ type: string; reason?: string }> = []
+    const handle = await adapter.start({
+      sessionId: 's-cancel',
+      cwd: dir,
+      prompt: 'Stop',
+      permissionMode: 'supervised',
+      model: 'fake-model',
+      instructions: [],
+      emit: (event) => {
+        events.push(event)
+      }
+    })
+    handle.cancel()
+    await waitForEvent(events, 'session.ended')
+    expect(events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+  })
+
+  it('ends the session when the child exits without a terminal event', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-exit-'))
+    const script = join(dir, 'exit-now.cjs')
+    writeFileSync(script, 'process.exit(0)\n')
+    const adapter = createChildAdapter({
+      provider: 'fake',
+      capabilities: FAKE_CAPABILITIES,
+      modulePath: script
+    })
+    const events: Array<{ type: string; reason?: string }> = []
+    await adapter.start({
+      sessionId: 's-exit',
+      cwd: dir,
+      prompt: 'Go',
+      permissionMode: 'auto',
+      model: 'fake-model',
+      instructions: [],
+      emit: (event) => {
+        events.push(event)
+      }
+    })
+    await waitForEvent(events, 'session.ended')
+    expect(events).toEqual([
+      {
+        type: 'session.ended',
+        sessionId: 's-exit',
+        reason: 'error',
+        error: 'The harness child exited before the session finished.'
+      }
+    ])
+  })
+
+  it('keeps a multibyte character that is split across stdout chunks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-utf8-'))
+    const script = join(dir, 'utf8.cjs')
+    writeFileSync(
+      script,
+      `
+        const line = JSON.stringify({
+          type: 'carbonide.harness.event',
+          event: { type: 'text', sessionId: 's-utf8', text: 'café' }
+        }) + '\\n'
+        const bytes = Buffer.from(line, 'utf8')
+        const split = bytes.indexOf(0xc3)
+        process.stdout.write(bytes.subarray(0, split + 1))
+        setTimeout(() => {
+          process.stdout.write(bytes.subarray(split + 1))
+          process.stdout.write(JSON.stringify({
+            type: 'carbonide.harness.event',
+            event: { type: 'session.ended', sessionId: 's-utf8', reason: 'completed' }
+          }) + '\\n')
+        }, 30)
+      `
+    )
+    const adapter = createChildAdapter({
+      provider: 'fake',
+      capabilities: FAKE_CAPABILITIES,
+      modulePath: script
+    })
+    const events: Array<{ type: string; text?: string }> = []
+    await adapter.start({
+      sessionId: 's-utf8',
+      cwd: dir,
+      prompt: 'Go',
+      permissionMode: 'auto',
+      model: 'fake-model',
+      instructions: [],
+      emit: (event) => {
+        events.push(event)
+      }
+    })
+    await waitForEvent(events, 'session.ended')
+    expect(events[0]).toMatchObject({ type: 'text', text: 'café' })
+  })
+
+  it('does not stall when the child writes a large stderr log', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-stderr-'))
+    const script = join(dir, 'stderr.cjs')
+    writeFileSync(
+      script,
+      `
+        process.stderr.write('x'.repeat(256 * 1024))
+        process.stdout.write(JSON.stringify({
+          type: 'carbonide.harness.event',
+          event: { type: 'session.ended', sessionId: 's-err', reason: 'completed' }
+        }) + '\\n')
+      `
+    )
+    const adapter = createChildAdapter({
+      provider: 'fake',
+      capabilities: FAKE_CAPABILITIES,
+      modulePath: script
+    })
+    const events: Array<{ type: string; reason?: string }> = []
+    await adapter.start({
+      sessionId: 's-err',
+      cwd: dir,
+      prompt: 'Go',
+      permissionMode: 'auto',
+      model: 'fake-model',
+      instructions: [],
+      emit: (event) => {
+        events.push(event)
+      }
+    })
+    await waitForEvent(events, 'session.ended')
     expect(events.at(-1)).toMatchObject({ reason: 'completed' })
   })
 })

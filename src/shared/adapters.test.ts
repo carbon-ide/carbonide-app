@@ -28,6 +28,14 @@ describe('adapter shared types', () => {
     ).toBe(false)
   })
 
+  it('does not advertise fake steer, attachment, or rewind operations', () => {
+    expect(FAKE_CAPABILITIES.steer).toBe(false)
+    expect(FAKE_CAPABILITIES.attachments).toBe(false)
+    expect(FAKE_CAPABILITIES.rewind).toBe(false)
+    expect(FAKE_CAPABILITIES.questions).toBe(true)
+    expect(FAKE_CAPABILITIES.resume).toBe(true)
+  })
+
   it('accepts honest capability and event payloads', () => {
     expect(isAdapterCapabilities(FAKE_CAPABILITIES)).toBe(true)
     expect(

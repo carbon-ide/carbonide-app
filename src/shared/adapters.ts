@@ -87,9 +87,9 @@ export const EMPTY_CAPABILITIES: AdapterCapabilities = {
 export const FAKE_CAPABILITIES: AdapterCapabilities = {
   permissionModes: ['supervised', 'accept-edits', 'auto', 'full-access'],
   models: [{ id: 'fake-model', label: 'Fake model' }],
-  steer: true,
-  attachments: true,
-  rewind: true,
+  steer: false,
+  attachments: false,
+  rewind: false,
   questions: true,
   resume: true
 }

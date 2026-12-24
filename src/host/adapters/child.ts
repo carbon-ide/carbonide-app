@@ -38,7 +38,7 @@ export function spawnHarnessProcess(
   return spawn(command, args, {
     cwd: options.cwd,
     env: options.env,
-    stdio: ['pipe', 'pipe', 'pipe']
+    stdio: ['pipe', 'pipe', 'inherit']
   })
 }
 
@@ -46,9 +46,21 @@ export function attachHarnessChild(child: ChildProcess): HarnessChildHandle {
   const eventListeners = new Set<(event: AdapterEvent) => void>()
   const exitListeners = new Set<(code: number | null) => void>()
   let buffer = ''
+  let finished = false
 
-  child.stdout?.on('data', (chunk: Buffer | string) => {
-    buffer += chunk.toString()
+  function finish(code: number | null): void {
+    if (finished) {
+      return
+    }
+    finished = true
+    for (const listener of exitListeners) {
+      listener(code)
+    }
+  }
+
+  child.stdout?.setEncoding('utf8')
+  child.stdout?.on('data', (chunk: string) => {
+    buffer += chunk
     const lines = buffer.split('\n')
     buffer = lines.pop() ?? ''
     for (const line of lines) {
@@ -69,10 +81,17 @@ export function attachHarnessChild(child: ChildProcess): HarnessChildHandle {
     }
   })
 
-  child.on('exit', (code) => {
-    for (const listener of exitListeners) {
-      listener(code)
-    }
+  child.stdin?.on('error', () => {
+    // The process end handler reports the failed session.
+  })
+  child.stdout?.on('error', () => {
+    // The process end handler reports the failed session.
+  })
+  child.on('error', () => {
+    finish(null)
+  })
+  child.on('close', (code) => {
+    finish(code)
   })
 
   return {
@@ -143,8 +162,8 @@ export function createChildAdapter(options: {
         child.kill()
       }
     })
-    child.onExit((code) => {
-      if (!ended && code && code !== 0) {
+    child.onExit(() => {
+      if (!ended) {
         ended = true
         context.emit({
           type: 'session.ended',
