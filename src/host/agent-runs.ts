@@ -1696,11 +1696,13 @@ function caseFoldedRelativePath(root: string, relativePath: string): string | nu
   return resolved.length > 0 ? resolved.join('/') : null
 }
 
-function restoreBackupSpelling(openRoot: string, relativePath: string): void {
+function restoreBackupSpelling(openRoot: string, relativePath: string, runRoot?: string | null): void {
   const parts = relativePath.split('/').filter(Boolean)
   let current = openRoot
+  let relative = ''
   for (const part of parts) {
     if (exactEntry(current, part)) {
+      relative = relative ? `${relative}/${part}` : part
       current = join(current, part)
       continue
     }
@@ -1716,13 +1718,20 @@ function restoreBackupSpelling(openRoot: string, relativePath: string): void {
     } catch {
       return
     }
-    // A case-sensitive disk can keep button.tsx beside a missing Button.tsx. Rename only the same file, or a folder whose original spelling is gone.
-    if (!sameDirectoryEntry(from, to) && (!occupantIsDirectory || pathPresent(to))) {
-      return
+    const occupantRelative = relative ? `${relative}/${occupant}` : occupant
+    // A case-sensitive disk can keep button.tsx beside a missing Button.tsx, and a separate Components folder beside an emptied components folder.
+    if (!sameDirectoryEntry(from, to)) {
+      if (!occupantIsDirectory || pathPresent(to)) {
+        return
+      }
+      if (runRoot && !sameEntryContent(from, join(runRoot, occupantRelative))) {
+        return
+      }
     }
     const temp = join(current, `.carbonide-rename-${randomUUID()}`)
     renameSync(from, temp)
     renameSync(temp, to)
+    relative = relative ? `${relative}/${part}` : part
     current = to
   }
 }
@@ -1766,7 +1775,7 @@ function restoreAcceptTargets(
         if (occupantDiffersFromRun(openRoot, runRoot, relativePath)) {
           continue
         }
-        restoreBackupSpelling(openRoot, relativePath)
+        restoreBackupSpelling(openRoot, relativePath, runRoot)
         const parent = dirname(openPath)
         const base = relativePath.split('/').at(-1) ?? relativePath
         // A case-sensitive disk can keep Button.tsx beside button.tsx. Remove the other spelling only when both names are the same file.
@@ -2015,6 +2024,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         openFolded ? join(record.canonicalRoot, openFolded) : null,
         runFolded ? join(record.cwd, runFolded) : null
       )
+      // Accept deletes the old spelling before it writes the new one. If it stops between those steps, the original is simply missing.
+      if (!matchesReview && !openFolded && pathPresent(join(backupRoot, relativePath))) {
+        matchesReview = true
+      }
       // A run that replaced this file with a folder can leave the path empty, or leave only the run's own nested files.
       if (
         !matchesReview &&

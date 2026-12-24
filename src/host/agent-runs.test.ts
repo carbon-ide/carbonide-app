@@ -3317,4 +3317,74 @@ describe('createAgentRunHost', () => {
     expect(readdirSync(project).filter((name) => name.toLowerCase() === 'components')).toEqual(['components'])
     expect(recovered.list()[0]?.warning ?? '').not.toContain('Later edits were left in place')
   })
+
+  it('restores a folder rename interrupted after the original file was removed', () => {
+    const project = initGitProject('folder-case-gap')
+    mkdirSync(join(project, 'components'))
+    writeFileSync(join(project, 'components/Button.tsx'), 'export function Button() { return null }\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'button'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const original = readFileSync(join(started.run.cwd, 'components/Button.tsx'), 'utf8')
+    rmSync(join(started.run.cwd, 'components'), { recursive: true, force: true })
+    mkdirSync(join(started.run.cwd, 'Components'))
+    writeFileSync(join(started.run.cwd, 'Components/Button.tsx'), original)
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/components'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/components/Button.tsx'), original)
+    rmSync(join(project, 'components'), { recursive: true, force: true })
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['components/Button.tsx', 'Components/Button.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'components/Button.tsx'), 'utf8')).toBe(original)
+  })
+
+  it('does not rename a separate folder while restoring an emptied folder', () => {
+    const probe = mkdtempSync(join(tmpdir(), 'carbonide-case-probe-'))
+    writeFileSync(join(probe, 'CaseProbe'), '1')
+    if (existsSync(join(probe, 'caseprobe'))) {
+      return
+    }
+    const project = initGitProject('folder-case-separate')
+    mkdirSync(join(project, 'components'))
+    writeFileSync(join(project, 'components/Button.tsx'), 'export function Button() { return null }\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'button'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const original = readFileSync(join(started.run.cwd, 'components/Button.tsx'), 'utf8')
+    rmSync(join(started.run.cwd, 'components'), { recursive: true, force: true })
+    mkdirSync(join(started.run.cwd, 'Components'))
+    writeFileSync(join(started.run.cwd, 'Components/Button.tsx'), original)
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/components'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/components/Button.tsx'), original)
+    rmSync(join(project, 'components'), { recursive: true, force: true })
+    mkdirSync(join(project, 'Components'))
+    writeFileSync(join(project, 'Components/Other.tsx'), 'export function Other() { return null }\n')
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['components/Button.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'components/Button.tsx'), 'utf8')).toBe(original)
+    expect(readFileSync(join(project, 'Components/Other.tsx'), 'utf8')).toContain('Other')
+  })
 })
