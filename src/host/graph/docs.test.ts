@@ -79,6 +79,18 @@ describe('doc comments', () => {
 
     expect(
       parseFile(
+        'lib/notice.ts',
+        [
+          '// Copyright 2026 Carbon.',
+          '// Permission is hereby granted, free of charge, to any person obtaining a copy.',
+          '/** Shared helpers. */',
+          'export const value = 1'
+        ].join('\n')
+      ).doc
+    ).toBe('Shared helpers.')
+
+    expect(
+      parseFile(
         'components/Button.tsx',
         ['"use client";', '/** Client button. */', 'export function Button() { return null }'].join(
           '\n'

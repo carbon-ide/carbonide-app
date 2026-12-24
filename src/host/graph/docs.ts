@@ -149,17 +149,19 @@ export function shouldSkipComment(body: string): boolean {
   ) {
     return true
   }
-  if (
+  return isLicenseComment(text)
+}
+
+function isLicenseComment(body: string): boolean {
+  const text = body.replace(/\s+/g, ' ').trim()
+  return (
     /\bcopyright\b/i.test(text) ||
     /\bspdx-license-identifier\b/i.test(text) ||
     /\ball rights reserved\b/i.test(text) ||
     /\blicensed under\b/i.test(text) ||
     /\B@license\b/i.test(text) ||
     /^license\b/i.test(text)
-  ) {
-    return true
-  }
-  return false
+  )
 }
 
 function stripComment(raw: string): string {
@@ -188,7 +190,10 @@ function readComment(source: string, pos: number): { body: string; end: number }
     }
     const first = stripComment(source.slice(pos, end))
     if (shouldSkipComment(first)) {
-      return { body: first, end }
+      if (!isLicenseComment(first)) {
+        return { body: first, end }
+      }
+      return { body: first, end: consumeLineCommentBlock(source, end) }
     }
     const lines = [first]
     let cursor = end
@@ -259,6 +264,22 @@ function skipShebang(source: string, pos: number): number {
     end += 1
   }
   return end
+}
+
+function consumeLineCommentBlock(source: string, pos: number): number {
+  let cursor = pos
+  while (cursor < source.length) {
+    const next = nextLineComment(source, cursor)
+    if (next === null) {
+      break
+    }
+    let lineEnd = next + 2
+    while (lineEnd < source.length && source[lineEnd] !== '\n' && source[lineEnd] !== '\r') {
+      lineEnd += 1
+    }
+    cursor = lineEnd
+  }
+  return cursor
 }
 
 function nextLineComment(source: string, pos: number): number | null {

@@ -133,6 +133,28 @@ describe('sourceHash', () => {
     expect(sourceHash('components/Button.tsx', renamedMethod, 'Button.draw')).toBe(
       sourceHash('components/Button.tsx', method, 'Button.render')
     )
+
+    const recursive = 'function f(n: number) { return n ? f(n - 1) : 0 }\n'
+    const renamedRecursive = 'function g(n: number) { return n ? g(n - 1) : 0 }\n'
+    expect(sourceHash('lib/f.ts', renamedRecursive, 'g')).toBe(sourceHash('lib/f.ts', recursive, 'f'))
+
+    const shadowed = 'function f() { const f = 1; return f }\n'
+    const renamedShadowed = 'function g() { const f = 1; return f }\n'
+    expect(sourceHash('lib/f.ts', renamedShadowed, 'g')).toBe(sourceHash('lib/f.ts', shadowed, 'f'))
+  })
+
+  it('changes when a newline ends a return, and ignores a comment-only JSX expression', () => {
+    const inline = 'export function f() { return 1 }\n'
+    const broken = 'export function f() { return\n1 }\n'
+    expect(sourceHash('lib/f.ts', broken, 'f')).not.toBe(sourceHash('lib/f.ts', inline, 'f'))
+    expect(sourceHash('lib/f.ts', broken)).not.toBe(sourceHash('lib/f.ts', inline))
+
+    const plain = 'export function Box() { return <div></div> }\n'
+    const noted = 'export function Box() { return <div>{/* note */}</div> }\n'
+    expect(sourceHash('components/Box.tsx', noted, 'Box')).toBe(
+      sourceHash('components/Box.tsx', plain, 'Box')
+    )
+    expect(sourceHash('components/Box.tsx', noted)).toBe(sourceHash('components/Box.tsx', plain))
   })
 })
 
