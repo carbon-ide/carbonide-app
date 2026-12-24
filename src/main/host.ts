@@ -275,9 +275,10 @@ export function createHostRuntime(options: {
   }
 }
 
-export function forkUtilityHost(modulePath: string): UtilityProcess {
+export function forkUtilityHost(modulePath: string, env: NodeJS.ProcessEnv = process.env): UtilityProcess {
   return utilityProcess.fork(modulePath, [], {
     serviceName: 'Carbonide Host',
-    stdio: 'pipe'
+    stdio: 'pipe',
+    env
   })
 }

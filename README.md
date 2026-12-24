@@ -50,9 +50,9 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 ## Project layout
 
 - `src/main` — Electron main process: window, dialogs, persistence, IPC broker
-- `src/host` — utility process: heartbeat, Next.js detection, file watch, graph load, layout file
+- `src/host` — utility process: heartbeat, Next.js detection, file watch, graph load, layout file, and the shared adapter session host
 - `src/preload` — isolated preload bridge (`window.carbonide`)
-- `src/shared` — channel names, payloads, graph types, and `CarbonideApi`
+- `src/shared` — channel names, payloads, graph types, adapter types, and `CarbonideApi`
 - `src/renderer` — Vite + React UI, scene focus, and XYFlow canvas
 - `fixtures/mini-next` — Next.js sample with Pages, API, Shared, and a function call
 - `fixtures/not-next` — folder used to check the non-Next reject path

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
+  isAdapterHostRequest,
   isLayoutPositions,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -9,6 +10,11 @@ import {
   type HostResponse
 } from '../shared/ipc'
 import { LAYOUT_VERSION, type LayoutFile } from '../shared/graph'
+import { FAKE_CAPABILITIES } from '../shared/adapters'
+import { createChildAdapter } from './adapters/child'
+import { createFakeAdapter } from './adapters/fake'
+import { handleAdapterRequest } from './adapters/requests'
+import { createSessionHost } from './adapters/session'
 import { loadProject } from './graph/load'
 import { readLayout, writeLayoutCanvas } from './layout'
 import { inspectNextProject } from './project'
@@ -32,6 +38,24 @@ let projectQueue: Promise<void> = Promise.resolve()
 let graphSnapshot: GraphSnapshot | null = null
 let generation = 0
 const hostId = randomUUID()
+const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
+const sessions = createSessionHost({
+  adapters: [
+    harnessChildPath
+      ? createChildAdapter({
+          provider: 'fake',
+          capabilities: FAKE_CAPABILITIES,
+          modulePath: harnessChildPath
+        })
+      : createFakeAdapter()
+  ]
+})
+sessions.onEvent((event) => {
+  send({
+    type: HOST_MESSAGE.event,
+    event: { type: 'adapter.event', payload: event }
+  })
+})
 
 function nowHeartbeat(): HeartbeatPayload {
   return { at: Date.now(), count }
@@ -73,11 +97,17 @@ async function closeWatcher(): Promise<void> {
   }
   currentRoot = null
   clearGraph()
+  sessions.close()
 }
 
 async function handleRequest(request: HostRequest): Promise<void> {
   if (request.type === 'heartbeat') {
     send({ id: request.id, type: 'heartbeat', payload: nowHeartbeat() })
+    return
+  }
+
+  if (isAdapterHostRequest(request)) {
+    send(await handleAdapterRequest(sessions, request))
     return
   }
 
@@ -192,6 +222,7 @@ async function startWatch(path: string): Promise<ProjectWatcher> {
         event: { type: 'project.changed', payload: { root: path, paths } }
       })
       publishGraph(path, true)
+      sessions.noteProjectChanged(paths)
     },
     undefined,
     () => {
@@ -279,6 +310,9 @@ function isHostRequest(value: unknown): value is HostRequest {
       typeof request.canvas === 'string' &&
       isLayoutPositions(request.positions)
     )
+  }
+  if (isAdapterHostRequest(request)) {
+    return true
   }
   return request.type === 'project.open' && typeof request.path === 'string' && request.path.length > 0
 }

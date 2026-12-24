@@ -1,0 +1,85 @@
+import { describe, expect, it, vi } from 'vitest'
+import { detectAllVendorLogins, detectVendorLogin } from './login'
+import type { CommandResult, CommandRunner } from './types'
+
+function result(partial: Partial<CommandResult>): CommandResult {
+  return {
+    code: 1,
+    stdout: '',
+    stderr: '',
+    timedOut: false,
+    missing: false,
+    ...partial
+  }
+}
+
+describe('detectVendorLogin', () => {
+  it('treats a vendor environment key as a ready login without running a command', async () => {
+    const run = vi.fn<CommandRunner>()
+    await expect(
+      detectVendorLogin('claude', { env: { ANTHROPIC_API_KEY: 'present' }, run })
+    ).resolves.toEqual({ provider: 'claude', state: 'ready', hint: null })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('asks the vendor status command and never reads a credential file', async () => {
+    const run = vi.fn<CommandRunner>(async (command, args) => {
+      expect(command).toBe('claude')
+      expect(args).toEqual(['auth', 'status'])
+      return result({ code: 0, stdout: '{"loggedIn":true,"authMethod":"claude.ai"}' })
+    })
+
+    await expect(detectVendorLogin('claude', { env: {}, run })).resolves.toEqual({
+      provider: 'claude',
+      state: 'ready',
+      hint: null
+    })
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a missing Codex login from `codex login status`', async () => {
+    const run = vi.fn<CommandRunner>(async (command, args) => {
+      expect(command).toBe('codex')
+      expect(args).toEqual(['login', 'status'])
+      return result({ code: 1, stdout: 'Not logged in' })
+    })
+
+    await expect(detectVendorLogin('codex', { env: {}, run })).resolves.toMatchObject({
+      provider: 'codex',
+      state: 'missing'
+    })
+  })
+
+  it('reads Cursor authentication from `agent status --format json`', async () => {
+    const run = vi.fn<CommandRunner>(async (command, args) => {
+      expect(command).toBe('agent')
+      expect(args).toEqual(['status', '--format', 'json'])
+      return result({ code: 0, stdout: '{"isAuthenticated":false,"status":"logged_out"}' })
+    })
+
+    await expect(detectVendorLogin('cursor', { env: {}, run })).resolves.toMatchObject({
+      provider: 'cursor',
+      state: 'missing',
+      hint: 'Sign in with the Cursor vendor tool, then try again.'
+    })
+  })
+
+  it('tells the user to install the vendor tool when the status command is missing', async () => {
+    const run = vi.fn<CommandRunner>(async () => result({ missing: true, code: null }))
+    await expect(detectVendorLogin('codex', { env: {}, run })).resolves.toMatchObject({
+      provider: 'codex',
+      state: 'unavailable'
+    })
+  })
+
+  it('checks every vendor without scraping a credential store', async () => {
+    const commands: string[] = []
+    const run: CommandRunner = async (command) => {
+      commands.push(command)
+      return result({ missing: true, code: null })
+    }
+    const statuses = await detectAllVendorLogins({ env: {}, run })
+    expect(statuses.map((status) => status.provider)).toEqual(['claude', 'codex', 'cursor'])
+    expect(commands).toEqual(['claude', 'codex', 'agent'])
+  })
+})
