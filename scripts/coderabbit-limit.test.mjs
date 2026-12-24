@@ -18,7 +18,10 @@ import {
   commentIndicatesPausedReview,
   commentIndicatesRateLimit,
   decideFallback,
+  exportCodeRabbitCommentEdits,
   exportReviewThreads,
+  fallbackFailureCount,
+  fallbackFailureMarker,
   fallbackMarker,
   flattenCheckRuns,
   isCodeRabbitLogin,
@@ -419,6 +422,56 @@ describe('reviewedHeadDecision', () => {
         ]
       })
     ).toMatchObject({ skip: true, reason: 'CodeRabbit already reviewed abc123' })
+  })
+
+  it('skips a head that CodeRabbit is still reviewing', () => {
+    expect(
+      reviewedHeadDecision({
+        sha: 'abc123',
+        baseSha: 'def456',
+        issueComments: [],
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                head_sha: 'abc123',
+                status: 'in_progress',
+                app: { slug: 'coderabbitai' }
+              }
+            ]
+          }
+        ]
+      })
+    ).toMatchObject({ skip: true, reason: 'CodeRabbit is still reviewing abc123' })
+  })
+
+  it('skips a head after two failed fallback reviews', () => {
+    const marker = fallbackFailureMarker('abc123', 'def456')
+    expect(
+      reviewedHeadDecision({
+        sha: 'abc123',
+        baseSha: 'def456',
+        issueComments: [
+          { user: { login: 'github-actions[bot]' }, body: marker },
+          { user: { login: 'github-actions[bot]' }, body: marker }
+        ]
+      })
+    ).toMatchObject({ skip: true })
+    expect(
+      reviewedHeadDecision({
+        sha: 'abc123',
+        baseSha: 'def456',
+        issueComments: [{ user: { login: 'github-actions[bot]' }, body: marker }]
+      })
+    ).toMatchObject({ skip: false })
+    expect(
+      fallbackFailureCount(
+        [{ user: { login: 'lejio' }, body: marker }],
+        'abc123',
+        'def456'
+      )
+    ).toBe(0)
   })
 
   it('still reviews a head when CodeRabbit only reported the review limit', () => {
@@ -1031,6 +1084,62 @@ describe('coderabbit-limit CLI', () => {
     expect(acknowledged.result.status).toBe(0)
   })
 
+  it('exits 0 from --owned-pause only when this workflow posted the pause', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-owned-'))
+    const comments = join(dir, 'comments.json')
+    const pauseFrom = (login, association) =>
+      JSON.stringify([
+        [
+          {
+            created_at: '2026-12-24T02:00:00Z',
+            user: { login },
+            author_association: association,
+            body: '@coderabbitai pause'
+          }
+        ]
+      ])
+    writeFileSync(comments, pauseFrom('github-actions[bot]', 'NONE'))
+    const owned = runScript(['--owned-pause'], { ISSUE_COMMENTS_PATH: comments })
+    expect(owned.result.status).toBe(0)
+    expect(owned.output).toContain('owned=true')
+
+    writeFileSync(comments, pauseFrom('lejio', 'CONTRIBUTOR'))
+    const notOwned = runScript(['--owned-pause'], { ISSUE_COMMENTS_PATH: comments })
+    expect(notOwned.result.status).toBe(1)
+    expect(notOwned.output).toContain('owned=false')
+  })
+
+  it('acknowledges a resume from a newer CodeRabbit comment', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-resume-comment-'))
+    const checks = join(dir, 'checks.json')
+    const comments = join(dir, 'comments.json')
+    writeFileSync(checks, '[[]]')
+    writeFileSync(
+      comments,
+      JSON.stringify([
+        [
+          {
+            id: 1,
+            created_at: '2026-12-24T02:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai resume'
+          },
+          {
+            id: 2,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Walkthrough'
+          }
+        ]
+      ])
+    )
+    const acknowledged = runScript(['--resume-acknowledged'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(acknowledged.result.status).toBe(0)
+  })
+
   it('rejects an unknown option instead of treating the event as a review signal', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit-unknown-'))
     const eventPath = join(dir, 'event.json')
@@ -1120,6 +1229,14 @@ describe('fallback review diff', () => {
     expect(workflow).toContain('--model claude-opus-5-6 --effort max')
     expect(workflow).toContain('check-runs?filter=all')
     expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
+    expect(workflow).toContain('claude-review-fallback-failed:')
+    expect(workflow).toContain('COMMENT_EDIT_GRAPHQL_PATH=')
+    expect(workflow).toContain('userContentEdits')
+    expect(workflow.indexOf('echo "resume=true" >> "$GITHUB_OUTPUT"')).toBeLessThan(
+      workflow.indexOf(
+        "retry gh api \"repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments\" -f body='@coderabbitai pause'"
+      )
+    )
     expect(workflow).toContain('CodeRabbit resumed pull request')
     expect(workflow).not.toContain('Reviewing anyway')
     const saveHelper = workflow.indexOf('cp scripts/coderabbit-limit.mjs "$RUNNER_TEMP/coderabbit-limit.mjs"')
@@ -1355,6 +1472,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
+          author_association: 'CONTRIBUTOR',
           body: '@coderabbitai pause'
         },
         {
@@ -1564,6 +1682,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'lejio' },
+          author_association: 'CONTRIBUTOR',
           body: '@coderabbitai pause'
         }
       ])
@@ -1590,12 +1709,14 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
+          author_association: 'CONTRIBUTOR',
           body: '@coderabbitai pause'
         },
         {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'lejio' },
+          author_association: 'CONTRIBUTOR',
           body: '@coderabbitai resume'
         },
         {
@@ -1707,6 +1828,157 @@ describe('codeRabbitReviewsPaused', () => {
     }
     expect(codeRabbitConfirmsPaused(input)).toBe(true)
     expect(codeRabbitAcknowledgedResume(input)).toBe(false)
+  })
+
+  it('ignores a pause or resume command from an account with no repository association', () => {
+    const input = {
+      checks: [],
+      comments: [
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'stranger' },
+          author_association: 'NONE',
+          body: '@coderabbitai pause'
+        }
+      ]
+    }
+    expect(codeRabbitReviewsPaused(input)).toBe(false)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        },
+        {
+          id: 2,
+          created_at: '2026-12-24T01:05:00Z',
+          user: { login: 'stranger' },
+          author_association: 'NONE',
+          body: '@coderabbitai resume'
+        }
+      ])
+    ).toBe(true)
+  })
+
+  it('keeps a pause when the current summary says the review is still processing', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            updated_at: '2026-12-24T02:00:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\nCurrently processing new changes in this PR'
+          }
+        ]
+      })
+    ).toBe(true)
+  })
+
+  it('treats a checked Resume reviews box in the summary history as resumed', () => {
+    const edits = exportCodeRabbitCommentEdits([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              comments: {
+                nodes: [
+                  {
+                    author: { login: 'coderabbitai[bot]' },
+                    userContentEdits: {
+                      nodes: [
+                        {
+                          editedAt: '2026-12-24T01:30:00Z',
+                          diff: '## Reviews paused\n- [x] <!-- {"checkboxId":"resume"} --> Resume reviews'
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ])
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              },
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 3,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+          }
+        ],
+        edits
+      })
+    ).toBe(false)
+  })
+
+  it('treats a resume command with trailing text as a resume', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            created_at: '2026-12-24T02:00:00Z',
+            user: { login: 'lejio' },
+            author_association: 'CONTRIBUTOR',
+            body: '@coderabbitai resume\nplease'
+          }
+        ]
+      })
+    ).toBe(false)
   })
 
   it('ignores a pause title from another app', () => {
