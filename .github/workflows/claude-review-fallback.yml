@@ -261,6 +261,7 @@ jobs:
                 }
               }
             }' > /tmp/mcp-config.json
+          chmod 600 /tmp/mcp-config.json
           echo "file=/tmp/mcp-config.json" >> "$GITHUB_OUTPUT"
 
       - name: Compose Claude args
@@ -269,7 +270,7 @@ jobs:
         run: |
           set -euo pipefail
           # Pin model and effort here. Change --effort to low, medium, high, xhigh, or max.
-          args='--model claude-opus-5-6 --effort max --permission-mode default --setting-sources user --strict-mcp-config --disallowedTools Agent,Edit,Write,NotebookEdit --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh pr view *)"'
+          args='--model claude-opus-5-6 --effort max --permission-mode default --setting-sources user --strict-mcp-config --disallowedTools "Agent,Edit,Write,NotebookEdit,Read(//tmp/mcp-config.json)" --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh pr view *)"'
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             args="${args} --mcp-config ${{ steps.mcp.outputs.file }}"
           fi
@@ -304,7 +305,9 @@ jobs:
               git diff origin/${{ steps.pr.outputs.base_ref }}...${{ steps.pr.outputs.head_sha }}
             Do not use gh pr diff.
             Existing pull request line comments are in /tmp/review-threads.json. Read that file first.
-            Do not repeat a finding that is already posted there, including a finding that was fixed or answered.
+            If this is a retry of the same HEAD SHA, do not post a finding that is already an open comment on that head.
+            If the current diff still has a problem, or has it again after an earlier fix, post that finding even when an earlier comment was fixed or answered.
+            Do not read /tmp/mcp-config.json.
             Look at correctness, security, and missing tests.
             For each concrete finding, call mcp__github_inline_comment__create_inline_comment with confirmed=true and commit_id set to the HEAD SHA above, on the changed file and line.
             If there are no findings, say so in your final reply. Do not post a pull request approval.

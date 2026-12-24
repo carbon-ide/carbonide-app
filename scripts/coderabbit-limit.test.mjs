@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   alreadyReviewedHead,
@@ -14,7 +15,7 @@ import {
   trimReviewThreads
 } from './coderabbit-limit.mjs'
 
-const script = new URL('./coderabbit-limit.mjs', import.meta.url)
+const script = fileURLToPath(new URL('./coderabbit-limit.mjs', import.meta.url))
 
 describe('CodeRabbit identity', () => {
   it('accepts the CodeRabbit bot logins', () => {
@@ -342,11 +343,11 @@ describe('trimReviewThreads', () => {
   })
 })
 
-function runScript(args, env) {
+function runScript(args, env, scriptPath = script) {
   const dir = mkdtempSync(join(tmpdir(), 'coderabbit-limit-'))
   const output = join(dir, 'output')
   writeFileSync(output, '')
-  const result = spawnSync(process.execPath, [script.pathname, ...args], {
+  const result = spawnSync(process.execPath, [scriptPath, ...args], {
     encoding: 'utf8',
     env: { ...process.env, GITHUB_OUTPUT: output, ...env }
   })
@@ -422,5 +423,30 @@ describe('coderabbit-limit CLI', () => {
     })
     expect(result.status).toBe(0)
     expect(output).toContain('skip=true')
+  })
+
+  it('runs the CLI when the script path contains a space', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit limit '))
+    const copy = join(dir, 'coderabbit-limit.mjs')
+    writeFileSync(copy, readFileSync(script))
+    const eventPath = join(dir, 'event.json')
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        issue: { number: 15, pull_request: {} },
+        comment: { user: { login: 'coderabbitai[bot]' }, body: 'Review limit reached' }
+      })
+    )
+    const { result, output } = runScript(
+      [],
+      {
+        GITHUB_EVENT_NAME: 'issue_comment',
+        GITHUB_EVENT_PATH: eventPath
+      },
+      copy
+    )
+    expect(result.status).toBe(0)
+    expect(output).toContain('should_run=true')
+    expect(output).toContain('pr_number=15')
   })
 })
