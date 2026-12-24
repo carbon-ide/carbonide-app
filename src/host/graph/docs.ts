@@ -441,6 +441,9 @@ function isCommentedOutFunction(text: string): boolean {
   return /[({[<]$/.test(rest) || /\)\s*(?::[^{;]*)?(?:\{|;$)/.test(rest)
 }
 
+/** Every `isLicenseComment` pattern needs one of these, so text without them needs no line-by-line check. */
+const LICENSE_WORD = /copyright|licen[sc]e|©|\(c\)|spdx-|\brights\b|\bsource\b/i
+
 function isLicenseComment(body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim()
   return (
@@ -528,11 +531,14 @@ function readComment(
     }
     const body = lines.join('\n').trim()
     if (opensLegalBlock(body) || isBareTitle(docSentence(body))) {
-      const blockEnd = consumeLineCommentBlock(source, cursor)
-      const license = licenseLineIn(source.slice(cursor, Math.min(blockEnd, cursor + COMMENT_LIMIT)))
+      // This can run for every paragraph, so only a license line makes it read past the limit.
+      const ahead = source.slice(cursor, cursor + COMMENT_LIMIT)
+      const license = LICENSE_WORD.test(ahead)
+        ? licenseLineIn(ahead.slice(0, consumeLineCommentBlock(ahead, 0)))
+        : null
       if (license !== null) {
         // Keep the license line with its opener or title, as in a block comment.
-        return { body: `${body}\n\n${license}`, end: blockEnd }
+        return { body: `${body}\n\n${license}`, end: consumeLineCommentBlock(source, cursor) }
       }
     }
     return { body, end: cursor }

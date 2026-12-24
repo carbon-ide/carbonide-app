@@ -811,6 +811,15 @@ describe('doc comments', () => {
     expect(performance.now() - start).toBeLessThan(1000)
   })
 
+  it('reads a long line comment block with many paragraphs in bounded time', () => {
+    const doc = (paragraph: string): string | null | undefined =>
+      parseFile('lib/long.ts', `${paragraph.repeat(10000)}\nimport 'a'`).doc
+    const start = performance.now()
+    expect(doc('// Acme Date\n//\n')).toBe('Acme Date')
+    expect(doc('// Acme Date\n// const a = 1\n')).toBe('Acme Date')
+    expect(performance.now() - start).toBeLessThan(2000)
+  })
+
   it('skips contributor license agreement headers', () => {
     const apache = [
       'Licensed to the Apache Software Foundation (ASF) under one',
