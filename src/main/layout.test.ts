@@ -46,6 +46,9 @@ describe('personal layout files', () => {
   })
 
   it('leaves an unreadable layout file in place', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      return
+    }
     const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
     mkdirSync(join(userData, 'layouts'))

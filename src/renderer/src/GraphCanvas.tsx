@@ -89,6 +89,7 @@ function GraphCanvasInner({
   const lastHostId = useRef<string | null>(null)
   const lastFit = useRef(-1)
   const selectedIdRef = useRef<string | null>(null)
+  const canvasRevision = useRef<Record<string, number>>({})
   selectedIdRef.current = selectedId
 
   const activate = useCallback((id: string) => {
@@ -204,6 +205,8 @@ function GraphCanvasInner({
     (_event, node) => {
       const scene = sceneRef.current
       scene.commitDrag(node.id, [node.position.x, node.position.y])
+      const canvas = scene.canvasKey()
+      canvasRevision.current[canvas] = (canvasRevision.current[canvas] ?? 0) + 1
       void persist().catch(() => undefined)
       setCanReset(scene.hasMovedCards())
       syncFlow(selectedId)
@@ -215,14 +218,20 @@ function GraphCanvasInner({
     const scene = sceneRef.current
     const previous = scene.movedPositions()
     const canvas = scene.canvasKey()
+    const revision = (canvasRevision.current[canvas] ?? 0) + 1
+    canvasRevision.current[canvas] = revision
     scene.resetLayout()
     setCanReset(false)
     syncFlow(selectedId)
     requestFit()
     void persist().catch(() => {
+      if ((canvasRevision.current[canvas] ?? 0) !== revision) {
+        return
+      }
       scene.loadCanvases({ ...scene.snapshotCanvases(), [canvas]: previous })
       setCanReset(scene.hasMovedCards())
       syncFlow(selectedIdRef.current)
+      requestFit()
     })
   }, [persist, requestFit, selectedId, syncFlow])
 
