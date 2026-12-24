@@ -1452,7 +1452,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         } else {
           record.warning = mergeWarning(
             record.warning,
-            `Accept was interrupted. Original files are in ${join(runDirFor(runsDir, record), 'accept-backup')}.`
+            `Accept was interrupted. Original files are in ${acceptBackupLocation(record)}.`
           )
         }
       }
@@ -1509,6 +1509,30 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return join(runDirFor(runsDir, record), 'accept-backup')
   }
 
+  function preservedAcceptBackup(record: RunRecord): string {
+    return join(runsDir, `${record.id}-accept-backup`)
+  }
+
+  function acceptBackupLocation(record: RunRecord): string {
+    const current = backupRootFor(record)
+    if (existsSync(current)) {
+      return current
+    }
+    const kept = preservedAcceptBackup(record)
+    return existsSync(kept) ? kept : current
+  }
+
+  function keepAcceptBackup(record: RunRecord): string {
+    const current = backupRootFor(record)
+    const kept = preservedAcceptBackup(record)
+    if (!existsSync(current)) {
+      return existsSync(kept) ? kept : current
+    }
+    rmSync(kept, { recursive: true, force: true })
+    renameSync(current, kept)
+    return kept
+  }
+
   function restoreInterruptedAccept(record: RunRecord): string[] {
     if (!record.applying || record.applyTargets.length === 0) {
       return []
@@ -1554,9 +1578,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
     }
     if (leftAlone.length > 0) {
+      // Discard removes the run folder. Keep the originals beside that folder.
+      const kept = failed.length === 0 ? keepAcceptBackup(record) : backupRoot
       record.warning = mergeWarning(
         record.warning,
-        `Accept was interrupted. Later edits were left in place. Original files are in ${backupRoot}.`
+        `Accept was interrupted. Later edits were left in place. Original files are in ${kept}.`
       )
     }
     return failed
@@ -1800,7 +1826,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         if (unrestored.length > 0) {
           return {
             ok: false,
-            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${backupRootFor(record)}.`
+            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${acceptBackupLocation(record)}.`
           }
         }
         record.applying = false
@@ -2024,7 +2050,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         if (unrestored.length > 0) {
           return {
             ok: false,
-            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${backupRootFor(record)}.`
+            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${acceptBackupLocation(record)}.`
           }
         }
         record.applying = false

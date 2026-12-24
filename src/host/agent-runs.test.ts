@@ -2210,8 +2210,10 @@ describe('createAgentRunHost', () => {
     writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
     const restarted = createAgentRunHost({ runsDir })
     expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
+    expect(restarted.list()[0]?.warning).toContain(`${started.run.id}-accept-backup`)
     expect(restarted.discard(started.run.id).ok).toBe(true)
     expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
+    expect(readFileSync(join(runsDir, `${started.run.id}-accept-backup/app/page.tsx`), 'utf8')).toContain('interrupted')
   })
 
   it('removes the old spelling after an uncommitted case-only rename', () => {
