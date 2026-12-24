@@ -22,7 +22,8 @@ export default defineConfig({
             'src/main/**/*.test.ts',
             'src/preload/**/*.test.ts',
             'src/host/**/*.test.ts',
-            'src/shared/**/*.test.ts'
+            'src/shared/**/*.test.ts',
+            'scripts/**/*.test.mjs'
           ]
         }
       },
