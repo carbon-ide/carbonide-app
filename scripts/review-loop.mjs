@@ -803,6 +803,7 @@ export function decideReviewLoop({
   const latestBodyReviewAt = flattenComments(reviews)
     .filter((review) => isCodeRabbitLogin(review?.user?.login))
     .filter((review) => String(review?.commit_id ?? '') === head)
+    .filter((review) => reviewBodiesNeedPerson([String(review?.body ?? '').trim()]))
     .map((review) => String(review?.submitted_at ?? review?.submittedAt ?? ''))
     .filter(Boolean)
     .sort()
@@ -821,7 +822,7 @@ export function decideReviewLoop({
             String(item.createdAt ?? '') >= String(state.createdAt ?? '')
         )
         if (!passed) return false
-        if (latestBodyReviewAt && latestBodyReviewAt > String(passed.createdAt ?? '')) return false
+        if (latestBodyReviewAt && latestBodyReviewAt > String(state.createdAt ?? '')) return false
         return true
       }
       if (latestBodyReviewAt && latestBodyReviewAt > String(state.createdAt ?? '')) return false

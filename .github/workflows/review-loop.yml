@@ -964,7 +964,8 @@ jobs:
             const latest = latestLoopState(comments);
             const action = process.env.ACTION;
             const head = process.env.HEAD_SHA;
-            if (latest && (latest.phase === "claude-applied" || latest.phase === "cursor-applied") && String(latest.toSha ?? "") === head && String(latest.fromSha ?? "") !== head) process.exit(0);
+            const checkAction = String(action).includes("_check_");
+            if (!checkAction && latest && (latest.phase === "claude-applied" || latest.phase === "cursor-applied") && (String(latest.fromSha ?? "") === head || String(latest.toSha ?? "") === head)) process.exit(0);
             const state = unfinishedStepState({ latest, headSha: head, action });
             const body = `The review loop recorded ${state.phase} for ${head}. The step did not finish. Do not merge.\n${encodeLoopMarker(state)}`;
             writeFileSync("/tmp/loop-comment.txt", body);
