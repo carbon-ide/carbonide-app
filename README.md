@@ -33,6 +33,8 @@ On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--l
 
 The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Dragged node positions are stored in `.carbonide/layout.json`.
 
+An agent run edits a git worktree, or a copied folder when the project is not a git repository. The open project, map, and briefs stay unchanged until you accept or discard. Accept copies the isolated files onto the open project. Discard removes the isolated copy. Carbonide does not commit.
+
 The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 ## Scripts

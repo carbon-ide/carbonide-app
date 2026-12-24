@@ -124,6 +124,67 @@ export function registerIpc(context: IpcContext): void {
     return updateSettings(context.userDataDir, nextPatch)
   })
 
+  ipcMain.handle(IPC_CHANNELS.agentRunStart, async () => {
+    try {
+      return await context.host.startAgentRun()
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'The host could not start the agent run.'
+      }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.agentRunStop, async (_event, runId: unknown) => {
+    if (typeof runId !== 'string' || runId.trim().length === 0) {
+      return { ok: false, error: 'That agent run is not available.' }
+    }
+    try {
+      return await context.host.stopAgentRun(runId)
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'The host could not stop the agent run.'
+      }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.agentRunList, async () => {
+    try {
+      return await context.host.listAgentRuns()
+    } catch {
+      return { runs: [] }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.agentRunAccept, async (_event, runId: unknown) => {
+    if (typeof runId !== 'string' || runId.trim().length === 0) {
+      return { ok: false, error: 'That agent run is not available.' }
+    }
+    try {
+      return await context.host.acceptAgentRun(runId)
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'The host could not accept the agent run.'
+      }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.agentRunDiscard, async (_event, runId: unknown) => {
+    if (typeof runId !== 'string' || runId.trim().length === 0) {
+      return { ok: false, error: 'That agent run is not available.' }
+    }
+    try {
+      return await context.host.discardAgentRun(runId)
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'The host could not discard the agent run.'
+      }
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()
     const options = {

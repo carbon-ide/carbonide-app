@@ -21,7 +21,13 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       getLayout: async () => ({ version: 3, canvases: {} }),
       setLayout: async () => ({ version: 3, canvases: {} }),
       onGraphUpdated: () => undefined,
-      onGraphFailed: () => undefined
+      onGraphFailed: () => undefined,
+      startAgentRun: async () => ({ ok: false, error: 'Open a project before starting an agent run.' }),
+      stopAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
+      listAgentRuns: async () => ({ runs: [] }),
+      acceptAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
+      discardAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
+      onAgentRunsUpdated: () => undefined
     }
   }
 }

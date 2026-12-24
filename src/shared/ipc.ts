@@ -1,8 +1,17 @@
 import { APP_NAME } from './shell'
 import type { GraphSnapshot, LayoutFile, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
+import type {
+  AgentRunActionResult,
+  AgentRunList,
+  AgentRunSnapshot,
+  AgentRunStartResult
+} from './agent-runs'
+import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
 
 export type { GraphSnapshot, LayoutFile, LayoutPositions }
+export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
+export { isAgentRunList, isAgentRunSnapshot }
 
 export const IPC_CHANNELS = {
   hostHeartbeat: 'carbonide:host:heartbeat',
@@ -19,7 +28,13 @@ export const IPC_CHANNELS = {
   recentsGet: 'carbonide:recents:get',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
-  appAbout: 'carbonide:app:about'
+  appAbout: 'carbonide:app:about',
+  agentRunStart: 'carbonide:agent-run:start',
+  agentRunStop: 'carbonide:agent-run:stop',
+  agentRunList: 'carbonide:agent-run:list',
+  agentRunAccept: 'carbonide:agent-run:accept',
+  agentRunDiscard: 'carbonide:agent-run:discard',
+  agentRunUpdated: 'carbonide:agent-run:updated'
 } as const
 
 export type ThemeName = 'graphite' | 'docs'
@@ -97,6 +112,14 @@ export type CarbonideApi = {
     get: () => Promise<CarbonideSettings>
     set: (patch: SettingsPatch) => Promise<CarbonideSettings>
   }
+  agentRun: {
+    start: () => Promise<AgentRunStartResult>
+    stop: (runId: string) => Promise<AgentRunActionResult>
+    list: () => Promise<AgentRunList>
+    accept: (runId: string) => Promise<AgentRunActionResult>
+    discard: (runId: string) => Promise<AgentRunActionResult>
+    onUpdated: (listener: (list: AgentRunList) => void) => () => void
+  }
   app: {
     about: () => Promise<void>
   }
@@ -116,6 +139,11 @@ export type HostRequest =
   | { id: string; type: 'graph.get' }
   | { id: string; type: 'layout.get' }
   | { id: string; type: 'layout.set'; root: string; canvas: string; positions: LayoutPositions }
+  | { id: string; type: 'agent-run.start' }
+  | { id: string; type: 'agent-run.stop'; runId: string }
+  | { id: string; type: 'agent-run.list' }
+  | { id: string; type: 'agent-run.accept'; runId: string }
+  | { id: string; type: 'agent-run.discard'; runId: string }
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
@@ -127,12 +155,19 @@ export type HostResponse =
   | { id: string; type: 'layout.state'; layout: LayoutFile }
   | { id: string; type: 'layout.saved'; layout: LayoutFile }
   | { id: string; type: 'layout.rejected'; error: string }
+  | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
+  | { id: string; type: 'agent-run.rejected'; error: string }
+  | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[] }
+  | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
+  | { id: string; type: 'agent-run.accepted'; changed: string[] }
+  | { id: string; type: 'agent-run.discarded' }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
   | { type: 'project.changed'; payload: ProjectChangedEvent }
   | { type: 'graph.updated'; payload: GraphSnapshot }
   | { type: 'graph.failed'; payload: GraphFailedEvent }
+  | { type: 'agent-run.updated'; payload: AgentRunList }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
@@ -183,6 +218,10 @@ export function isGraphFailedEvent(value: unknown): value is GraphFailedEvent {
 }
 
 export { isGraphSnapshot, isLayoutPositions }
+
+export function isAgentRunId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
 
 export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')

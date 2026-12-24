@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isAgentRunSnapshot } from './agent-runs'
 import { isGraphSnapshot } from './graph'
 import {
   isAbsoluteProjectPath,
@@ -136,6 +137,21 @@ describe('isGraphSnapshot', () => {
         graph: { nodes: [], edges: [] }
       })
     ).toBe(false)
+  })
+
+  it('accepts an isolated agent run snapshot', () => {
+    expect(
+      isAgentRunSnapshot({
+        id: 'run-1',
+        projectRoot: '/tmp/app',
+        cwd: '/tmp/run',
+        isolation: 'worktree',
+        warning: null,
+        status: 'review',
+        changed: ['app/page.tsx']
+      })
+    ).toBe(true)
+    expect(isAgentRunSnapshot({ id: 'run-1' })).toBe(false)
   })
 
   it('rejects a snapshot without a host lifetime id', () => {

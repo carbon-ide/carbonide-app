@@ -122,6 +122,14 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         windowBounds: null
       }))
     },
+    agentRun: {
+      start: vi.fn(),
+      stop: vi.fn().mockResolvedValue({ ok: true, run: null }),
+      list: vi.fn().mockResolvedValue({ runs: [] }),
+      accept: vi.fn().mockResolvedValue({ ok: true, run: null }),
+      discard: vi.fn().mockResolvedValue({ ok: true, run: null }),
+      onUpdated: vi.fn().mockReturnValue(() => undefined)
+    },
     app: {
       about: vi.fn()
     }
@@ -458,5 +466,32 @@ describe('ProductWindow', () => {
         screen.getByText('project.changed /tmp/mini-next /tmp/mini-next/app/page.tsx')
       ).toBeInTheDocument()
     })
+  })
+
+  it('shows a non-git warning and accept or discard for a finished run', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          projectRoot: '/tmp/plain',
+          cwd: '/tmp/carbonide-runs/run-1/workspace',
+          isolation: 'copy',
+          warning:
+            'This folder is not a git repository. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.',
+          status: 'review',
+          changed: ['app/page.tsx']
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('not a git repository')
+    expect(screen.getByText('app/page.tsx')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
   })
 })

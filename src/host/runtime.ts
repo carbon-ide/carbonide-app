@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
+  isAgentRunId,
   isLayoutPositions,
+  type AgentRunList,
   type GraphSnapshot,
   type HeartbeatPayload,
   type HostEvent,
@@ -15,6 +17,7 @@ import {
   type GraphCompiler,
   type LoadResult
 } from './compilers'
+import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { readLayout, writeLayoutCanvas } from './layout'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
@@ -37,6 +40,8 @@ export type HostRuntimeOptions = {
   openTimeoutMs?: number
   detectTimeoutMs?: number
   reloadTimeoutMs?: number
+  agentRuns?: AgentRunHost
+  runsDir?: string
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -64,6 +69,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
   const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
+  const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir })
 
   let count = 0
   let currentRoot: string | null = null
@@ -100,6 +106,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   function send(message: HostResponse | { type: typeof HOST_MESSAGE.event; event: HostEvent }): void {
     port?.postMessage(message)
+  }
+
+  function publishRuns(): AgentRunList {
+    const payload = { runs: agentRuns.list() }
+    send({
+      type: HOST_MESSAGE.event,
+      event: { type: 'agent-run.updated', payload }
+    })
+    return payload
   }
 
   function clearGraph(): void {
@@ -374,6 +389,63 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'agent-run.list') {
+      send({ id: request.id, type: 'agent-run.state', runs: agentRuns.list() })
+      return
+    }
+
+    if (request.type === 'agent-run.start') {
+      if (!currentRoot) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: 'Open a project before starting an agent run.'
+        })
+        return
+      }
+      const started = agentRuns.start(currentRoot)
+      if (!started.ok) {
+        send({ id: request.id, type: 'agent-run.rejected', error: started.error })
+        return
+      }
+      publishRuns()
+      send({ id: request.id, type: 'agent-run.started', run: started.run })
+      return
+    }
+
+    if (request.type === 'agent-run.stop') {
+      const stopped = agentRuns.stop(request.runId)
+      if (!stopped.ok) {
+        send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
+        return
+      }
+      publishRuns()
+      send({ id: request.id, type: 'agent-run.updated', run: stopped.run })
+      return
+    }
+
+    if (request.type === 'agent-run.accept') {
+      const accepted = agentRuns.accept(request.runId, currentRoot)
+      if (!accepted.ok) {
+        send({ id: request.id, type: 'agent-run.rejected', error: accepted.error })
+        return
+      }
+      publishRuns()
+      send({ id: request.id, type: 'agent-run.accepted', changed: accepted.changed })
+      return
+    }
+
+    if (request.type === 'agent-run.discard') {
+      const discarded = agentRuns.discard(request.runId)
+      if (!discarded.ok) {
+        send({ id: request.id, type: 'agent-run.rejected', error: discarded.error })
+        return
+      }
+      publishRuns()
+      send({ id: request.id, type: 'agent-run.discarded' })
+      return
+    }
+
     let check: Awaited<ReturnType<typeof detect>>
     let detectTimer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -554,9 +626,18 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'project.get' ||
       request.type === 'project.close' ||
       request.type === 'graph.get' ||
-      request.type === 'layout.get'
+      request.type === 'layout.get' ||
+      request.type === 'agent-run.start' ||
+      request.type === 'agent-run.list'
     ) {
       return true
+    }
+    if (
+      request.type === 'agent-run.stop' ||
+      request.type === 'agent-run.accept' ||
+      request.type === 'agent-run.discard'
+    ) {
+      return isAgentRunId(request.runId)
     }
     if (request.type === 'layout.set') {
       return (
@@ -583,7 +664,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'project.get' ||
         request.type === 'graph.get' ||
         request.type === 'layout.get' ||
-        request.type === 'layout.set'
+        request.type === 'layout.set' ||
+        request.type === 'agent-run.start' ||
+        request.type === 'agent-run.stop' ||
+        request.type === 'agent-run.list' ||
+        request.type === 'agent-run.accept' ||
+        request.type === 'agent-run.discard'
       ) {
         enqueueProjectWork(() => handleRequest(request))
         return

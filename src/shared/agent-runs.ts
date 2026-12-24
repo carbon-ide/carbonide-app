@@ -1,0 +1,71 @@
+export const AGENT_RUN_ISOLATIONS = ['worktree', 'copy'] as const
+
+export type AgentRunIsolation = (typeof AGENT_RUN_ISOLATIONS)[number]
+
+export const AGENT_RUN_STATUSES = ['running', 'review'] as const
+
+export type AgentRunStatus = (typeof AGENT_RUN_STATUSES)[number]
+
+export const NON_GIT_WARNING =
+  'This folder is not a git repository. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
+
+export const NO_COMMITS_WARNING =
+  'This git repository has no commits, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
+
+export type AgentRunSnapshot = {
+  id: string
+  projectRoot: string
+  cwd: string
+  isolation: AgentRunIsolation
+  warning: string | null
+  status: AgentRunStatus
+  changed: string[]
+}
+
+export type AgentRunList = {
+  runs: AgentRunSnapshot[]
+}
+
+export type AgentRunStartResult =
+  | { ok: true; run: AgentRunSnapshot }
+  | { ok: false; error: string }
+
+export type AgentRunActionResult =
+  | { ok: true; run: AgentRunSnapshot | null }
+  | { ok: false; error: string }
+
+export function isAgentRunIsolation(value: unknown): value is AgentRunIsolation {
+  return typeof value === 'string' && (AGENT_RUN_ISOLATIONS as readonly string[]).includes(value)
+}
+
+export function isAgentRunStatus(value: unknown): value is AgentRunStatus {
+  return typeof value === 'string' && (AGENT_RUN_STATUSES as readonly string[]).includes(value)
+}
+
+export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const run = value as AgentRunSnapshot
+  return (
+    typeof run.id === 'string' &&
+    run.id.length > 0 &&
+    typeof run.projectRoot === 'string' &&
+    run.projectRoot.length > 0 &&
+    typeof run.cwd === 'string' &&
+    run.cwd.length > 0 &&
+    isAgentRunIsolation(run.isolation) &&
+    (run.warning === null || typeof run.warning === 'string') &&
+    isAgentRunStatus(run.status) &&
+    Array.isArray(run.changed) &&
+    run.changed.every((path) => typeof path === 'string')
+  )
+}
+
+export function isAgentRunList(value: unknown): value is AgentRunList {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const list = value as AgentRunList
+  return Array.isArray(list.runs) && list.runs.every(isAgentRunSnapshot)
+}

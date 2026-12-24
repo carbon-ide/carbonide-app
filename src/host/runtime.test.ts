@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -803,6 +804,42 @@ describe('host graph loads', () => {
     expect(recorder.changes).toContainEqual({ root: first, paths: ['app/page.tsx'] })
     expect(firstLoads).toBe(1)
     expect(recorder.snapshots.at(-1)?.root).toBe(second)
+  })
+})
+
+describe('agent run isolation', () => {
+  it('keeps the open project graph unchanged until accept', async () => {
+    const root = writeNextApp('one')
+    execFileSync('git', ['init'], { cwd: root })
+    execFileSync('git', ['config', 'user.email', 'carbonide@example.com'], { cwd: root })
+    execFileSync('git', ['config', 'user.name', 'Carbonide'], { cwd: root })
+    execFileSync('git', ['add', '.'], { cwd: root })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root })
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-run', type: 'project.open', path: root })
+    const before = recorder.snapshots.at(-1)?.generation
+    await host.handleRequest({ id: 'start-run', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.type === 'agent-run.started')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function two() { return null }\n')
+    expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('one')
+    expect(recorder.snapshots.at(-1)?.generation).toBe(before)
+
+    await host.handleRequest({ id: 'stop-run', type: 'agent-run.stop', runId: started.run.id })
+    await host.handleRequest({ id: 'accept-run', type: 'agent-run.accept', runId: started.run.id })
+    expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('two')
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() =>
+      Boolean(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'two'))
+    )
   })
 })
 
