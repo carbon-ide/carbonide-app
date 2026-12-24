@@ -230,6 +230,9 @@ export function ProductWindow(): ReactElement {
       heartbeatCount.current = payload.count
       setHeartbeat(payload)
       void refreshProject()
+      void api.agentRun.list().then((list) => {
+        setAgentRuns(list.runs)
+      })
     })
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
       const paths = event.paths.join(', ')

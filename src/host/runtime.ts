@@ -557,6 +557,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
     send({ id: request.id, type: 'project.opened', root: request.path })
+    publishRuns()
   }
 
   async function startWatch(path: string): Promise<ProjectWatcher> {
@@ -717,6 +718,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       void handleRequest(request)
     })
     port.start()
+    try {
+      publishRuns()
+    } catch {
+      // Listing recovered runs must not prevent the host from attaching.
+    }
   }
 
   return {

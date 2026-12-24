@@ -43,6 +43,7 @@ export type AgentRunHost = {
 type RunRecord = {
   id: string
   projectRoot: string
+  canonicalRoot: string
   cwd: string
   isolation: AgentRunIsolation
   warning: string | null
@@ -52,6 +53,7 @@ type RunRecord = {
   snapshot: Record<string, string>
   worktreeSnapshot: Record<string, string> | null
   startLinks: Record<string, string>
+  reviewSnapshot: Record<string, string> | null
 }
 
 type TreeWalk = {
@@ -171,11 +173,20 @@ function snapshotTree(root: string, strict = false): Record<string, string> {
   const snapshot: Record<string, string> = {}
   for (const relativePath of walkTree(root, root, { files: [], links: {} }, strict).files) {
     const hash = hashFile(join(root, relativePath))
-    if (hash) {
-      snapshot[relativePath] = hash
+    if (!hash) {
+      if (strict) {
+        throw new Error(`The isolated copy could not read ${relativePath}.`)
+      }
+      continue
     }
+    snapshot[relativePath] = hash
   }
   return snapshot
+}
+
+function sameSnapshot(left: Record<string, string>, right: Record<string, string>): boolean {
+  const names = new Set([...Object.keys(left), ...Object.keys(right)])
+  return [...names].every((path) => left[path] === right[path])
 }
 
 function ensureParent(path: string): void {
@@ -184,6 +195,13 @@ function ensureParent(path: string): void {
 
 function copyFile(from: string, to: string): void {
   ensureParent(to)
+  try {
+    if (lstatSync(to).isSymbolicLink() || lstatSync(to).isDirectory()) {
+      rmSync(to, { recursive: true, force: true })
+    }
+  } catch {
+    // The destination may not exist yet.
+  }
   copyFileSync(from, to)
   try {
     chmodSync(to, lstatSync(from).mode)
@@ -192,14 +210,75 @@ function copyFile(from: string, to: string): void {
   }
 }
 
-function copyLink(from: string, to: string): void {
+function resolvedLinkTarget(root: string, relativePath: string, target: string): string {
+  return isAbsolute(target) ? resolve(target) : resolve(dirname(join(root, relativePath)), target)
+}
+
+function rebaseLinkTarget(sourceRoot: string, destRoot: string, relativePath: string, target: string): string {
+  const resolved = resolvedLinkTarget(sourceRoot, relativePath, target)
+  const sourceCanonical = canonicalPath(sourceRoot)
+  const targetCanonical = canonicalPath(resolved)
+  if (!isInside(sourceCanonical, targetCanonical)) {
+    throw new Error(`The project link ${relativePath} points outside the opened folder.`)
+  }
+  const relativeTarget = relative(sourceCanonical, targetCanonical)
+  const destTarget = relativeTarget ? join(destRoot, relativeTarget) : destRoot
+  const fromDir = dirname(join(destRoot, relativePath))
+  return relative(fromDir, destTarget) || '.'
+}
+
+function copyLink(fromRoot: string, toRoot: string, relativePath: string): void {
+  const to = join(toRoot, relativePath)
   ensureParent(to)
   try {
-    rmSync(to, { force: true })
+    rmSync(to, { recursive: true, force: true })
   } catch {
     // Replace any existing path with the isolated link.
   }
-  symlinkSync(readlinkSync(from), to)
+  const rebased = rebaseLinkTarget(fromRoot, toRoot, relativePath, readlinkSync(join(fromRoot, relativePath)))
+  symlinkSync(rebased, to)
+}
+
+function directoryHasUnrelatedFiles(root: string, relativePath: string, deletions: Set<string>): boolean {
+  const openPath = join(root, relativePath)
+  try {
+    const stat = lstatSync(openPath)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      return false
+    }
+  } catch {
+    return false
+  }
+  const walked = walkTree(openPath)
+  const prefix = relativePath ? `${relativePath}/` : ''
+  return [...walked.files, ...Object.keys(walked.links)].some((path) => !deletions.has(`${prefix}${path}`))
+}
+
+function destinationIsSafe(root: string, relativePath: string): boolean {
+  const parts = relativePath.split('/').filter(Boolean)
+  let current = root
+  try {
+    if (!lstatSync(root).isDirectory() && !lstatSync(canonicalPath(root)).isDirectory()) {
+      return false
+    }
+  } catch {
+    return false
+  }
+  for (const part of parts) {
+    const match = exactEntry(current, part)
+    if (!match) {
+      return true
+    }
+    current = join(current, match)
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        return false
+      }
+    } catch {
+      return false
+    }
+  }
+  return true
 }
 
 function exactEntry(dir: string, name: string): string | null {
@@ -228,6 +307,13 @@ function pathExistsExact(root: string, relativePath: string): boolean {
       return false
     }
     current = join(current, match)
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        return false
+      }
+    } catch {
+      return false
+    }
   }
   return existsSync(current)
 }
@@ -245,29 +331,41 @@ function removeEmptyParents(root: string, relativePath: string): void {
   }
 }
 
+function removeDestinationPath(root: string, relativePath: string): void {
+  rmSync(join(root, relativePath), { recursive: true, force: true })
+  removeEmptyParents(root, relativePath)
+}
+
 function syncTree(from: string, to: string): void {
   mkdirSync(to, { recursive: true })
-  const source = walkTree(from)
+  const source = walkTree(from, from, { files: [], links: {} }, true)
   const sourceFiles = new Set(source.files)
   const sourceLinks = new Set(Object.keys(source.links))
-  for (const relativePath of source.files) {
-    copyFile(join(from, relativePath), join(to, relativePath))
-  }
-  for (const relativePath of sourceLinks) {
-    copyLink(join(from, relativePath), join(to, relativePath))
-  }
   const destination = walkTree(to)
   for (const relativePath of destination.files) {
     if (!sourceFiles.has(relativePath)) {
-      rmSync(join(to, relativePath), { force: true })
-      removeEmptyParents(to, relativePath)
+      removeDestinationPath(to, relativePath)
     }
   }
   for (const relativePath of Object.keys(destination.links)) {
     if (!sourceLinks.has(relativePath)) {
-      rmSync(join(to, relativePath), { force: true })
-      removeEmptyParents(to, relativePath)
+      removeDestinationPath(to, relativePath)
     }
+  }
+  for (const relativePath of source.files) {
+    const destPath = join(to, relativePath)
+    try {
+      const stat = lstatSync(destPath)
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        removeDestinationPath(to, relativePath)
+      }
+    } catch {
+      // Create the file when the destination path is missing.
+    }
+    copyFile(join(from, relativePath), destPath)
+  }
+  for (const relativePath of sourceLinks) {
+    copyLink(from, to, relativePath)
   }
 }
 
@@ -374,7 +472,11 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       worktreeRoot: typeof raw.worktreeRoot === 'string' ? raw.worktreeRoot : null,
       snapshot: raw.snapshot,
       worktreeSnapshot: raw.worktreeSnapshot ?? null,
-      startLinks: isHashMap(raw.startLinks) ? raw.startLinks : existsSync(raw.cwd) ? walkTree(raw.cwd).links : {}
+      startLinks: isHashMap(raw.startLinks) ? raw.startLinks : existsSync(raw.cwd) ? walkTree(raw.cwd).links : {},
+      canonicalRoot: typeof raw.canonicalRoot === 'string' && raw.canonicalRoot.length > 0
+        ? raw.canonicalRoot
+        : canonicalPath(raw.projectRoot),
+      reviewSnapshot: isHashMap(raw.reviewSnapshot) ? raw.reviewSnapshot : null
     }
   } catch {
     return null
@@ -414,7 +516,11 @@ function toSnapshot(record: RunRecord): AgentRunSnapshot {
     warning = mergeWarning(warning, 'The isolated copy for this run no longer exists.')
   }
   if (record.status === 'review') {
-    warning = mergeWarning(warning, outsideWarning(extraWorktreeChanges(record)))
+    try {
+      warning = mergeWarning(warning, outsideWarning(extraWorktreeChanges(record)))
+    } catch {
+      warning = mergeWarning(warning, 'The isolated worktree could not be fully read.')
+    }
   }
   return {
     id: record.id,
@@ -434,7 +540,13 @@ function openHashExact(root: string, relativePath: string): string | undefined {
   return hashFile(join(root, relativePath)) ?? undefined
 }
 
-function applyIsolatedFile(openRoot: string, isolatedPath: string, relativePath: string): void {
+function applyIsolatedFile(
+  openRoot: string,
+  isolatedRoot: string,
+  isolatedPath: string,
+  relativePath: string,
+  startSnapshot: Record<string, string>
+): void {
   const openPath = join(openRoot, relativePath)
   const isolatedHash = hashFile(isolatedPath)
   if (isolatedHash && openHashExact(openRoot, relativePath) === isolatedHash) {
@@ -444,11 +556,16 @@ function applyIsolatedFile(openRoot: string, isolatedPath: string, relativePath:
   const base = relativePath.split('/').at(-1) ?? relativePath
   const existing = caseInsensitiveMatch(parent, base)
   if (existing && existing !== base) {
-    const temp = join(parent, `.carbonide-rename-${randomUUID()}`)
-    renameSync(join(parent, existing), temp)
-    copyFile(isolatedPath, openPath)
-    rmSync(temp, { force: true })
-    return
+    const originalRelative = [...relativePath.split('/').slice(0, -1), existing].join('/')
+    const renamedAway =
+      Boolean(startSnapshot[originalRelative]) && !pathExistsExact(isolatedRoot, originalRelative)
+    if (renamedAway) {
+      const temp = join(parent, `.carbonide-rename-${randomUUID()}`)
+      renameSync(join(parent, existing), temp)
+      copyFile(isolatedPath, openPath)
+      rmSync(temp, { force: true })
+      return
+    }
   }
   copyFile(isolatedPath, openPath)
 }
@@ -481,6 +598,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       if (record.status === 'running') {
         record.status = 'review'
+      }
+      if (record.status === 'review' && !record.reviewSnapshot && existsSync(record.cwd)) {
+        try {
+          record.reviewSnapshot = snapshotTree(record.cwd, true)
+        } catch {
+          record.reviewSnapshot = null
+        }
+      }
+      if (record.status === 'review') {
         try {
           writeMeta(join(runsDir, record.id), record)
         } catch {
@@ -566,6 +692,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         const record: RunRecord = {
           id,
           projectRoot,
+          canonicalRoot: canonicalProject,
           cwd,
           isolation,
           warning,
@@ -574,7 +701,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           worktreeRoot,
           snapshot: snapshotTree(cwd, true),
           worktreeSnapshot: worktreeRoot ? snapshotTree(worktreeRoot, true) : null,
-          startLinks: walkTree(cwd, cwd, { files: [], links: {} }, true).links
+          startLinks: walkTree(cwd, cwd, { files: [], links: {} }, true).links,
+          reviewSnapshot: null
         }
         persist(record)
         runs.set(id, record)
@@ -592,6 +720,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         return { ok: false, error: 'That agent run is not available.' }
       }
+      try {
+        record.reviewSnapshot = existsSync(record.cwd) ? snapshotTree(record.cwd, true) : null
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'The isolated copy could not be read.'
+        }
+      }
       record.status = 'review'
       persist(record)
       return { ok: true, run: toSnapshot(record) }
@@ -602,7 +738,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         return { ok: false, error: 'That agent run is not available.' }
       }
-      if (!openRoot || canonicalPath(openRoot) !== canonicalPath(record.projectRoot)) {
+      if (!openRoot || canonicalPath(openRoot) !== record.canonicalRoot) {
         return { ok: false, error: 'Open the project that this run belongs to before accepting.' }
       }
       if (record.status !== 'review') {
@@ -621,13 +757,27 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
         changed = changedPaths(record.cwd, record.snapshot, true)
+        if (!record.reviewSnapshot) {
+          return { ok: false, error: 'Stop this run and review its edits before accepting.' }
+        }
+        if (!sameSnapshot(snapshotTree(record.cwd, true), record.reviewSnapshot)) {
+          return { ok: false, error: 'The isolated edits changed after this run was reviewed.' }
+        }
       } catch (error) {
         return {
           ok: false,
           error: error instanceof Error ? error.message : 'The isolated copy could not be read.'
         }
       }
-      const extra = extraWorktreeChanges(record)
+      let extra: string[]
+      try {
+        extra = extraWorktreeChanges(record)
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'The isolated worktree could not be read.'
+        }
+      }
       if (extra.length > 0) {
         return {
           ok: false,
@@ -635,12 +785,21 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
       }
       for (const relativePath of changed) {
+        if (!destinationIsSafe(openRoot, relativePath)) {
+          return {
+            ok: false,
+            error: `The open project path ${relativePath} is not safe to update.`
+          }
+        }
         const startHash = record.snapshot[relativePath]
         const openHash = openHashExact(openRoot, relativePath)
         const isolatedHash = pathExistsExact(record.cwd, relativePath)
           ? hashFile(join(record.cwd, relativePath)) ?? undefined
           : undefined
         if (isolatedHash && openHash === isolatedHash) {
+          continue
+        }
+        if (!isolatedHash && !openHash && startHash !== undefined) {
           continue
         }
         const openMatchesStart = startHash === undefined ? openHash === undefined : openHash === startHash
@@ -651,12 +810,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
       }
-      for (const relativePath of changed) {
+      const deletions = changed
+        .filter((relativePath) => !pathExistsExact(record.cwd, relativePath))
+        .sort((left, right) => right.length - left.length)
+      const writes = changed.filter((relativePath) => pathExistsExact(record.cwd, relativePath))
+      const deletionSet = new Set(deletions)
+      for (const relativePath of writes) {
+        if (directoryHasUnrelatedFiles(openRoot, relativePath, deletionSet)) {
+          return {
+            ok: false,
+            error: `The open project changed ${relativePath} while this run was isolated.`
+          }
+        }
+      }
+      for (const relativePath of [...deletions, ...writes]) {
         try {
           const isolatedPath = join(record.cwd, relativePath)
           const openPath = join(openRoot, relativePath)
           if (pathExistsExact(record.cwd, relativePath) && lstatSync(isolatedPath).isFile()) {
-            applyIsolatedFile(openRoot, isolatedPath, relativePath)
+            applyIsolatedFile(openRoot, record.cwd, isolatedPath, relativePath, record.snapshot)
           } else if (pathExistsExact(openRoot, relativePath)) {
             rmSync(openPath, { force: true })
             removeEmptyParents(openRoot, relativePath)
@@ -673,8 +845,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       try {
         drop(record)
-      } catch {
-        runs.delete(record.id)
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? `The edits were applied, but the isolated copy could not be removed: ${error.message}`
+              : 'The edits were applied, but the isolated copy could not be removed.'
+        }
       }
       return { ok: true, run: null, changed }
     },
