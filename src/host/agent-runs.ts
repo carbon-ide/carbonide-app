@@ -193,7 +193,7 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string): string[] 
     }
     const listed = git(
       checkout,
-      ['check-ignore', '-z', '--stdin', '--no-index'],
+      ['check-ignore', '-z', '--stdin'],
       GIT_STATUS_TIMEOUT_MS,
       `${files.join('\0')}\0`
     )
@@ -449,6 +449,18 @@ function sameEntryContent(left: string | null, right: string | null): boolean {
 
 function sameBackupContent(openRoot: string, backupRoot: string, relativePath: string): boolean {
   return sameEntryContent(exactOpenPath(openRoot, relativePath), exactOpenPath(backupRoot, relativePath))
+}
+
+function reviewReplacedFileWithFolder(recordCwd: string, relativePath: string): boolean {
+  const reviewPath = exactOpenPath(recordCwd, relativePath)
+  if (!reviewPath) {
+    return false
+  }
+  try {
+    return lstatSync(reviewPath).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 function snapshotTree(root: string, strict = false, skip?: (relativePath: string) => boolean): Record<string, string> {
@@ -1636,12 +1648,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     }
     const failed: string[] = []
     const leftAlone: string[] = []
+    const settled = new Set<string>()
     for (const relativePath of [...record.applyTargets].sort((left, right) => right.length - left.length)) {
       const matchesStart = sameBackupContent(record.canonicalRoot, backupRoot, relativePath)
-      const matchesReview = sameEntryContent(
+      let matchesReview = sameEntryContent(
         exactOpenPath(record.canonicalRoot, relativePath),
         existsSync(record.cwd) ? exactOpenPath(record.cwd, relativePath) : null
       )
+      // A run that replaced this file with a folder leaves the file path empty after the nested files are removed.
+      if (
+        !matchesReview &&
+        !exactOpenPath(record.canonicalRoot, relativePath) &&
+        existsSync(record.cwd) &&
+        reviewReplacedFileWithFolder(record.cwd, relativePath) &&
+        Boolean(record.snapshot[relativePath]) &&
+        pathPresent(join(backupRoot, relativePath))
+      ) {
+        const nested = record.applyTargets.filter((path) => path.startsWith(`${relativePath}/`))
+        matchesReview = nested.length > 0 && nested.every((path) => settled.has(path))
+      }
       if (matchesStart) {
         continue
       }
@@ -1654,10 +1679,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           const unrestored = restoreAcceptTargets(record.canonicalRoot, backupRoot, [relativePath])
           if (unrestored.length > 0) {
             failed.push(relativePath)
+          } else {
+            settled.add(relativePath)
           }
         } else if (!record.snapshot[relativePath] && pathExistsExact(record.canonicalRoot, relativePath)) {
           rmSync(join(record.canonicalRoot, relativePath), { recursive: true, force: true })
           removeEmptyParents(record.canonicalRoot, relativePath)
+          settled.add(relativePath)
+        } else if (!record.snapshot[relativePath] && !pathExistsExact(record.canonicalRoot, relativePath)) {
+          settled.add(relativePath)
         } else {
           // The original was in the start snapshot, so a missing backup must not delete the file.
           leftAlone.push(relativePath)
@@ -1910,10 +1940,16 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       openRoot = record.canonicalRoot
       if (record.applying) {
         const restored = restoreInterruptedAccept(record)
-        if (restored.failed.length > 0) {
+        if (restored.failed.length > 0 || restored.leftAlone.length > 0) {
+          const kept = [...restored.failed, ...restored.leftAlone]
+          try {
+            persist(record)
+          } catch {
+            // The run stays marked as interrupted even if the record cannot be rewritten.
+          }
           return {
             ok: false,
-            error: `Accept was interrupted. Could not restore: ${restored.failed.join(', ')}. Original files are in ${backupRootFor(record)}.`
+            error: `Accept was interrupted, and these files were not restored: ${kept.join(', ')}. Original files are in ${backupRootFor(record)}.`
           }
         }
         record.applying = false

@@ -148,8 +148,15 @@ describe('accept rollback', () => {
     faults.failRenameTo = ''
     faults.failRestoreTo = ''
     faults.failRestore = false
-    writeFileSync(join(project, 'app/page.tsx'), 'export default function Open() { return null }\n')
+    writeFileSync(join(project, 'app/page.tsx'), 'export default function Later() { return null }\n')
+    const firstDiscard = host.discard(started.run.id)
+    expect(firstDiscard.ok).toBe(false)
+    if (!firstDiscard.ok) {
+      expect(firstDiscard.error).toContain('Discard again')
+    }
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
+    expect(readFileSync(join(runsDir, started.run.id, 'accept-backup/app/page.tsx'), 'utf8')).toContain('Open')
     expect(host.discard(started.run.id).ok).toBe(true)
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
   })
 })
