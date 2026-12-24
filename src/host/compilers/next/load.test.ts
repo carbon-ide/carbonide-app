@@ -544,6 +544,71 @@ describe('loadProject', () => {
       )
     ).toBe(false)
   })
+
+  it('adds doc and symbol on nodes and keeps source hashes in the load result', async () => {
+    const loaded = await loadProject(join(fixturesDir, 'mini-next'))
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    const greet = loaded.graph.nodes.find((node) => node.id === 'fn:lib/greet.ts::greet:0')
+    expect(greet?.symbol).toBe('greet')
+    expect(greet?.doc).toBeNull()
+    expect(loaded.graph.nodes.find((node) => node.id === 'file:lib/greet.ts')?.symbol).toBeNull()
+    expect(loaded.hashes?.files['lib/greet.ts']).toEqual(expect.any(String))
+    expect(loaded.hashes?.symbols['fn:lib/greet.ts::greet:0']).toEqual(expect.any(String))
+    expect(loaded.hashes?.groups['feat:shared:lib']).toEqual(expect.any(String))
+    expect(JSON.stringify(loaded.graph).includes('sourceHash')).toBe(false)
+    expect(JSON.stringify(loaded.graph).includes(loaded.hashes?.files['lib/greet.ts'] ?? 'missing')).toBe(
+      false
+    )
+  })
+
+  it('changes a group hash when a member joins or leaves, and not when a member is edited', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-group-hash-'))
+    mkdirSync(join(root, 'app'))
+    mkdirSync(join(root, 'lib'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 1 }\n')
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      'import { greet } from "../lib/greet"\nexport default function Page() { greet(); return null }\n'
+    )
+
+    const first = await loadProject(root)
+    expect(first.ok).toBe(true)
+    if (!first.ok || !first.hashes) {
+      return
+    }
+    const group = first.hashes.groups['feat:shared:lib']
+    const fileHash = first.hashes.files['lib/greet.ts']
+
+    writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 2 }\n')
+    const edited = await loadProject(root)
+    expect(edited.ok).toBe(true)
+    if (!edited.ok || !edited.hashes) {
+      return
+    }
+    expect(edited.hashes.groups['feat:shared:lib']).toBe(group)
+    expect(edited.hashes.files['lib/greet.ts']).not.toBe(fileHash)
+
+    writeFileSync(join(root, 'lib/wave.ts'), 'export function wave() { return 1 }\n')
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      [
+        'import { greet } from "../lib/greet"',
+        'import { wave } from "../lib/wave"',
+        'export default function Page() { greet(); wave(); return null }'
+      ].join('\n')
+    )
+    const added = await loadProject(root)
+    expect(added.ok).toBe(true)
+    if (!added.ok || !added.hashes) {
+      return
+    }
+    expect(added.hashes.groups['feat:shared:lib']).not.toBe(group)
+  })
 })
 
 function canTestPermissions(): boolean {

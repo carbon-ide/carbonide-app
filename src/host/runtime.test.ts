@@ -308,6 +308,26 @@ describe('host graph loads', () => {
     expect(recorder.snapshots).toHaveLength(1)
   })
 
+  it('keeps source hashes in the host and off the canvas snapshot', async () => {
+    const root = writeNextApp('one')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => recorder.snapshots.length > 0)
+
+    const hashes = host.getSourceHashes()
+    expect(hashes?.files['app/page.tsx']).toEqual(expect.any(String))
+    expect(JSON.stringify(recorder.snapshots[0]).includes(hashes?.files['app/page.tsx'] ?? 'missing')).toBe(
+      false
+    )
+    expect(recorder.snapshots[0]?.graph.nodes.every((node) => 'doc' in node && 'symbol' in node)).toBe(
+      true
+    )
+  })
+
   it('does not publish an older initial graph after a newer reload fails', async () => {
     const root = writeNextApp('one')
     let release: (() => void) | undefined

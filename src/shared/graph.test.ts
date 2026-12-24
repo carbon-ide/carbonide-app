@@ -10,6 +10,8 @@ function node(partial: Partial<GraphNode> & Pick<GraphNode, 'id' | 'kind' | 'lab
     parent: null,
     showOnApp: true,
     group: null,
+    doc: null,
+    symbol: null,
     ...partial
   }
 }
@@ -114,6 +116,18 @@ describe('isGraph', () => {
         group: 'feat:pages:(root)'
       })
     )
+    expect(isGraph(graph)).toBe(false)
+  })
+
+  it('rejects a node that omits doc or symbol', () => {
+    const graph = validGraph()
+    const home = graph.nodes[0]
+    if (!home) {
+      throw new Error('missing home node')
+    }
+    const incomplete = { ...home } as Record<string, unknown>
+    delete incomplete.doc
+    graph.nodes[0] = incomplete as unknown as GraphNode
     expect(isGraph(graph)).toBe(false)
   })
 

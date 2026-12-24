@@ -1,4 +1,5 @@
 import * as ts from 'typescript'
+import { declarationDoc, fileHeaderDoc } from './docs'
 
 export type ParsedFn = {
   name: string
@@ -6,11 +7,13 @@ export type ParsedFn = {
   isMethod: boolean
   signature: string
   calls: string[]
+  doc: string | null
 }
 
 export type ParsedClass = {
   name: string
   signature: string
+  doc: string | null
 }
 
 export type ParsedFile = {
@@ -20,6 +23,7 @@ export type ParsedFile = {
   functions: ParsedFn[]
   classes: ParsedClass[]
   httpMethods: string[]
+  doc: string | null
 }
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
@@ -31,7 +35,8 @@ export function parseFile(path: string, source: string): ParsedFile {
     imports: [],
     functions: [],
     classes: [],
-    httpMethods: []
+    httpMethods: [],
+    doc: fileHeaderDoc(path, source)
   }
 
   const kind = scriptKind(path)
@@ -163,7 +168,8 @@ function collectDeclarator(
     className: null,
     isMethod: false,
     signature: snippet(sourceFile, decl),
-    calls: collectCalls(decl.initializer)
+    calls: collectCalls(decl.initializer),
+    doc: declarationDoc(sourceFile, statementFor(decl) ?? decl)
   })
 }
 
@@ -174,7 +180,8 @@ function collectClass(sourceFile: ts.SourceFile, node: ts.ClassDeclaration, pars
   }
   parsed.classes.push({
     name,
-    signature: snippet(sourceFile, node)
+    signature: snippet(sourceFile, node),
+    doc: declarationDoc(sourceFile, node)
   })
   for (const member of node.members) {
     if (
@@ -204,8 +211,20 @@ function pushFunction(
     className,
     isMethod,
     signature: snippet(sourceFile, node),
-    calls: collectCalls(node)
+    calls: collectCalls(node),
+    doc: declarationDoc(sourceFile, node)
   })
+}
+
+function statementFor(node: ts.Node): ts.Node | undefined {
+  let current: ts.Node | undefined = node.parent
+  while (current) {
+    if (ts.isVariableStatement(current)) {
+      return current
+    }
+    current = current.parent
+  }
+  return undefined
 }
 
 function collectCalls(node: ts.Node): string[] {

@@ -12,7 +12,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:app/@modal/page.tsx",
@@ -26,7 +28,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:app/api/hello/route.ts",
@@ -40,7 +44,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:app/blog/[slug]/page.tsx",
@@ -54,7 +60,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:app/layout.tsx",
@@ -68,7 +76,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:app/page.tsx",
@@ -82,7 +92,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:components/Button.tsx",
@@ -96,7 +108,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:shared:components"
+      "group": "feat:shared:components",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:lib/greet.ts",
@@ -110,7 +124,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:shared:lib"
+      "group": "feat:shared:lib",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:middleware.ts",
@@ -124,7 +140,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "file:next.config.ts",
@@ -138,7 +156,9 @@
       ],
       "parent": null,
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "config:next.config.ts",
@@ -150,7 +170,9 @@
       "badges": [],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:shared:next.config.ts"
+      "group": "feat:shared:next.config.ts",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "route:/about",
@@ -164,7 +186,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:pages:about"
+      "group": "feat:pages:about",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "slot:app/@modal",
@@ -178,7 +202,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:pages:@modal"
+      "group": "feat:pages:@modal",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "endpoint:/api/hello",
@@ -194,7 +220,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:api:hello"
+      "group": "feat:api:hello",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "route:/blog/[slug]",
@@ -208,7 +236,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:pages:blog"
+      "group": "feat:pages:blog",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "layout:app/layout.tsx",
@@ -222,7 +252,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:pages:(root)"
+      "group": "feat:pages:(root)",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "route:/",
@@ -236,7 +268,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:pages:(root)"
+      "group": "feat:pages:(root)",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "middleware:middleware.ts",
@@ -250,7 +284,9 @@
       ],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:api:(root)"
+      "group": "feat:api:(root)",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "style:components/button.module.css",
@@ -262,7 +298,9 @@
       "badges": [],
       "parent": null,
       "showOnApp": true,
-      "group": "feat:shared:components"
+      "group": "feat:shared:components",
+      "doc": null,
+      "symbol": null
     },
     {
       "id": "fn:app/(marketing)/about/page.tsx::About:0",
@@ -276,7 +314,9 @@
       ],
       "parent": "file:app/(marketing)/about/page.tsx",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "About"
     },
     {
       "id": "fn:app/@modal/page.tsx::Modal:0",
@@ -290,7 +330,9 @@
       ],
       "parent": "file:app/@modal/page.tsx",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "Modal"
     },
     {
       "id": "fn:app/api/hello/route.ts::GET:0",
@@ -304,7 +346,9 @@
       ],
       "parent": "file:app/api/hello/route.ts",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "GET"
     },
     {
       "id": "fn:app/api/hello/route.ts::POST:0",
@@ -318,7 +362,9 @@
       ],
       "parent": "file:app/api/hello/route.ts",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "POST"
     },
     {
       "id": "fn:app/blog/[slug]/page.tsx::Post:0",
@@ -332,7 +378,9 @@
       ],
       "parent": "file:app/blog/[slug]/page.tsx",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "Post"
     },
     {
       "id": "fn:app/layout.tsx::RootLayout:0",
@@ -346,7 +394,9 @@
       ],
       "parent": "file:app/layout.tsx",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "RootLayout"
     },
     {
       "id": "fn:app/page.tsx::Page:0",
@@ -360,7 +410,9 @@
       ],
       "parent": "file:app/page.tsx",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "Page"
     },
     {
       "id": "fn:components/Button.tsx::Button:0",
@@ -374,7 +426,9 @@
       ],
       "parent": "file:components/Button.tsx",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "Button"
     },
     {
       "id": "fn:lib/greet.ts::greet:0",
@@ -386,7 +440,9 @@
       "badges": [],
       "parent": "file:lib/greet.ts",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "greet"
     },
     {
       "id": "fn:middleware.ts::middleware:0",
@@ -398,7 +454,9 @@
       "badges": [],
       "parent": "file:middleware.ts",
       "showOnApp": false,
-      "group": null
+      "group": null,
+      "doc": null,
+      "symbol": "middleware"
     }
   ],
   "edges": [

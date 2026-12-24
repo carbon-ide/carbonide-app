@@ -19,7 +19,9 @@ const SNAPSHOT: GraphSnapshot = {
         badges: ['server'],
         parent: null,
         showOnApp: true,
-        group: 'feat:pages:(root)'
+        group: 'feat:pages:(root)',
+        doc: null,
+        symbol: null
       },
       {
         id: 'route:/',
@@ -31,7 +33,9 @@ const SNAPSHOT: GraphSnapshot = {
         badges: ['server'],
         parent: null,
         showOnApp: true,
-        group: 'feat:pages:(root)'
+        group: 'feat:pages:(root)',
+        doc: null,
+        symbol: null
       },
       {
         id: 'endpoint:/api/hello',
@@ -43,7 +47,9 @@ const SNAPSHOT: GraphSnapshot = {
         badges: ['GET'],
         parent: null,
         showOnApp: true,
-        group: 'feat:api:hello'
+        group: 'feat:api:hello',
+        doc: null,
+        symbol: null
       },
       {
         id: 'file:lib/greet.ts',
@@ -55,7 +61,9 @@ const SNAPSHOT: GraphSnapshot = {
         badges: ['server'],
         parent: null,
         showOnApp: true,
-        group: 'feat:shared:lib'
+        group: 'feat:shared:lib',
+        doc: null,
+        symbol: null
       },
       {
         id: 'fn:app/page.tsx::Page:0',
@@ -67,7 +75,9 @@ const SNAPSHOT: GraphSnapshot = {
         badges: [],
         parent: 'file:app/page.tsx',
         showOnApp: false,
-        group: null
+        group: null,
+        doc: null,
+        symbol: 'Page'
       }
     ],
     edges: [],
