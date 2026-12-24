@@ -184,7 +184,12 @@ export function createHostRuntime(options: {
     path: string
   ): Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }> {
     try {
-      const response = await request({ id: randomUUID(), type: 'project.open', path })
+      const response = await request({
+        id: randomUUID(),
+        type: 'project.open',
+        path,
+        deadline: Date.now() + GRAPH_TIMEOUT_MS
+      })
       if (response.type === 'project.opened') {
         openRoot = response.root
         return { ok: true, root: response.root }

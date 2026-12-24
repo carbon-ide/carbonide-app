@@ -416,6 +416,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     const openMarker = sessions.nextRunId()
+    const attemptedCanonical = canonicalRoot(request.path)
     let check: Awaited<ReturnType<typeof detect>>
     let detectTimer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -430,7 +431,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     } catch (error) {
       sessions.stopSessionsStartedIn(
         openMarker,
-        canonicalRoot(request.path),
+        attemptedCanonical,
         canonicalCurrentRoot
       )
       send({
@@ -447,7 +448,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (!check.ok) {
       sessions.stopSessionsStartedIn(
         openMarker,
-        canonicalRoot(request.path),
+        attemptedCanonical,
         canonicalCurrentRoot
       )
       send({ id: request.id, type: 'project.rejected', error: check.error, code: check.code })
@@ -463,10 +464,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       } catch (error) {
         const failedDuringOpen = deferredWatchFault
         if (failedDuringOpen) {
-          await closeWatcher()
           sessions.stopSessionsIn(canonicalRoot(failedDuringOpen))
+          await closeWatcher()
         }
-        sessions.stopSessionsStartedIn(openMarker, canonicalRoot(request.path), canonicalCurrentRoot)
+        sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
@@ -484,7 +485,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
           sessions.stopSessionsIn(previousCanonical)
         }
-        sessions.stopSessionsStartedIn(openMarker, canonicalRoot(request.path), canonicalCurrentRoot)
+        sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
@@ -493,10 +494,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         return
       }
       currentRoot = request.path
-      canonicalCurrentRoot = canonicalRoot(request.path)
+      canonicalCurrentRoot = attemptedCanonical
       watcher = nextWatcher
       const opened = await publishUntilOwned(request.path, nextWatcher)
-      const lateCommit = opened === 'owned' && Date.now() - receivedAt > openCommitDeadlineMs
+      const lateCommit =
+        opened === 'owned' &&
+        (typeof request.deadline === 'number'
+          ? Date.now() > request.deadline
+          : Date.now() - receivedAt > openCommitDeadlineMs)
       if (opened !== 'owned' || lateCommit) {
         if (watcher === nextWatcher) {
           await closeWatcher()
@@ -505,7 +510,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
           sessions.stopSessionsIn(previousCanonical)
         }
-        sessions.stopSessionsStartedIn(openMarker, canonicalRoot(request.path), canonicalCurrentRoot)
+        sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
@@ -541,11 +546,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             deferredWatchFault = failedRoot
             return
           }
-          void closeWatcher().then(() => {
-            if (failedRoot) {
-              sessions.stopSessionsIn(failedRoot)
-            }
-          })
+          if (failedRoot) {
+            sessions.stopSessionsIn(failedRoot)
+          }
+          void closeWatcher()
         }
       }
     )
@@ -660,7 +664,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (isAdapterHostRequest(request)) {
       return true
     }
-    return request.type === 'project.open' && typeof request.path === 'string' && request.path.length > 0
+    return (
+      request.type === 'project.open' &&
+      typeof request.path === 'string' &&
+      request.path.length > 0 &&
+      (request.deadline === undefined ||
+        (typeof request.deadline === 'number' && Number.isFinite(request.deadline)))
+    )
   }
 
   function attachPort(nextPort: HostPort): void {

@@ -140,7 +140,7 @@ export const HOST_MESSAGE = {
 
 export type HostRequest =
   | { id: string; type: 'heartbeat' }
-  | { id: string; type: 'project.open'; path: string }
+  | { id: string; type: 'project.open'; path: string; deadline?: number }
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }

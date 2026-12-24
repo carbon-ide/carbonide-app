@@ -1302,7 +1302,12 @@ describe('host graph loads', () => {
     const started = recorder.responses.find(
       (response) => response.id === 'run' && response.type === 'adapter.started'
     )
-    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second }, Date.now() - 100)
+    const opening = host.handleRequest({
+      id: 'open-2',
+      type: 'project.open',
+      path: second,
+      deadline: Date.now() - 1
+    })
     release?.()
     await opening
 
@@ -1319,6 +1324,131 @@ describe('host graph loads', () => {
         started.type === 'adapter.started' &&
         recorder.adapterEvents.some(
           (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('stops a run started through an alias that disappears during detection', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-detect-alias-')), 'project')
+    symlinkSync(second, alias)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detect: async (root) => {
+        if (root === alias) {
+          await gate
+          throw new Error('The compiler detector rejected.')
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Started through the alias',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    rmSync(alias)
+    release?.()
+    await opening
+
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(started?.type).toBe('adapter.started')
+  })
+
+  it('does not let a delayed watch fault stop a run started after recovery', async () => {
+    const root = writeNextApp('watch-fault')
+    let failWatch: (() => void) | undefined
+    let releaseClose: (() => void) | undefined
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve
+    })
+    const host = createHostRuntime({
+      watch: (watchedRoot, _onChange, _debounceMs, onError) => {
+        if (watchedRoot !== root || failWatch) {
+          return silentWatch()
+        }
+        failWatch = () => onError?.(new Error('Project watch failed'))
+        return {
+          ready: Promise.resolve(),
+          failed: () => false,
+          close: () => closeGate
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'before',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Running when the watch failed',
+      permissionMode: 'auto'
+    })
+    const before = recorder.responses.find(
+      (response) => response.id === 'before' && response.type === 'adapter.started'
+    )
+    failWatch?.()
+    if (before?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === before.sessionId
+        )
+      )
+    }
+    await host.handleRequest({ id: 'reopen', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'after',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Started after recovery',
+      permissionMode: 'auto'
+    })
+    const after = recorder.responses.find(
+      (response) => response.id === 'after' && response.type === 'adapter.started'
+    )
+    releaseClose?.()
+
+    if (before?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === before.sessionId
+        )
+      )
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      after &&
+        after.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === after.sessionId
         )
     ).toBe(false)
   })

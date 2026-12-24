@@ -49,6 +49,7 @@ export type SessionHost = {
 type SessionRecord = {
   provider: AdapterProvider
   cwd: string
+  canonicalCwd: string
   permissionMode: PermissionMode
   model: string | undefined
 }
@@ -160,6 +161,10 @@ export function createSessionHost(
     if (!isAbsoluteAdapterCwd(record.cwd) || !directoryExists(record.cwd)) {
       return { ok: false, error: 'The adapter needs an existing run worktree.' }
     }
+    const canonicalCwd = canonicalDirectory(record.cwd)
+    if (resumeSessionId && record.canonicalCwd !== canonicalCwd) {
+      return { ok: false, error: 'That session worktree changed.' }
+    }
     if (
       !isPermissionMode(record.permissionMode) ||
       !capabilityAllows(adapter.capabilities(), record.permissionMode)
@@ -182,15 +187,15 @@ export function createSessionHost(
     nextRunId += 1
     const live: LiveSession = {
       ...record,
+      canonicalCwd,
       runId,
-      canonicalCwd: canonicalDirectory(record.cwd),
       handle: null,
       cancelRequested: false,
       pendingPermission: null,
       pendingQuestion: null
     }
     sessions.set(sessionId, live)
-    records.set(sessionId, record)
+    records.set(sessionId, { ...record, canonicalCwd })
 
     const emitRun = (event: AdapterEvent): void => {
       const current = sessions.get(event.sessionId)
@@ -261,6 +266,7 @@ export function createSessionHost(
         {
           provider: request.provider,
           cwd: request.cwd,
+          canonicalCwd: request.cwd,
           permissionMode: request.permissionMode,
           model: request.model
         },

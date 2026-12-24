@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   VENDOR_LOGIN_HINTS,
   type AdapterLoginStatus,
@@ -20,16 +22,56 @@ const VENDOR_ENV_KEYS: Record<VendorProvider, readonly string[]> = {
   cursor: ['CURSOR_API_KEY']
 }
 
+export function resolveVendorCommand(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform
+): string {
+  if (platform !== 'win32' || /[\\/]/.test(command)) {
+    return command
+  }
+  const pathValue = env.PATH ?? env.Path ?? ''
+  const extensions = (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((extension) => extension.trim())
+    .filter(Boolean)
+  for (const directory of pathValue.split(';')) {
+    if (!directory) {
+      continue
+    }
+    for (const extension of extensions) {
+      const candidate = join(directory, `${command}${extension.toLowerCase()}`)
+      const upper = join(directory, `${command}${extension.toUpperCase()}`)
+      if (existsSync(candidate)) {
+        return candidate
+      }
+      if (upper !== candidate && existsSync(upper)) {
+        return upper
+      }
+    }
+  }
+  return command
+}
+
 export function runVendorCommand(
   command: string,
   args: string[],
   options: { timeoutMs: number; env: NodeJS.ProcessEnv }
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
-      env: options.env,
-      stdio: ['ignore', 'pipe', 'pipe']
-    })
+    const resolved = resolveVendorCommand(command, options.env)
+    const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved)
+    const child = spawn(
+      windowsShim ? (options.env.ComSpec ?? 'cmd.exe') : resolved,
+      windowsShim
+        ? ['/d', '/s', '/c', [`"${resolved.replace(/"/g, '')}"`, ...args.map((arg) => `"${arg.replace(/"/g, '')}"`)].join(' ')]
+        : args,
+      {
+        env: options.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsVerbatimArguments: windowsShim
+      }
+    )
     let stdout = ''
     let stderr = ''
     let settled = false

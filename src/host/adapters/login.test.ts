@@ -1,5 +1,8 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { detectAllVendorLogins, detectVendorLogin } from './login'
+import { detectAllVendorLogins, detectVendorLogin, resolveVendorCommand } from './login'
 import type { CommandResult, CommandRunner } from './types'
 
 function result(partial: Partial<CommandResult>): CommandResult {
@@ -90,5 +93,15 @@ describe('detectVendorLogin', () => {
     const statuses = await detectAllVendorLogins({ env: {}, run })
     expect(statuses.map((status) => status.provider)).toEqual(['claude', 'codex', 'cursor'])
     expect(commands).toEqual(['claude', 'codex', 'agent'])
+  })
+
+  it('finds a Windows npm shim for a vendor command', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'carbonide-login-shim-'))
+    const shim = join(directory, 'claude.cmd')
+    writeFileSync(shim, '@echo off\n')
+    expect(
+      resolveVendorCommand('claude', { PATH: directory, PATHEXT: '.COM;.EXE;.BAT;.CMD' }, 'win32')
+    ).toBe(shim)
+    expect(resolveVendorCommand('claude', { PATH: directory }, 'linux')).toBe('claude')
   })
 })

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -333,6 +333,39 @@ describe('createSessionHost', () => {
     })
     finish?.()
     expect(host.cancel(started.sessionId)).toEqual({ ok: true })
+  })
+
+  it('refuses to resume after the saved worktree path points somewhere else', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const other = worktree()
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-adapter-resume-alias-')), 'project')
+    symlinkSync(project, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Finish this turn',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const question = await waitFor(
+      events,
+      (event) => event.type === 'question' && event.sessionId === started.sessionId
+    )
+    expect(host.answerQuestion(started.sessionId, question.type === 'question' ? question.requestId : '', 'done')).toEqual({
+      ok: true
+    })
+    await waitFor(events, (event) => event.type === 'session.ended' && event.sessionId === started.sessionId)
+    unlinkSync(alias)
+    symlinkSync(other, alias)
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'Again' })).resolves.toEqual({
+      ok: false,
+      error: 'That session worktree changed.'
+    })
   })
 
   it('stops only the sessions that belong to the outgoing project', async () => {
