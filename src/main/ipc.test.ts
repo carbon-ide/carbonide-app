@@ -1,9 +1,27 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { openProjectPath, type IpcContext } from './ipc'
-import { readSettings } from './persist'
+import { IPC_CHANNELS } from '../shared/ipc'
+import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
+import { readSettings, rememberOpenedProject } from './persist'
+
+const { handlers } = vi.hoisted(() => ({
+  handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+}))
+
+vi.mock('electron', () => ({
+  BrowserWindow: class {},
+  dialog: {
+    showOpenDialog: vi.fn(),
+    showMessageBox: vi.fn()
+  },
+  ipcMain: {
+    handle: vi.fn((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+      handlers.set(channel, handler)
+    })
+  }
+}))
 
 function contextFor(dir: string, openProject: IpcContext['host']['openProject']): IpcContext {
   return {
@@ -18,8 +36,6 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       onHeartbeat: () => undefined,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
-      getLayout: async () => ({ version: 3, canvases: {} }),
-      setLayout: async () => ({ version: 3, canvases: {} }),
       onGraphUpdated: () => undefined,
       onGraphFailed: () => undefined,
       startAgentRun: async () => ({ ok: false, error: 'Open a project before starting an agent run.' }),
@@ -70,6 +86,81 @@ describe('openProjectPath', () => {
     await expect(openProjectPath(contextFor(filePath, openProject), '/tmp/mini-next')).resolves.toEqual({
       ok: true,
       root: '/tmp/mini-next'
+    })
+  })
+})
+
+describe('layoutRootAllowed', () => {
+  it('allows the open project and a recent project, and rejects any other path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
+    rememberOpenedProject(dir, '/tmp/previous-next')
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = async () => '/tmp/mini-next'
+
+    await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/tmp/previous-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/tmp/unknown-next')).resolves.toBe(false)
+  })
+
+  it('still allows a recent project when the host cannot say what is open', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
+    rememberOpenedProject(dir, '/tmp/mini-next')
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = async () => {
+      throw new Error('Host request timed out')
+    }
+
+    await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/tmp/unknown-next')).resolves.toBe(false)
+  })
+
+  it('still allows the open project when recents could not be saved', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = async () => '/tmp/mini-next'
+
+    await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
+    await expect(layoutRootAllowed(context, '/etc')).resolves.toBe(false)
+  })
+})
+
+describe('layout IPC', () => {
+  it('rejects layout reads and saves for a path that is not open or recent', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-ipc-'))
+    const unknown = mkdtempSync(join(tmpdir(), 'carbonide-unknown-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = async () => '/tmp/mini-next'
+    handlers.clear()
+    registerIpc(context)
+
+    const layoutGet = handlers.get(IPC_CHANNELS.layoutGet)
+    const layoutSet = handlers.get(IPC_CHANNELS.layoutSet)
+    expect(layoutGet).toBeTypeOf('function')
+    expect(layoutSet).toBeTypeOf('function')
+
+    await expect(layoutGet?.({}, unknown)).rejects.toThrow('Layout reads must name an opened project.')
+    await expect(layoutSet?.({}, unknown, 'app', { 'cap:pages': [1, 2] })).rejects.toThrow(
+      'Layout saves must name an opened project.'
+    )
+    expect(existsSync(join(dir, 'layouts'))).toBe(false)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('reads and saves a layout for the open project', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-ipc-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
+    const context = contextFor(dir, async () => ({ ok: true, root }))
+    context.host.getProject = async () => root
+    handlers.clear()
+    registerIpc(context)
+
+    const layoutSet = handlers.get(IPC_CHANNELS.layoutSet)
+    const layoutGet = handlers.get(IPC_CHANNELS.layoutGet)
+    await expect(layoutSet?.({}, root, 'app', { 'cap:pages': [4, 5] })).resolves.toMatchObject({
+      canvases: { app: { 'cap:pages': [4, 5] } }
+    })
+    await expect(layoutGet?.({}, root)).resolves.toMatchObject({
+      canvases: { app: { 'cap:pages': [4, 5] } }
     })
   })
 })

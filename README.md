@@ -31,7 +31,7 @@ npm run launch
 
 On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--linux` or `--windows` to skip the prompt. `./scripts/run-wsl.sh` runs the same launcher.
 
-The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Dragged node positions are stored in `.carbonide/layout.json`.
+The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Default card positions come from the graph. Cards you drag are stored in Carbonide's app data, one file per project.
 
 An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. The open project, map, and briefs stay unchanged until you accept or discard. Accept copies the isolated files onto the open project. Ignored files created by the run stay out of that copy. Discard removes the isolated copy. Carbonide does not commit.
 
@@ -51,8 +51,8 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 ## Project layout
 
-- `src/main` — Electron main process: window, dialogs, persistence, IPC broker
-- `src/host` — utility process: heartbeat, Next.js detection, file watch, graph load, layout file
+- `src/main` — Electron main process: window, dialogs, persistence, personal layouts, IPC broker
+- `src/host` — utility process: heartbeat, Next.js detection, file watch, graph load
 - `src/preload` — isolated preload bridge (`window.carbonide`)
 - `src/shared` — channel names, payloads, graph types, and `CarbonideApi`
 - `src/renderer` — Vite + React UI, scene focus, and XYFlow canvas

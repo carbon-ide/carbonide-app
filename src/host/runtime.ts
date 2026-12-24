@@ -3,7 +3,6 @@ import { realpathSync } from 'node:fs'
 import {
   HOST_MESSAGE,
   isAgentRunId,
-  isLayoutPositions,
   type AgentRunList,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -11,7 +10,6 @@ import {
   type HostRequest,
   type HostResponse
 } from '../shared/ipc'
-import { LAYOUT_VERSION, type LayoutFile } from '../shared/graph'
 import {
   detectProject,
   loadCompiledProject,
@@ -19,7 +17,6 @@ import {
   type LoadResult
 } from './compilers'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
-import { readLayout, writeLayoutCanvas } from './layout'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
@@ -50,8 +47,6 @@ const WATCH_READY_TIMEOUT_MS = 4000
 const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
-const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
-
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
   handleRequest(request: HostRequest): Promise<void>
@@ -354,57 +349,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
-    if (request.type === 'layout.get') {
-      try {
-        send({
-          id: request.id,
-          type: 'layout.state',
-          layout: currentRoot ? readLayout(currentRoot) : EMPTY_LAYOUT
-        })
-      } catch (error) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: error instanceof Error ? error.message : 'The layout file could not be read.'
-        })
-      }
-      return
-    }
-
-    if (request.type === 'layout.set') {
-      if (!currentRoot) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: 'Open a project before saving layout.'
-        })
-        return
-      }
-      if (request.root !== currentRoot) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: 'The open project changed before the layout could be saved.'
-        })
-        return
-      }
-      if (!request.canvas || !isLayoutPositions(request.positions)) {
-        send({ id: request.id, type: 'layout.rejected', error: 'Layout positions were not valid.' })
-        return
-      }
-      try {
-        const layout = writeLayoutCanvas(currentRoot, request.canvas, request.positions)
-        send({ id: request.id, type: 'layout.saved', layout })
-      } catch (error) {
-        send({
-          id: request.id,
-          type: 'layout.rejected',
-          error: error instanceof Error ? error.message : 'The layout file could not be saved.'
-        })
-      }
-      return
-    }
-
     if (request.type === 'project.close') {
       await closeWatcher()
       send({ id: request.id, type: 'project.closed' })
@@ -692,7 +636,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'project.get' ||
       request.type === 'project.close' ||
       request.type === 'graph.get' ||
-      request.type === 'layout.get' ||
       request.type === 'agent-run.start' ||
       request.type === 'agent-run.list'
     ) {
@@ -704,14 +647,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'agent-run.discard'
     ) {
       return isAgentRunId(request.runId)
-    }
-    if (request.type === 'layout.set') {
-      return (
-        typeof request.root === 'string' &&
-        request.root.length > 0 &&
-        typeof request.canvas === 'string' &&
-        isLayoutPositions(request.positions)
-      )
     }
     return request.type === 'project.open' && typeof request.path === 'string' && request.path.length > 0
   }
@@ -729,8 +664,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'project.close' ||
         request.type === 'project.get' ||
         request.type === 'graph.get' ||
-        request.type === 'layout.get' ||
-        request.type === 'layout.set' ||
         request.type === 'agent-run.start' ||
         request.type === 'agent-run.stop' ||
         request.type === 'agent-run.list' ||

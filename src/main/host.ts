@@ -16,8 +16,6 @@ import {
   type HostEvent,
   type HostRequest,
   type HostResponse,
-  type LayoutFile,
-  type LayoutPositions,
   type ProjectChangedEvent
 } from '../shared/ipc'
 
@@ -38,8 +36,6 @@ export type HostRuntime = {
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
-  getLayout: () => Promise<LayoutFile>
-  setLayout: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   startAgentRun: () => Promise<AgentRunStartResult>
@@ -160,7 +156,7 @@ export function createHostRuntime(options: {
   }
 
   function timeoutFor(type: HostRequest['type']): number {
-    if (type === 'project.open' || type === 'graph.get' || type === 'layout.get') {
+    if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
     if (
@@ -271,32 +267,6 @@ export function createHostRuntime(options: {
     getGraph: async () => {
       const response = await request({ id: randomUUID(), type: 'graph.get' })
       return response.type === 'graph.state' ? response.snapshot : null
-    },
-    getLayout: async () => {
-      const response = await request({ id: randomUUID(), type: 'layout.get' })
-      if (response.type === 'layout.rejected') {
-        throw new Error(response.error)
-      }
-      if (response.type !== 'layout.state') {
-        throw new Error('Host layout lookup returned an unexpected response')
-      }
-      return response.layout
-    },
-    setLayout: async (root, canvas, positions) => {
-      const response = await request({
-        id: randomUUID(),
-        type: 'layout.set',
-        root,
-        canvas,
-        positions
-      })
-      if (response.type === 'layout.rejected') {
-        throw new Error(response.error)
-      }
-      if (response.type !== 'layout.saved') {
-        throw new Error('Host layout save returned an unexpected response')
-      }
-      return response.layout
     },
     onGraphUpdated: (listener) => {
       graphUpdatedListeners.add(listener)

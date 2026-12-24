@@ -1,5 +1,5 @@
 import { APP_NAME } from './shell'
-import type { GraphSnapshot, LayoutFile, LayoutPositions } from './graph'
+import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
   AgentRunActionResult,
@@ -9,7 +9,7 @@ import type {
 } from './agent-runs'
 import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
 
-export type { GraphSnapshot, LayoutFile, LayoutPositions }
+export type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
 
@@ -105,8 +105,8 @@ export type CarbonideApi = {
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
   }
   layout: {
-    get: () => Promise<LayoutFile>
-    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutFile>
+    get: (root: string) => Promise<LayoutLoad>
+    set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
   }
   settings: {
     get: () => Promise<CarbonideSettings>
@@ -137,8 +137,6 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
-  | { id: string; type: 'layout.get' }
-  | { id: string; type: 'layout.set'; root: string; canvas: string; positions: LayoutPositions }
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
@@ -152,9 +150,6 @@ export type HostResponse =
   | { id: string; type: 'project.state'; root: string | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
-  | { id: string; type: 'layout.state'; layout: LayoutFile }
-  | { id: string; type: 'layout.saved'; layout: LayoutFile }
-  | { id: string; type: 'layout.rejected'; error: string }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.rejected'; error: string }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[] }

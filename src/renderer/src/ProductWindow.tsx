@@ -5,7 +5,7 @@ import type {
   GraphFailedEvent,
   GraphSnapshot,
   HeartbeatPayload,
-  LayoutFile,
+  LayoutLoad,
   LayoutPositions,
   ProjectChangedEvent,
   ThemeName
@@ -45,7 +45,7 @@ const EMPTY_SETTINGS: CarbonideSettings = {
   windowBounds: null
 }
 
-const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
+const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
 function formatHeartbeat(payload: HeartbeatPayload | null): string {
   if (!payload) {
@@ -65,7 +65,7 @@ export function ProductWindow(): ReactElement {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
-  const [layout, setLayout] = useState<LayoutFile>(EMPTY_LAYOUT)
+  const [layout, setLayout] = useState<LayoutLoad>(EMPTY_LAYOUT)
   const [layoutRoot, setLayoutRoot] = useState<string | null>(null)
   const [layoutEpoch, setLayoutEpoch] = useState(0)
   const [graphError, setGraphError] = useState<string | null>(null)
@@ -77,6 +77,8 @@ export function ProductWindow(): ReactElement {
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
   const layoutReadyRef = useRef(true)
+  const layoutWritableRef = useRef(true)
+  const reportedLayoutNotice = useRef<string | null>(null)
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
   graphRef.current = graph
@@ -89,6 +91,20 @@ export function ProductWindow(): ReactElement {
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
+
+  const reportLayoutNotices = useCallback(
+    (root: string | null, notices: string[]) => {
+      const noticeKey = notices.join('\n')
+      if (!root || !noticeKey || reportedLayoutNotice.current === `${root}:${noticeKey}`) {
+        return
+      }
+      reportedLayoutNotice.current = `${root}:${noticeKey}`
+      for (const notice of notices) {
+        pushLine(notice)
+      }
+    },
+    [pushLine]
+  )
 
   const reportUnreadable = useCallback(
     (snapshot: GraphSnapshot) => {
@@ -116,24 +132,37 @@ export function ProductWindow(): ReactElement {
       try {
         const snapshot = await api.project.get()
         const nextGraph = await api.graph.get()
-        let nextLayout = EMPTY_LAYOUT
+        const nextRoot = nextGraph?.root ?? snapshot.root
+        let nextLayout: LayoutLoad = EMPTY_LAYOUT
         let layoutError: string | null = null
         try {
-          nextLayout = await api.layout.get()
+          nextLayout = nextRoot ? await api.layout.get(nextRoot) : EMPTY_LAYOUT
         } catch (error) {
           layoutError =
             error instanceof Error ? error.message : 'Saved positions could not be read.'
         }
+        if (layoutError === null) {
+          // A damaged file is set aside on the first read. A later load of the
+          // same open can replace this one before the notice is shown.
+          reportLayoutNotices(nextRoot, nextLayout.notices)
+        }
         if (seq !== loadSeq.current) {
           return
         }
-        const nextRoot = nextGraph?.root ?? snapshot.root
+        const recoveredWritable =
+          layoutRootRef.current === nextRoot &&
+          layoutReadyRef.current &&
+          !layoutWritableRef.current &&
+          nextLayout.writable &&
+          Object.values(nextLayout.canvases).some((positions) => Object.keys(positions).length > 0)
         const shouldReloadLayout =
-          layoutError === null && (layoutRootRef.current !== nextRoot || !layoutReadyRef.current)
+          layoutError === null &&
+          (layoutRootRef.current !== nextRoot || !layoutReadyRef.current || recoveredWritable)
         setGraph(nextGraph)
         setLayout(nextLayout)
         setLayoutRoot(nextRoot)
         layoutReadyRef.current = layoutError === null
+        layoutWritableRef.current = layoutError === null && nextLayout.writable
         if (nextGraph) {
           reportUnreadable(nextGraph)
         }
@@ -158,7 +187,7 @@ export function ProductWindow(): ReactElement {
         }
       }
     },
-    [api, reportUnreadable]
+    [api, pushLine, reportLayoutNotices, reportUnreadable]
   )
 
   const refreshProject = useCallback(async () => {
@@ -174,6 +203,8 @@ export function ProductWindow(): ReactElement {
       setLayout(EMPTY_LAYOUT)
       setLayoutRoot(null)
       layoutReadyRef.current = true
+      layoutWritableRef.current = true
+      reportedLayoutNotice.current = null
       setGraphError(null)
       setGraphLoading(false)
       reportedUnreadable.current = null
@@ -313,23 +344,30 @@ export function ProductWindow(): ReactElement {
   )
 
   const saveLayout = useCallback(
-    (canvas: string, positions: LayoutPositions) => {
+    async (canvas: string, positions: LayoutPositions) => {
       const root = layoutRootRef.current
-      if (!root || !layoutReadyRef.current) {
+      if (!root || !layoutReadyRef.current || !api) {
+        throw new Error('The layout could not be saved.')
+      }
+      if (!layoutWritableRef.current) {
         return
       }
-      void api?.layout
-        .set(root, canvas, positions)
-        .then((next) => {
-          if (layoutRootRef.current === root) {
-            setLayout(next)
-          }
-        })
-        .catch((saveError) => {
-          pushLine(saveError instanceof Error ? saveError.message : 'The layout could not be saved.')
-        })
+      try {
+        const next = await api.layout.set(root, canvas, positions)
+        reportLayoutNotices(root, next.notices)
+        if (layoutRootRef.current === root) {
+          setLayout((current) => ({
+            ...next,
+            notices: next.notices.length > 0 ? next.notices : current.notices,
+            writable: next.writable
+          }))
+        }
+      } catch (saveError) {
+        pushLine(saveError instanceof Error ? saveError.message : 'The layout could not be saved.')
+        throw saveError instanceof Error ? saveError : new Error('The layout could not be saved.')
+      }
     },
-    [api, pushLine]
+    [api, pushLine, reportLayoutNotices]
   )
 
   const commands = useMemo(() => {

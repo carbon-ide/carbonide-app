@@ -1869,9 +1869,28 @@ body,
 }
 
 .graph-canvas__crumbs {
+  display: flex;
   flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
   padding: 8px 12px;
   border-bottom: 1px solid var(--color-stroke);
+}
+
+.graph-canvas__crumbs > .ui-breadcrumbs {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.graph-canvas__crumbs .ui-breadcrumbs__list,
+.graph-canvas__crumbs .ui-breadcrumbs__item {
+  flex-shrink: 0;
+}
+
+.graph-canvas__crumbs > .ui-button {
+  flex-shrink: 0;
 }
 
 .graph-canvas__flow {
