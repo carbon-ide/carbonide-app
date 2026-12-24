@@ -41,6 +41,7 @@ export class Scene {
   positions: LayoutPositions
   canvases: Record<string, LayoutPositions>
   activeCanvas: string
+  private nodeIdsBeforeReplace: Set<string> | null
 
   constructor(graph: Graph = { nodes: [], edges: [] }) {
     this.graph = graph
@@ -48,6 +49,7 @@ export class Scene {
     this.positions = {}
     this.canvases = {}
     this.activeCanvas = 'app'
+    this.nodeIdsBeforeReplace = null
   }
 
   focus(): Focus {
@@ -55,6 +57,7 @@ export class Scene {
   }
 
   replaceGraph(graph: Graph): void {
+    this.nodeIdsBeforeReplace = new Set(this.graph.nodes.map((node) => node.id))
     this.graph = graph
     while (this.stack.length > 1 && !this.focusExists(this.focus())) {
       this.stack.pop()
@@ -155,12 +158,15 @@ export class Scene {
 
   ensureLayout(): void {
     const ids = this.visibleIds()
+    const currentIds = new Set(this.graph.nodes.map((node) => node.id))
     const focus = this.focus()
     if (focus.type === 'app' || focus.type === 'cap' || focus.type === 'feature') {
-      this.ensureGroupLayout(ids)
-      return
+      this.ensureGroupLayout(ids, currentIds)
+    } else {
+      this.ensureKindLayout(ids, currentIds)
     }
-    this.ensureKindLayout(ids)
+    this.separateReturnedOverlaps(ids, currentIds)
+    this.nodeIdsBeforeReplace = null
   }
 
   commitDrag(id: string, pos: [number, number]): void {
@@ -328,7 +334,7 @@ export class Scene {
     return Boolean(nodeById(this.graph, focus.id))
   }
 
-  private ensureGroupLayout(ids: string[]): void {
+  private ensureGroupLayout(ids: string[], currentIds: Set<string>): void {
     const groups = ids.filter((id) => isGroupId(id)).sort()
     const leaves = ids
       .filter((id) => !isGroupId(id))
@@ -342,48 +348,125 @@ export class Scene {
       if (this.positions[id]) {
         continue
       }
-      const column = isGroupId(id) ? 0 : 1
-      const row = this.freeRow(column * 320, 130)
-      this.positions[id] = [column * 320, row * 130]
+      this.placeGroupCard(id, currentIds)
     }
   }
 
-  private ensureKindLayout(ids: string[]): void {
+  private ensureKindLayout(ids: string[], currentIds: Set<string>): void {
     for (const id of ids) {
       if (this.positions[id]) {
         continue
       }
-      const node = nodeById(this.graph, id)
-      if (!node) {
-        continue
-      }
-      const column = kindColumn(node.kind)
-      const row = this.freeRow(column * 300, 130)
-      this.positions[id] = [column * 300, row * 130]
+      this.placeKindCard(id, currentIds)
     }
   }
 
-  private freeRow(columnX: number, step: number): number {
+  private placeGroupCard(id: string, currentIds: Set<string>): void {
+    const column = isGroupId(id) ? 0 : 1
+    const row = this.freeRow(column * 320, 130, currentIds)
+    this.positions[id] = [column * 320, row * 130]
+  }
+
+  private placeKindCard(id: string, currentIds: Set<string>): void {
+    const node = nodeById(this.graph, id)
+    if (!node) {
+      return
+    }
+    const column = kindColumn(node.kind)
+    const row = this.freeRow(column * 300, 130, currentIds)
+    this.positions[id] = [column * 300, row * 130]
+  }
+
+  private separateReturnedOverlaps(ids: string[], currentIds: Set<string>): void {
+    const nodeIdsBefore = this.nodeIdsBeforeReplace
+    if (!nodeIdsBefore || nodeIdsBefore.size === 0) {
+      return
+    }
+    const returning = ids.filter((id) => {
+      if (!this.positions[id] || isGroupId(id)) {
+        return false
+      }
+      return !nodeIdsBefore.has(id)
+    })
+    if (returning.length === 0) {
+      return
+    }
+    const returningIds = new Set(returning)
+    const focus = this.focus()
+    const groupCanvas = focus.type === 'app' || focus.type === 'cap' || focus.type === 'feature'
+    for (const id of returning) {
+      const pos = this.positions[id]
+      if (!pos) {
+        continue
+      }
+      for (const other of ids) {
+        if (other === id || returningIds.has(other)) {
+          continue
+        }
+        const otherPos = this.positions[other]
+        if (!otherPos || !cardsOverlap(pos, otherPos)) {
+          continue
+        }
+        delete this.positions[other]
+        if (groupCanvas) {
+          this.placeGroupCard(other, currentIds)
+        } else {
+          this.placeKindCard(other, currentIds)
+        }
+      }
+    }
+    const keptReturning: string[] = []
+    for (const id of returning) {
+      const pos = this.positions[id]
+      if (!pos) {
+        continue
+      }
+      const overlapsKept = keptReturning.some((other) => {
+        const otherPos = this.positions[other]
+        return Boolean(otherPos && cardsOverlap(pos, otherPos))
+      })
+      if (overlapsKept) {
+        delete this.positions[id]
+        if (groupCanvas) {
+          this.placeGroupCard(id, currentIds)
+        } else {
+          this.placeKindCard(id, currentIds)
+        }
+      }
+      keptReturning.push(id)
+    }
+  }
+
+  private freeRow(columnX: number, step: number, currentIds: Set<string>): number {
     let row = 0
-    while (this.overlapsCard(columnX, row * step)) {
+    while (this.overlapsCard(columnX, row * step, currentIds)) {
       row += 1
     }
     return row
   }
 
-  private overlapsCard(x: number, y: number): boolean {
-    const width = 200
-    const height = 92
+  private overlapsCard(x: number, y: number, currentIds: Set<string>): boolean {
     for (const [id, pos] of Object.entries(this.positions)) {
-      if (!isGroupId(id) && !nodeById(this.graph, id)) {
+      if (!isGroupId(id) && !currentIds.has(id)) {
         continue
       }
-      if (x < pos[0] + width && x + width > pos[0] && y < pos[1] + height && y + height > pos[1]) {
+      if (cardsOverlap([x, y], pos)) {
         return true
       }
     }
     return false
   }
+}
+
+function cardsOverlap(left: [number, number], right: [number, number]): boolean {
+  const width = 200
+  const height = 92
+  return (
+    left[0] < right[0] + width &&
+    left[0] + width > right[0] &&
+    left[1] < right[1] + height &&
+    left[1] + height > right[1]
+  )
 }
 
 export function isGroupId(id: string): boolean {

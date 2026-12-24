@@ -189,6 +189,51 @@ describe('Scene', () => {
     expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
   })
 
+  it('moves a card that took a parked slot when the original node returns', () => {
+    const scene = new Scene(fixtureGraph())
+    scene.drill('cap:pages')
+    scene.drill(`feat:pages:${ROOT_FEATURE}`)
+    scene.ensureLayout()
+    const parked = scene.positions['route:/']
+    expect(parked).toBeDefined()
+    const graph = fixtureGraph()
+    scene.replaceGraph({
+      nodes: graph.nodes.filter((item) => item.id !== 'route:/'),
+      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/')
+    })
+    const withTemplate: Graph = {
+      nodes: [
+        ...graph.nodes.filter((item) => item.id !== 'route:/'),
+        node({
+          id: 'layout:app/template.tsx',
+          kind: 'layout',
+          label: 'template /',
+          file: 'app/template.tsx'
+        })
+      ],
+      edges: graph.edges.filter((edge) => edge.from !== 'route:/' && edge.to !== 'route:/')
+    }
+    scene.replaceGraph(withTemplate)
+    scene.ensureLayout()
+    expect(scene.positions['layout:app/template.tsx']).toEqual(parked)
+
+    scene.replaceGraph({
+      nodes: [
+        ...graph.nodes,
+        node({
+          id: 'layout:app/template.tsx',
+          kind: 'layout',
+          label: 'template /',
+          file: 'app/template.tsx'
+        })
+      ],
+      edges: graph.edges
+    })
+    scene.ensureLayout()
+    expect(scene.positions['route:/']).toEqual(parked)
+    expect(scene.positions['layout:app/template.tsx']).not.toEqual(parked)
+  })
+
   it('pops focus when a focused file disappears', () => {
     const scene = new Scene(fixtureGraph())
     scene.drill('cap:pages')
