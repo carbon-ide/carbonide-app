@@ -1,9 +1,9 @@
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const CODERABBIT_LOGINS = new Set(['coderabbitai', 'coderabbitai[bot]'])
+const CODERABBIT_APP_SLUG = 'coderabbitai'
 const MARKER_AUTHORS = new Set(['github-actions[bot]'])
-const REVIEW_AUTHORS = new Set(['claude[bot]', 'github-actions[bot]'])
 const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const NON_LIMIT_CHECK_TITLES = new Set([
@@ -25,7 +25,9 @@ export function commentIndicatesRateLimit(body) {
 export function checkIndicatesRateLimit(check) {
   const name = String(check?.name ?? '')
   const title = String(check?.title ?? check?.output?.title ?? '')
+  const app = String(check?.app?.slug ?? '')
   if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
   if (NON_LIMIT_CHECK_TITLES.has(title)) return false
   return title === RATE_LIMIT_CHECK_TITLE
 }
@@ -49,17 +51,7 @@ export function alreadyReviewedHead(comments, sha) {
   )
 }
 
-export function alreadyPostedLineComments(comments, sha) {
-  const head = String(sha ?? '')
-  if (!head) return false
-  return flattenComments(comments).some(
-    (comment) =>
-      REVIEW_AUTHORS.has(String(comment?.user?.login ?? '')) &&
-      String(comment?.original_commit_id ?? '') === head
-  )
-}
-
-export function reviewedHeadDecision({ issueComments, reviewComments, sha }) {
+export function reviewedHeadDecision({ issueComments, sha }) {
   const head = String(sha ?? '')
   if (!head) {
     return { skip: false, reason: 'missing head sha' }
@@ -67,10 +59,19 @@ export function reviewedHeadDecision({ issueComments, reviewComments, sha }) {
   if (alreadyReviewedHead(issueComments, head)) {
     return { skip: true, reason: `Claude already reviewed ${head}` }
   }
-  if (alreadyPostedLineComments(reviewComments, head)) {
-    return { skip: true, reason: `Claude already posted line comments on ${head}` }
-  }
   return { skip: false, reason: `no completed Claude review for ${head}` }
+}
+
+export function trimReviewThreads(comments) {
+  return flattenComments(comments).map((comment) => ({
+    id: comment?.id ?? null,
+    in_reply_to_id: comment?.in_reply_to_id ?? null,
+    user: comment?.user?.login ?? '',
+    path: comment?.path ?? '',
+    line: comment?.line ?? comment?.original_line ?? null,
+    original_commit_id: comment?.original_commit_id ?? '',
+    body: comment?.body ?? ''
+  }))
 }
 
 function skip(reason) {
@@ -86,7 +87,7 @@ function run(prNumber, headSha, reason) {
   }
 }
 
-export function decideFallback({ eventName, payload, trialBranch }) {
+export function decideFallback({ eventName, payload }) {
   if (eventName === 'workflow_dispatch') {
     const prNumber = Number(payload?.inputs?.pr_number)
     if (!Number.isInteger(prNumber) || prNumber < 1) {
@@ -99,7 +100,10 @@ export function decideFallback({ eventName, payload, trialBranch }) {
     if (!payload?.issue?.pull_request) {
       return skip('comment is not on a pull request')
     }
-    if (!isCodeRabbitLogin(payload?.comment?.user?.login)) {
+    if (
+      !isCodeRabbitLogin(payload?.comment?.user?.login) ||
+      (payload?.action === 'edited' && !isCodeRabbitLogin(payload?.sender?.login))
+    ) {
       return skip('comment is not from CodeRabbit')
     }
     if (!commentIndicatesRateLimit(payload?.comment?.body)) {
@@ -118,18 +122,6 @@ export function decideFallback({ eventName, payload, trialBranch }) {
       return skip('rate-limit check is not attached to a pull request')
     }
     return run(prNumber, check.head_sha ?? null, 'CodeRabbit Review rate limited check')
-  }
-
-  if (eventName === 'pull_request') {
-    const headRef = payload?.pull_request?.head?.ref
-    if (!trialBranch || headRef !== trialBranch) {
-      return skip('pull request is not the fallback trial branch')
-    }
-    return run(
-      payload.pull_request.number,
-      payload.pull_request.head?.sha ?? null,
-      'trial review of the fallback workflow pull request'
-    )
   }
 
   return skip(`unsupported event ${eventName}`)
@@ -164,9 +156,13 @@ function readComments(path) {
 }
 
 function mainDedup() {
+  const reviewComments = readComments(process.env.REVIEW_COMMENTS_PATH)
+  const threadsPath = process.env.REVIEW_THREADS_PATH
+  if (threadsPath) {
+    writeFileSync(threadsPath, JSON.stringify(trimReviewThreads(reviewComments)))
+  }
   const decision = reviewedHeadDecision({
     issueComments: readComments(process.env.ISSUE_COMMENTS_PATH),
-    reviewComments: readComments(process.env.REVIEW_COMMENTS_PATH),
     sha: process.env.HEAD_SHA
   })
   console.log(decision.reason)
@@ -189,8 +185,7 @@ function main() {
   const payload = JSON.parse(readFileSync(eventPath, 'utf8'))
   const decision = decideFallback({
     eventName,
-    payload,
-    trialBranch: process.env.TRIAL_BRANCH || ''
+    payload
   })
 
   console.log(decision.reason)

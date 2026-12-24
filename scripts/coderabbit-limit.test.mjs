@@ -1,14 +1,20 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import {
-  alreadyPostedLineComments,
   alreadyReviewedHead,
   checkIndicatesRateLimit,
   commentIndicatesRateLimit,
   decideFallback,
   fallbackMarker,
   isCodeRabbitLogin,
-  reviewedHeadDecision
+  reviewedHeadDecision,
+  trimReviewThreads
 } from './coderabbit-limit.mjs'
+
+const script = new URL('./coderabbit-limit.mjs', import.meta.url)
 
 describe('CodeRabbit identity', () => {
   it('accepts the CodeRabbit bot logins', () => {
@@ -45,15 +51,32 @@ describe('checkIndicatesRateLimit', () => {
     expect(
       checkIndicatesRateLimit({
         name: 'CodeRabbit',
+        app: { slug: 'coderabbitai' },
         output: { title: 'Review rate limited' }
       })
     ).toBe(true)
   })
 
   it('ignores pause, skip, and finished checks', () => {
-    expect(checkIndicatesRateLimit({ name: 'CodeRabbit', title: 'Review paused' })).toBe(false)
-    expect(checkIndicatesRateLimit({ name: 'CodeRabbit', title: 'Review skipped' })).toBe(false)
-    expect(checkIndicatesRateLimit({ name: 'CodeRabbit', title: 'Finished' })).toBe(false)
+    expect(
+      checkIndicatesRateLimit({ name: 'CodeRabbit', app: { slug: 'coderabbitai' }, title: 'Review paused' })
+    ).toBe(false)
+    expect(
+      checkIndicatesRateLimit({ name: 'CodeRabbit', app: { slug: 'coderabbitai' }, title: 'Review skipped' })
+    ).toBe(false)
+    expect(
+      checkIndicatesRateLimit({ name: 'CodeRabbit', app: { slug: 'coderabbitai' }, title: 'Finished' })
+    ).toBe(false)
+  })
+
+  it('ignores a matching title from another app', () => {
+    expect(
+      checkIndicatesRateLimit({
+        name: 'CodeRabbit',
+        app: { slug: 'other-app' },
+        output: { title: 'Review rate limited' }
+      })
+    ).toBe(false)
   })
 })
 
@@ -112,30 +135,60 @@ describe('decideFallback', () => {
     ).toMatchObject({ shouldRun: true, prNumber: 15, reason: 'manual dispatch' })
   })
 
-  it('starts a trial review only for the fallback branch', () => {
+  it('starts a review when CodeRabbit edits its own rate-limit comment', () => {
     expect(
       decideFallback({
-        eventName: 'pull_request',
-        trialBranch: 'feat/lejio/claude-review-fallback',
+        eventName: 'issue_comment',
         payload: {
-          pull_request: {
-            number: 16,
-            head: { ref: 'feat/lejio/claude-review-fallback', sha: 'abc' }
+          action: 'edited',
+          sender: { login: 'coderabbitai[bot]' },
+          issue: { number: 15, pull_request: {} },
+          comment: {
+            user: { login: 'coderabbitai[bot]' },
+            body: 'Review limit reached'
           }
         }
       })
-    ).toMatchObject({ shouldRun: true, prNumber: 16, headSha: 'abc' })
+    ).toMatchObject({ shouldRun: true, prNumber: 15 })
+  })
 
+  it('ignores a human edit of a CodeRabbit rate-limit comment', () => {
     expect(
       decideFallback({
-        eventName: 'pull_request',
-        trialBranch: 'feat/lejio/claude-review-fallback',
+        eventName: 'issue_comment',
         payload: {
-          pull_request: {
-            number: 15,
-            head: { ref: 'feat/lejio/shared-adapter-interface', sha: 'def' }
+          action: 'edited',
+          sender: { login: 'lejio' },
+          issue: { number: 15, pull_request: {} },
+          comment: {
+            user: { login: 'coderabbitai[bot]' },
+            body: 'Review limit reached'
           }
         }
+      }).shouldRun
+    ).toBe(false)
+  })
+
+  it('ignores a rate-limit comment on a plain issue', () => {
+    expect(
+      decideFallback({
+        eventName: 'issue_comment',
+        payload: {
+          issue: { number: 9 },
+          comment: {
+            user: { login: 'coderabbitai[bot]' },
+            body: 'Review limit reached'
+          }
+        }
+      }).shouldRun
+    ).toBe(false)
+  })
+
+  it('rejects a dispatch with an invalid pull request number', () => {
+    expect(
+      decideFallback({
+        eventName: 'workflow_dispatch',
+        payload: { inputs: { pr_number: 'nope' } }
       }).shouldRun
     ).toBe(false)
   })
@@ -147,6 +200,7 @@ describe('decideFallback', () => {
         payload: {
           check_run: {
             name: 'CodeRabbit',
+            app: { slug: 'coderabbitai' },
             head_sha: 'abc',
             output: { title: 'Review rate limited' },
             pull_requests: [{ number: 15 }]
@@ -163,9 +217,27 @@ describe('decideFallback', () => {
         payload: {
           check_run: {
             name: 'CodeRabbit',
+            app: { slug: 'coderabbitai' },
             head_sha: 'abc',
             output: { title: 'Finished' },
             pull_requests: [{ number: 15 }]
+          }
+        }
+      }).shouldRun
+    ).toBe(false)
+  })
+
+  it('does not relay a rate-limit check with no pull request', () => {
+    expect(
+      decideFallback({
+        eventName: 'check_run',
+        payload: {
+          check_run: {
+            name: 'CodeRabbit',
+            app: { slug: 'coderabbitai' },
+            head_sha: 'abc',
+            output: { title: 'Review rate limited' },
+            pull_requests: []
           }
         }
       }).shouldRun
@@ -208,84 +280,147 @@ describe('alreadyReviewedHead', () => {
   })
 })
 
-describe('alreadyPostedLineComments', () => {
-  it('matches Claude line comments by the commit that was reviewed', () => {
-    expect(
-      alreadyPostedLineComments(
-        [
-          {
-            user: { login: 'github-actions[bot]' },
-            commit_id: 'new-head',
-            original_commit_id: 'reviewed-head'
-          }
-        ],
-        'reviewed-head'
-      )
-    ).toBe(true)
-  })
-
-  it('does not treat a moved comment as a review of the new head', () => {
-    expect(
-      alreadyPostedLineComments(
-        [
-          {
-            user: { login: 'claude[bot]' },
-            commit_id: 'new-head',
-            original_commit_id: 'reviewed-head'
-          }
-        ],
-        'new-head'
-      )
-    ).toBe(false)
-  })
-
-  it('ignores line comments from other reviewers', () => {
-    expect(
-      alreadyPostedLineComments(
-        [{ user: { login: 'coderabbitai[bot]' }, original_commit_id: 'reviewed-head' }],
-        'reviewed-head'
-      )
-    ).toBe(false)
-  })
-})
-
 describe('reviewedHeadDecision', () => {
   it('skips a head that already has the workflow marker', () => {
     const sha = 'abc123'
     expect(
       reviewedHeadDecision({
         sha,
-        issueComments: [{ user: { login: 'github-actions[bot]' }, body: fallbackMarker(sha) }],
-        reviewComments: []
+        issueComments: [{ user: { login: 'github-actions[bot]' }, body: fallbackMarker(sha) }]
       })
     ).toMatchObject({ skip: true })
   })
 
-  it('skips a head that already has Claude line comments', () => {
+  it('retries a head that has line comments but no finished marker', () => {
     expect(
       reviewedHeadDecision({
         sha: 'reviewed-head',
-        issueComments: [],
-        reviewComments: [
-          { user: { login: 'github-actions[bot]' }, original_commit_id: 'reviewed-head' }
-        ]
+        issueComments: []
       })
-    ).toMatchObject({ skip: true })
+    ).toMatchObject({ skip: false })
   })
 
-  it('reviews a new head even when an earlier review comment moved forward', () => {
+  it('reviews a new head even when an earlier head already has a marker', () => {
     expect(
       reviewedHeadDecision({
         sha: 'new-head',
-        issueComments: [],
-        reviewComments: [
-          {
-            user: { login: 'github-actions[bot]' },
-            commit_id: 'new-head',
-            original_commit_id: 'reviewed-head'
-          }
+        issueComments: [
+          { user: { login: 'github-actions[bot]' }, body: fallbackMarker('reviewed-head') }
         ]
       })
     ).toMatchObject({ skip: false })
+  })
+})
+
+describe('trimReviewThreads', () => {
+  it('keeps the fields a retry needs from paginated comments', () => {
+    expect(
+      trimReviewThreads([
+        [
+          {
+            id: 7,
+            in_reply_to_id: null,
+            user: { login: 'github-actions[bot]' },
+            path: 'scripts/coderabbit-limit.mjs',
+            line: 12,
+            original_commit_id: 'abc',
+            body: 'finding'
+          }
+        ]
+      ])
+    ).toEqual([
+      {
+        id: 7,
+        in_reply_to_id: null,
+        user: 'github-actions[bot]',
+        path: 'scripts/coderabbit-limit.mjs',
+        line: 12,
+        original_commit_id: 'abc',
+        body: 'finding'
+      }
+    ])
+  })
+})
+
+function runScript(args, env) {
+  const dir = mkdtempSync(join(tmpdir(), 'coderabbit-limit-'))
+  const output = join(dir, 'output')
+  writeFileSync(output, '')
+  const result = spawnSync(process.execPath, [script.pathname, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_OUTPUT: output, ...env }
+  })
+  return { result, output: readFileSync(output, 'utf8') }
+}
+
+describe('coderabbit-limit CLI', () => {
+  it('writes the workflow outputs for a rate-limit comment', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-event-'))
+    const eventPath = join(dir, 'event.json')
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        issue: { number: 15, pull_request: {} },
+        comment: { user: { login: 'coderabbitai[bot]' }, body: 'Review limit reached' }
+      })
+    )
+    const { result, output } = runScript([], {
+      GITHUB_EVENT_NAME: 'issue_comment',
+      GITHUB_EVENT_PATH: eventPath
+    })
+    expect(result.status).toBe(0)
+    expect(output).toContain('should_run=true')
+    expect(output).toContain('pr_number=15')
+  })
+
+  it('writes skip=false when a head has comments but no finished marker', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-dedup-'))
+    const issues = join(dir, 'issues.json')
+    const reviews = join(dir, 'reviews.json')
+    const threads = join(dir, 'threads.json')
+    writeFileSync(issues, '[[]]')
+    writeFileSync(
+      reviews,
+      JSON.stringify([
+        [{ user: { login: 'github-actions[bot]' }, original_commit_id: 'abc', body: 'finding' }]
+      ])
+    )
+    const { result, output } = runScript(['--dedup'], {
+      ISSUE_COMMENTS_PATH: issues,
+      REVIEW_COMMENTS_PATH: reviews,
+      REVIEW_THREADS_PATH: threads,
+      HEAD_SHA: 'abc'
+    })
+    expect(result.status).toBe(0)
+    expect(output).toContain('skip=false')
+    expect(JSON.parse(readFileSync(threads, 'utf8'))).toEqual([
+      {
+        id: null,
+        in_reply_to_id: null,
+        user: 'github-actions[bot]',
+        path: '',
+        line: null,
+        original_commit_id: 'abc',
+        body: 'finding'
+      }
+    ])
+  })
+
+  it('writes skip=true when the finished marker is already on the head', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-dedup-done-'))
+    const issues = join(dir, 'issues.json')
+    const reviews = join(dir, 'reviews.json')
+    writeFileSync(
+      issues,
+      JSON.stringify([[{ user: { login: 'github-actions[bot]' }, body: fallbackMarker('abc') }]])
+    )
+    writeFileSync(reviews, '[[]]')
+    const { result, output } = runScript(['--dedup'], {
+      ISSUE_COMMENTS_PATH: issues,
+      REVIEW_COMMENTS_PATH: reviews,
+      HEAD_SHA: 'abc'
+    })
+    expect(result.status).toBe(0)
+    expect(output).toContain('skip=true')
   })
 })
