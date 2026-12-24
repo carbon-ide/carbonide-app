@@ -218,6 +218,7 @@ function firstUsableComment(comments: string[], path: string): string | null {
   for (const body of comments) {
     if (
       shouldSkipComment(body) ||
+      isBareLegalNotice(body) ||
       isTypeComment(body) ||
       isPathComment(path, body) ||
       isCommentedOutStatement(body)
@@ -229,7 +230,7 @@ function firstUsableComment(comments: string[], path: string): string | null {
       continue
     }
     // A bare title over a license is often the project name, so a later comment describes the file better.
-    if (isLicenseComment(body) && !/[.!?]$/.test(sentence)) {
+    if (isBareTitle(sentence) && (isLicenseComment(body) || licenseLineIn(body) !== null)) {
       licenseTitle ??= sentence
       continue
     }
@@ -329,7 +330,15 @@ export function shouldSkipComment(body: string): boolean {
   ) {
     return true
   }
-  return isLicenseComment(text) && !describesMoreThanLicense(body)
+  return (
+    (isLicenseComment(text) && !describesMoreThanLicense(body)) ||
+    (opensLegalBlock(body) && licenseLineIn(body) !== null)
+  )
+}
+
+/** True for a sentence with no closing punctuation, such as a project name. */
+function isBareTitle(sentence: string | null): boolean {
+  return !!sentence && !/[.!?]$/.test(sentence)
 }
 
 /** True when a comment opens with a real description and only mentions its license later. */
@@ -341,8 +350,36 @@ function describesMoreThanLicense(body: string): boolean {
     !!sentence &&
     !isLicenseComment(firstLine) &&
     !isLicenseComment(sentence) &&
-    !isLicenseBoilerplate(firstLine) &&
-    !isLicenseBoilerplate(sentence)
+    !opensLegalBlock(body)
+  )
+}
+
+/** True when the first line or sentence of a comment is legal text, such as `ACME CONFIDENTIAL`. */
+function opensLegalBlock(body: string): boolean {
+  const description = descriptionOf(body)
+  return (
+    isLicenseBoilerplate(description.split('\n')[0] ?? '') ||
+    isLicenseBoilerplate(firstSentence(description) ?? '')
+  )
+}
+
+/** The first copyright or license line in `text`, which may still have its `//` markers. */
+function licenseLineIn(text: string): string | null {
+  for (const raw of text.split(/\r\n|\n|\r/)) {
+    const line = stripComment(raw.trim())
+    if (isLicenseComment(line)) {
+      return line
+    }
+  }
+  return null
+}
+
+/** A comment that is only a legal notice, with no copyright or license line to confirm it. */
+function isBareLegalNotice(body: string): boolean {
+  const text = body.replace(/\s+/g, ' ').trim()
+  return (
+    /^\([cC]\)\s*[\p{Lu}\d]/u.test(text) ||
+    /\bCONFIDENTIAL(?:\s+(?:AND|&)\s+PROPRIETARY)?[.!]?$/.test(text)
   )
 }
 
@@ -489,7 +526,16 @@ function readComment(
       }
       cursor = lineEnd
     }
-    return { body: lines.join('\n').trim(), end: cursor }
+    const body = lines.join('\n').trim()
+    if (opensLegalBlock(body) || isBareTitle(docSentence(body))) {
+      const blockEnd = consumeLineCommentBlock(source, cursor)
+      const license = licenseLineIn(source.slice(cursor, Math.min(blockEnd, cursor + COMMENT_LIMIT)))
+      if (license !== null) {
+        // Keep the license line with its opener or title, as in a block comment.
+        return { body: `${body}\n\n${license}`, end: blockEnd }
+      }
+    }
+    return { body, end: cursor }
   }
   if (source.startsWith('/*', pos)) {
     const close = source.indexOf('*/', pos + 2)

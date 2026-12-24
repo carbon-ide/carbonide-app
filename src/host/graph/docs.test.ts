@@ -767,18 +767,36 @@ describe('doc comments', () => {
       ['Released under the MIT License.', 'Copyright (c) 2026 Acme'],
       ['This software is released under the MIT License.', 'Copyright (c) 2026 Acme'],
       ['ACME CONFIDENTIAL', 'Copyright (c) 2026 Acme'],
-      ['ACME CONFIDENTIAL', '', 'Copyright (c) 2026 Acme']
+      ['ACME CONFIDENTIAL', '', 'Copyright (c) 2026 Acme'],
+      ['ACME CONFIDENTIAL', '© Acme Inc.'],
+      ['ACME CONFIDENTIAL', 'Do not share this file.', 'Copyright (c) 2026 Acme'],
+      ['The MIT License (MIT)', '', 'Copyright (c) 2026 Acme'],
+      ['(c) Acme Inc.'],
+      ['ACME CONFIDENTIAL']
     ]) {
       const block = ['/*', ...header.map((line) => ` * ${line}`), ' */']
-      expect(doc(block)).toBe('Date helpers.')
-      expect(doc(block, '')).toBeNull()
-    }
-    for (const first of ['(C) Copyright IBM Corp. 2026', '© Acme Inc.', 'Released under the MIT License.']) {
-      expect(doc([`// ${first}`, '// All rights reserved.'])).toBe('Date helpers.')
+      const lines = header.map((line) => `// ${line}`.trimEnd())
+      for (const comment of [block, lines]) {
+        expect(doc(comment), comment.join('\n')).toBe('Date helpers.')
+        expect(doc(comment, ''), comment.join('\n')).toBeNull()
+      }
     }
 
     const title = ['/*', ' * Acme Date', ' *', ' * Copyright (c) 2026 Acme', ' */']
     expect(doc(title)).toBe('Date helpers.')
+    for (const lines of [
+      ['// Acme Date', '// Copyright (c) 2026 Acme'],
+      ['// Acme Date', '//', '// Copyright (c) 2026 Acme']
+    ]) {
+      expect(doc(lines)).toBe('Date helpers.')
+      expect(doc(lines, '')).toBe('Acme Date')
+    }
+    expect(doc(['// Formats dates for the blog.', '// Copyright (c) 2026 Acme'])).toBe(
+      'Formats dates for the blog.'
+    )
+    expect(doc(['// Formats dates:', '// (a) short', '// (b) long', '// (c) Relative.'])).toBe(
+      'Formats dates: (a) short (b) long (c) Relative.'
+    )
     const described = ['/**', ' * Formats dates for the blog.', ' * @license MIT', ' */']
     expect(doc(described, '// Loaded first.')).toBe('Formats dates for the blog.')
   })
