@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -873,7 +873,7 @@ describe('host graph loads', () => {
       openTimeoutMs: 80,
       load: async (path) => {
         loads += 1
-        if (loads > 1) {
+        if (loads === 2) {
           await gate
         }
         return loadCompiledProject(path)
@@ -900,10 +900,14 @@ describe('host graph loads', () => {
     )
     await opening
     release?.()
+    await waitFor(() => loads > 2)
 
     expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
       type: 'project.rejected'
     })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
       started &&
         started.type === 'adapter.started' &&
@@ -1124,6 +1128,199 @@ describe('host graph loads', () => {
           (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
         )
     ).toBe(true)
+  })
+
+  it('stops a run started while detection of another project is rejected', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detect: async (root) => {
+        if (root === second) {
+          await gate
+          throw new Error('The compiler detector rejected.')
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({
+      id: 'kept',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Already running before detection',
+      permissionMode: 'auto'
+    })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Started while detection was pending',
+      permissionMode: 'auto'
+    })
+    const kept = recorder.responses.find(
+      (response) => response.id === 'kept' && response.type === 'adapter.started'
+    )
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
+      type: 'project.rejected'
+    })
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(
+      kept &&
+        kept.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === kept.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('keeps the open project run when an alias reopen is accepted', async () => {
+    const root = writeNextApp('alias-open')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-alias-')), 'project')
+    symlinkSync(root, alias)
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Stay through the alias reopen',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'run' && response.type === 'adapter.started'
+    )
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.opened',
+      root: alias
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      started &&
+        started.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('stops a run when the opened project alias is gone', async () => {
+    const root = writeNextApp('alias-close')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-close-alias-')), 'project')
+    symlinkSync(root, alias)
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: alias })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Leave when the alias is closed',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'run' && response.type === 'adapter.started'
+    )
+    rmSync(alias)
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(started?.type).toBe('adapter.started')
+  })
+
+  it('does not commit an open that finishes after the caller deadline', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      openCommitDeadlineMs: 40,
+      load: async (root) => {
+        if (root === second) {
+          await gate
+        }
+        return loadCompiledProject(root)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: first,
+      prompt: 'Stay if the later open is too late',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'run' && response.type === 'adapter.started'
+    )
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second }, Date.now() - 100)
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project could not be opened in time.'
+    })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      started &&
+        started.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(false)
   })
 
   it('records a retiring watcher flush without reloading the outgoing project', async () => {

@@ -22,7 +22,7 @@ import {
   type LoadResult
 } from './compilers'
 import { readLayout, writeLayoutCanvas } from './layout'
-import { outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
+import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
@@ -44,6 +44,7 @@ export type HostRuntimeOptions = {
   openTimeoutMs?: number
   detectTimeoutMs?: number
   reloadTimeoutMs?: number
+  openCommitDeadlineMs?: number
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -51,11 +52,12 @@ const WATCH_READY_TIMEOUT_MS = 4000
 const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
+const OPEN_COMMIT_DEADLINE_MS = 25000
 const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
-  handleRequest(request: HostRequest): Promise<void>
+  handleRequest(request: HostRequest, receivedAt?: number): Promise<void>
   notifyChanged(root: string, paths: string[]): void
   stop(): void
 } {
@@ -71,9 +73,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
   const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
+  const openCommitDeadlineMs = options.openCommitDeadlineMs ?? OPEN_COMMIT_DEADLINE_MS
 
   let count = 0
   let currentRoot: string | null = null
+  let canonicalCurrentRoot: string | null = null
   let pendingOpenRoot: string | null = null
   let deferredWatchFault: string | null = null
   let watcher: ProjectWatcher | null = null
@@ -253,6 +257,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     const root = currentRoot
     watcher = null
     currentRoot = null
+    canonicalCurrentRoot = null
     clearGraph()
     closingWatcher = closing
     closingRoot = root
@@ -328,7 +333,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
   }
 
-  async function handleRequest(request: HostRequest): Promise<void> {
+  async function handleRequest(request: HostRequest, receivedAt = Date.now()): Promise<void> {
     if (request.type === 'heartbeat') {
       send({ id: request.id, type: 'heartbeat', payload: nowHeartbeat() })
       return
@@ -401,7 +406,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'project.close') {
-      const releasedRoot = outgoingProjectRoot(currentRoot, null)
+      const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
       await closeWatcher()
       if (releasedRoot) {
         sessions.stopSessionsIn(releasedRoot)
@@ -423,6 +428,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         })
       ])
     } catch (error) {
+      sessions.stopSessionsStartedIn(
+        openMarker,
+        canonicalRoot(request.path),
+        canonicalCurrentRoot
+      )
       send({
         id: request.id,
         type: 'project.rejected',
@@ -435,6 +445,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
     }
     if (!check.ok) {
+      sessions.stopSessionsStartedIn(
+        openMarker,
+        canonicalRoot(request.path),
+        canonicalCurrentRoot
+      )
       send({ id: request.id, type: 'project.rejected', error: check.error, code: check.code })
       return
     }
@@ -449,9 +464,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         const failedDuringOpen = deferredWatchFault
         if (failedDuringOpen) {
           await closeWatcher()
-          sessions.stopSessionsIn(failedDuringOpen)
+          sessions.stopSessionsIn(canonicalRoot(failedDuringOpen))
         }
-        sessions.stopSessionsStartedIn(openMarker, request.path, currentRoot)
+        sessions.stopSessionsStartedIn(openMarker, canonicalRoot(request.path), canonicalCurrentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
@@ -461,15 +476,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
 
       const previousRoot = currentRoot
+      const previousCanonical = canonicalCurrentRoot
       await closeWatcher()
       if (nextWatcher.failed()) {
         await nextWatcher.close()
         await restoreWatch(previousRoot)
-        const lostRoot = outgoingProjectRoot(previousRoot, currentRoot)
-        if (lostRoot) {
-          sessions.stopSessionsIn(lostRoot)
+        if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
+          sessions.stopSessionsIn(previousCanonical)
         }
-        sessions.stopSessionsStartedIn(openMarker, request.path, currentRoot)
+        sessions.stopSessionsStartedIn(openMarker, canonicalRoot(request.path), canonicalCurrentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
@@ -478,31 +493,31 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         return
       }
       currentRoot = request.path
+      canonicalCurrentRoot = canonicalRoot(request.path)
       watcher = nextWatcher
       const opened = await publishUntilOwned(request.path, nextWatcher)
-      if (opened !== 'owned') {
+      const lateCommit = opened === 'owned' && Date.now() - receivedAt > openCommitDeadlineMs
+      if (opened !== 'owned' || lateCommit) {
         if (watcher === nextWatcher) {
           await closeWatcher()
         }
         await restoreWatch(previousRoot)
-        const lostRoot = outgoingProjectRoot(previousRoot, currentRoot)
-        if (lostRoot) {
-          sessions.stopSessionsIn(lostRoot)
+        if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
+          sessions.stopSessionsIn(previousCanonical)
         }
-        sessions.stopSessionsStartedIn(openMarker, request.path, currentRoot)
+        sessions.stopSessionsStartedIn(openMarker, canonicalRoot(request.path), canonicalCurrentRoot)
         send({
           id: request.id,
           type: 'project.rejected',
           error:
-            opened === 'timeout'
+            opened === 'timeout' || lateCommit
               ? 'The project could not be opened in time.'
               : 'The project could not be watched.'
         })
         return
       }
-      const outgoing = outgoingProjectRoot(previousRoot, request.path)
-      if (outgoing) {
-        sessions.stopSessionsIn(outgoing)
+      if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
+        sessions.stopSessionsIn(previousCanonical)
       }
       send({ id: request.id, type: 'project.opened', root: request.path })
     } finally {
@@ -521,7 +536,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       () => {
         resolveWatchFailure.get(nextWatcher)?.()
         if (watcher === nextWatcher) {
-          const failedRoot = outgoingProjectRoot(currentRoot, null)
+          const failedRoot = canonicalCurrentRoot ?? outgoingProjectRoot(currentRoot, null)
           if (failedRoot && !shouldStopSessionsOnWatchFault(failedRoot, pendingOpenRoot)) {
             deferredWatchFault = failedRoot
             return
@@ -578,6 +593,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         return
       }
       currentRoot = path
+      canonicalCurrentRoot = canonicalRoot(path)
       watcher = restored
       const restoredOpen = await publishUntilOwned(path, restored)
       if (restoredOpen !== 'owned') {
@@ -587,6 +603,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
     } catch {
       currentRoot = null
+      canonicalCurrentRoot = null
       watcher = null
       clearGraph()
     }
@@ -662,7 +679,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'layout.get' ||
         request.type === 'layout.set'
       ) {
-        enqueueProjectWork(() => handleRequest(request))
+        const receivedAt = Date.now()
+        enqueueProjectWork(() => handleRequest(request, receivedAt))
         return
       }
       void handleRequest(request)
