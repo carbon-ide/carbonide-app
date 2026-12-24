@@ -2577,6 +2577,102 @@ describe('createAgentRunHost', () => {
     expect(existsSync(join(project, 'notes.txt/inside'))).toBe(false)
   })
 
+  it.each(['tool folder', 'link'])('keeps a later %s inside a folder that an interrupted accept wrote', (kind) => {
+    if (kind === 'link' && !canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('later-entry')
+    writeFileSync(join(project, 'notes.txt'), 'keep\n')
+    git(project, ['add', 'notes.txt'])
+    git(project, ['commit', '-m', 'notes'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    rmSync(join(started.run.cwd, 'notes.txt'))
+    mkdirSync(join(started.run.cwd, 'notes.txt'))
+    writeFileSync(join(started.run.cwd, 'notes.txt/inside'), 'folder\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/notes.txt'), 'keep\n')
+    rmSync(join(project, 'notes.txt'))
+    mkdirSync(join(project, 'notes.txt'))
+    writeFileSync(join(project, 'notes.txt/inside'), 'folder\n')
+    const later = join(project, 'notes.txt', kind === 'link' ? 'later-link' : 'node_modules')
+    if (kind === 'link') {
+      symlinkSync('../package.json', later)
+    } else {
+      mkdirSync(later)
+      writeFileSync(join(later, 'private-data'), 'mine\n')
+    }
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['notes.txt', 'notes.txt/inside']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    const recovered = createAgentRunHost({ runsDir })
+    if (kind === 'link') {
+      expect(readlinkSync(later)).toBe('../package.json')
+    } else {
+      expect(readFileSync(join(later, 'private-data'), 'utf8')).toBe('mine\n')
+    }
+    expect(recovered.list()[0]?.warning).toContain('Later edits were left in place')
+    expect(readFileSync(join(runDir, 'accept-backup/notes.txt'), 'utf8')).toBe('keep\n')
+    expect(JSON.parse(readFileSync(metaPath, 'utf8')).applying).toBe(true)
+  })
+
+  it.each(['project folder', 'parent folder'])('does not restore through a %s that became a link', (kind) => {
+    if (!canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('linked-recovery')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const original = readFileSync(join(project, 'app/page.tsx'), 'utf8')
+    const edited = 'export default function Edited() { return null }\n'
+    const deletes = kind === 'parent folder'
+    if (deletes) {
+      rmSync(join(started.run.cwd, 'app/page.tsx'))
+    } else {
+      writeFileSync(join(started.run.cwd, 'app/page.tsx'), edited)
+    }
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/app'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/app/page.tsx'), original)
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['app/page.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    const other = mkdtempSync(join(tmpdir(), 'carbonide-other-'))
+    if (deletes) {
+      rmSync(join(project, 'app'), { recursive: true, force: true })
+      symlinkSync(other, join(project, 'app'))
+    } else {
+      writeNextFiles(other, 'Edited')
+      expect(readFileSync(join(other, 'app/page.tsx'), 'utf8')).toBe(edited)
+      renameSync(project, `${project}-moved`)
+      symlinkSync(other, project)
+    }
+    createAgentRunHost({ runsDir })
+    if (deletes) {
+      expect(readdirSync(other)).toEqual([])
+    } else {
+      expect(readFileSync(join(other, 'app/page.tsx'), 'utf8')).toBe(edited)
+    }
+    expect(JSON.parse(readFileSync(metaPath, 'utf8')).applying).toBe(true)
+  })
+
   it('restores a file when accept stopped after writing only part of the replacement folder', () => {
     const project = initGitProject('file-folder-partial')
     writeFileSync(join(project, 'notes.txt'), 'keep\n')

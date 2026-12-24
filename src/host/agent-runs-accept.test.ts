@@ -183,6 +183,49 @@ describe('accept rollback', () => {
     host.discard(started.run.id)
   })
 
+  it('keeps an edit saved during accept when a later accept write fails', () => {
+    const project = initProject()
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const page = join(project, 'app/page.tsx')
+    const value = join(project, 'lib/value.ts')
+    writeFileSync(join(started.run.cwd, 'app/new.tsx'), 'export const added = 1\n')
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    let saved = false
+    faults.beforeCopy = (to) => {
+      if (!saved && to.startsWith(join(project, 'lib'))) {
+        saved = true
+        expect(readFileSync(page, 'utf8')).toContain('Edited')
+        writeFileSync(page, 'export default function Later() { return null }\n')
+      }
+    }
+    faults.failRenameTo = value
+    const accepted = host.accept(started.run.id, project)
+    faults.beforeCopy = null
+    expect(saved).toBe(true)
+    expect(accepted.ok).toBe(false)
+    if (!accepted.ok) {
+      expect(accepted.error).toContain('Could not restore: app/page.tsx.')
+      expect(accepted.error).not.toContain('The open project is unchanged.')
+    }
+    expect(readFileSync(page, 'utf8')).toContain('Later')
+    expect(readFileSync(value, 'utf8')).toContain('value = 1')
+    expect(existsSync(join(project, 'app/new.tsx'))).toBe(false)
+    const runDir = join(runsDir, started.run.id)
+    expect(JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8')).applying).toBe(true)
+    expect(readFileSync(join(runDir, 'accept-backup/app/page.tsx'), 'utf8')).toContain('Open')
+    expect(host.discard(started.run.id).ok).toBe(false)
+    expect(host.discard(started.run.id).ok).toBe(true)
+    expect(readFileSync(page, 'utf8')).toContain('Later')
+  })
+
   it('removes an added file on rollback when the isolated copy changed after staging', () => {
     const project = initProject()
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))

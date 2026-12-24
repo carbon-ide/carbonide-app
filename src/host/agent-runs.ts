@@ -553,41 +553,60 @@ function restoreBackupMode(openRoot: string, backupRoot: string, relativePath: s
   }
 }
 
+function isRealFolder(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+// Accept refuses to replace a folder that holds tool folders or links, and it never writes either one.
+// Any such entry found during recovery was therefore added after accept started.
+function folderHasLaterEntries(folder: string, knownFolders: string[]): boolean {
+  let names: string[] = []
+  try {
+    names = readdirSync(folder)
+  } catch {
+    return true
+  }
+  return names.some((name) => {
+    const path = join(folder, name)
+    const known = knownFolders.filter((root) => exactEntry(root, name)).map((root) => join(root, name))
+    let stat
+    try {
+      stat = lstatSync(path)
+    } catch {
+      return true
+    }
+    if (stat.isDirectory()) {
+      const folders = known.filter(isRealFolder)
+      return shouldSkipRunEntry(name) || folders.length === 0 || folderHasLaterEntries(path, folders)
+    }
+    return !stat.isFile() || !known.some((entry) => sameEntryContent(path, entry))
+  })
+}
+
 function openPathHasLaterContents(
   openRoot: string,
   backupRoot: string,
   relativePath: string,
-  settled: Set<string>,
   runRoot?: string | null
 ): boolean {
-  const openPath = exactOpenPath(openRoot, relativePath)
-  if (!openPath) {
+  const openSpelling = caseFoldedRelativePath(openRoot, relativePath)
+  if (!openSpelling) {
     return false
   }
-  let stat
-  try {
-    stat = lstatSync(openPath)
-  } catch {
-    return false
-  }
-  if (!stat.isDirectory()) {
+  const openPath = join(openRoot, openSpelling)
+  if (!isRealFolder(openPath)) {
     return !sameBackupContent(openRoot, backupRoot, relativePath)
   }
-  let files: string[] = []
-  try {
-    files = walkTree(openPath, openPath, { files: [], links: {} }).files
-  } catch {
-    return true
+  const runSpelling = runRoot ? foldedRunPath(runRoot, openRoot, relativePath) : null
+  const known = [join(backupRoot, relativePath)]
+  if (runRoot && runSpelling) {
+    known.push(join(runRoot, runSpelling))
   }
-  return files.some((path) => {
-    const nested = `${relativePath}/${path}`
-    if (settled.has(nested) || sameBackupContent(openRoot, backupRoot, nested)) {
-      return false
-    }
-    // A nested file the run itself wrote is removed by this same recovery.
-    const runPath = runRoot ? exactOpenPath(runRoot, nested) : null
-    return !runPath || !sameEntryContent(join(openRoot, nested), runPath)
-  })
+  return folderHasLaterEntries(openPath, known.filter(isRealFolder))
 }
 
 function foldedRunPath(runRoot: string, openRoot: string, relativePath: string): string | null {
@@ -1937,6 +1956,10 @@ function restoreAcceptTargets(
     }
     const openPath = join(openRoot, relativePath)
     const backupPath = join(backupRoot, relativePath)
+    // Every restore below removes a folder in its way together with everything inside it.
+    if (isRealFolder(openPath) && openPathHasLaterContents(openRoot, backupRoot, relativePath, writtenRoot)) {
+      continue
+    }
     try {
       if (exactSpellingPresent(backupRoot, relativePath)) {
         if (occupantDiffersFromRun(openRoot, writtenRoot, relativePath)) {
@@ -2173,6 +2196,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       return { failed: [], leftAlone: [] }
     }
     const backupRoot = backupRootFor(record)
+    // A link at the saved path can lead to another project. Stay marked as interrupted and leave that project alone.
+    if (existsSync(record.canonicalRoot) && canonicalPath(record.canonicalRoot) !== record.canonicalRoot) {
+      return { failed: [...record.applyTargets], leftAlone: [] }
+    }
     // Accept removes the backup only after it has finished. A missing folder means there is nothing safe to put back.
     if (!existsSync(backupRoot)) {
       if (existsSync(record.canonicalRoot)) {
@@ -2190,7 +2217,6 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     const writtenRoot = existsSync(stagedRoot) ? stagedRoot : record.cwd
     const failed: string[] = []
     const leftAlone: string[] = []
-    const settled = new Set<string>()
     const restorePaths: string[] = []
     for (const relativePath of [...record.applyTargets].sort((left, right) => right.length - left.length)) {
       const startHash = record.snapshot[relativePath]
@@ -2205,6 +2231,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         openFolded ? join(record.canonicalRoot, openFolded) : null,
         runFolded ? join(writtenRoot, runFolded) : null
       )
+      if (
+        matchesReview &&
+        openFolded &&
+        isRealFolder(join(record.canonicalRoot, openFolded)) &&
+        openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, writtenRoot)
+      ) {
+        matchesReview = false
+      }
       // Accept deletes the old spelling before it writes the new one. If it stops between those steps, the original is simply missing.
       // A file the run still has, and the open project no longer has, is a later deletion.
       if (
@@ -2222,9 +2256,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         reviewReplacedFileWithFolder(writtenRoot, relativePath) &&
         Boolean(record.snapshot[relativePath]) &&
         pathPresent(join(backupRoot, relativePath)) &&
-        !openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, settled, writtenRoot)
+        !openPathHasLaterContents(record.canonicalRoot, backupRoot, relativePath, writtenRoot)
       ) {
         matchesReview = true
+      }
+      // Accept never writes through a linked folder, so a link above this path was put there afterwards.
+      if (relativePath.includes('/') && !destinationIsSafe(record.canonicalRoot, dirname(relativePath))) {
+        matchesReview = false
       }
       if (matchesStart) {
         const openPath = exactOpenPath(record.canonicalRoot, relativePath)
@@ -2259,8 +2297,6 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         for (const relativePath of restorePaths) {
           if (unrestored.includes(relativePath)) {
             failed.push(relativePath)
-          } else {
-            settled.add(relativePath)
           }
         }
       } catch {
@@ -2706,23 +2742,20 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             removeEmptyParents(openRoot, relativePath)
           }
         } catch (error) {
-          const unrestored = restoreAcceptTargets(
-            openRoot,
-            backupRoot,
-            targets,
-            record.cwd,
-            record.snapshot,
-            stagedRoot
-          )
+          // An editor can save one of these files while accept runs, so use the recovery that keeps later edits.
+          const recovery = restoreInterruptedAccept(record)
+          const unrestored = [...recovery.failed, ...recovery.leftAlone].sort()
           if (unrestored.length === 0) {
             record.applying = false
             record.applyTargets = []
-            try {
-              persist(record)
-            } catch {
-              // The project is restored. The next launch clears the flag if the record is stale.
-            }
-            // A file that was not restored still needs the staged copies for the next recovery.
+          }
+          try {
+            persist(record)
+          } catch {
+            // The next launch checks the project again if the record is stale.
+          }
+          // A file that was not restored still needs the staged copies for the next recovery.
+          if (unrestored.length === 0) {
             removeStaged()
           }
           const restored =
