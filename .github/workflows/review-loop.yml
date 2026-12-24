@@ -141,7 +141,7 @@ jobs:
             fi
           done < /tmp/permission-logins.txt
           COMMENTS_PATH=/tmp/issue-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
-          cutoff=$(git log "$HEAD_SHA" --format='%cI%x09%an' | awk -F '\t' '$2 != "github-actions[bot]" && $2 != "github-actions" { print $1; exit }')
+          cutoff=$(git log "$HEAD_SHA" --format='%cI%x09%an' | awk -F '\t' '!found && $2 != "github-actions[bot]" && $2 != "github-actions" { print $1; found = 1 }')
           echo "ROUND_CUTOFF=${cutoff}" >> "$GITHUB_ENV"
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/check-runs.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json

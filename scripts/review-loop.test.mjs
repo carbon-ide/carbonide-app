@@ -804,6 +804,10 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('Save the apply patch')
     expect(workflow).toContain('GH_TOKEN: ${{ github.token }}')
     expect(workflow).toContain('gh workflow run ci.yml')
+    expect(workflow).toContain(
+      "cutoff=$(git log \"$HEAD_SHA\" --format='%cI%x09%an' | awk -F '\\t' '!found && $2 != \"github-actions[bot]\" && $2 != \"github-actions\" { print $1; found = 1 }')"
+    )
+    expect(workflow).not.toContain('{ print $1; exit }')
     expect(workflow).not.toContain('NODE_PATH')
     expect(workflow).not.toContain('await using')
     expect(workflow).not.toContain('cursor_apply_coderabbit')
