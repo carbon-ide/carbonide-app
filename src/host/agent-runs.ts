@@ -990,7 +990,9 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
     if (!relativePath || pathSkipped(relativePath)) {
       continue
     }
-    overlayExistingPath(gitRoot, destRoot, onDiskRelativePath(gitRoot, relativePath, listings), skipped)
+    const diskPath = onDiskRelativePath(gitRoot, relativePath, listings)
+    matchDiskSpelling(destRoot, diskPath)
+    overlayExistingPath(gitRoot, destRoot, diskPath, skipped)
   }
   copyCheckedOutSubmodules(gitRoot, destRoot, skipped)
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
@@ -1061,7 +1063,37 @@ function copyTrackedWorkingFiles(
     } catch {
       // A missing tracked path is removed below.
     }
-    overlayExistingPath(gitRoot, destRoot, onDiskRelativePath(gitRoot, relativePath, listings), skipped)
+    const diskPath = onDiskRelativePath(gitRoot, relativePath, listings)
+    if (diskPath !== relativePath) {
+      matchDiskSpelling(destRoot, diskPath)
+    }
+    overlayExistingPath(gitRoot, destRoot, diskPath, skipped)
+  }
+}
+
+// On a disk that ignores case, the checkout uses git's spelling even when the project folder was renamed.
+// Accept compares exact names, so the isolated copy must start with the project's spelling.
+function matchDiskSpelling(destRoot: string, diskPath: string): void {
+  let current = destRoot
+  for (const part of diskPath.split('/').filter(Boolean)) {
+    const wanted = join(current, part)
+    if (!exactEntry(current, part)) {
+      const occupant = caseInsensitiveMatch(current, part)
+      if (!occupant || !sameDirectoryEntry(join(current, occupant), wanted)) {
+        return
+      }
+      const temp = join(current, `.carbonide-rename-${randomUUID()}`)
+      renameSync(join(current, occupant), temp)
+      renameSync(temp, wanted)
+    }
+    try {
+      if (!lstatSync(wanted).isDirectory()) {
+        return
+      }
+    } catch {
+      return
+    }
+    current = wanted
   }
 }
 

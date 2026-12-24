@@ -3485,6 +3485,49 @@ describe('createAgentRunHost', () => {
     expect(readFileSync(join(project, 'Components/Other.tsx'), 'utf8')).toContain('Other')
   })
 
+  it('accepts edits under a folder whose case on disk differs from git', () => {
+    const base = process.platform === 'linux' ? '/mnt/c/Users/Public' : tmpdir()
+    if (!existsSync(base)) {
+      return
+    }
+    const root = mkdtempSync(join(base, 'carbonide-folder-case-'))
+    try {
+      writeFileSync(join(root, 'CaseProbe'), '1')
+      if (!existsSync(join(root, 'caseprobe'))) {
+        return
+      }
+      const project = join(root, 'project')
+      mkdirSync(join(project, 'components'), { recursive: true })
+      writeNextFiles(project, 'folder-case')
+      writeFileSync(join(project, 'components/Button.tsx'), 'export const button = 1\n')
+      git(project, ['init'])
+      git(project, ['config', 'core.ignoreCase', 'true'])
+      git(project, ['config', 'user.email', 'carbonide@example.com'])
+      git(project, ['config', 'user.name', 'Carbonide'])
+      git(project, ['add', '.'])
+      git(project, ['commit', '-m', 'button'])
+      renameSync(join(project, 'components'), join(project, 'renaming'))
+      renameSync(join(project, 'renaming'), join(project, 'Components'))
+      const host = createAgentRunHost({ runsDir: join(root, 'runs') })
+      const started = host.start(project)
+      expect(started.ok, started.ok ? '' : started.error).toBe(true)
+      if (!started.ok) {
+        return
+      }
+      expect(readdirSync(started.run.cwd)).toContain('Components')
+      writeFileSync(join(started.run.cwd, 'Components/Button.tsx'), 'export const button = 2\n')
+      writeFileSync(join(started.run.cwd, 'Components/New.tsx'), 'export const added = 1\n')
+      expect(host.stop(started.run.id).ok).toBe(true)
+      const accepted = host.accept(started.run.id, project)
+      expect(accepted.ok, accepted.ok ? '' : accepted.error).toBe(true)
+      expect(readFileSync(join(project, 'Components/Button.tsx'), 'utf8')).toContain('button = 2')
+      expect(readFileSync(join(project, 'Components/New.tsx'), 'utf8')).toContain('added = 1')
+      expect(readdirSync(project).filter((name) => name.toLowerCase() === 'components')).toEqual(['Components'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   it('restores a case rename when the project disk ignores case and the runs disk does not', () => {
     const parent = '/mnt/c/Users/Public'
     if (!existsSync(parent)) {
