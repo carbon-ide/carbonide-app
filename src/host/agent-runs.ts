@@ -85,7 +85,21 @@ const META_NAME = 'run.json'
 const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
 const SKIPPED_PATHS_PREFIX = 'These paths were left out of the isolated copy:'
-const GIT_SAFE_ARGS = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
+const GIT_SAFE_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+  // git-lfs runs commands named in the project's own .git/config.
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.required=false'
+]
 const GIT_STATUS_TIMEOUT_MS = 60_000
 
 function canonicalPath(path: string): string {
@@ -158,6 +172,42 @@ function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnor
     ...gitPathList(worktreeRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard'])
   ]
   return [...new Set(listed.filter((path) => path && !kept.has(path) && !insideNestedGit(nestedRoot, path)))].sort()
+}
+
+function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string): string[] {
+  const ignored: string[] = []
+  for (const submodule of checkedOutSubmodulePaths(gitRoot)) {
+    const checkout = join(gitRoot, submodule)
+    const copy = join(treeRoot, submodule)
+    if (!existsSync(checkout) || !existsSync(copy)) {
+      continue
+    }
+    let files: string[] = []
+    try {
+      files = walkTree(copy, copy, { files: [], links: {} }).files
+    } catch {
+      continue
+    }
+    if (files.length === 0) {
+      continue
+    }
+    const listed = git(
+      checkout,
+      ['check-ignore', '-z', '--stdin', '--no-index'],
+      GIT_STATUS_TIMEOUT_MS,
+      `${files.join('\0')}\0`
+    )
+    if (listed.status === 1) {
+      continue
+    }
+    if (!listed.ok) {
+      throw new Error(listed.stderr || 'Ignored files could not be listed.')
+    }
+    for (const path of listed.stdout.split('\0').filter(Boolean)) {
+      ignored.push(`${submodule}/${path.replace(/\/+$/, '')}`)
+    }
+  }
+  return ignored
 }
 
 function trackedIgnoredPaths(gitRoot: string): string[] {
@@ -329,12 +379,14 @@ function walkTree(
   return found
 }
 
-function hashFile(path: string): string | null {
+function hashFile(path: string, includeMode = true): string | null {
   let fd: number | undefined
   try {
     const hash = createHash('sha256')
     const stat = lstatSync(path)
-    hash.update(`mode:${stat.mode & 0o777}\n`)
+    if (includeMode) {
+      hash.update(`mode:${stat.mode & 0o777}\n`)
+    }
     fd = openSync(path, 'r')
     const buffer = Buffer.alloc(64 * 1024)
     let bytes = 0
@@ -352,6 +404,51 @@ function hashFile(path: string): string | null {
       closeSync(fd)
     }
   }
+}
+
+function exactOpenPath(root: string, relativePath: string): string | null {
+  return pathExistsExact(root, relativePath) ? join(root, relativePath) : null
+}
+
+function sameEntryContent(left: string | null, right: string | null): boolean {
+  if (!left && !right) {
+    return true
+  }
+  if (!left || !right) {
+    return false
+  }
+  let leftStat
+  let rightStat
+  try {
+    leftStat = lstatSync(left)
+    rightStat = lstatSync(right)
+  } catch {
+    return false
+  }
+  if (leftStat.isSymbolicLink() || rightStat.isSymbolicLink()) {
+    return leftStat.isSymbolicLink() && rightStat.isSymbolicLink() && readlinkSync(left) === readlinkSync(right)
+  }
+  if (leftStat.isDirectory() || rightStat.isDirectory()) {
+    if (!leftStat.isDirectory() || !rightStat.isDirectory()) {
+      return false
+    }
+    const leftTree = walkTree(left, left, { files: [], links: {} })
+    const rightTree = walkTree(right, right, { files: [], links: {} })
+    const names = new Set([...leftTree.files, ...rightTree.files, ...Object.keys(leftTree.links), ...Object.keys(rightTree.links)])
+    return [...names].every((relativePath) =>
+      sameEntryContent(join(left, relativePath), join(right, relativePath))
+    )
+  }
+  if (!leftStat.isFile() || !rightStat.isFile()) {
+    return false
+  }
+  const leftHash = hashFile(left, false)
+  const rightHash = hashFile(right, false)
+  return Boolean(leftHash && rightHash && leftHash === rightHash)
+}
+
+function sameBackupContent(openRoot: string, backupRoot: string, relativePath: string): boolean {
+  return sameEntryContent(exactOpenPath(openRoot, relativePath), exactOpenPath(backupRoot, relativePath))
 }
 
 function snapshotTree(root: string, strict = false, skip?: (relativePath: string) => boolean): Record<string, string> {
@@ -808,11 +905,12 @@ function onDiskRelativePath(root: string, relativePath: string, listings: Map<st
   return resolved.join('/')
 }
 
-function copyCheckedOutSubmodules(gitRoot: string, destRoot: string, skipped: string[]): void {
+function checkedOutSubmodulePaths(gitRoot: string): string[] {
   const listed = git(gitRoot, ['ls-files', '-z', '-s'])
   if (!listed.ok) {
     throw new Error(listed.stderr || 'The tracked files could not be read.')
   }
+  const paths: string[] = []
   for (const entry of listed.stdout.split('\0').filter(Boolean)) {
     const tab = entry.indexOf('\t')
     if (tab < 0 || !entry.startsWith('160000 ')) {
@@ -822,6 +920,13 @@ function copyCheckedOutSubmodules(gitRoot: string, destRoot: string, skipped: st
     if (!relativePath || pathSkipped(relativePath)) {
       continue
     }
+    paths.push(relativePath)
+  }
+  return paths
+}
+
+function copyCheckedOutSubmodules(gitRoot: string, destRoot: string, skipped: string[]): void {
+  for (const relativePath of checkedOutSubmodulePaths(gitRoot)) {
     const source = join(gitRoot, relativePath)
     try {
       if (!lstatSync(source).isDirectory()) {
@@ -921,22 +1026,26 @@ function ignoredEntriesFor(record: RunRecord, root: 'cwd' | 'worktree'): string[
   if (record.isolation !== 'worktree' || !record.worktreeRoot) {
     return []
   }
-  const repoIgnored = ignoredRepoPaths(
-    record.worktreeRoot,
-    record.gitRoot ?? record.worktreeRoot,
-    record.trackedIgnoredAtStart
-  )
+  const repoIgnored = [
+    ...ignoredRepoPaths(
+      record.worktreeRoot,
+      record.gitRoot ?? record.worktreeRoot,
+      record.trackedIgnoredAtStart
+    ),
+    ...submoduleIgnoredRepoPaths(record.gitRoot ?? record.worktreeRoot, record.worktreeRoot)
+  ]
   if (root === 'worktree') {
-    return repoIgnored
+    return [...new Set(repoIgnored)].sort()
   }
   const prefix = worktreePrefix(record)
   if (!prefix || prefix === '.') {
-    return repoIgnored
+    return [...new Set(repoIgnored)].sort()
   }
-  return repoIgnored
+  return [...new Set(repoIgnored)]
     .filter((path) => path === prefix || path.startsWith(`${prefix}/`))
     .map((path) => (path === prefix ? '' : path.slice(prefix.length + 1)))
     .filter(Boolean)
+    .sort()
 }
 
 function repoRelativePath(record: RunRecord, relativePath: string, root: 'cwd' | 'worktree'): string {
@@ -1341,8 +1450,10 @@ function pathPresent(path: string): boolean {
 }
 
 function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: string[]): string[] {
-  const unrestored: string[] = []
   for (const relativePath of [...paths].sort((left, right) => right.length - left.length)) {
+    if (sameBackupContent(openRoot, backupRoot, relativePath)) {
+      continue
+    }
     const openPath = join(openRoot, relativePath)
     const backupPath = join(backupRoot, relativePath)
     try {
@@ -1363,10 +1474,10 @@ function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: strin
         removeEmptyParents(openRoot, relativePath)
       }
     } catch {
-      unrestored.push(relativePath)
+      // The list below keeps only paths that still differ from the backup.
     }
   }
-  return unrestored
+  return paths.filter((relativePath) => !sameBackupContent(openRoot, backupRoot, relativePath)).sort()
 }
 
 function applyIsolatedFile(
@@ -1415,6 +1526,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
   runsDir = canonicalPath(runsDir)
   const runs = new Map<string, RunRecord>()
+  const discardWarned = new Set<string>()
 
   function loadExisting(): void {
     let entries: string[] = []
@@ -1440,8 +1552,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         continue
       }
       if (record.applying) {
-        const unrestored = restoreInterruptedAccept(record)
-        if (unrestored.length === 0) {
+        const restored = restoreInterruptedAccept(record)
+        if (restored.failed.length === 0 && restored.leftAlone.length === 0) {
           record.applying = false
           record.applyTargets = []
           try {
@@ -1452,7 +1564,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         } else {
           record.warning = mergeWarning(
             record.warning,
-            `Accept was interrupted. Original files are in ${acceptBackupLocation(record)}.`
+            `Accept was interrupted. Original files are in ${backupRootFor(record)}.`
           )
         }
       }
@@ -1509,50 +1621,27 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return join(runDirFor(runsDir, record), 'accept-backup')
   }
 
-  function preservedAcceptBackup(record: RunRecord): string {
-    return join(runsDir, `${record.id}-accept-backup`)
-  }
-
-  function acceptBackupLocation(record: RunRecord): string {
-    const current = backupRootFor(record)
-    if (existsSync(current)) {
-      return current
-    }
-    const kept = preservedAcceptBackup(record)
-    return existsSync(kept) ? kept : current
-  }
-
-  function keepAcceptBackup(record: RunRecord): string {
-    const current = backupRootFor(record)
-    const kept = preservedAcceptBackup(record)
-    if (!existsSync(current)) {
-      return existsSync(kept) ? kept : current
-    }
-    rmSync(kept, { recursive: true, force: true })
-    renameSync(current, kept)
-    return kept
-  }
-
-  function restoreInterruptedAccept(record: RunRecord): string[] {
+  function restoreInterruptedAccept(record: RunRecord): { failed: string[]; leftAlone: string[] } {
     if (!record.applying || record.applyTargets.length === 0) {
-      return []
+      return { failed: [], leftAlone: [] }
     }
     const backupRoot = backupRootFor(record)
     // Accept removes the backup only after it has finished. A missing folder means there is nothing safe to put back.
-    if (!existsSync(backupRoot) || !existsSync(record.canonicalRoot)) {
-      return []
+    if (!existsSync(backupRoot)) {
+      return { failed: [], leftAlone: [] }
+    }
+    // The drive may be unplugged. Stay marked as interrupted until the project can be checked.
+    if (!existsSync(record.canonicalRoot)) {
+      return { failed: [...record.applyTargets], leftAlone: [] }
     }
     const failed: string[] = []
     const leftAlone: string[] = []
     for (const relativePath of [...record.applyTargets].sort((left, right) => right.length - left.length)) {
-      const openPath = join(record.canonicalRoot, relativePath)
-      const backupPath = join(backupRoot, relativePath)
-      const startHash = record.snapshot[relativePath]
-      const reviewHash = record.reviewSnapshot?.[relativePath]
-      const currentHash = openHashExact(record.canonicalRoot, relativePath)
-      const missing = !pathPresent(openPath)
-      const matchesStart = startHash === undefined ? missing : currentHash === startHash
-      const matchesReview = reviewHash === undefined ? missing : currentHash === reviewHash
+      const matchesStart = sameBackupContent(record.canonicalRoot, backupRoot, relativePath)
+      const matchesReview = sameEntryContent(
+        exactOpenPath(record.canonicalRoot, relativePath),
+        existsSync(record.cwd) ? exactOpenPath(record.cwd, relativePath) : null
+      )
       if (matchesStart) {
         continue
       }
@@ -1561,13 +1650,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         continue
       }
       try {
-        if (pathPresent(backupPath)) {
+        if (pathPresent(join(backupRoot, relativePath))) {
           const unrestored = restoreAcceptTargets(record.canonicalRoot, backupRoot, [relativePath])
           if (unrestored.length > 0) {
             failed.push(relativePath)
           }
-        } else if (startHash === undefined && pathPresent(openPath)) {
-          rmSync(openPath, { recursive: true, force: true })
+        } else if (!record.snapshot[relativePath] && pathExistsExact(record.canonicalRoot, relativePath)) {
+          rmSync(join(record.canonicalRoot, relativePath), { recursive: true, force: true })
           removeEmptyParents(record.canonicalRoot, relativePath)
         } else {
           // The original was in the start snapshot, so a missing backup must not delete the file.
@@ -1578,14 +1667,12 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
     }
     if (leftAlone.length > 0) {
-      // Discard removes the run folder. Keep the originals beside that folder.
-      const kept = failed.length === 0 ? keepAcceptBackup(record) : backupRoot
       record.warning = mergeWarning(
         record.warning,
-        `Accept was interrupted. Later edits were left in place. Original files are in ${kept}.`
+        `Accept was interrupted. Later edits were left in place. Original files are in ${backupRoot}.`
       )
     }
-    return failed
+    return { failed, leftAlone }
   }
 
   function drop(record: RunRecord): void {
@@ -1822,11 +1909,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       // Later checks use lstat, which would see a linked project folder as a link.
       openRoot = record.canonicalRoot
       if (record.applying) {
-        const unrestored = restoreInterruptedAccept(record)
-        if (unrestored.length > 0) {
+        const restored = restoreInterruptedAccept(record)
+        if (restored.failed.length > 0) {
           return {
             ok: false,
-            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${acceptBackupLocation(record)}.`
+            error: `Accept was interrupted. Could not restore: ${restored.failed.join(', ')}. Original files are in ${backupRootFor(record)}.`
           }
         }
         record.applying = false
@@ -1858,12 +1945,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           }
         }
         const current = snapshotRecordTree(record, record.cwd, 'cwd', true)
-        changed = visibleChanges(record, changedPathsFromSnapshots(record.snapshot, current), 'cwd')
+        const differing = changedPathsFromSnapshots(record.snapshot, current)
+        record.keptDeletedPaths = keptDeletedPathsFor(record, differing)
+        changed = visibleChanges(record, differing, 'cwd')
         if (!record.reviewSnapshot || !sameSnapshot(current, record.reviewSnapshot)) {
           record.reviewSnapshot = current
           record.outsideChanges = extraWorktreeChanges(record)
           record.ignoredFiles = ignoredFilesInCopy({ ...record, ignoredFiles: null })
-          record.keptDeletedPaths = keptDeletedPathsFor(record, changedPathsFromSnapshots(record.snapshot, current))
           persist(record)
           return {
             ok: false,
@@ -2046,12 +2134,18 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         return { ok: false, error: 'That agent run record is not valid.' }
       }
       if (record.applying) {
-        const unrestored = restoreInterruptedAccept(record)
-        if (unrestored.length > 0) {
-          return {
-            ok: false,
-            error: `Accept was interrupted. Could not restore: ${unrestored.join(', ')}. Original files are in ${acceptBackupLocation(record)}.`
+        const restored = restoreInterruptedAccept(record)
+        const kept = [...restored.failed, ...restored.leftAlone]
+        if (kept.length > 0 && !discardWarned.has(record.id)) {
+          discardWarned.add(record.id)
+          const error = `Accept was interrupted, and these files were not restored: ${kept.join(', ')}. The originals are in ${backupRootFor(record)}. Discard again to delete them.`
+          record.warning = mergeWarning(record.warning, error)
+          try {
+            persist(record)
+          } catch {
+            // The warning still reaches the caller even if the record cannot be rewritten.
           }
+          return { ok: false, error }
         }
         record.applying = false
         record.applyTargets = []

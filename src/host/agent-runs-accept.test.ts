@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const faults = {
   failBackup: false,
   failRenameTo: '' as string,
+  failRestoreTo: '' as string,
   failRestore: false
 }
 
@@ -24,9 +25,15 @@ vi.mock('node:fs', async (importOriginal) => {
     },
     renameSync: (from: string, to: string) => {
       if (faults.failRenameTo && String(to) === faults.failRenameTo) {
-        if (!faults.failRestore) {
+        faults.failRestore = true
+        if (!faults.failRestoreTo) {
           faults.failRenameTo = ''
         }
+        const error = new Error('ENOSPC') as NodeJS.ErrnoException
+        error.code = 'ENOSPC'
+        throw error
+      }
+      if (faults.failRestore && faults.failRestoreTo && String(to) === faults.failRestoreTo) {
         const error = new Error('ENOSPC') as NodeJS.ErrnoException
         error.code = 'ENOSPC'
         throw error
@@ -58,6 +65,13 @@ function initProject(): string {
 }
 
 describe('accept rollback', () => {
+  beforeEach(() => {
+    faults.failBackup = false
+    faults.failRenameTo = ''
+    faults.failRestoreTo = ''
+    faults.failRestore = false
+  })
+
   it('leaves the open project unchanged when a backup copy fails', () => {
     const project = initProject()
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
@@ -120,18 +134,22 @@ describe('accept rollback', () => {
     writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
     expect(host.stop(started.run.id).ok).toBe(true)
     faults.failRenameTo = join(project, 'lib/value.ts')
-    faults.failRestore = true
+    faults.failRestoreTo = join(project, 'app/page.tsx')
     const accepted = host.accept(started.run.id, project)
     expect(accepted.ok).toBe(false)
     if (!accepted.ok) {
       expect(accepted.error).toContain('Could not restore')
+      expect(accepted.error).toContain('app/page.tsx')
       expect(accepted.error).toContain('accept-backup')
+      expect(accepted.error).not.toContain('Could not restore: lib/value.ts')
     }
-    faults.failRenameTo = ''
-    faults.failRestore = false
-    writeFileSync(join(project, 'lib/value.ts'), 'export const value = 1\n')
-    rmSync(join(runsDir, started.run.id, 'accept-backup/lib/value.ts'), { force: true })
-    expect(host.discard(started.run.id).ok).toBe(true)
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Edited')
     expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
+    faults.failRenameTo = ''
+    faults.failRestoreTo = ''
+    faults.failRestore = false
+    writeFileSync(join(project, 'app/page.tsx'), 'export default function Open() { return null }\n')
+    expect(host.discard(started.run.id).ok).toBe(true)
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
   })
 })
