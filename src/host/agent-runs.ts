@@ -336,8 +336,13 @@ function git(
       errorCode === 'ETIMEDOUT'
         ? `Git took longer than ${timeout / 1000} seconds.`
         : (result.stderr || result.error?.message || '').trim(),
-    missing: errorCode === 'ENOENT'
+    missing: errorCode === 'ENOENT' || (result.status !== 0 && gitIsMacosStub(result.stderr ?? ''))
   }
+}
+
+// macOS ships a /usr/bin/git that only reports that the Command Line Tools are not installed.
+function gitIsMacosStub(stderr: string): boolean {
+  return /^xcode-select: .*no developer tools were found|^xcrun: error: invalid active developer path/im.test(stderr)
 }
 
 function gitFailureIsMissingRepo(stderr: string): boolean {

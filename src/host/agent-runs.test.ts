@@ -19,7 +19,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { IGNORED_FOLDER_WARNING, NON_GIT_WARNING } from '../shared/agent-runs'
+import { GIT_MISSING_WARNING, IGNORED_FOLDER_WARNING, NON_GIT_WARNING } from '../shared/agent-runs'
 import { createAgentRunHost } from './agent-runs'
 
 function git(cwd: string, args: string[]): string {
@@ -3483,6 +3483,38 @@ describe('createAgentRunHost', () => {
     createAgentRunHost({ runsDir })
     expect(readFileSync(join(project, 'components/Button.tsx'), 'utf8')).toBe(original)
     expect(readFileSync(join(project, 'Components/Other.tsx'), 'utf8')).toContain('Other')
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['is not on the path', null],
+    ['is the macOS stub without developer tools', 'xcode-select: note: No developer tools were found, requesting install.'],
+    [
+      'is the macOS stub with a missing tools folder',
+      'xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun'
+    ]
+  ])('copies the folder when git %s', (_label, message) => {
+    const project = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    writeNextFiles(project, 'nogit')
+    const bin = mkdtempSync(join(tmpdir(), 'carbonide-no-git-bin-'))
+    if (message) {
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\necho '${message}' >&2\nexit 1\n`, { mode: 0o755 })
+    }
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const previous = process.env.PATH
+    process.env.PATH = bin
+    try {
+      const started = host.start(project)
+      expect(started.ok, started.ok ? '' : started.error).toBe(true)
+      if (!started.ok) {
+        return
+      }
+      expect(started.run.isolation).toBe('copy')
+      expect(started.run.warning).toBe(GIT_MISSING_WARNING)
+      expect(folderBytes(started.run.cwd)).toEqual(folderBytes(project))
+      expect(host.discard(started.run.id).ok).toBe(true)
+    } finally {
+      process.env.PATH = previous
+    }
   })
 
   it('accepts edits under a folder whose case on disk differs from git', () => {
