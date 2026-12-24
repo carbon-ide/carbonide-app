@@ -180,7 +180,8 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = '
     const checkout = join(gitRoot, submodule)
     const copy = join(treeRoot, submodule)
     const repoPrefix = prefix ? `${prefix}/${submodule}` : submodule
-    if (!existsSync(checkout) || !existsSync(copy)) {
+    // An uninitialised submodule is an empty folder. Git then answers from the parent repo.
+    if (!existsSync(checkout) || !existsSync(copy) || !existsSync(join(checkout, '.git'))) {
       continue
     }
     ignored.push(...submoduleIgnoredRepoPaths(checkout, copy, repoPrefix))
@@ -992,8 +993,8 @@ function checkedOutSubmodulePaths(gitRoot: string): string[] {
     if (tab < 0 || !entry.startsWith('160000 ')) {
       continue
     }
-    const relativePath = entry.slice(tab + 1)
-    if (!relativePath || pathSkipped(relativePath)) {
+    const relativePath = entry.slice(tab + 1).replace(/\/+$/, '')
+    if (!relativePath || relativePath === '.' || pathSkipped(relativePath)) {
       continue
     }
     paths.push(relativePath)

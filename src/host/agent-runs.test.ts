@@ -2668,6 +2668,33 @@ describe('createAgentRunHost', () => {
     host.discard(started.run.id)
   })
 
+  it('starts a run when a submodule is not checked out', () => {
+    const child = mkdtempSync(join(tmpdir(), 'carbonide-sub-empty-child-'))
+    const parent = mkdtempSync(join(tmpdir(), 'carbonide-sub-empty-parent-'))
+    writeFileSync(join(child, 'index.ts'), 'export const ui = 1\n')
+    git(child, ['init'])
+    git(child, ['config', 'user.email', 'carbonide@example.com'])
+    git(child, ['config', 'user.name', 'Carbonide'])
+    git(child, ['add', '.'])
+    git(child, ['commit', '-m', 'child'])
+    writeNextFiles(parent, 'parent')
+    git(parent, ['init'])
+    git(parent, ['config', 'user.email', 'carbonide@example.com'])
+    git(parent, ['config', 'user.name', 'Carbonide'])
+    git(parent, ['add', '.'])
+    git(parent, ['commit', '-m', 'parent'])
+    git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'libs/ui'])
+    git(parent, ['commit', '-m', 'submodule'])
+    git(parent, ['submodule', 'deinit', '-f', 'libs/ui'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(parent)
+    expect(started.ok, started.ok ? '' : started.error).toBe(true)
+    if (started.ok) {
+      host.discard(started.run.id)
+    }
+  })
+
   it('matches recovered files by content when the mode differs', () => {
     if (process.platform === 'win32') {
       return
