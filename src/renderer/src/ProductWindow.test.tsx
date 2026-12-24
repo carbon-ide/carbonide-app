@@ -475,12 +475,14 @@ describe('ProductWindow', () => {
         {
           id: 'run-1',
           projectRoot: '/tmp/plain',
+          canonicalRoot: '/tmp/plain',
           cwd: '/tmp/carbonide-runs/run-1/workspace',
           isolation: 'copy',
           warning:
             'This folder is not a git repository. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.',
           status: 'review',
-          changed: ['app/page.tsx']
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
         }
       ]
     })
@@ -504,20 +506,24 @@ describe('ProductWindow', () => {
         {
           id: 'run-running',
           projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
           cwd: '/tmp/carbonide-runs/run-running/workspace',
           isolation: 'worktree',
           warning: null,
           status: 'running',
-          changed: []
+          changed: [],
+          changes: []
         },
         {
           id: 'run-other',
           projectRoot: '/tmp/other',
+          canonicalRoot: '/tmp/other',
           cwd: '/tmp/carbonide-runs/run-other/workspace',
           isolation: 'worktree',
           warning: null,
           status: 'review',
-          changed: ['app/page.tsx']
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
         }
       ]
     })
@@ -553,11 +559,13 @@ describe('ProductWindow', () => {
         {
           id: 'run-1',
           projectRoot: '/tmp/plain',
+          canonicalRoot: '/tmp/plain',
           cwd: '/tmp/carbonide-runs/run-1/workspace',
           isolation: 'copy',
           warning: null,
           status: 'review',
-          changed: ['app/page.tsx']
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'deleted' }]
         }
       ]
     })
@@ -575,6 +583,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
 
+    expect(await screen.findByText('deleted app/page.tsx')).toBeInTheDocument()
     const accept = await screen.findByRole('button', { name: 'Accept' })
     await user.click(accept)
     expect(accept).toBeDisabled()
@@ -594,11 +603,13 @@ describe('ProductWindow', () => {
         {
           id: 'run-running',
           projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
           cwd: '/tmp/carbonide-runs/run-running/workspace',
           isolation: 'worktree',
           warning: null,
           status: 'running',
-          changed: []
+          changed: [],
+          changes: []
         }
       ]
     })
@@ -621,20 +632,24 @@ describe('ProductWindow', () => {
         {
           id: 'run-a',
           projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
           cwd: '/tmp/carbonide-runs/run-a/tree',
           isolation: 'worktree',
           warning: null,
           status: 'review',
-          changed: ['app/page.tsx']
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
         },
         {
           id: 'run-b',
           projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
           cwd: '/tmp/carbonide-runs/run-b/tree',
           isolation: 'worktree',
           warning: null,
           status: 'review',
-          changed: ['app/other.tsx']
+          changed: ['app/other.tsx'],
+          changes: [{ path: 'app/other.tsx', kind: 'edited' }]
         }
       ]
     })
@@ -660,5 +675,28 @@ describe('ProductWindow', () => {
     await waitFor(() => {
       expect(acceptA).not.toBeDisabled()
     })
+  })
+
+  it('shows a run whose canonical path matches the open project', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-link',
+          projectRoot: '/tmp/linked-app',
+          canonicalRoot: '/tmp/mini-next',
+          cwd: '/tmp/carbonide-runs/run-link/tree',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    expect(await screen.findByRole('region', { name: 'Agent run review' })).toHaveTextContent('/tmp/linked-app')
   })
 })

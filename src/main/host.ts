@@ -57,7 +57,7 @@ type Pending = {
 
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
-const AGENT_RUN_TIMEOUT_MS = 180000
+const AGENT_RUN_TIMEOUT_MS = 240000
 
 export function createHostRuntime(options: {
   fork: () => HostChild

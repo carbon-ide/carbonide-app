@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import {
   HOST_MESSAGE,
   isAgentRunId,
@@ -108,8 +109,29 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     port?.postMessage(message)
   }
 
+  function canonicalOpenRoot(): string | null {
+    if (!currentRoot) {
+      return null
+    }
+    try {
+      return realpathSync(currentRoot)
+    } catch {
+      return currentRoot
+    }
+  }
+
+  function runsForOpenProject(): AgentRunList['runs'] {
+    const openCanonical = canonicalOpenRoot()
+    return agentRuns.list().map((run) => {
+      if (currentRoot && openCanonical && run.canonicalRoot === openCanonical) {
+        return { ...run, projectRoot: currentRoot }
+      }
+      return run
+    })
+  }
+
   function publishRuns(): AgentRunList {
-    const payload = { runs: agentRuns.list() }
+    const payload = { runs: runsForOpenProject() }
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'agent-run.updated', payload }
@@ -391,7 +413,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'agent-run.list') {
       try {
-        send({ id: request.id, type: 'agent-run.state', runs: agentRuns.list() })
+        send({ id: request.id, type: 'agent-run.state', runs: runsForOpenProject() })
       } catch (error) {
         send({
           id: request.id,
@@ -472,12 +494,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       try {
         const discarded = agentRuns.discard(request.runId)
         if (!discarded.ok) {
+          publishRuns()
           send({ id: request.id, type: 'agent-run.rejected', error: discarded.error })
           return
         }
         publishRuns()
         send({ id: request.id, type: 'agent-run.discarded' })
       } catch (error) {
+        publishRuns()
         send({
           id: request.id,
           type: 'agent-run.rejected',

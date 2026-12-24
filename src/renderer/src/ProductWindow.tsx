@@ -461,7 +461,10 @@ export function ProductWindow(): ReactElement {
           <div className="product-shell__chat-tab">Start the first graph</div>
           <div className="product-shell__chat-body">
             {agentRuns
-              .filter((run) => !projectRoot || run.projectRoot === projectRoot)
+              .filter(
+                (run) =>
+                  !projectRoot || run.projectRoot === projectRoot || run.canonicalRoot === projectRoot
+              )
               .map((run) => (
               <section key={run.id} className="product-shell__run" aria-label="Agent run review">
                 {run.warning ? (
@@ -478,9 +481,13 @@ export function ProductWindow(): ReactElement {
                 </p>
                 {run.changed.length > 0 ? (
                   <ul className="product-shell__run-files">
-                    {run.changed.map((path) => (
-                      <li key={path}>{path}</li>
-                    ))}
+                    {(run.changes.length > 0 ? run.changes : run.changed.map((path) => ({ path, kind: 'edited' as const }))).map(
+                      (change) => (
+                        <li key={change.path}>
+                          {change.kind === 'deleted' ? `deleted ${change.path}` : change.path}
+                        </li>
+                      )
+                    )}
                   </ul>
                 ) : null}
                 <div className="product-shell__run-actions">

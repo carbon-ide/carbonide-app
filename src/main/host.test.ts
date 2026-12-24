@@ -303,7 +303,9 @@ describe('createHostRuntime', () => {
           isolation: 'copy',
           warning: null,
           status: 'running',
-          changed: []
+          changed: [],
+          changes: [],
+          canonicalRoot: '/tmp/mini-next'
         }
       }
     })

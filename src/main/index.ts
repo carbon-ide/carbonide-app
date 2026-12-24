@@ -23,13 +23,16 @@ if (!singleInstance) {
 }
 
 app.on('second-instance', () => {
-  if (!mainWindow) {
-    return
-  }
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore()
-  }
-  mainWindow.focus()
+  void app.whenReady().then(() => {
+    if (!mainWindow) {
+      createWindow()
+      return
+    }
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore()
+    }
+    mainWindow.focus()
+  })
 })
 
 const host = createHostRuntime({

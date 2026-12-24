@@ -9,6 +9,9 @@ export type AgentRunStatus = (typeof AGENT_RUN_STATUSES)[number]
 export const NON_GIT_WARNING =
   'This folder is not a git repository. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
 
+export const GIT_MISSING_WARNING =
+  'Git is not installed, so Carbonide copied the files instead of creating a worktree. Accept or discard before the open project changes.'
+
 export const NO_COMMITS_WARNING =
   'This git repository has no commits, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
 
@@ -21,7 +24,16 @@ export function ignoredFilesWarning(paths: string[]): string | null {
   if (paths.length === 0) {
     return null
   }
-  return `${IGNORED_FILES_PREFIX} ${paths.join(', ')}.`
+  const shown = paths.slice(0, 5).join(', ')
+  const rest = paths.length > 5 ? ` and ${paths.length - 5} more` : ''
+  return `${IGNORED_FILES_PREFIX} ${shown}${rest}.`
+}
+
+export type AgentRunChangeKind = 'added' | 'edited' | 'deleted'
+
+export type AgentRunChange = {
+  path: string
+  kind: AgentRunChangeKind
 }
 
 export type AgentRunSnapshot = {
@@ -32,6 +44,8 @@ export type AgentRunSnapshot = {
   warning: string | null
   status: AgentRunStatus
   changed: string[]
+  changes: AgentRunChange[]
+  canonicalRoot: string
 }
 
 export type AgentRunList = {
@@ -70,7 +84,16 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     (run.warning === null || typeof run.warning === 'string') &&
     isAgentRunStatus(run.status) &&
     Array.isArray(run.changed) &&
-    run.changed.every((path) => typeof path === 'string')
+    run.changed.every((path) => typeof path === 'string') &&
+    Array.isArray(run.changes) &&
+    run.changes.every(
+      (change) =>
+        change &&
+        typeof change.path === 'string' &&
+        (change.kind === 'added' || change.kind === 'edited' || change.kind === 'deleted')
+    ) &&
+    typeof run.canonicalRoot === 'string' &&
+    run.canonicalRoot.length > 0
   )
 }
 

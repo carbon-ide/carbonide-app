@@ -856,7 +856,9 @@ describe('agent run isolation', () => {
             isolation: 'copy',
             warning: null,
             status: 'review',
-            changed: []
+            changed: [],
+            changes: [],
+            canonicalRoot: root
           }
         }),
         stop: () => ({ ok: false, error: 'unused' }),
