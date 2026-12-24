@@ -1,20 +1,29 @@
 name: Claude review fallback
 
 # CodeRabbit stays the primary reviewer. This workflow starts one Claude review
-# only when CodeRabbit says the included review limit is reached, or when a
-# maintainer dispatches a review. It does not review every push. Claude does
-# not review a head that CodeRabbit already finished reviewing.
+# only when CodeRabbit says the included review limit is reached. A manual
+# workflow dispatch does not start a review. It does not review every push.
+# Claude does not review a head that CodeRabbit already finished reviewing.
 #
-# issue_comment, check_run, and workflow_dispatch run from the default branch
-# after this file is on main. A finished review is recorded once per pull
-# request head and merge base. A later head, or the same head against a new
-# merge base, can be reviewed again. A partial review that posted line comments
-# without the finished marker is retried, and the retry reads the existing
-# line comments, including whether each thread is resolved.
+# issue_comment, check_run, and the rate-limit relay dispatch run from the
+# default branch after this file is on main. claude-code-action cannot run on
+# a check_run event, so that check still relays through workflow_dispatch.
+# The decision script refuses a dispatch whose sender is not github-actions.
+# A finished review is recorded once per pull request head and merge base. A
+# later head, or the same head against a new merge base, can be reviewed again.
+# A partial review that posted line comments without the finished marker is
+# retried, and the retry reads the existing line comments, including whether
+# each thread is resolved.
 #
 # A CodeRabbit rate-limit check starts a review of the pull request's current
 # head. The diff is pinned to that head and the merge base captured for it.
 # The line comments are pinned to that head.
+#
+# When Claude is about to review, the job posts the documented CodeRabbit
+# pause comment and waits until CodeRabbit shows the review as paused. When
+# the job ends, including on failure, it posts the documented resume comment
+# if this job posted the pause. A pull request that was already paused stays
+# paused.
 #
 # Model and effort are pinned in the Compose Claude args step:
 #   --model claude-opus-5-6 --effort max
@@ -31,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Pull request number to review
+        description: Pull request number relayed from a CodeRabbit rate-limit check. A manual dispatch does not start a review.
         required: true
         type: number
 
@@ -79,7 +88,7 @@ jobs:
       - name: Decide whether the rate-limit check should start a review
         id: decide
         run: node scripts/coderabbit-limit.mjs
-      - name: Dispatch the fallback review
+      - name: Relay the rate-limit check
         if: steps.decide.outputs.should_run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -205,14 +214,44 @@ jobs:
             PULL_REVIEWS_PATH=/tmp/pull-reviews.json \
             node scripts/coderabbit-limit.mjs --dedup
 
-      - uses: actions/checkout@v7
+      - name: Pause CodeRabbit for the Claude review
+        id: pause
         if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" > /tmp/pause-check-runs.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
+          if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --paused; then
+            echo "CodeRabbit is already paused on pull request ${PR_NUMBER}"
+            echo "resume=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'
+          echo "resume=true" >> "$GITHUB_OUTPUT"
+          for _ in $(seq 1 18); do
+            sleep 10
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" > /tmp/pause-check-runs.json
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
+            if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --paused; then
+              echo "CodeRabbit paused pull request ${PR_NUMBER}"
+              exit 0
+            fi
+          done
+          echo "CodeRabbit did not pause pull request ${PR_NUMBER}"
+          exit 1
+
+      - uses: actions/checkout@v7
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         with:
           ref: ${{ steps.pr.outputs.head_sha }}
           fetch-depth: 0
 
       - name: Fetch the captured comparison base
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         env:
           BASE_SHA: ${{ steps.comparison.outputs.base_sha }}
         run: |
@@ -223,6 +262,7 @@ jobs:
         if: >
           steps.pr.outputs.skip != 'true' &&
           steps.dedup.outputs.skip != 'true' &&
+          steps.pause.outcome == 'success' &&
           github.event_name == 'workflow_dispatch'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -238,13 +278,13 @@ jobs:
           done
 
       - uses: actions/setup-node@v7
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         with:
           node-version: '22'
 
       - name: Install Claude Code that supports Opus 5.6
         id: claude
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         run: |
           set -euo pipefail
           npm install -g @anthropic-ai/claude-code@2.1.357
@@ -252,7 +292,7 @@ jobs:
           echo "path=$(command -v claude)" >> "$GITHUB_OUTPUT"
 
       - name: Confirm the Claude credential is present
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
@@ -268,6 +308,7 @@ jobs:
         if: >
           steps.pr.outputs.skip != 'true' &&
           steps.dedup.outputs.skip != 'true' &&
+          steps.pause.outcome == 'success' &&
           github.event_name == 'workflow_dispatch'
         env:
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -317,7 +358,7 @@ jobs:
 
       - name: Compose Claude args
         id: args
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         run: |
           set -euo pipefail
           # Pin model and effort here. Change --effort to low, medium, high, xhigh, or max.
@@ -333,7 +374,7 @@ jobs:
 
       - name: Review the pull request
         id: review
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -365,7 +406,7 @@ jobs:
             If there are no findings, say so in your final reply. Do not post a pull request approval.
 
       - name: Fail if Claude did not actually review
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success'
         env:
           EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
         run: |
@@ -377,7 +418,7 @@ jobs:
           echo "Claude review execution file is present"
 
       - name: Record the reviewed head
-        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.review.outcome == 'success' && steps.review.outputs.execution_file != ''
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success' && steps.review.outcome == 'success' && steps.review.outputs.execution_file != ''
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -388,3 +429,12 @@ jobs:
           gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
             -f body="Claude fallback review finished for \`${HEAD_SHA}\` against \`${BASE_SHA}\`. The pull request owner should read each line comment, apply valid findings, reply, and resolve the thread. Do not merge from this review.
           <!-- claude-review-fallback:${HEAD_SHA}:${BASE_SHA} -->"
+
+      - name: Resume CodeRabbit after the Claude review
+        if: always() && steps.pause.outputs.resume == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai resume'

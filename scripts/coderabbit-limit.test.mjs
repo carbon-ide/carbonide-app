@@ -7,8 +7,11 @@ import { describe, expect, it } from 'vitest'
 import {
   alreadyReviewedHead,
   checkIndicatesFinishedReview,
+  checkIndicatesPausedReview,
   checkIndicatesRateLimit,
   codeRabbitFinishedHead,
+  codeRabbitReviewsPaused,
+  commentIndicatesPausedReview,
   commentIndicatesRateLimit,
   decideFallback,
   exportReviewThreads,
@@ -131,13 +134,31 @@ describe('decideFallback', () => {
     ).toBe(false)
   })
 
-  it('starts a manual dispatch for the requested pull request', () => {
+  it('refuses a manual dispatch even when a pull request number is given', () => {
     expect(
       decideFallback({
         eventName: 'workflow_dispatch',
-        payload: { inputs: { pr_number: '15' } }
+        payload: {
+          sender: { login: 'lejio' },
+          inputs: { pr_number: '15' }
+        }
       })
-    ).toMatchObject({ shouldRun: true, prNumber: 15, reason: 'manual dispatch' })
+    ).toMatchObject({
+      shouldRun: false,
+      reason: 'manual workflow dispatch does not start a Claude review'
+    })
+  })
+
+  it('starts a review only for the rate-limit check relay dispatch', () => {
+    expect(
+      decideFallback({
+        eventName: 'workflow_dispatch',
+        payload: {
+          sender: { login: 'github-actions[bot]' },
+          inputs: { pr_number: '15' }
+        }
+      })
+    ).toMatchObject({ shouldRun: true, prNumber: 15, reason: 'CodeRabbit rate-limit check relay' })
   })
 
   it('starts a review when CodeRabbit edits its own rate-limit comment', () => {
@@ -189,11 +210,14 @@ describe('decideFallback', () => {
     ).toBe(false)
   })
 
-  it('rejects a dispatch with an invalid pull request number', () => {
+  it('rejects a relay dispatch with an invalid pull request number', () => {
     expect(
       decideFallback({
         eventName: 'workflow_dispatch',
-        payload: { inputs: { pr_number: 'nope' } }
+        payload: {
+          sender: { login: 'github-actions[bot]' },
+          inputs: { pr_number: 'nope' }
+        }
       }).shouldRun
     ).toBe(false)
   })
@@ -796,6 +820,54 @@ describe('coderabbit-limit CLI', () => {
     expect(output).toContain('skip=false')
   })
 
+  it('exits 0 from --paused only when CodeRabbit shows the review as paused', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-paused-'))
+    const checks = join(dir, 'checks.json')
+    const comments = join(dir, 'comments.json')
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              output: { title: 'Review paused' }
+            }
+          ]
+        }
+      ])
+    )
+    writeFileSync(comments, '[[]]')
+    const paused = runScript(['--paused'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(paused.result.status).toBe(0)
+    expect(paused.output).toContain('paused=true')
+
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              output: { title: 'Review rate limited' }
+            }
+          ]
+        }
+      ])
+    )
+    const open = runScript(['--paused'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(open.result.status).toBe(1)
+    expect(open.output).toContain('paused=false')
+  })
+
   it('runs the CLI when the script path contains a space', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit limit '))
     const copy = join(dir, 'coderabbit-limit.mjs')
@@ -843,5 +915,131 @@ describe('fallback review diff', () => {
     expect(workflow).toContain('pulls/${PR_NUMBER}/reviews')
     expect(workflow).toContain('CHECK_RUNS_PATH=/tmp/check-runs.json')
     expect(workflow).toContain('PULL_REVIEWS_PATH=/tmp/pull-reviews.json')
+  })
+
+  it('refuses a manual dispatch and pauses CodeRabbit around the Claude review', () => {
+    const workflow = readFileSync(
+      fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
+      'utf8'
+    )
+    expect(workflow).toContain('A manual dispatch does not start a review')
+    expect(workflow).toContain("-f body='@coderabbitai pause'")
+    expect(workflow).toContain("-f body='@coderabbitai resume'")
+    expect(workflow).toContain("always() && steps.pause.outputs.resume == 'true'")
+    expect(workflow).toContain('node scripts/coderabbit-limit.mjs --paused')
+    expect(workflow).toContain('--model claude-opus-5-6 --effort max')
+  })
+})
+
+describe('codeRabbitReviewsPaused', () => {
+  it('treats a CodeRabbit pause check or pause comment as paused', () => {
+    expect(
+      checkIndicatesPausedReview({
+        name: 'CodeRabbit',
+        app: { slug: 'coderabbitai' },
+        output: { title: 'Review paused' }
+      })
+    ).toBe(true)
+    expect(
+      commentIndicatesPausedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: '## Reviews paused'
+      })
+    ).toBe(true)
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: []
+      })
+    ).toBe(false)
+  })
+
+  it('uses the latest CodeRabbit check instead of an older pause check', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              },
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 1,
+            updated_at: '2026-12-24T01:00:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '## Reviews paused'
+          },
+          {
+            id: 2,
+            updated_at: '2026-12-24T02:00:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '## Review limit reached'
+          }
+        ]
+      })
+    ).toBe(false)
+  })
+
+  it('treats a current pause comment as paused even if the latest check is the rate limit', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 3,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '## Reviews paused'
+          }
+        ]
+      })
+    ).toBe(true)
+  })
+
+  it('ignores a pause title from another app', () => {
+    expect(
+      checkIndicatesPausedReview({
+        name: 'CodeRabbit',
+        app: { slug: 'other-app' },
+        output: { title: 'Review paused' }
+      })
+    ).toBe(false)
   })
 })

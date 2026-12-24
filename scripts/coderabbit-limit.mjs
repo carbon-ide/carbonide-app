@@ -7,8 +7,13 @@ const MARKER_AUTHORS = new Set(['github-actions[bot]'])
 const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
+const PAUSED_CHECK_TITLE = 'Review paused'
+const PAUSED_COMMENT = /reviews paused/i
+const RELAY_DISPATCH_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
+export const CODERABBIT_PAUSE_COMMENT = '@coderabbitai pause'
+export const CODERABBIT_RESUME_COMMENT = '@coderabbitai resume'
 const NON_LIMIT_CHECK_TITLES = new Set([
-  'Review paused',
+  PAUSED_CHECK_TITLE,
   'Review skipped',
   ...FINISHED_CHECK_TITLES
 ])
@@ -98,6 +103,57 @@ export function alreadyReviewedHead(comments, sha, baseSha) {
   )
 }
 
+export function checkIndicatesPausedReview(check) {
+  const name = String(check?.name ?? '')
+  const title = String(check?.title ?? check?.output?.title ?? '')
+  const app = String(check?.app?.slug ?? '')
+  if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
+  return title === PAUSED_CHECK_TITLE
+}
+
+export function commentIndicatesPausedReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  return PAUSED_COMMENT.test(String(comment?.body ?? ''))
+}
+
+function checkTime(check) {
+  return String(check?.completed_at ?? check?.started_at ?? '')
+}
+
+export function latestCodeRabbitCheck(checks) {
+  const runs = flattenCheckRuns(checks).filter(
+    (check) =>
+      String(check?.name ?? '') === 'CodeRabbit' &&
+      String(check?.app?.slug ?? '') === CODERABBIT_APP_SLUG
+  )
+  if (runs.length === 0) return null
+  return runs.sort((left, right) => {
+    const byTime = checkTime(left).localeCompare(checkTime(right))
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+export function latestCodeRabbitComment(comments) {
+  const matches = flattenComments(comments).filter((comment) =>
+    isCodeRabbitLogin(comment?.user?.login)
+  )
+  if (matches.length === 0) return null
+  return matches.sort((left, right) => {
+    const byTime = String(left?.updated_at ?? left?.created_at ?? '').localeCompare(
+      String(right?.updated_at ?? right?.created_at ?? '')
+    )
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+export function codeRabbitReviewsPaused({ checks, comments }) {
+  if (checkIndicatesPausedReview(latestCodeRabbitCheck(checks))) return true
+  return commentIndicatesPausedReview(latestCodeRabbitComment(comments))
+}
+
 export function reviewedHeadDecision({ issueComments, checks, reviews, sha, baseSha }) {
   const head = String(sha ?? '')
   const base = String(baseSha ?? '')
@@ -163,11 +219,15 @@ function run(prNumber, headSha, reason) {
 
 export function decideFallback({ eventName, payload }) {
   if (eventName === 'workflow_dispatch') {
+    const sender = String(payload?.sender?.login ?? '')
+    if (!RELAY_DISPATCH_LOGINS.has(sender)) {
+      return skip('manual workflow dispatch does not start a Claude review')
+    }
     const prNumber = Number(payload?.inputs?.pr_number)
     if (!Number.isInteger(prNumber) || prNumber < 1) {
       return skip('workflow_dispatch is missing a pull request number')
     }
-    return run(prNumber, null, 'manual dispatch')
+    return run(prNumber, null, 'CodeRabbit rate-limit check relay')
   }
 
   if (eventName === 'issue_comment') {
@@ -254,9 +314,26 @@ function mainDedup() {
   writeDedupOutputs(decision)
 }
 
+function mainPaused() {
+  const paused = codeRabbitReviewsPaused({
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH)
+  })
+  console.log(paused ? 'CodeRabbit reviews are paused' : 'CodeRabbit reviews are not paused')
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `paused=${paused ? 'true' : 'false'}\n`)
+  }
+  process.exit(paused ? 0 : 1)
+}
+
 function main() {
   if (process.argv.includes('--dedup')) {
     mainDedup()
+    return
+  }
+  if (process.argv.includes('--paused')) {
+    mainPaused()
     return
   }
 
