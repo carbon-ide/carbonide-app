@@ -2,7 +2,8 @@ name: Claude review fallback
 
 # CodeRabbit stays the primary reviewer. This workflow starts one Claude review
 # only when CodeRabbit says the included review limit is reached, or when a
-# maintainer dispatches a review. It does not review every push.
+# maintainer dispatches a review. It does not review every push. Claude does
+# not review a head that CodeRabbit already finished reviewing.
 #
 # issue_comment, check_run, and workflow_dispatch run from the default branch
 # after this file is on main. A finished review is recorded once per pull
@@ -153,7 +154,7 @@ jobs:
           git fetch --no-tags origin "$HEAD_SHA" "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           echo "base_sha=$(git merge-base "origin/${BASE_REF}" "$HEAD_SHA")" >> "$GITHUB_OUTPUT"
 
-      - name: Skip a head that Claude already finished reviewing
+      - name: Skip a head that CodeRabbit or Claude already finished reviewing
         id: dedup
         if: steps.pr.outputs.skip != 'true'
         env:
@@ -165,6 +166,8 @@ jobs:
           set -euo pipefail
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" > /tmp/review-comments.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" > /tmp/check-runs.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
           gh api graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
@@ -198,6 +201,8 @@ jobs:
             REVIEW_COMMENTS_PATH=/tmp/review-comments.json \
             REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
+            CHECK_RUNS_PATH=/tmp/check-runs.json \
+            PULL_REVIEWS_PATH=/tmp/pull-reviews.json \
             node scripts/coderabbit-limit.mjs --dedup
 
       - uses: actions/checkout@v7

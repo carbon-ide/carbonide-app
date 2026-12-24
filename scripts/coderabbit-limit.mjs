@@ -6,12 +6,11 @@ const CODERABBIT_APP_SLUG = 'coderabbitai'
 const MARKER_AUTHORS = new Set(['github-actions[bot]'])
 const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
+const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
 const NON_LIMIT_CHECK_TITLES = new Set([
   'Review paused',
   'Review skipped',
-  'Finished',
-  'Review completed',
-  'Review approved'
+  ...FINISHED_CHECK_TITLES
 ])
 
 export function isCodeRabbitLogin(login) {
@@ -30,6 +29,51 @@ export function checkIndicatesRateLimit(check) {
   if (app !== CODERABBIT_APP_SLUG) return false
   if (NON_LIMIT_CHECK_TITLES.has(title)) return false
   return title === RATE_LIMIT_CHECK_TITLE
+}
+
+export function checkIndicatesFinishedReview(check, sha) {
+  const head = String(sha ?? '')
+  const name = String(check?.name ?? '')
+  const title = String(check?.title ?? check?.output?.title ?? '')
+  const app = String(check?.app?.slug ?? '')
+  const status = String(check?.status ?? '')
+  const conclusion = String(check?.conclusion ?? '')
+  const checkHead = String(check?.head_sha ?? '')
+  if (!head) return false
+  if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
+  if (status && status !== 'completed') return false
+  if (conclusion && conclusion !== 'success') return false
+  if (checkHead && checkHead !== head) return false
+  return FINISHED_CHECK_TITLES.has(title)
+}
+
+export function flattenCheckRuns(pages) {
+  if (!Array.isArray(pages)) {
+    return Array.isArray(pages?.check_runs) ? pages.check_runs : []
+  }
+  return pages.flatMap((page) => {
+    if (Array.isArray(page)) return page
+    if (Array.isArray(page?.check_runs)) return page.check_runs
+    return page ? [page] : []
+  })
+}
+
+export function reviewIndicatesFinishedHead(review, sha) {
+  const head = String(sha ?? '')
+  if (!head) return false
+  if (!isCodeRabbitLogin(review?.user?.login)) return false
+  if (String(review?.state ?? '') === 'PENDING') return false
+  return String(review?.commit_id ?? '') === head
+}
+
+export function codeRabbitFinishedHead({ checks, reviews, sha }) {
+  const head = String(sha ?? '')
+  if (!head) return false
+  if (flattenCheckRuns(checks).some((check) => checkIndicatesFinishedReview(check, head))) {
+    return true
+  }
+  return flattenComments(reviews).some((review) => reviewIndicatesFinishedHead(review, head))
 }
 
 export function fallbackMarker(sha, baseSha) {
@@ -54,7 +98,7 @@ export function alreadyReviewedHead(comments, sha, baseSha) {
   )
 }
 
-export function reviewedHeadDecision({ issueComments, sha, baseSha }) {
+export function reviewedHeadDecision({ issueComments, checks, reviews, sha, baseSha }) {
   const head = String(sha ?? '')
   const base = String(baseSha ?? '')
   if (!head) {
@@ -62,6 +106,9 @@ export function reviewedHeadDecision({ issueComments, sha, baseSha }) {
   }
   if (!base) {
     return { skip: false, reason: 'missing base sha' }
+  }
+  if (codeRabbitFinishedHead({ checks, reviews, sha: head })) {
+    return { skip: true, reason: `CodeRabbit already reviewed ${head}` }
   }
   if (alreadyReviewedHead(issueComments, head, base)) {
     return { skip: true, reason: `Claude already reviewed ${head} against ${base}` }
@@ -182,6 +229,11 @@ function readComments(path) {
   return flattenComments(JSON.parse(readFileSync(path, 'utf8')))
 }
 
+function readJson(path) {
+  if (!path) return []
+  return JSON.parse(readFileSync(path, 'utf8'))
+}
+
 function mainDedup() {
   const threadsPath = process.env.REVIEW_THREADS_PATH
   if (threadsPath) {
@@ -193,6 +245,8 @@ function mainDedup() {
   }
   const decision = reviewedHeadDecision({
     issueComments: readComments(process.env.ISSUE_COMMENTS_PATH),
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    reviews: readJson(process.env.PULL_REVIEWS_PATH),
     sha: process.env.HEAD_SHA,
     baseSha: process.env.BASE_SHA
   })

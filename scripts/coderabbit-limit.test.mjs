@@ -6,11 +6,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   alreadyReviewedHead,
+  checkIndicatesFinishedReview,
   checkIndicatesRateLimit,
+  codeRabbitFinishedHead,
   commentIndicatesRateLimit,
   decideFallback,
   exportReviewThreads,
   fallbackMarker,
+  flattenCheckRuns,
   isCodeRabbitLogin,
   reviewedHeadDecision,
   trimReviewThreads
@@ -365,6 +368,117 @@ describe('reviewedHeadDecision', () => {
       })
     ).toMatchObject({ skip: false })
   })
+
+  it('skips a head that CodeRabbit already finished reviewing', () => {
+    expect(
+      reviewedHeadDecision({
+        sha: 'abc123',
+        baseSha: 'def456',
+        issueComments: [],
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                head_sha: 'abc123',
+                status: 'completed',
+                conclusion: 'success',
+                app: { slug: 'coderabbitai' },
+                output: { title: 'Finished' }
+              }
+            ]
+          }
+        ]
+      })
+    ).toMatchObject({ skip: true, reason: 'CodeRabbit already reviewed abc123' })
+  })
+
+  it('still reviews a head when CodeRabbit only reported the review limit', () => {
+    expect(
+      reviewedHeadDecision({
+        sha: 'abc123',
+        baseSha: 'def456',
+        issueComments: [],
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                head_sha: 'abc123',
+                status: 'completed',
+                conclusion: 'success',
+                app: { slug: 'coderabbitai' },
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ]
+      })
+    ).toMatchObject({ skip: false })
+  })
+})
+
+describe('codeRabbitFinishedHead', () => {
+  const finishedCheck = {
+    name: 'CodeRabbit',
+    head_sha: 'abc123',
+    status: 'completed',
+    conclusion: 'success',
+    app: { slug: 'coderabbitai' },
+    output: { title: 'Finished' }
+  }
+
+  it('detects a finished CodeRabbit check on that head', () => {
+    expect(checkIndicatesFinishedReview(finishedCheck, 'abc123')).toBe(true)
+    expect(codeRabbitFinishedHead({ checks: [finishedCheck], sha: 'abc123' })).toBe(true)
+  })
+
+  it('reads finished checks from paginated check-run pages', () => {
+    expect(flattenCheckRuns([{ check_runs: [finishedCheck] }])).toEqual([finishedCheck])
+    expect(
+      codeRabbitFinishedHead({
+        checks: [{ check_runs: [finishedCheck] }],
+        sha: 'abc123'
+      })
+    ).toBe(true)
+  })
+
+  it('does not treat a rate-limit, pause, or unfinished check as a finished review', () => {
+    expect(
+      checkIndicatesFinishedReview(
+        { ...finishedCheck, output: { title: 'Review rate limited' } },
+        'abc123'
+      )
+    ).toBe(false)
+    expect(
+      checkIndicatesFinishedReview({ ...finishedCheck, output: { title: 'Review paused' } }, 'abc123')
+    ).toBe(false)
+    expect(
+      checkIndicatesFinishedReview({ ...finishedCheck, status: 'in_progress', conclusion: null }, 'abc123')
+    ).toBe(false)
+    expect(checkIndicatesFinishedReview({ ...finishedCheck, head_sha: 'other' }, 'abc123')).toBe(false)
+    expect(
+      checkIndicatesFinishedReview({ ...finishedCheck, app: { slug: 'other-app' } }, 'abc123')
+    ).toBe(false)
+  })
+
+  it('detects a CodeRabbit pull request review of that head', () => {
+    expect(
+      codeRabbitFinishedHead({
+        reviews: [[{ user: { login: 'coderabbitai[bot]' }, commit_id: 'abc123', state: 'COMMENTED' }]],
+        sha: 'abc123'
+      })
+    ).toBe(true)
+  })
+
+  it('ignores a CodeRabbit review of a different head', () => {
+    expect(
+      codeRabbitFinishedHead({
+        reviews: [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'older', state: 'COMMENTED' }],
+        sha: 'abc123'
+      })
+    ).toBe(false)
+  })
 })
 
 describe('trimReviewThreads', () => {
@@ -623,6 +737,44 @@ describe('coderabbit-limit CLI', () => {
     expect(output).toContain('skip=true')
   })
 
+  it('writes skip=true when CodeRabbit already finished that head', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-dedup-finished-'))
+    const issues = join(dir, 'issues.json')
+    const reviews = join(dir, 'reviews.json')
+    const checks = join(dir, 'checks.json')
+    const pullReviews = join(dir, 'pull-reviews.json')
+    writeFileSync(issues, '[[]]')
+    writeFileSync(reviews, '[[]]')
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              head_sha: 'abc',
+              status: 'completed',
+              conclusion: 'success',
+              app: { slug: 'coderabbitai' },
+              output: { title: 'Finished' }
+            }
+          ]
+        }
+      ])
+    )
+    writeFileSync(pullReviews, '[[]]')
+    const { result, output } = runScript(['--dedup'], {
+      ISSUE_COMMENTS_PATH: issues,
+      REVIEW_COMMENTS_PATH: reviews,
+      CHECK_RUNS_PATH: checks,
+      PULL_REVIEWS_PATH: pullReviews,
+      HEAD_SHA: 'abc',
+      BASE_SHA: 'base'
+    })
+    expect(result.status).toBe(0)
+    expect(output).toContain('skip=true')
+  })
+
   it('does not skip the same head after the base commit changes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit-dedup-base-'))
     const issues = join(dir, 'issues.json')
@@ -680,5 +832,16 @@ describe('fallback review diff', () => {
       'git diff ${{ steps.comparison.outputs.base_sha }} ${{ steps.pr.outputs.head_sha }}'
     )
     expect(workflow).not.toContain('git diff origin/${{ steps.pr.outputs.base_ref }}')
+  })
+
+  it('loads CodeRabbit checks and reviews before deciding to run Claude', () => {
+    const workflow = readFileSync(
+      fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
+      'utf8'
+    )
+    expect(workflow).toContain('commits/${HEAD_SHA}/check-runs')
+    expect(workflow).toContain('pulls/${PR_NUMBER}/reviews')
+    expect(workflow).toContain('CHECK_RUNS_PATH=/tmp/check-runs.json')
+    expect(workflow).toContain('PULL_REVIEWS_PATH=/tmp/pull-reviews.json')
   })
 })
