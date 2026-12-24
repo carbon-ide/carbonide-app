@@ -408,6 +408,32 @@ describe('sourceHash', () => {
     expect(sourceHash('lib/load.ts', fetchItem, 'fetchItem')).toBe(sourceHash('lib/load.ts', load, 'load'))
   })
 
+  it('keeps a method hash when only its class is renamed', () => {
+    const hash = (name: string, body: string): string | null =>
+      sourceHash('lib/user.ts', `export class ${name} { ${body} }\n`, `${name}.make`)
+    for (const body of [
+      'static make(row: db.User): SELF { return new SELF(row) }',
+      'make(x: unknown) { return x instanceof SELF }',
+      'make(x: string): SELF; make(x: unknown): SELF { return this }',
+      'make(User: Row) { return User.id }'
+    ]) {
+      const user = hash('User', body.replaceAll('SELF', 'User'))
+      expect(user).not.toBeNull()
+      expect(hash('Account', body.replaceAll('SELF', 'Account'))).toBe(user)
+    }
+    expect(hash('User', 'make() { return new Account() }')).not.toBe(
+      hash('User', 'make() { return new User() }')
+    )
+  })
+
+  it('keeps a rename stable when a statement label has the same name', () => {
+    const source = (name: string): string =>
+      `export function ${name}(rows: Row[]) { scan: for (const row of rows) { if (row) continue scan; break scan } }\n`
+    expect(sourceHash('lib/scan.ts', source('walk'), 'walk')).toBe(
+      sourceHash('lib/scan.ts', source('scan'), 'scan')
+    )
+  })
+
   it('hashes stylesheet and MDX text, including comment edits, and ignores CRLF', () => {
     const css = '/* Shared colors. */\nbody { color: black }\n'
     const cssEdited = '/* Brand colors. */\nbody { color: black }\n'

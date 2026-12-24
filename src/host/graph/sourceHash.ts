@@ -154,6 +154,18 @@ function symbolTokens(
     }
     leafTokens(part, sourceFile, tokens)
   }
+  // A method also refers to its class by name, and that name changes when the class is renamed.
+  const owner = declaration.node.parent
+  if (ts.isMethodDeclaration(declaration.node) && ts.isClassDeclaration(owner)) {
+    let classRefs = index.classRefs.get(owner)
+    if (!classRefs) {
+      classRefs = selfReferenceStarts(owner, sourceFile)
+      index.classRefs.set(owner, classRefs)
+    }
+    for (const start of classRefs) {
+      selfRefs.add(start)
+    }
+  }
   return tokenKeys(
     tokens.filter(
       (token) =>
@@ -180,6 +192,8 @@ type FileIndex = {
   parsed: ReturnType<typeof parseFile>
   declarations: Declaration[]
   fileTokens: string[] | null
+  /** Where each class refers to itself, shared by the hashes of its methods. */
+  classRefs: Map<ts.Node, ReadonlySet<number>>
 }
 
 function indexFile(path: string, source: string, indexes: Map<string, FileIndex>): FileIndex {
@@ -193,7 +207,8 @@ function indexFile(path: string, source: string, indexes: Map<string, FileIndex>
     sourceFile,
     parsed,
     declarations: sourceFile ? listDeclarations(sourceFile) : [],
-    fileTokens: null
+    fileTokens: null,
+    classRefs: new Map()
   }
   indexes.set(path, index)
   return index
@@ -720,7 +735,7 @@ function refersToDeclaredName(
       parent.expression.text === methodRef.className
     )
   }
-  if (method) {
+  if (method || ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) {
     return false
   }
   const named = parent as ts.Node & { name?: ts.Node }
