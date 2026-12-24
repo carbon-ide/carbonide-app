@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { relativeInventoryPath } from '../../graph/discover'
+import { sourceHash } from '../../graph/sourceHash'
 import { loadProject } from './load'
 import { structuralNodes } from './routes'
 
@@ -671,6 +672,9 @@ describe('loadProject', () => {
     mkdirSync(join(root, 'content'))
     writeFileSync(join(root, 'app/globals.css'), '/* Shared colors. */\nbody {}\n')
     writeFileSync(join(root, 'content/intro.mdx'), '{/* Product introduction. */}\n# Intro\n')
+    writeFileSync(join(root, 'next.config.mjs'), '/** Image hosts. */\nexport default {}\n')
+    mkdirSync(join(root, 'app/about'))
+    writeFileSync(join(root, 'app/about/page.mdx'), '{/* About page. */}\n# About\n')
     writeFileSync(
       join(root, 'app/page.tsx'),
       '// Home page.\nimport "./globals.css"\nexport default function Page() { return null }\n'
@@ -698,11 +702,21 @@ describe('loadProject', () => {
       return [node?.symbol, node?.doc]
     }
     expect(facts('route:/')).toEqual([null, 'Home page.'])
+    expect(facts('file:app/page.tsx')).toEqual([null, 'Home page.'])
+    expect(facts('config:next.config.mjs')).toEqual([null, 'Image hosts.'])
+    expect(facts('route:/about')).toEqual([null, 'About page.'])
     expect(facts('style:app/globals.css')).toEqual([null, 'Shared colors.'])
     expect(facts('content:content/intro.mdx')).toEqual([null, 'Product introduction.'])
     expect(facts('class:lib/button.ts:Button:0')).toEqual(['Button', 'Draws buttons.'])
     expect(facts('fn:lib/button.ts:Button:render:0')).toEqual(['Button.render', 'Draws one.'])
     expect(facts('fn:lib/button.ts::greet:1')).toEqual(['greet#2', 'Greets again.'])
+    const button = readFileSync(join(root, 'lib/button.ts'), 'utf8')
+    expect(loaded.hashes?.symbols['fn:lib/button.ts:Button:render:0']).toBe(
+      sourceHash('lib/button.ts', button, 'Button.render')
+    )
+    expect(loaded.hashes?.symbols['fn:lib/button.ts::greet:1']).toBe(
+      sourceHash('lib/button.ts', button, 'greet#2')
+    )
     expect(loaded.hashes?.files['package.json']).toBeUndefined()
   })
 })

@@ -167,7 +167,8 @@ function ownedHeaderIndex(
     !statement ||
     isImportLike(statement) ||
     ts.isExportAssignment(statement) ||
-    ts.isExpressionStatement(statement)
+    ts.isExpressionStatement(statement) ||
+    keepsConfigComment(path, statement)
   ) {
     return -1
   }
@@ -234,7 +235,21 @@ function jsDocFromNode(docs: ts.JSDoc[]): string | null {
 }
 
 function jsDocText(doc: ts.JSDoc): string | null {
-  return ts.getTextOfJSDocComment(doc.comment) ?? null
+  const comment = ts.getTextOfJSDocComment(doc.comment)?.trim() ?? ''
+  if (comment.length > 0) {
+    return comment
+  }
+  for (const tag of doc.tags ?? []) {
+    const name = tag.tagName.text.toLowerCase()
+    if (name !== 'description' && name !== 'desc') {
+      continue
+    }
+    const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? ''
+    if (text.length > 0) {
+      return text
+    }
+  }
+  return null
 }
 
 function docSentence(body: string): string | null {
@@ -242,11 +257,13 @@ function docSentence(body: string): string | null {
 }
 
 function descriptionOf(body: string): string {
+  const normalized = body.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const tagged = descriptionTag(normalized)
+  if (tagged) {
+    return tagged
+  }
   const lines: string[] = []
-  const text = body
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(/^\s*@(?:fileoverview|file|overview)\b[ \t]*/i, '')
+  const text = normalized.replace(/^\s*@(?:fileoverview|file|overview)\b[ \t]*/i, '')
   for (const line of text.split('\n')) {
     if (/^\s*@/.test(line)) {
       break
@@ -260,6 +277,27 @@ function descriptionOf(body: string): string {
     lines.push(line)
   }
   return lines.join('\n').trim()
+}
+
+function descriptionTag(body: string): string | null {
+  const lines = body.split('\n')
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const match = /^\s*@(?:description|desc)\b[ \t]*(.*)$/i.exec(lines[idx] ?? '')
+    if (!match) {
+      continue
+    }
+    const collected = [match[1] ?? '']
+    for (let next = idx + 1; next < lines.length; next += 1) {
+      const line = lines[next] ?? ''
+      if (/^\s*@/.test(line)) {
+        break
+      }
+      collected.push(line)
+    }
+    const text = collected.join('\n').trim()
+    return text.length > 0 ? text : null
+  }
+  return null
 }
 
 export function shouldSkipComment(body: string): boolean {
@@ -289,14 +327,19 @@ export function shouldSkipComment(body: string): boolean {
 function isPathComment(path: string, body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim().replace(/^\.\//, '')
   const normalized = path.replace(/\\/g, '/')
-  const base = normalized.split('/').pop() ?? normalized
-  return text === normalized || text === base
+  return text.length > 0 && (text === normalized || normalized.endsWith(`/${text}`))
 }
 
 function isCommentedOutStatement(body: string): boolean {
-  return /^(?:import\s|export\s+(?:default\b|const\b|let\b|var\b|function\b|class\b|async\b|type\b|interface\b|enum\b|\*|\{))/.test(
-    body.replace(/\s+/g, ' ').trim()
-  )
+  const text = body.replace(/\s+/g, ' ').trim()
+  if (/^(?:import\s|export\s+(?:default\b|const\b|let\b|var\b|function\b|class\b|async\b|type\b|interface\b|enum\b|\*|\{))/.test(text)) {
+    return true
+  }
+  if (/^(?:const|let|var)\s/.test(text)) {
+    return true
+  }
+  const directive = /^(['"])(.*)\1;?$/.exec(text)
+  return !!directive && isFileDirective(directive[2] ?? '')
 }
 
 function isLicenseComment(body: string): boolean {
@@ -316,7 +359,7 @@ function isLicenseComment(body: string): boolean {
 
 function stripComment(raw: string): string {
   if (raw.startsWith('//')) {
-    return raw.slice(2).trim()
+    return raw.slice(2).replace(/^\/+(?!\s*<)/, '').trim()
   }
   let body = raw
   if (body.startsWith('/*')) {
@@ -353,10 +396,9 @@ function readComment(
     }
     const first = stripComment(source.slice(pos, end))
     if (shouldSkipComment(first) || isPathComment(path, first) || isCommentedOutStatement(first)) {
-      if (!isLicenseComment(first)) {
-        return { body: first, end }
-      }
-      return { body: first, end: consumeLineCommentBlock(source, end) }
+      const continues =
+        isLicenseComment(first) || (isCommentedOutStatement(first) && /[{([]$/.test(first))
+      return { body: first, end: continues ? consumeLineCommentBlock(source, end) : end }
     }
     const lines = [first]
     let cursor = end
@@ -556,7 +598,35 @@ function isImportLike(statement: ts.Statement): boolean {
   if (ts.isImportDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) {
     return true
   }
-  return ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined
+  if (ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined) {
+    return true
+  }
+  return isRequireStatement(statement)
+}
+
+function isRequireStatement(statement: ts.Statement): boolean {
+  if (!ts.isVariableStatement(statement)) {
+    return false
+  }
+  return statement.declarationList.declarations.some((decl) => {
+    const init = decl.initializer
+    return (
+      !!init &&
+      ts.isCallExpression(init) &&
+      ts.isIdentifier(init.expression) &&
+      init.expression.text === 'require'
+    )
+  })
+}
+
+function keepsConfigComment(path: string, statement: ts.Statement): boolean {
+  if (!/\.config\.[cm]?[jt]sx?$/.test(path) || !ts.isVariableStatement(statement)) {
+    return false
+  }
+  return statement.declarationList.declarations.every((decl) => {
+    const init = decl.initializer
+    return !init || (!ts.isArrowFunction(init) && !ts.isFunctionExpression(init))
+  })
 }
 
 function isFirstStatement(sourceFile: ts.SourceFile, node: ts.Node): boolean {

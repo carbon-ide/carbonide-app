@@ -146,6 +146,18 @@ describe('doc comments', () => {
       ).functions[0]?.doc
     ).toBe('Formats a value, e.g. a date.')
 
+    const described = parseFile(
+      'lib/date.ts',
+      '/** @description Formats a date for display. */\nexport function formatDate() { return null }\n'
+    )
+    expect([described.doc, described.functions[0]?.doc]).toEqual([null, 'Formats a date for display.'])
+    expect(
+      parseFile(
+        'lib/date.ts',
+        "/**\n * @file lib/date.ts\n * @description Date helpers for the blog.\n */\nimport { format } from 'date-fns'\n"
+      ).doc
+    ).toBe('Date helpers for the blog.')
+
     expect(
       parseFile('server/trpc.ts', '/** 1. CONTEXT */\nexport const createContext = () => null\n').functions[0]
         ?.doc
@@ -242,6 +254,58 @@ describe('doc comments', () => {
         )
       ).doc
     ).toBe('Home page.')
+    expect(
+      parseFile(
+        'src/app/page.tsx',
+        ['// app/page.tsx', '/** Home page. */', '', 'export default function Page() { return null }'].join(
+          '\n'
+        )
+      ).doc
+    ).toBe('Home page.')
+    expect(
+      parseFile(
+        'app/layout.tsx',
+        [
+          '// import {',
+          '//   Geist,',
+          '//   Geist_Mono,',
+          "// } from 'next/font/google'",
+          '/** Root layout. */',
+          "import './globals.css'"
+        ].join('\n')
+      ).doc
+    ).toBe('Root layout.')
+    expect(
+      parseFile(
+        'app/layout.tsx',
+        [
+          '// export const metadata = {',
+          "//   title: 'Home'",
+          '// }',
+          '/** Root layout. */',
+          "import './globals.css'"
+        ].join('\n')
+      ).doc
+    ).toBe('Root layout.')
+    expect(
+      parseFile(
+        'app/page.tsx',
+        ["// 'use client'", '/** Home page. */', '', 'export default function Page() { return null }'].join(
+          '\n'
+        )
+      ).doc
+    ).toBe('Home page.')
+    expect(
+      parseFile(
+        'app/layout.tsx',
+        [
+          "// const inter = Inter({ subsets: ['latin'] })",
+          '/** Root layout. */',
+          '',
+          'export default function Layout() { return null }'
+        ].join('\n')
+      ).doc
+    ).toBe('Root layout.')
   })
 
   it('caps a doc that has no sentence ending', () => {
@@ -481,5 +545,18 @@ describe('doc comments', () => {
     expect(parseFile('theme.ts', '/** Theme for the marketing site. */\nexport default { content: [] }\n').doc).toBe(
       'Theme for the marketing site.'
     )
+    expect(
+      parseFile(
+        'next.config.mjs',
+        "/**\n * Image hosts and redirects for the marketing site.\n * @type {import('next').NextConfig}\n */\nconst nextConfig = {}\n\nexport default nextConfig\n"
+      ).doc
+    ).toBe('Image hosts and redirects for the marketing site.')
+    expect(
+      parseFile('server.js', "/** Starts the server. */\nconst { createServer } = require('node:http')\n").doc
+    ).toBe('Starts the server.')
+  })
+
+  it('reads a SassDoc header', () => {
+    expect(parseFile('app/theme.scss', '/// Shared colors\n/// @group theme\n').doc).toBe('Shared colors')
   })
 })
