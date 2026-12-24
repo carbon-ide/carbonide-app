@@ -25,8 +25,10 @@ name: Claude review fallback
 # comment is posted as github-actions[bot]. If CodeRabbit ignores that
 # account, a user token is required, and this workflow does not add one.
 # When the job ends, including on failure, it posts the documented resume
-# comment if this job posted the pause, and waits until CodeRabbit stops
-# showing the pause. A pull request that was already paused stays paused.
+# comment if this job posted the pause, and waits until CodeRabbit posts a
+# newer check or comment that is not a pause. The resume command itself does
+# not count as that acknowledgement. A pull request that was already paused
+# stays paused.
 # A rate-limit notice does not hide that earlier pause. A pause or resume
 # command stays visible after CodeRabbit replaces its summary. A pause
 # command does not confirm itself. After CodeRabbit confirms the pause,
@@ -488,7 +490,7 @@ jobs:
             sleep 10
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/resume-check-runs.json
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-comments.json
-            if ! CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --paused; then
+            if CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
               echo "CodeRabbit resumed pull request ${PR_NUMBER}"
               exit 0
             fi

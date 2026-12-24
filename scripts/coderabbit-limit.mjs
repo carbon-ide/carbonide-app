@@ -239,6 +239,68 @@ export function codeRabbitReviewsPaused(input) {
   return Boolean(collectPauseSignals(input, true)?.paused)
 }
 
+function latestResumeCommand(comments) {
+  const matches = flattenComments(comments).filter(
+    (comment) =>
+      !isCodeRabbitLogin(comment?.user?.login) &&
+      commandText(comment) === CODERABBIT_RESUME_COMMENT
+  )
+  if (matches.length === 0) return null
+  return matches.sort((left, right) => {
+    const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
+      String(right?.created_at ?? right?.updated_at ?? '')
+    )
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+function signalIsAfter(time, id, command) {
+  const commandTime = String(command?.created_at ?? command?.updated_at ?? '')
+  const byTime = String(time ?? '').localeCompare(commandTime)
+  if (byTime !== 0) return byTime > 0
+  return Number(id ?? 0) > Number(command?.id ?? 0)
+}
+
+export function codeRabbitAcknowledgedResume({ checks, comments }) {
+  // The resume command stays in the conversation and clears a stale pause
+  // check for the next run. It does not prove CodeRabbit resumed. The resume
+  // poll waits for a newer CodeRabbit check or comment. A later pause signal
+  // means the pull request is still paused. A rate-limit notice after the
+  // command means CodeRabbit acted on it, and it does not clear a pause that
+  // is still confirmed.
+  const command = latestResumeCommand(comments)
+  if (!command) return false
+  const signals = []
+  for (const check of flattenCheckRuns(checks)) {
+    if (
+      String(check?.name ?? '') !== 'CodeRabbit' ||
+      String(check?.app?.slug ?? '') !== CODERABBIT_APP_SLUG
+    ) {
+      continue
+    }
+    const time = checkTime(check)
+    if (!signalIsAfter(time, check?.id, command)) continue
+    signals.push({
+      time,
+      id: Number(check?.id ?? 0),
+      paused: checkIndicatesPausedReview(check)
+    })
+  }
+  for (const comment of flattenComments(comments)) {
+    if (!isCodeRabbitLogin(comment?.user?.login)) continue
+    const time = String(comment?.updated_at ?? comment?.created_at ?? '')
+    if (!signalIsAfter(time, comment?.id, command)) continue
+    signals.push({
+      time,
+      id: Number(comment?.id ?? 0),
+      paused: commentIndicatesPausedReview(comment)
+    })
+  }
+  const latest = latestPauseSignal(signals)
+  return Boolean(latest && !latest.paused)
+}
+
 export function checkIndicatesUnfinishedReview(check, sha) {
   const head = String(sha ?? '')
   const name = String(check?.name ?? '')
@@ -439,6 +501,23 @@ function mainPaused(confirmOnly) {
   process.exit(paused ? 0 : 1)
 }
 
+function mainResumeAcknowledged() {
+  const acknowledged = codeRabbitAcknowledgedResume({
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH)
+  })
+  console.log(
+    acknowledged
+      ? 'CodeRabbit acknowledged the resume'
+      : 'CodeRabbit has not acknowledged the resume'
+  )
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `resumed=${acknowledged ? 'true' : 'false'}\n`)
+  }
+  process.exit(acknowledged ? 0 : 1)
+}
+
 function mainBusy() {
   const decision = codeRabbitBusyHead({
     checks: readJson(process.env.CHECK_RUNS_PATH),
@@ -464,6 +543,10 @@ function main() {
   }
   if (process.argv.includes('--busy')) {
     mainBusy()
+    return
+  }
+  if (process.argv.includes('--resume-acknowledged')) {
+    mainResumeAcknowledged()
     return
   }
 
