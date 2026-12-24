@@ -1233,6 +1233,8 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('github.event.comment.user.login')
     expect(workflow).toContain('fetch_to /tmp/issue-comments.json')
     expect(workflow).toContain('fetch_to /tmp/pr.json')
+    expect(workflow).toContain('Could not read the permission of')
+    expect(workflow).not.toContain('collaborators/${login}/permission" --jq .permission || true)')
     expect(workflow).toContain('COMMENT_EDIT_GRAPHQL_PATH=/tmp/comment-edits.json')
     expect(workflow).toContain('concurrency:')
     expect(workflow).toContain('cancel-in-progress: false')

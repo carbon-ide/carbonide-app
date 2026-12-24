@@ -84,7 +84,20 @@ jobs:
               exit 0
             fi
             login="${{ github.event.comment.user.login }}"
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            permission=""
+            permission_read=false
+            for _ in 1 2 3 4 5; do
+              if permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission); then
+                permission_read=true
+                break
+              fi
+              permission=""
+              sleep 5
+            done
+            if [ "$permission_read" != true ]; then
+              echo "Could not read the permission of ${login}"
+              exit 1
+            fi
             if [ "$permission" != "admin" ] && [ "$permission" != "maintain" ] && [ "$permission" != "write" ]; then
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
@@ -92,7 +105,20 @@ jobs:
             pr_number="${{ github.event.issue.number }}"
           elif [ "${{ github.event_name }}" = "pull_request_review_comment" ]; then
             login="${{ github.event.comment.user.login }}"
-            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            permission=""
+            permission_read=false
+            for _ in 1 2 3 4 5; do
+              if permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission); then
+                permission_read=true
+                break
+              fi
+              permission=""
+              sleep 5
+            done
+            if [ "$permission_read" != true ]; then
+              echo "Could not read the permission of ${login}"
+              exit 1
+            fi
             if [ "$permission" != "admin" ] && [ "$permission" != "maintain" ] && [ "$permission" != "write" ]; then
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0

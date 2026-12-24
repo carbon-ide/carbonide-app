@@ -560,11 +560,20 @@ jobs:
           BASE_SHA: ${{ steps.comparison.outputs.base_sha }}
         run: |
           set -euo pipefail
+          marker="<!-- claude-review-fallback:${HEAD_SHA}:${BASE_SHA} -->"
           posted=false
+          attempted=false
           for _ in 1 2 3 4 5; do
+            if [ "$attempted" = true ]; then
+              if gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/finished-comments.json && grep -Fq "$marker" /tmp/finished-comments.json; then
+                posted=true
+                break
+              fi
+            fi
+            attempted=true
             if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
               -f body="Claude fallback review finished for \`${HEAD_SHA}\` against \`${BASE_SHA}\`. Cursor reads each line comment, decides which to apply, and pushes those fixes. Claude then checks that diff. Do not merge from this review.
-          <!-- claude-review-fallback:${HEAD_SHA}:${BASE_SHA} -->"; then
+          ${marker}"; then
               posted=true
               break
             fi
@@ -589,8 +598,43 @@ jobs:
           if [ "${{ steps.pause.outcome }}" = "failure" ]; then
             reason="Claude did not review \`${HEAD_SHA}\` because the CodeRabbit pause could not be confirmed. Two failures in an hour stop another attempt on this commit."
           fi
+          failure_count() {
+            local dest=/tmp/fallback-failure-comments.json
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
+                ISSUE_COMMENTS_PATH="$dest" HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" \
+                  node "$RUNNER_TEMP/coderabbit-limit.mjs" --failure-count | awk -F= '/^failures=/{print $2}'
+                return 0
+              fi
+              rm -f "${dest}.attempt"
+              sleep 5
+            done
+            return 1
+          }
+          baseline=""
+          if ! baseline=$(failure_count) || [ -z "$baseline" ]; then
+            echo "Could not read existing fallback failure comments on pull request ${PR_NUMBER}"
+            exit 1
+          fi
           posted=false
+          attempted=false
           for _ in 1 2 3 4 5; do
+            # A lost response can store the comment and still make gh exit nonzero.
+            # Count only a new marker, so an earlier failure for this head stays counted.
+            if [ "$attempted" = true ]; then
+              current=""
+              if ! current=$(failure_count) || [ -z "$current" ]; then
+                sleep 5
+                continue
+              fi
+              if [ "$current" -gt "$baseline" ]; then
+                posted=true
+                break
+              fi
+            fi
+            attempted=true
             if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
               -f body="${reason}
           ${marker}"; then

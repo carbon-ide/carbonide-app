@@ -1276,6 +1276,8 @@ describe('fallback review diff', () => {
     expect(workflow).toContain('load_pause_state')
     expect(workflow).toContain('PERMISSION_COMMENT_PATHS=/tmp/pause-comments.json')
     expect(workflow).toContain('Could not record the finished Claude review')
+    expect(workflow).toContain('Count only a new marker')
+    expect(workflow).toContain('grep -Fq "$marker" /tmp/finished-comments.json')
     expect(workflow).toContain('Could not ask CodeRabbit to review')
     expect(workflow).toContain('fetch_to /tmp/resume-comment-edits.json')
     expect(workflow).toContain('fetch_to /tmp/leftover-comment-edits.json')
