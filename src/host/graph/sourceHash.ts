@@ -14,10 +14,11 @@ export type SourceHashes = {
 export function sourceHash(path: string, source: string): string
 export function sourceHash(path: string, source: string, symbol: string): string | null
 export function sourceHash(path: string, source: string, symbol?: string): string | null {
+  const indexes = new Map<string, FileIndex>()
   if (symbol === undefined) {
-    return digest(fileTokens(path, source))
+    return digest(fileTokens(path, source, indexes))
   }
-  const tokens = symbolTokens(path, source, symbol)
+  const tokens = symbolTokens(path, source, symbol, indexes)
   return tokens ? digest(tokens) : null
 }
 
@@ -30,11 +31,12 @@ export function collectSourceHashes(
   graph: Graph,
   texts: ReadonlyMap<string, string>
 ): SourceHashes {
+  const indexes = new Map<string, FileIndex>()
   const files: Record<string, string> = {}
   for (const [path, source] of [...texts.entries()].sort(([left], [right]) =>
     left < right ? -1 : left > right ? 1 : 0
   )) {
-    files[path] = sourceHash(path, source)
+    files[path] = digest(fileTokens(path, source, indexes))
   }
 
   const symbols: Record<string, string> = {}
@@ -46,9 +48,9 @@ export function collectSourceHashes(
     if (source === undefined) {
       continue
     }
-    const hash = sourceHash(node.file, source, node.symbol)
-    if (hash) {
-      symbols[node.id] = hash
+    const tokens = symbolTokens(node.file, source, node.symbol, indexes)
+    if (tokens) {
+      symbols[node.id] = digest(tokens)
     }
   }
 
@@ -75,37 +77,66 @@ export function collectSourceHashes(
   return { files, symbols, groups }
 }
 
-function fileTokens(path: string, source: string): string[] {
+function fileTokens(path: string, source: string, indexes: Map<string, FileIndex>): string[] {
   if (!isCode(path)) {
     return [normalizeNewlines(source)]
   }
-  const sourceFile = createSource(path, source)
-  return sourceFile ? leafTokens(sourceFile, sourceFile).map(tokenKey) : [normalizeNewlines(source)]
+  return indexFile(path, source, indexes).fileTokens
 }
 
-function symbolTokens(path: string, source: string, symbol: string): string[] | null {
+function symbolTokens(
+  path: string,
+  source: string,
+  symbol: string,
+  indexes: Map<string, FileIndex>
+): string[] | null {
   if (!isCode(path)) {
     return null
   }
-  const sourceFile = createSource(path, source)
+  const index = indexFile(path, source, indexes)
+  const sourceFile = index.sourceFile
   if (!sourceFile) {
     return null
   }
-  const parsed = parseFile(path, source)
-  const listed = listBriefSymbols(parsed)
-  const index = listed.findIndex((item) => item.symbol === symbol)
-  if (index < 0) {
+  const listed = listBriefSymbols(index.parsed)
+  const symbolIndex = listed.findIndex((item) => item.symbol === symbol)
+  if (symbolIndex < 0) {
     return null
   }
-  const declarations = listDeclarations(sourceFile)
-  const declaration = declarations[index]
+  const declaration = index.declarations[symbolIndex]
   if (!declaration) {
     return null
   }
   const omit = declaredNameRange(declaration.node)
   return leafTokens(declaration.node, sourceFile)
     .filter((token) => !omit || token.getStart(sourceFile) !== omit.pos || token.end !== omit.end)
-    .map(tokenKey)
+    .map((token) => tokenKey(token, sourceFile))
+}
+
+type FileIndex = {
+  sourceFile: ts.SourceFile | null
+  parsed: ReturnType<typeof parseFile>
+  declarations: Declaration[]
+  fileTokens: string[]
+}
+
+function indexFile(path: string, source: string, indexes: Map<string, FileIndex>): FileIndex {
+  const cached = indexes.get(path)
+  if (cached) {
+    return cached
+  }
+  const sourceFile = createSource(path, source)
+  const parsed = parseFile(path, source)
+  const index: FileIndex = {
+    sourceFile,
+    parsed,
+    declarations: sourceFile ? listDeclarations(sourceFile) : [],
+    fileTokens: sourceFile
+      ? leafTokens(sourceFile, sourceFile).map((token) => tokenKey(token, sourceFile))
+      : [normalizeNewlines(source)]
+  }
+  indexes.set(path, index)
+  return index
 }
 
 type Declaration = {
@@ -176,7 +207,13 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile): ts.Node[] {
   }
   const children = node.getChildren(sourceFile)
   if (children.length === 0) {
-    return node.kind === ts.SyntaxKind.EndOfFileToken ? [] : [node]
+    if (node.kind === ts.SyntaxKind.EndOfFileToken) {
+      return []
+    }
+    if (node.kind === ts.SyntaxKind.JsxText && jsxTextValue(node, sourceFile) === null) {
+      return []
+    }
+    return [node]
   }
   const tokens: ts.Node[] = []
   for (const child of children) {
@@ -193,8 +230,33 @@ function isCommentNode(node: ts.Node): boolean {
   )
 }
 
-function tokenKey(token: ts.Node): string {
-  return `${token.kind}:${token.getText()}`
+function tokenKey(token: ts.Node, sourceFile: ts.SourceFile): string {
+  if (token.kind === ts.SyntaxKind.JsxText) {
+    return `${token.kind}:${jsxTextValue(token, sourceFile) ?? ''}`
+  }
+  return `${token.kind}:${normalizeNewlines(token.getText(sourceFile))}`
+}
+
+function jsxTextValue(token: ts.Node, sourceFile: ts.SourceFile): string | null {
+  const raw = normalizeNewlines(sourceFile.text.slice(token.pos, token.end))
+  const lines = raw.split('\n')
+  if (lines.length === 1) {
+    return lines[0] ?? ''
+  }
+  const kept: string[] = []
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    let line = lines[idx] ?? ''
+    if (idx > 0) {
+      line = line.replace(/^[ \t]+/, '')
+    }
+    if (idx < lines.length - 1) {
+      line = line.replace(/[ \t]+$/, '')
+    }
+    if (line.length > 0) {
+      kept.push(line)
+    }
+  }
+  return kept.length > 0 ? kept.join(' ') : null
 }
 
 function digest(parts: readonly string[]): string {

@@ -49,6 +49,36 @@ describe('doc comments', () => {
 
     expect(
       parseFile(
+        'lib/tagged.ts',
+        ['/** @license MIT */', '/** Shared helpers. */', 'export function greet() { return null }'].join(
+          '\n'
+        )
+      ).doc
+    ).toBe('Shared helpers.')
+
+    expect(
+      parseFile(
+        'lib/directive.ts',
+        ['// @ts-nocheck', '', '// Shared helpers.', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Shared helpers.')
+
+    expect(
+      parseFile(
+        'lib/adjacent.ts',
+        ['// @ts-nocheck', '// Shared helpers.', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Shared helpers.')
+
+    expect(
+      parseFile(
+        'lib/joined.ts',
+        ['// Shared helpers', '// for names.', 'export const value = 1'].join('\n')
+      ).doc
+    ).toBe('Shared helpers for names.')
+
+    expect(
+      parseFile(
         'components/Button.tsx',
         ['"use client";', '/** Client button. */', 'export function Button() { return null }'].join(
           '\n'

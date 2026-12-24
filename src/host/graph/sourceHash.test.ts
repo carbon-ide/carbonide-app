@@ -66,6 +66,35 @@ describe('sourceHash', () => {
     expect(sourceHash('components/Button.tsx', hey, 'Button')).not.toBe(
       sourceHash('components/Button.tsx', hi, 'Button')
     )
+
+    const spaced = 'export function Tail() { return <p><b>a</b> tail</p> }\n'
+    const tight = 'export function Tail() { return <p><b>a</b>tail</p> }\n'
+    expect(sourceHash('components/Tail.tsx', spaced, 'Tail')).not.toBe(
+      sourceHash('components/Tail.tsx', tight, 'Tail')
+    )
+  })
+
+  it('keeps hashes stable across multiline templates and JSX wrapping', () => {
+    const compact = 'export function greet(name: string) { return `hi ${name}` }\n'
+    const multiline = 'export function greet(name: string) {\n  return `hi\n${name}`\n}\n'
+    const crlf = 'export function greet(name: string) {\r\n  return `hi\r\n${name}`\r\n}\r\n'
+    expect(sourceHash('lib/greet.ts', multiline, 'greet')).not.toBe(
+      sourceHash('lib/greet.ts', compact, 'greet')
+    )
+    expect(sourceHash('lib/greet.ts', crlf, 'greet')).toBe(sourceHash('lib/greet.ts', multiline, 'greet'))
+    expect(sourceHash('lib/greet.ts', crlf)).toBe(sourceHash('lib/greet.ts', multiline))
+
+    const inline = 'export function Greeting() { return <p>Hello world</p> }\n'
+    const wrapped = 'export function Greeting() { return <p>\n      Hello world\n    </p> }\n'
+    expect(sourceHash('components/Greeting.tsx', wrapped, 'Greeting')).toBe(
+      sourceHash('components/Greeting.tsx', inline, 'Greeting')
+    )
+
+    const stacked = 'export function Stack() { return <p><b>a</b><i>b</i></p> }\n'
+    const broken = 'export function Stack() { return <p>\n      <b>a</b>\n      <i>b</i>\n    </p> }\n'
+    expect(sourceHash('components/Stack.tsx', broken, 'Stack')).toBe(
+      sourceHash('components/Stack.tsx', stacked, 'Stack')
+    )
   })
 
   it('hashes template strings and regular expressions', () => {

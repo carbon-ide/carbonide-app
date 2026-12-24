@@ -555,6 +555,7 @@ describe('loadProject', () => {
     expect(greet?.symbol).toBe('greet')
     expect(greet?.doc).toBeNull()
     expect(loaded.graph.nodes.find((node) => node.id === 'file:lib/greet.ts')?.symbol).toBeNull()
+    expect(loaded.hashes).toBeDefined()
     expect(loaded.hashes?.files['lib/greet.ts']).toEqual(expect.any(String))
     expect(loaded.hashes?.symbols['fn:lib/greet.ts::greet:0']).toEqual(expect.any(String))
     expect(loaded.hashes?.groups['feat:shared:lib']).toEqual(expect.any(String))
@@ -578,7 +579,11 @@ describe('loadProject', () => {
 
     const first = await loadProject(root)
     expect(first.ok).toBe(true)
-    if (!first.ok || !first.hashes) {
+    if (!first.ok) {
+      return
+    }
+    expect(first.hashes).toBeDefined()
+    if (!first.hashes) {
       return
     }
     const group = first.hashes.groups['feat:shared:lib']
@@ -587,7 +592,11 @@ describe('loadProject', () => {
     writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 2 }\n')
     const edited = await loadProject(root)
     expect(edited.ok).toBe(true)
-    if (!edited.ok || !edited.hashes) {
+    if (!edited.ok) {
+      return
+    }
+    expect(edited.hashes).toBeDefined()
+    if (!edited.hashes) {
       return
     }
     expect(edited.hashes.groups['feat:shared:lib']).toBe(group)
@@ -604,10 +613,30 @@ describe('loadProject', () => {
     )
     const added = await loadProject(root)
     expect(added.ok).toBe(true)
-    if (!added.ok || !added.hashes) {
+    if (!added.ok) {
+      return
+    }
+    expect(added.hashes).toBeDefined()
+    if (!added.hashes) {
       return
     }
     expect(added.hashes.groups['feat:shared:lib']).not.toBe(group)
+  })
+
+  it('does not read binary files while collecting brief facts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-binary-facts-'))
+    mkdirSync(join(root, 'app'))
+    mkdirSync(join(root, 'public'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    writeFileSync(join(root, 'public/demo.mp4'), Buffer.from([0, 1, 2, 3, 4, 5]))
+    const loaded = await loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.hashes?.files['public/demo.mp4']).toBeUndefined()
+    expect(loaded.unreadable).toEqual([])
   })
 })
 

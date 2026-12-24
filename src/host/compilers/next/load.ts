@@ -1,10 +1,11 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import { inventory, isAsset, isCode, probeReadable, readTextResult } from '../../graph/discover'
+import { inventory, isCode, isStyle, probeReadable, readTextResult } from '../../graph/discover'
 import { collectSourceHashes } from '../../graph/sourceHash'
 import type { LoadResult } from '../types'
 import { assemble } from './assemble'
 import { inspectNextProject } from './project'
+import { isMdx } from './routes'
 
 export type LoadProjectResult = LoadResult
 
@@ -22,7 +23,7 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
     for (const path of listed.files) {
       const full = join(root, path)
       if (!isCode(path)) {
-        if (isAsset(path)) {
+        if (!isTextFile(path)) {
           const probe = probeReadable(full)
           if (probe.status === 'missing') {
             continue
@@ -40,7 +41,6 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
         files.push(path)
         if (read.status === 'unreadable') {
           unreadable.add(path)
-          texts.push([path, ''])
           continue
         }
         texts.push([path, read.text])
@@ -54,7 +54,6 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
       if (read.status === 'unreadable') {
         unreadable.add(path)
         sources.push([path, ''])
-        texts.push([path, ''])
         continue
       }
       sources.push([path, read.text])
@@ -106,6 +105,10 @@ function readRegularText(root: string, name: string, unreadable: Set<string>): s
     unreadable.add(name)
   }
   return null
+}
+
+function isTextFile(path: string): boolean {
+  return isStyle(path) || isMdx(path) || /\.(json|md|txt|html|htm)$/.test(path)
 }
 
 function isMissingError(error: unknown): boolean {

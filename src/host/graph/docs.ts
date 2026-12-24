@@ -154,6 +154,7 @@ export function shouldSkipComment(body: string): boolean {
     /\bspdx-license-identifier\b/i.test(text) ||
     /\ball rights reserved\b/i.test(text) ||
     /\blicensed under\b/i.test(text) ||
+    /\B@license\b/i.test(text) ||
     /^license\b/i.test(text)
   ) {
     return true
@@ -185,18 +186,26 @@ function readComment(source: string, pos: number): { body: string; end: number }
     while (end < source.length && source[end] !== '\n' && source[end] !== '\r') {
       end += 1
     }
-    const lines = [stripComment(source.slice(pos, end))]
+    const first = stripComment(source.slice(pos, end))
+    if (shouldSkipComment(first)) {
+      return { body: first, end }
+    }
+    const lines = [first]
     let cursor = end
     while (cursor < source.length) {
-      const next = skipSpace(source, cursor)
-      if (!source.startsWith('//', next)) {
+      const next = nextLineComment(source, cursor)
+      if (next === null) {
         break
       }
       let lineEnd = next + 2
       while (lineEnd < source.length && source[lineEnd] !== '\n' && source[lineEnd] !== '\r') {
         lineEnd += 1
       }
-      lines.push(stripComment(source.slice(next, lineEnd)))
+      const line = stripComment(source.slice(next, lineEnd))
+      if (shouldSkipComment(line)) {
+        break
+      }
+      lines.push(line)
       cursor = lineEnd
     }
     return { body: lines.join('\n').trim(), end: cursor }
@@ -250,6 +259,22 @@ function skipShebang(source: string, pos: number): number {
     end += 1
   }
   return end
+}
+
+function nextLineComment(source: string, pos: number): number | null {
+  let cursor = pos
+  if (source[cursor] === '\r') {
+    cursor += 1
+  }
+  if (source[cursor] === '\n') {
+    cursor += 1
+  } else if (cursor === pos) {
+    return null
+  }
+  while (source[cursor] === ' ' || source[cursor] === '\t') {
+    cursor += 1
+  }
+  return source.startsWith('//', cursor) ? cursor : null
 }
 
 function skipSpace(source: string, pos: number): number {
