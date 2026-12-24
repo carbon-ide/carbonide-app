@@ -171,7 +171,20 @@ function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnor
     ...gitPathList(worktreeRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']),
     ...gitPathList(worktreeRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard'])
   ]
-  return [...new Set(listed.filter((path) => path && !kept.has(path) && !insideNestedGit(nestedRoot, path)))].sort()
+  const expanded: string[] = []
+  for (const path of listed) {
+    const coversKept = [...kept].some((entry) => entry === path || entry.startsWith(`${path}/`))
+    // A staged file can sit inside an ignored folder. The folder name alone would hide that file.
+    if (coversKept && !kept.has(path)) {
+      expanded.push(
+        ...gitPathList(worktreeRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', path]),
+        ...gitPathList(worktreeRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard', '--', path])
+      )
+      continue
+    }
+    expanded.push(path)
+  }
+  return [...new Set(expanded.filter((path) => path && !kept.has(path) && !insideNestedGit(nestedRoot, path)))].sort()
 }
 
 function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = ''): string[] {
@@ -194,7 +207,9 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = '
     }
     const nested = checkedOutSubmodulePaths(checkout)
     files = files.filter(
-      (path) => !nested.some((entry) => path === entry || path.startsWith(`${entry}/`))
+      (path) =>
+        !nested.some((entry) => path === entry || path.startsWith(`${entry}/`)) &&
+        !checkoutParentIsLink(checkout, path)
     )
     if (files.length === 0) {
       continue
@@ -218,6 +233,22 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = '
   return ignored
 }
 
+function checkoutParentIsLink(checkout: string, relativePath: string): boolean {
+  const parts = relativePath.split('/').filter(Boolean)
+  let current = checkout
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part)
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        return true
+      }
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
 function trackedIgnoredPaths(gitRoot: string): string[] {
   return gitPathList(gitRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard'])
 }
@@ -239,6 +270,9 @@ function localGitFilters(gitRoot: string): string[] {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.startsWith('local\t') || line.startsWith('worktree\t'))
+    // GIT_SAFE_ARGS turns these four off, and `git lfs install --local` writes them.
+    // The match stays case-sensitive: filter.LFS is a different driver.
+    .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)(\s|$)/.test(line))
 }
 
 function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
@@ -795,6 +829,27 @@ function pathExistsExact(root: string, relativePath: string): boolean {
   return existsSync(current)
 }
 
+function exactSpellingPresent(root: string, relativePath: string): boolean {
+  const parts = relativePath.split('/').filter(Boolean)
+  let current = root
+  for (const [index, part] of parts.entries()) {
+    const match = exactEntry(current, part)
+    if (!match) {
+      return false
+    }
+    current = join(current, match)
+    try {
+      const stat = lstatSync(current)
+      if (stat.isSymbolicLink() && index < parts.length - 1) {
+        return false
+      }
+    } catch {
+      return false
+    }
+  }
+  return parts.length > 0
+}
+
 function removeEmptyParents(root: string, relativePath: string): void {
   let current = dirname(join(root, relativePath))
   const resolvedRoot = resolve(root)
@@ -1003,6 +1058,56 @@ function checkedOutSubmodulePaths(gitRoot: string): string[] {
   return paths
 }
 
+function copyListedCheckout(sourceRoot: string, destRoot: string, skipped: string[], prefix: string): void {
+  mkdirSync(destRoot, { recursive: true })
+  let listed: string[] = []
+  try {
+    listed = gitPathList(sourceRoot, ['ls-files', '-z', '-c', '-o', '--exclude-standard'])
+  } catch {
+    skipped.push(prefix || '.')
+    return
+  }
+  const nested = new Set(checkedOutSubmodulePaths(sourceRoot))
+  for (const relativePath of listed) {
+    if (!relativePath || pathSkipped(relativePath) || nested.has(relativePath)) {
+      continue
+    }
+    if ([...nested].some((entry) => relativePath.startsWith(`${entry}/`))) {
+      continue
+    }
+    const source = join(sourceRoot, relativePath)
+    const label = prefix ? `${prefix}/${relativePath}` : relativePath
+    try {
+      const stat = lstatSync(source)
+      if (stat.isSymbolicLink()) {
+        try {
+          copyLink(sourceRoot, destRoot, relativePath)
+        } catch {
+          skipped.push(label)
+        }
+        continue
+      }
+      if (stat.isFile()) {
+        copyFile(source, join(destRoot, relativePath))
+      }
+    } catch {
+      skipped.push(label)
+    }
+  }
+  for (const relativePath of nested) {
+    const source = join(sourceRoot, relativePath)
+    try {
+      if (!lstatSync(source).isDirectory()) {
+        continue
+      }
+    } catch {
+      continue
+    }
+    const childPrefix = prefix ? `${prefix}/${relativePath}` : relativePath
+    copyListedCheckout(source, join(destRoot, relativePath), skipped, childPrefix)
+  }
+}
+
 function copyCheckedOutSubmodules(gitRoot: string, destRoot: string, skipped: string[]): void {
   for (const relativePath of checkedOutSubmodulePaths(gitRoot)) {
     const source = join(gitRoot, relativePath)
@@ -1013,7 +1118,7 @@ function copyCheckedOutSubmodules(gitRoot: string, destRoot: string, skipped: st
     } catch {
       continue
     }
-    skipped.push(...syncTree(source, join(destRoot, relativePath), true).map((path) => `${relativePath}/${path}`))
+    copyListedCheckout(source, join(destRoot, relativePath), skipped, relativePath)
   }
 }
 
@@ -1248,7 +1353,7 @@ function outsideWarning(paths: string[]): string | null {
 }
 
 function mergeWarning(base: string | null, extra: string | null): string | null {
-  if (!extra) {
+  if (!extra || base?.includes(extra)) {
     return base
   }
   if (!base) {
@@ -1498,6 +1603,10 @@ function backupAcceptTargets(openRoot: string, backupRoot: string, paths: string
   rmSync(backupRoot, { recursive: true, force: true })
   mkdirSync(backupRoot, { recursive: true })
   for (const relativePath of paths) {
+    // A case-insensitive disk finds Button.tsx when asked for button.tsx. Back up only the exact name.
+    if (!pathExistsExact(openRoot, relativePath)) {
+      continue
+    }
     const source = join(openRoot, relativePath)
     let stat
     try {
@@ -1536,7 +1645,13 @@ function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: strin
     const openPath = join(openRoot, relativePath)
     const backupPath = join(backupRoot, relativePath)
     try {
-      if (pathPresent(backupPath)) {
+      if (exactSpellingPresent(backupRoot, relativePath)) {
+        const parent = dirname(openPath)
+        const base = relativePath.split('/').at(-1) ?? relativePath
+        const occupant = caseInsensitiveMatch(parent, base)
+        if (occupant && occupant !== base) {
+          rmSync(join(parent, occupant), { recursive: true, force: true })
+        }
         const stat = lstatSync(backupPath)
         if (stat.isSymbolicLink()) {
           rmSync(openPath, { recursive: true, force: true })
@@ -1548,7 +1663,7 @@ function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: strin
         } else {
           copyFile(backupPath, openPath)
         }
-      } else if (pathPresent(openPath)) {
+      } else if (pathExistsExact(openRoot, relativePath)) {
         rmSync(openPath, { recursive: true, force: true })
         removeEmptyParents(openRoot, relativePath)
       }
@@ -1557,6 +1672,33 @@ function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: strin
     }
   }
   return paths.filter((relativePath) => !sameBackupContent(openRoot, backupRoot, relativePath)).sort()
+}
+
+const ACCEPT_TEMP_NAME = /^\.carbonide-(?:copy|rename)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function removeAcceptTemps(openRoot: string, paths: string[]): void {
+  const folders = new Set<string>([openRoot])
+  for (const relativePath of paths) {
+    folders.add(dirname(join(openRoot, relativePath)))
+  }
+  for (const folder of folders) {
+    let names: string[] = []
+    try {
+      names = readdirSync(folder)
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      if (!ACCEPT_TEMP_NAME.test(name)) {
+        continue
+      }
+      try {
+        rmSync(join(folder, name), { force: true })
+      } catch {
+        // A temp file that cannot be removed stays visible in git status.
+      }
+    }
+  }
 }
 
 function applyIsolatedFile(
@@ -1707,17 +1849,24 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     const backupRoot = backupRootFor(record)
     // Accept removes the backup only after it has finished. A missing folder means there is nothing safe to put back.
     if (!existsSync(backupRoot)) {
+      if (existsSync(record.canonicalRoot)) {
+        removeAcceptTemps(record.canonicalRoot, record.applyTargets)
+      }
       return { failed: [], leftAlone: [] }
     }
     // The drive may be unplugged. Stay marked as interrupted until the project can be checked.
     if (!existsSync(record.canonicalRoot)) {
       return { failed: [...record.applyTargets], leftAlone: [] }
     }
+    removeAcceptTemps(record.canonicalRoot, record.applyTargets)
     const failed: string[] = []
     const leftAlone: string[] = []
     const settled = new Set<string>()
     for (const relativePath of [...record.applyTargets].sort((left, right) => right.length - left.length)) {
-      const matchesStart = sameBackupContent(record.canonicalRoot, backupRoot, relativePath)
+      const startHash = record.snapshot[relativePath]
+      const matchesStart =
+        sameBackupContent(record.canonicalRoot, backupRoot, relativePath) ||
+        (startHash !== undefined && openHashExact(record.canonicalRoot, relativePath) === startHash)
       let matchesReview = sameEntryContent(
         exactOpenPath(record.canonicalRoot, relativePath),
         existsSync(record.cwd) ? exactOpenPath(record.cwd, relativePath) : null
@@ -1734,6 +1883,12 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         matchesReview = true
       }
       if (matchesStart) {
+        const openPath = exactOpenPath(record.canonicalRoot, relativePath)
+        const runPath = existsSync(record.cwd) ? exactOpenPath(record.cwd, relativePath) : null
+        // Contents already match the start. Put the original mode back only while the file still has the run's mode.
+        if (openPath && runPath && entryMode(openPath) === entryMode(runPath)) {
+          restoreBackupMode(record.canonicalRoot, backupRoot, relativePath)
+        }
         continue
       }
       if (!matchesReview) {

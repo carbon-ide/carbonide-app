@@ -134,7 +134,6 @@ describe('accept rollback', () => {
     if (!started.ok) {
       return
     }
-    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
     chmodSync(join(started.run.cwd, 'app/page.tsx'), 0o755)
     writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
     expect(host.stop(started.run.id).ok).toBe(true)

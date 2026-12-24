@@ -834,7 +834,13 @@ describe('agent run isolation', () => {
     expect(recorder.snapshots.at(-1)?.generation).toBe(before)
 
     await host.handleRequest({ id: 'stop-run', type: 'agent-run.stop', runId: started.run.id })
+    expect(recorder.responses).toContainEqual(expect.objectContaining({ id: 'stop-run', type: 'agent-run.updated' }))
     await host.handleRequest({ id: 'accept-run', type: 'agent-run.accept', runId: started.run.id })
+    expect(recorder.responses).toContainEqual({
+      id: 'accept-run',
+      type: 'agent-run.accepted',
+      changed: ['app/page.tsx']
+    })
     expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('two')
     host.notifyChanged(root, ['app/page.tsx'])
     await waitFor(() =>
