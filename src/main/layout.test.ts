@@ -1,0 +1,105 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  layoutFilePath,
+  readProjectLayout,
+  writeProjectLayoutCanvas
+} from './layout'
+
+describe('personal layout files', () => {
+  it('round-trips moved cards for one project and keeps another project separate', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const first = mkdtempSync(join(tmpdir(), 'carbonide-project-a-'))
+    const second = mkdtempSync(join(tmpdir(), 'carbonide-project-b-'))
+    writeProjectLayoutCanvas(userData, first, 'app', { 'cap:pages': [12, 34] })
+    writeProjectLayoutCanvas(userData, second, 'app', { 'cap:api': [56, 78] })
+
+    expect(readProjectLayout(userData, first).canvases.app?.['cap:pages']).toEqual([12, 34])
+    expect(readProjectLayout(userData, first).canvases.app?.['cap:api']).toBeUndefined()
+    expect(readProjectLayout(userData, second).canvases.app?.['cap:api']).toEqual([56, 78])
+    expect(readFileSync(layoutFilePath(userData, first), 'utf8')).toContain('"version": 4')
+  })
+
+  it('writes a late save to the named project after a switch', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const first = mkdtempSync(join(tmpdir(), 'carbonide-project-a-'))
+    const second = mkdtempSync(join(tmpdir(), 'carbonide-project-b-'))
+    writeProjectLayoutCanvas(userData, first, 'app', { 'cap:pages': [1, 2] })
+    writeProjectLayoutCanvas(userData, second, 'feat:pages:blog', { 'route:/blog': [9, 9] })
+    writeProjectLayoutCanvas(userData, first, 'app', { 'cap:pages': [3, 4] })
+
+    expect(readProjectLayout(userData, first).canvases.app?.['cap:pages']).toEqual([3, 4])
+    expect(readProjectLayout(userData, second).canvases['feat:pages:blog']?.['route:/blog']).toEqual([
+      9, 9
+    ])
+  })
+
+  it('sets a damaged file aside, names it, and shows defaults', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    mkdirSync(join(userData, 'layouts'))
+    const path = layoutFilePath(userData, root)
+    writeFileSync(path, '{nope')
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const loaded = readProjectLayout(userData, root)
+    expect(loaded.canvases).toEqual({})
+    expect(loaded.writable).toBe(true)
+    expect(loaded.notices[0]).toMatch(/set aside/)
+    expect(error).toHaveBeenCalled()
+    expect(readdirSync(join(userData, 'layouts')).some((name) => name.endsWith('.damaged'))).toBe(true)
+    writeProjectLayoutCanvas(userData, root, 'app', { 'cap:pages': [8, 8] })
+    expect(readProjectLayout(userData, root).canvases.app?.['cap:pages']).toEqual([8, 8])
+    error.mockRestore()
+  })
+
+  it('leaves a newer layout file untouched and refuses to save over it', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    mkdirSync(join(userData, 'layouts'))
+    const path = layoutFilePath(userData, root)
+    const newer = `${JSON.stringify({ version: 5, canvases: { app: { 'cap:pages': [1, 1] } } }, null, 2)}\n`
+    writeFileSync(path, newer)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const loaded = readProjectLayout(userData, root)
+    expect(loaded.canvases).toEqual({})
+    expect(loaded.writable).toBe(false)
+    expect(loaded.notices[0]).toContain(path)
+    expect(() => writeProjectLayoutCanvas(userData, root, 'app', { 'cap:pages': [2, 2] })).toThrow(
+      /newer format/
+    )
+    expect(readFileSync(path, 'utf8')).toBe(newer)
+    expect(error).toHaveBeenCalled()
+    error.mockRestore()
+  })
+
+  it('ignores an existing .carbonide/layout.json and leaves it byte-identical', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    mkdirSync(join(root, '.carbonide'))
+    const oldPath = join(root, '.carbonide/layout.json')
+    const original = `${JSON.stringify({ version: 3, canvases: { app: { 'cap:pages': [9, 9] } } }, null, 2)}\n`
+    writeFileSync(oldPath, original)
+    writeProjectLayoutCanvas(userData, root, 'app', { 'cap:pages': [4, 5] })
+    expect(readProjectLayout(userData, root).canvases.app?.['cap:pages']).toEqual([4, 5])
+    expect(readFileSync(oldPath, 'utf8')).toBe(original)
+  })
+
+  it('refuses a linked personal layout file by setting it aside', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-layout-outside-'))
+    mkdirSync(join(userData, 'layouts'))
+    writeFileSync(
+      join(outside, 'layout.json'),
+      JSON.stringify({ version: 4, canvases: { app: { 'cap:pages': [9, 9] } } })
+    )
+    symlinkSync(join(outside, 'layout.json'), layoutFilePath(userData, root))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const loaded = readProjectLayout(userData, root)
+    expect(loaded.canvases).toEqual({})
+    expect(loaded.notices.length).toBeGreaterThan(0)
+    error.mockRestore()
+  })
+})

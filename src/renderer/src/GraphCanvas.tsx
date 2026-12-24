@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from 'rea
 import type { GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
 import { CarbonNode, type CarbonFlowNode } from './CarbonNode'
 import { Scene } from './scene'
-import { Breadcrumbs } from './ui'
+import { Breadcrumbs, Button } from './ui'
 import '@xyflow/react/dist/style.css'
 
 const nodeTypes = { carbon: CarbonNode }
@@ -32,7 +32,9 @@ function sceneNodes(
   selectedId: string | null,
   onActivate: (id: string) => void
 ): CarbonFlowNode[] {
-  return scene.visibleIds().map((id) => {
+  const ids = scene.visibleIds()
+  const ordered = [...ids.filter((id) => !scene.isMoved(id)), ...ids.filter((id) => scene.isMoved(id))]
+  return ordered.map((id) => {
     const group = scene.groupInfo(id)
     const node = scene.node(id)
     const pos = scene.positions[id] ?? [0, 0]
@@ -43,6 +45,7 @@ function sceneNodes(
       width: NODE_WIDTH,
       height: NODE_HEIGHT,
       measured: { width: NODE_WIDTH, height: NODE_HEIGHT },
+      zIndex: scene.isMoved(id) ? 1000 : 0,
       data: {
         title: group?.label ?? node?.label ?? id,
         kind: group?.kind ?? node?.kind,
@@ -77,6 +80,7 @@ function GraphCanvasInner({
   const [edges, setEdges] = useState<Edge[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [fitToken, setFitToken] = useState(0)
+  const [canReset, setCanReset] = useState(false)
   const { fitView } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
   const loadedRoot = useRef<string | null>(null)
@@ -92,8 +96,8 @@ function GraphCanvasInner({
     setSelectedId(id)
     scene.drill(id)
     scene.ensureLayout()
-    persistRef.current()
     syncFlowRef.current(id)
+    setCanReset(scene.hasMovedCards())
     requestFitRef.current()
   }, [])
 
@@ -129,6 +133,7 @@ function GraphCanvasInner({
       lastGeneration.current = snapshot.generation
       lastHostId.current = snapshot.hostId
       scene.ensureLayout()
+      setCanReset(scene.hasMovedCards())
       syncFlow(rootChanged ? null : selectedIdRef.current)
       requestFit()
       return
@@ -138,6 +143,7 @@ function GraphCanvasInner({
       lastGeneration.current = snapshot.generation
       lastHostId.current = snapshot.hostId
       scene.ensureLayout()
+      setCanReset(scene.hasMovedCards())
       syncFlow(selectedIdRef.current)
       requestFit()
     }
@@ -172,7 +178,7 @@ function GraphCanvasInner({
 
   const persist = useCallback(() => {
     const scene = sceneRef.current
-    onLayoutChange(scene.canvasKey(), { ...scene.positions })
+    onLayoutChange(scene.canvasKey(), scene.movedPositions())
   }, [onLayoutChange])
 
   persistRef.current = persist
@@ -199,10 +205,20 @@ function GraphCanvasInner({
       const scene = sceneRef.current
       scene.commitDrag(node.id, [node.position.x, node.position.y])
       persist()
+      setCanReset(scene.hasMovedCards())
       syncFlow(selectedId)
     },
     [persist, selectedId, syncFlow]
   )
+
+  const resetLayout = useCallback(() => {
+    const scene = sceneRef.current
+    scene.resetLayout()
+    persist()
+    setCanReset(false)
+    syncFlow(selectedId)
+    requestFit()
+  }, [persist, requestFit, selectedId, syncFlow])
 
   const crumbs = sceneRef.current.crumbs()
 
@@ -220,12 +236,15 @@ function GraphCanvasInner({
                     const scene = sceneRef.current
                     scene.jump(crumb.index)
                     scene.ensureLayout()
-                    persist()
+                    setCanReset(scene.hasMovedCards())
                     syncFlow(selectedId)
                     requestFit()
                   }
           }))}
         />
+        <Button kind="ghost" size="small" disabled={!canReset} onClick={resetLayout}>
+          Reset layout
+        </Button>
       </div>
       <div className="graph-canvas__flow">
         <ReactFlow

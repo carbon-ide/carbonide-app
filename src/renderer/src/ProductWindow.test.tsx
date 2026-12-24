@@ -116,8 +116,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onFailed: vi.fn().mockReturnValue(() => undefined)
     },
     layout: {
-      get: vi.fn().mockResolvedValue({ version: 3, canvases: {} }),
-      set: vi.fn().mockResolvedValue({ version: 3, canvases: {} })
+      get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
+      set: vi.fn().mockResolvedValue({ version: 4, canvases: {} })
     },
     settings: {
       get: vi.fn().mockResolvedValue({
@@ -282,6 +282,52 @@ describe('ProductWindow', () => {
       expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     })
     expect(screen.getByText('Saved positions could not be read. The layout file could not be read.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).not.toHaveBeenCalled()
+  })
+
+  it('names a damaged layout file in the console and still shows the map', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions could not be read. The damaged file was set aside at /tmp/layout.json.damaged.'],
+      writable: true
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(
+      screen.getByText(
+        'Saved positions could not be read. The damaged file was set aside at /tmp/layout.json.damaged.'
+      )
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).toHaveBeenCalled()
+  })
+
+  it('does not save over a newer layout file and names it in the console', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    expect(
+      screen.getByText('Saved positions use a newer format and were left unchanged at /tmp/layout.json.')
+    ).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
     expect(window.carbonide.layout.set).not.toHaveBeenCalled()
   })

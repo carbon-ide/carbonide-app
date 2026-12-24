@@ -10,6 +10,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
+import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { readSettings, rememberOpenedProject, updateSettings } from './persist'
 
 export type IpcContext = {
@@ -91,8 +92,11 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.layoutGet, async () => {
-    return context.host.getLayout()
+  ipcMain.handle(IPC_CHANNELS.layoutGet, async (_event, root: unknown) => {
+    if (typeof root !== 'string' || root.length === 0) {
+      throw new Error('Layout reads must name the project.')
+    }
+    return readProjectLayout(context.userDataDir, root)
   })
 
   ipcMain.handle(
@@ -104,7 +108,7 @@ export function registerIpc(context: IpcContext): void {
       if (typeof canvas !== 'string' || canvas.length === 0 || !isLayoutPositions(positions)) {
         throw new Error('Layout positions were not valid.')
       }
-      return context.host.setLayout(root, canvas, positions)
+      return writeProjectLayoutCanvas(context.userDataDir, root, canvas, positions)
     }
   )
 

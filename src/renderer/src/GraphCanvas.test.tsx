@@ -83,7 +83,7 @@ const SNAPSHOT: GraphSnapshot = {
   unreadable: []
 }
 
-const LAYOUT: LayoutFile = { version: 3, canvases: {} }
+const LAYOUT: LayoutFile = { version: 4, canvases: {} }
 
 describe('GraphCanvas', () => {
   it('keeps the next stop on the canvas after a capability click', async () => {
@@ -107,7 +107,8 @@ describe('GraphCanvas', () => {
     })
     expect(screen.queryByText('Pages')).toBeInTheDocument()
     expect(screen.queryByText('API')).not.toBeInTheDocument()
-    expect(onLayoutChange).toHaveBeenCalled()
+    expect(onLayoutChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Reset layout' })).toBeDisabled()
   })
 
   it('returns to capabilities from the App breadcrumb', async () => {
@@ -131,6 +132,40 @@ describe('GraphCanvas', () => {
     })
     expect(screen.getByText('Shared')).toBeInTheDocument()
     expect(screen.queryByText('(root)')).not.toBeInTheDocument()
+  })
+
+  it('does not save layout on open, drill, jump, or a plain refresh of the same graph', async () => {
+    const onLayoutChange = vi.fn()
+    const { rerender } = render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={onLayoutChange} />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Pages')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByText('Pages'))
+    await waitFor(() => {
+      expect(screen.getByText('(root)')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'App' }))
+    await waitFor(() => {
+      expect(screen.getByText('API')).toBeInTheDocument()
+    })
+    rerender(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas
+          snapshot={{ ...SNAPSHOT, generation: 2 }}
+          layout={LAYOUT}
+          onLayoutChange={onLayoutChange}
+        />
+      </div>
+    )
+    await waitFor(() => {
+      expect(screen.getByText('Pages')).toBeInTheDocument()
+    })
+    expect(onLayoutChange).not.toHaveBeenCalled()
   })
 
   it('jumps back to Pages features from the Pages breadcrumb', async () => {

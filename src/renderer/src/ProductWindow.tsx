@@ -4,7 +4,7 @@ import type {
   GraphFailedEvent,
   GraphSnapshot,
   HeartbeatPayload,
-  LayoutFile,
+  LayoutLoad,
   LayoutPositions,
   ProjectChangedEvent,
   ThemeName
@@ -43,7 +43,7 @@ const EMPTY_SETTINGS: CarbonideSettings = {
   windowBounds: null
 }
 
-const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
+const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
 function formatHeartbeat(payload: HeartbeatPayload | null): string {
   if (!payload) {
@@ -63,7 +63,7 @@ export function ProductWindow(): ReactElement {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
-  const [layout, setLayout] = useState<LayoutFile>(EMPTY_LAYOUT)
+  const [layout, setLayout] = useState<LayoutLoad>(EMPTY_LAYOUT)
   const [layoutRoot, setLayoutRoot] = useState<string | null>(null)
   const [layoutEpoch, setLayoutEpoch] = useState(0)
   const [graphError, setGraphError] = useState<string | null>(null)
@@ -72,6 +72,7 @@ export function ProductWindow(): ReactElement {
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
   const layoutReadyRef = useRef(true)
+  const reportedLayoutNotice = useRef<string | null>(null)
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
   graphRef.current = graph
@@ -111,10 +112,11 @@ export function ProductWindow(): ReactElement {
       try {
         const snapshot = await api.project.get()
         const nextGraph = await api.graph.get()
-        let nextLayout = EMPTY_LAYOUT
+        const nextRoot = nextGraph?.root ?? snapshot.root
+        let nextLayout: LayoutLoad = EMPTY_LAYOUT
         let layoutError: string | null = null
         try {
-          nextLayout = await api.layout.get()
+          nextLayout = nextRoot ? await api.layout.get(nextRoot) : EMPTY_LAYOUT
         } catch (error) {
           layoutError =
             error instanceof Error ? error.message : 'Saved positions could not be read.'
@@ -122,13 +124,12 @@ export function ProductWindow(): ReactElement {
         if (seq !== loadSeq.current) {
           return
         }
-        const nextRoot = nextGraph?.root ?? snapshot.root
         const shouldReloadLayout =
           layoutError === null && (layoutRootRef.current !== nextRoot || !layoutReadyRef.current)
         setGraph(nextGraph)
         setLayout(nextLayout)
         setLayoutRoot(nextRoot)
-        layoutReadyRef.current = layoutError === null
+        layoutReadyRef.current = layoutError === null && nextLayout.writable
         if (nextGraph) {
           reportUnreadable(nextGraph)
         }
@@ -140,6 +141,13 @@ export function ProductWindow(): ReactElement {
           }
           if (nextGraph) {
             setGraphError(null)
+          }
+          const noticeKey = nextLayout.notices.join('\n')
+          if (noticeKey && reportedLayoutNotice.current !== `${nextRoot}:${noticeKey}`) {
+            reportedLayoutNotice.current = `${nextRoot}:${noticeKey}`
+            for (const notice of nextLayout.notices) {
+              pushLine(notice)
+            }
           }
         }
       } catch (loadError) {
@@ -153,7 +161,7 @@ export function ProductWindow(): ReactElement {
         }
       }
     },
-    [api, reportUnreadable]
+    [api, pushLine, reportUnreadable]
   )
 
   const refreshProject = useCallback(async () => {
@@ -169,6 +177,7 @@ export function ProductWindow(): ReactElement {
       setLayout(EMPTY_LAYOUT)
       setLayoutRoot(null)
       layoutReadyRef.current = true
+      reportedLayoutNotice.current = null
       setGraphError(null)
       setGraphLoading(false)
       reportedUnreadable.current = null
@@ -310,7 +319,11 @@ export function ProductWindow(): ReactElement {
         .set(root, canvas, positions)
         .then((next) => {
           if (layoutRootRef.current === root) {
-            setLayout(next)
+            setLayout((current) => ({
+              ...next,
+              notices: current.notices,
+              writable: current.writable
+            }))
           }
         })
         .catch((saveError) => {

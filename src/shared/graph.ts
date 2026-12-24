@@ -93,7 +93,7 @@ export type LayoutFile = {
   canvases: Record<string, LayoutPositions>
 }
 
-export const LAYOUT_VERSION = 3
+export const LAYOUT_VERSION = 4
 
 export const EMPTY_GRAPH: Graph = { nodes: [], edges: [], groups: [] }
 
@@ -246,10 +246,15 @@ export function isLayoutPositions(value: unknown): value is LayoutPositions {
       Array.isArray(pos) &&
       pos.length === 2 &&
       typeof pos[0] === 'number' &&
-      Number.isFinite(pos[0]) &&
+      Number.isInteger(pos[0]) &&
       typeof pos[1] === 'number' &&
-      Number.isFinite(pos[1])
+      Number.isInteger(pos[1])
   )
+}
+
+export type LayoutLoad = LayoutFile & {
+  notices: string[]
+  writable: boolean
 }
 
 export function nodeById(graph: Graph, id: string): GraphNode | undefined {
