@@ -1,6 +1,5 @@
 import * as ts from 'typescript'
 
-const DIRECTIVES = new Set(['use client', 'use strict', 'use server'])
 const DOC_LIMIT = 240
 
 export function fileHeaderDoc(
@@ -16,17 +15,6 @@ export function fileHeaderDoc(
 
 export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string | null {
   const tight = isFirstStatement(sourceFile, node)
-  const attached = (node as ts.Node & { jsDoc?: ts.JSDoc[] }).jsDoc
-  if (attached && attached.length > 0) {
-    const owned = attached.filter(
-      (doc) =>
-        !isFileTagComment(stripComment(sourceFile.text.slice(doc.pos, doc.end))) &&
-        (!tight || ownsDeclaration(sourceFile.text, doc.end, node.getStart(sourceFile)))
-    )
-    if (owned.length > 0) {
-      return jsDocFromNode(owned)
-    }
-  }
   const ranges = ts.getLeadingCommentRanges(sourceFile.text, node.getFullStart()) ?? []
   for (let idx = ranges.length - 1; idx >= 0; idx -= 1) {
     const range = ranges[idx]
@@ -44,7 +32,10 @@ export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string
     if (isFileTagComment(body) || shouldSkipComment(body)) {
       continue
     }
-    return docSentence(body)
+    const sentence = docSentence(body)
+    if (sentence) {
+      return sentence
+    }
   }
   return null
 }
@@ -218,42 +209,6 @@ function firstUsableComment(comments: string[], path: string): string | null {
   return null
 }
 
-function jsDocFromNode(docs: ts.JSDoc[]): string | null {
-  for (let idx = docs.length - 1; idx >= 0; idx -= 1) {
-    const doc = docs[idx]
-    if (!doc) {
-      continue
-    }
-    const body = jsDocText(doc)
-    if (!body || shouldSkipComment(body)) {
-      continue
-    }
-    const sentence = docSentence(body)
-    if (sentence) {
-      return sentence
-    }
-  }
-  return null
-}
-
-function jsDocText(doc: ts.JSDoc): string | null {
-  const comment = ts.getTextOfJSDocComment(doc.comment)?.trim() ?? ''
-  if (comment.length > 0) {
-    return comment
-  }
-  for (const tag of doc.tags ?? []) {
-    const name = tag.tagName.text.toLowerCase()
-    if (name !== 'description' && name !== 'desc') {
-      continue
-    }
-    const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? ''
-    if (text.length > 0) {
-      return text
-    }
-  }
-  return null
-}
-
 function docSentence(body: string): string | null {
   return firstSentence(descriptionOf(body))
 }
@@ -276,9 +231,13 @@ function descriptionOf(body: string): string {
       }
       continue
     }
-    lines.push(line)
+    lines.push(stripBanner(line))
   }
   return lines.join('\n').trim()
+}
+
+function stripBanner(line: string): string {
+  return line.replace(/^\s*[^\p{L}\p{N}\s]{2,}\s+|\s+[^\p{L}\p{N}\s]{2,}\s*$/gu, '')
 }
 
 function descriptionTag(body: string): string | null {
@@ -296,7 +255,7 @@ function descriptionTag(body: string): string | null {
       }
       collected.push(line)
     }
-    const text = collected.join('\n').trim()
+    const text = collected.map((line) => stripBanner(line)).join('\n').trim()
     return text.length > 0 ? text : null
   }
   return null
@@ -334,10 +293,13 @@ function isPathComment(path: string, body: string): boolean {
 
 function isCommentedOutStatement(body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim()
-  if (/^(?:import\s|export\s+(?:default\b|const\b|let\b|var\b|function\b|class\b|async\b|type\b|interface\b|enum\b|\*|\{))/.test(text)) {
+  if (/^import\s+(?:type\s+)?(?:['"{*]|[\w$]+\s*(?:=|,\s*[{*]|from\s+['"]))/.test(text)) {
     return true
   }
-  if (/^(?:const|let|var)\s/.test(text)) {
+  if (/^export\s+(?:default\b|const\b|let\b|var\b|function\b|class\b|async\b|type\b|interface\b|enum\b|\*|\{)/.test(text)) {
+    return true
+  }
+  if (/^(?:const|let|var)\s+(?:[{[]|[\w$]+\s*(?:[=:;,]|$))/.test(text)) {
     return true
   }
   const directive = /^(['"])(.*)\1;?$/.exec(text)
@@ -499,7 +461,7 @@ function expressionContinues(source: string, pos: number): boolean {
 }
 
 function isFileDirective(value: string): boolean {
-  return DIRECTIVES.has(value) || value === 'use cache' || value.startsWith('use cache:')
+  return /^use [a-z]/.test(value)
 }
 
 function skipBom(source: string): number {

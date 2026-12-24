@@ -243,6 +243,12 @@ describe('sourceHash', () => {
     expect(sourceHash('lib/f.ts', returnsSelf, 'f')).not.toBe(sourceHash('lib/f.ts', returnsValue, 'f'))
     const renamed = 'const self = 1;\nexport function g() { return g }\n'
     expect(sourceHash('lib/f.ts', renamed, 'g')).toBe(sourceHash('lib/f.ts', returnsSelf, 'f'))
+
+    const privateWalk = 'export class Tree { #walk() { return this.#walk() } }\n'
+    const privateOther = 'export class Tree { #walk() { return this.#self() } }\n'
+    expect(sourceHash('lib/tree.ts', privateOther, 'Tree.#walk')).not.toBe(
+      sourceHash('lib/tree.ts', privateWalk, 'Tree.#walk')
+    )
   })
 
   it('does not treat a nested method receiver as the outer method', () => {
@@ -281,6 +287,21 @@ describe('sourceHash', () => {
       expect(hash('g', body)).toBe(hash('f', body))
       expect(hash('g', body.replace('this.f', 'this.g'))).not.toBe(hash('f', body))
     }
+  })
+
+  it('keeps a rename stable when a nested class, constructor, or setter reuses the name', () => {
+    for (const body of [
+      'return class f { copy() { return new f() } }',
+      'return class { constructor(f) { save(f) } }',
+      'return { set current(f) { save(f) } }'
+    ]) {
+      expect(sourceHash('lib/f.ts', `export function g() { ${body} }\n`, 'g')).toBe(
+        sourceHash('lib/f.ts', `export function f() { ${body} }\n`, 'f')
+      )
+    }
+    expect(
+      sourceHash('lib/f.ts', 'export function g() { return class Inner extends g {} }\n', 'g')
+    ).toBe(sourceHash('lib/f.ts', 'export function f() { return class Inner extends f {} }\n', 'f'))
   })
 
   it('keeps a rename stable when a loop or catch binding shadows the function', () => {

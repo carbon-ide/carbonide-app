@@ -109,6 +109,27 @@ describe('doc comments', () => {
 
     expect(
       parseFile(
+        'lib/remote.ts',
+        ["'use cache: remote'", '/** Remote cache. */', '', 'export function load() { return null }'].join('\n')
+      ).doc
+    ).toBe('Remote cache.')
+
+    expect(
+      parseFile(
+        'components/Table.tsx',
+        [
+          "'use client'",
+          "'use no memo'",
+          '',
+          '/** Virtualized table for the admin list. */',
+          '',
+          "import { useVirtualizer } from '@tanstack/react-virtual'"
+        ].join('\n')
+      ).doc
+    ).toBe('Virtualized table for the admin list.')
+
+    expect(
+      parseFile(
         'next-env.d.ts',
         [
           '/// <reference types="next" />',
@@ -134,6 +155,40 @@ describe('doc comments', () => {
       'Wraps {@link fetchUser} with a cache.'
     )
     expect(parsed.functions.find((fun) => fun.name === 'named')?.doc).toBeNull()
+
+    const tagged = parseFile(
+      'lib/greet.ts',
+      [
+        '/** Greets a person. */',
+        '/** @param {string} name */',
+        'export function greet(name: string) { return name }'
+      ].join('\n')
+    )
+    expect(tagged.functions[0]?.doc).toBe('Greets a person.')
+
+    const wrapped = parseFile(
+      'components/Modal.tsx',
+      [
+        "import * as Dialog from '@radix-ui/react-dialog'",
+        '',
+        '/** Thin wrapper around @radix-ui/react-dialog. */',
+        'export function Modal() { return <Dialog.Root /> }',
+        '',
+        '/******************',
+        ' * Session helpers',
+        ' ******************/',
+        '',
+        'export function readSession() { return null }'
+      ].join('\n')
+    )
+    expect(wrapped.functions.find((fun) => fun.name === 'Modal')?.doc).toBe(
+      'Thin wrapper around @radix-ui/react-dialog.'
+    )
+    expect(wrapped.functions.find((fun) => fun.name === 'readSession')?.doc).toBeNull()
+    expect(
+      parseFile('lib/db.ts', ['/** Reads from @/lib/db. */', 'export function readDb() { return null }'].join('\n'))
+        .functions[0]?.doc
+    ).toBe('Reads from @/lib/db.')
 
     expect(parseFile('next.config.mjs', "/** @type {import('next').NextConfig} */\nconst nextConfig = {}\n").doc).toBeNull()
 
@@ -356,6 +411,32 @@ describe('doc comments', () => {
         ].join('\n')
       ).doc
     ).toBe('Root layout.')
+
+    expect(
+      parseFile(
+        'lib/csv.ts',
+        [
+          '// import users from a CSV file',
+          '// and skip the ones that already exist.',
+          '',
+          "import { parse } from 'csv-parse/sync'"
+        ].join('\n')
+      ).doc
+    ).toBe('import users from a CSV file and skip the ones that already exist.')
+
+    expect(
+      parseFile(
+        'lib/analytics.ts',
+        [
+          '// Sends page views to the analytics service, and makes sure we only',
+          '// import the SDK in the browser.',
+          '',
+          'export function track() { return null }'
+        ].join('\n')
+      ).doc
+    ).toBe(
+      'Sends page views to the analytics service, and makes sure we only import the SDK in the browser.'
+    )
   })
 
   it('caps a doc that has no sentence ending', () => {
@@ -410,6 +491,10 @@ describe('doc comments', () => {
       parseFile('lib/auth.ts', "/** Auth helpers. */\nimport { cookies } from 'next/headers'\n").doc
     ).toBe('Auth helpers.')
     expect(parseFile('lib/index.ts', "/** Public API. */\nexport * from './auth'\n").doc).toBe('Public API.')
+    expect(parseFile('app/globals.css', '/* ===== Reset ===== */\nbody {}\n').doc).toBe('Reset')
+    expect(
+      parseFile('lib/auth.ts', '// ─── Auth helpers ───\nexport function login() { return null }\n').doc
+    ).toBe('Auth helpers')
 
     expect(
       parseFile(

@@ -440,7 +440,7 @@ function tokenKey(token: ts.Node, sourceFile: ts.SourceFile, selfRefs: ReadonlyS
     (token.kind === ts.SyntaxKind.Identifier || token.kind === ts.SyntaxKind.PrivateIdentifier) &&
     selfRefs.has(token.getStart(sourceFile))
   ) {
-    return `${token.kind}:#self`
+    return `${token.kind}:self reference`
   }
   if (token.kind === ts.SyntaxKind.PlusPlusToken || token.kind === ts.SyntaxKind.MinusMinusToken) {
     const fix = token.parent && ts.isPrefixUnaryExpression(token.parent) ? 'prefix' : 'postfix'
@@ -501,8 +501,13 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
     const scope = nested ? unionNames(locals, nested) : locals
     const childThis = node !== declaration && bindsNewThis(node) ? false : thisBound
     ts.forEachChild(node, (child) =>
+      // A class expression name is not in scope in its heritage clause.
       // A computed member name is evaluated before its member exists, so it keeps the outer `this`.
-      visit(child, scope, ts.isComputedPropertyName(child) ? thisBound : childThis)
+      visit(
+        child,
+        ts.isHeritageClause(child) ? locals : scope,
+        ts.isComputedPropertyName(child) ? thisBound : childThis
+      )
     )
   }
   visit(declaration, declarationLocals(declaration), true)
@@ -610,7 +615,15 @@ function nestedLocals(node: ts.Node, declaration: ts.Node): Set<string> | null {
     }
     return locals
   }
-  if (ts.isMethodDeclaration(node)) {
+  if (ts.isClassExpression(node) && node.name) {
+    return new Set([node.name.text])
+  }
+  if (
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  ) {
     const locals = new Set<string>()
     addParameterNames(node, locals)
     if (node.body) {
@@ -685,7 +698,11 @@ function addVarNames(node: ts.Node, locals: Set<string>): void {
         ts.isFunctionExpression(child) ||
         ts.isArrowFunction(child) ||
         ts.isMethodDeclaration(child) ||
-        ts.isClassDeclaration(child))
+        ts.isConstructorDeclaration(child) ||
+        ts.isGetAccessorDeclaration(child) ||
+        ts.isSetAccessorDeclaration(child) ||
+        ts.isClassDeclaration(child) ||
+        ts.isClassExpression(child))
     ) {
       return
     }
