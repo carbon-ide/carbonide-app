@@ -771,7 +771,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         git(gitRoot, ['worktree', 'remove', '--force', worktreeRoot])
       }
     }
-    rmSync(runDir, { recursive: true, force: true })
+    try {
+      rmSync(runDir, { recursive: true, force: true })
+    } catch {
+      // A runs path that is not a folder must not hide the start error.
+    }
   }
 
   return {
@@ -843,7 +847,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         runs.set(id, record)
         return { ok: true, run: toSnapshot(record) }
       } catch (error) {
-        cleanupFailedStart(runDir, gitRoot, worktreeRoot)
+        try {
+          cleanupFailedStart(runDir, gitRoot, worktreeRoot)
+        } catch {
+          // Keep the start failure even if the partial run folder cannot be removed.
+        }
         return {
           ok: false,
           error: error instanceof Error ? error.message : 'The agent run could not be isolated.'
