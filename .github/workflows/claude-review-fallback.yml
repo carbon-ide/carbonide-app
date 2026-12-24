@@ -25,10 +25,12 @@ name: Claude review fallback
 # comment is posted as github-actions[bot]. If CodeRabbit ignores that
 # account, a user token is required, and this workflow does not add one.
 # When the job ends, including on failure, it posts the documented resume
-# comment if this job posted the pause, and waits until CodeRabbit posts a
-# newer check or comment that is not a pause. The resume command itself does
-# not count as that acknowledgement. A pull request that was already paused
-# stays paused.
+# comment if this job posted the pause or a previous run of this workflow
+# left the pause behind, and waits until CodeRabbit posts a newer check or
+# comment that is not a pause. The resume command itself does not count as
+# that acknowledgement. A pull request that someone else paused stays paused.
+# If the pull request head changed while CodeRabbit was paused, the job then
+# asks CodeRabbit to review the new head.
 # A rate-limit notice does not hide that earlier pause. A pause or resume
 # command stays visible after CodeRabbit replaces its summary. A pause
 # command does not confirm itself. After CodeRabbit confirms the pause,
@@ -249,16 +251,25 @@ jobs:
           if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
             confirmed=true
           fi
+          owned=false
+          if ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node scripts/coderabbit-limit.mjs --owned-pause; then
+            owned=true
+          fi
           if [ "$paused" = true ] && [ "$confirmed" = true ]; then
             echo "CodeRabbit is already paused on pull request ${PR_NUMBER}"
-            echo "resume=false" >> "$GITHUB_OUTPUT"
+            if [ "$owned" = true ]; then
+              echo "This workflow left that pause behind, so it will resume CodeRabbit after this run"
+              echo "resume=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "resume=false" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
-          if [ "$paused" = true ]; then
-            echo "A pause command is already on pull request ${PR_NUMBER}"
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'
+          if [ "$paused" = true ] && [ "$owned" != true ]; then
+            echo "A pause command is already on pull request ${PR_NUMBER}, so it stays paused after this run"
             echo "resume=false" >> "$GITHUB_OUTPUT"
           else
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'
             echo "resume=true" >> "$GITHUB_OUTPUT"
           fi
           for _ in $(seq 1 18); do
@@ -271,8 +282,50 @@ jobs:
             fi
           done
           echo "CodeRabbit did not confirm the pause on pull request ${PR_NUMBER}"
-          echo "Claude does not review while CodeRabbit can still review. The pause is posted as github-actions[bot] unless a pause was already requested."
+          echo "Claude does not review while CodeRabbit can still review. The pause is posted as github-actions[bot]."
           echo "If CodeRabbit ignores that account, a user token is required. This workflow does not invent that secret."
+          exit 1
+
+      - name: Resume a pause this workflow left behind
+        if: always() && steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/leftover-check-runs.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/leftover-comments.json
+          if ! ISSUE_COMMENTS_PATH=/tmp/leftover-comments.json node scripts/coderabbit-limit.mjs --owned-pause; then
+            echo "No leftover pause from this workflow on pull request ${PR_NUMBER}"
+            exit 0
+          fi
+          if ! CHECK_RUNS_PATH=/tmp/leftover-check-runs.json ISSUE_COMMENTS_PATH=/tmp/leftover-comments.json node scripts/coderabbit-limit.mjs --paused; then
+            echo "Pull request ${PR_NUMBER} is not paused"
+            exit 0
+          fi
+          posted=false
+          for _ in 1 2 3 4 5; do
+            if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai resume'; then
+              posted=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$posted" != true ]; then
+            echo "Could not post the resume command on pull request ${PR_NUMBER}"
+            exit 1
+          fi
+          for _ in $(seq 1 18); do
+            sleep 10
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/resume-check-runs.json
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-comments.json
+            if CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
+              echo "CodeRabbit resumed pull request ${PR_NUMBER}"
+              exit 0
+            fi
+          done
+          echo "CodeRabbit did not confirm the resume on pull request ${PR_NUMBER}"
           exit 1
 
       - name: Skip if CodeRabbit is still reviewing this head
@@ -485,13 +538,34 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai resume'
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-owner-comments.json
+          if ! ISSUE_COMMENTS_PATH=/tmp/resume-owner-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --owned-pause; then
+            echo "A newer pause on pull request ${PR_NUMBER} is not this workflow's, so CodeRabbit stays paused"
+            exit 0
+          fi
+          posted=false
+          for _ in 1 2 3 4 5; do
+            if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai resume'; then
+              posted=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$posted" != true ]; then
+            echo "Could not post the resume command on pull request ${PR_NUMBER}"
+            exit 1
+          fi
           for _ in $(seq 1 18); do
             sleep 10
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/resume-check-runs.json
             gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-comments.json
             if CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
               echo "CodeRabbit resumed pull request ${PR_NUMBER}"
+              current_sha=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)
+              if [ "$current_sha" != "$HEAD_SHA" ]; then
+                gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review'
+                echo "Asked CodeRabbit to review ${current_sha}"
+              fi
               exit 0
             fi
           done

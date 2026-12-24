@@ -13,6 +13,7 @@ import {
   codeRabbitBusyHead,
   codeRabbitConfirmsPaused,
   codeRabbitFinishedHead,
+  codeRabbitPauseOwnedByWorkflow,
   codeRabbitReviewsPaused,
   commentIndicatesPausedReview,
   commentIndicatesRateLimit,
@@ -492,10 +493,30 @@ describe('codeRabbitFinishedHead', () => {
   it('detects a CodeRabbit pull request review of that head', () => {
     expect(
       codeRabbitFinishedHead({
-        reviews: [[{ user: { login: 'coderabbitai[bot]' }, commit_id: 'abc123', state: 'COMMENTED' }]],
+        reviews: [
+          [
+            {
+              user: { login: 'coderabbitai[bot]' },
+              commit_id: 'abc123',
+              state: 'COMMENTED',
+              body: 'CodeRabbit review'
+            }
+          ]
+        ],
         sha: 'abc123'
       })
     ).toBe(true)
+  })
+
+  it('ignores an empty CodeRabbit review reply on that head', () => {
+    expect(
+      codeRabbitFinishedHead({
+        reviews: [
+          [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'abc123', state: 'COMMENTED', body: '' }]
+        ],
+        sha: 'abc123'
+      })
+    ).toBe(false)
   })
 
   it('ignores a CodeRabbit review of a different head', () => {
@@ -871,6 +892,163 @@ describe('coderabbit-limit CLI', () => {
     expect(open.output).toContain('paused=false')
   })
 
+  it('exits 0 from --confirmed-paused only when CodeRabbit confirms the pause', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-confirmed-'))
+    const checks = join(dir, 'checks.json')
+    const comments = join(dir, 'comments.json')
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              output: { title: 'Review paused' }
+            }
+          ]
+        }
+      ])
+    )
+    writeFileSync(comments, '[[]]')
+    const confirmed = runScript(['--confirmed-paused'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(confirmed.result.status).toBe(0)
+
+    writeFileSync(
+      comments,
+      JSON.stringify([
+        [{ user: { login: 'github-actions[bot]' }, body: '@coderabbitai pause' }]
+      ])
+    )
+    writeFileSync(checks, '[[]]')
+    const requested = runScript(['--confirmed-paused'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(requested.result.status).toBe(1)
+  })
+
+  it('exits 0 from --busy only when CodeRabbit finished or is reviewing the head', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-busy-'))
+    const checks = join(dir, 'checks.json')
+    const reviews = join(dir, 'reviews.json')
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              head_sha: 'abc',
+              status: 'in_progress'
+            }
+          ]
+        }
+      ])
+    )
+    writeFileSync(reviews, '[[]]')
+    const busy = runScript(['--busy'], {
+      CHECK_RUNS_PATH: checks,
+      PULL_REVIEWS_PATH: reviews,
+      HEAD_SHA: 'abc'
+    })
+    expect(busy.result.status).toBe(0)
+    expect(busy.output).toContain('skip=true')
+
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              head_sha: 'abc',
+              status: 'completed',
+              output: { title: 'Review rate limited' }
+            }
+          ]
+        }
+      ])
+    )
+    const idle = runScript(['--busy'], {
+      CHECK_RUNS_PATH: checks,
+      PULL_REVIEWS_PATH: reviews,
+      HEAD_SHA: 'abc'
+    })
+    expect(idle.result.status).toBe(0)
+    expect(idle.output).toContain('skip=false')
+  })
+
+  it('exits 0 from --resume-acknowledged only after CodeRabbit answers the resume', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-resume-'))
+    const checks = join(dir, 'checks.json')
+    const comments = join(dir, 'comments.json')
+    writeFileSync(checks, '[[]]')
+    writeFileSync(
+      comments,
+      JSON.stringify([
+        [
+          {
+            id: 1,
+            created_at: '2026-12-24T02:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai resume'
+          }
+        ]
+      ])
+    )
+    const waiting = runScript(['--resume-acknowledged'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(waiting.result.status).toBe(1)
+
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              id: 2,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              completed_at: '2026-12-24T02:01:00Z',
+              output: { title: 'Review rate limited' }
+            }
+          ]
+        }
+      ])
+    )
+    const acknowledged = runScript(['--resume-acknowledged'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(acknowledged.result.status).toBe(0)
+  })
+
+  it('rejects an unknown option instead of treating the event as a review signal', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-unknown-'))
+    const eventPath = join(dir, 'event.json')
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        issue: { number: 15, pull_request: {} },
+        comment: { user: { login: 'coderabbitai[bot]' }, body: 'Review limit reached' }
+      })
+    )
+    const { result } = runScript(['--confirmed-pause'], {
+      GITHUB_EVENT_NAME: 'issue_comment',
+      GITHUB_EVENT_PATH: eventPath
+    })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('Unknown option --confirmed-pause')
+  })
+
   it('runs the CLI when the script path contains a space', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit limit '))
     const copy = join(dir, 'coderabbit-limit.mjs')
@@ -929,6 +1107,9 @@ describe('fallback review diff', () => {
     expect(workflow).toContain("-f body='@coderabbitai pause'")
     expect(workflow).toContain("-f body='@coderabbitai resume'")
     expect(workflow).toContain("always() && steps.pause.outputs.resume == 'true'")
+    expect(workflow).toContain('node scripts/coderabbit-limit.mjs --owned-pause')
+    expect(workflow).toContain("-f body='@coderabbitai review'")
+    expect(workflow).toContain('Could not post the resume command')
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --paused')
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --confirmed-paused')
     expect(workflow).toContain('node scripts/coderabbit-limit.mjs --busy')
@@ -1337,6 +1518,72 @@ describe('codeRabbitReviewsPaused', () => {
         reviews: []
       })
     ).toEqual({ skip: false, reason: 'CodeRabbit is not reviewing abc' })
+    expect(
+      codeRabbitBusyHead({
+        sha: 'abc',
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                head_sha: 'abc',
+                status: 'completed',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        reviews: [
+          [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'abc', state: 'COMMENTED', body: '' }]
+        ]
+      })
+    ).toEqual({ skip: false, reason: 'CodeRabbit is not reviewing abc' })
+  })
+
+  it('treats a pause as this workflow\'s only when every pause since the last resume is its own', () => {
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        }
+      ])
+    ).toBe(true)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        },
+        {
+          id: 2,
+          created_at: '2026-12-24T01:05:00Z',
+          user: { login: 'lejio' },
+          body: '@coderabbitai pause'
+        }
+      ])
+    ).toBe(false)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai pause'
+        },
+        {
+          id: 2,
+          created_at: '2026-12-24T01:10:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai resume'
+        }
+      ])
+    ).toBe(false)
   })
 
   it('does not treat the resume command as CodeRabbit acknowledgement', () => {

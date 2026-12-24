@@ -69,6 +69,9 @@ export function reviewIndicatesFinishedHead(review, sha) {
   if (!head) return false
   if (!isCodeRabbitLogin(review?.user?.login)) return false
   if (String(review?.state ?? '') === 'PENDING') return false
+  // A thread reply is also a COMMENTED review on the current head, and GitHub
+  // stores it with an empty body. A finished CodeRabbit review has a body.
+  if (!String(review?.body ?? '').trim()) return false
   return String(review?.commit_id ?? '') === head
 }
 
@@ -237,6 +240,32 @@ export function codeRabbitConfirmsPaused(input) {
 
 export function codeRabbitReviewsPaused(input) {
   return Boolean(collectPauseSignals(input, true)?.paused)
+}
+
+export function codeRabbitPauseOwnedByWorkflow(comments) {
+  // A leftover pause belongs to this workflow when every pause command since
+  // the last resume command was posted by github-actions[bot]. A later pause
+  // from anyone else stays in place.
+  const commands = flattenComments(comments)
+    .filter(isPauseOrResumeCommand)
+    .sort((left, right) => {
+      const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
+        String(right?.created_at ?? right?.updated_at ?? '')
+      )
+      if (byTime !== 0) return byTime
+      return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+    })
+  let owned = false
+  for (const command of commands) {
+    if (commandText(command) === CODERABBIT_RESUME_COMMENT) {
+      owned = false
+      continue
+    }
+    const login = String(command?.user?.login ?? '')
+    if (login !== 'github-actions' && login !== 'github-actions[bot]') return false
+    owned = true
+  }
+  return owned
 }
 
 function latestResumeCommand(comments) {
@@ -503,6 +532,20 @@ function mainPaused(confirmOnly) {
   process.exit(paused ? 0 : 1)
 }
 
+function mainOwnedPause() {
+  const owned = codeRabbitPauseOwnedByWorkflow(readComments(process.env.ISSUE_COMMENTS_PATH))
+  console.log(
+    owned
+      ? 'This workflow owns the CodeRabbit pause'
+      : 'This workflow does not own the CodeRabbit pause'
+  )
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `owned=${owned ? 'true' : 'false'}\n`)
+  }
+  process.exit(owned ? 0 : 1)
+}
+
 function mainResumeAcknowledged() {
   const acknowledged = codeRabbitAcknowledgedResume({
     checks: readJson(process.env.CHECK_RUNS_PATH),
@@ -550,6 +593,15 @@ function main() {
   if (process.argv.includes('--resume-acknowledged')) {
     mainResumeAcknowledged()
     return
+  }
+  if (process.argv.includes('--owned-pause')) {
+    mainOwnedPause()
+    return
+  }
+  const unknownOption = process.argv.slice(2).find((option) => option.startsWith('--'))
+  if (unknownOption) {
+    console.error(`Unknown option ${unknownOption}`)
+    process.exit(1)
   }
 
   const eventName = process.env.GITHUB_EVENT_NAME
