@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -57,12 +57,14 @@ function createRecorder(): {
   responses: HostResponse[]
   changes: Array<{ root: string; paths: string[] }>
   failures: Array<{ root: string; error: string }>
+  runUpdates: Array<{ runs: Array<{ id: string; status: string; projectRoot: string }> }>
   post: (request: { id: string; type: string; path?: string }) => void
 } {
   const snapshots: GraphSnapshot[] = []
   const responses: HostResponse[] = []
   const changes: Array<{ root: string; paths: string[] }> = []
   const failures: Array<{ root: string; error: string }> = []
+  const runUpdates: Array<{ runs: Array<{ id: string; status: string; projectRoot: string }> }> = []
   let listener: ((event: { data: unknown }) => void) | undefined
   const port: HostPort = {
     on(_event, next) {
@@ -84,6 +86,9 @@ function createRecorder(): {
       if (envelope.event?.type === 'project.changed') {
         changes.push(envelope.event.payload)
       }
+      if (envelope.event?.type === 'agent-run.updated') {
+        runUpdates.push(envelope.event.payload)
+      }
     }
   }
   return {
@@ -92,6 +97,7 @@ function createRecorder(): {
     responses,
     changes,
     failures,
+    runUpdates,
     post: (request) => {
       listener?.({ data: { type: HOST_MESSAGE.request, request } })
     }
@@ -821,6 +827,7 @@ describe('agent run isolation', () => {
     const recorder = createRecorder()
     host.attachPort(recorder.port)
 
+    expect(recorder.runUpdates.length).toBeGreaterThan(0)
     await host.handleRequest({ id: 'open-run', type: 'project.open', path: root })
     const before = recorder.snapshots.at(-1)?.generation
     await host.handleRequest({ id: 'start-run', type: 'agent-run.start' })
@@ -829,12 +836,18 @@ describe('agent run isolation', () => {
     if (started?.type !== 'agent-run.started') {
       return
     }
+    expect(recorder.runUpdates.at(-1)?.runs).toContainEqual(
+      expect.objectContaining({ id: started.run.id, status: 'running' })
+    )
     writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function two() { return null }\n')
     expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('one')
     expect(recorder.snapshots.at(-1)?.generation).toBe(before)
 
     await host.handleRequest({ id: 'stop-run', type: 'agent-run.stop', runId: started.run.id })
     expect(recorder.responses).toContainEqual(expect.objectContaining({ id: 'stop-run', type: 'agent-run.updated' }))
+    expect(recorder.runUpdates.at(-1)?.runs).toContainEqual(
+      expect.objectContaining({ id: started.run.id, status: 'review' })
+    )
     await host.handleRequest({ id: 'accept-run', type: 'agent-run.accept', runId: started.run.id })
     expect(recorder.responses).toContainEqual({
       id: 'accept-run',
@@ -842,6 +855,7 @@ describe('agent run isolation', () => {
       changed: ['app/page.tsx']
     })
     expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('two')
+    expect(recorder.runUpdates.at(-1)?.runs ?? []).toEqual([])
     host.notifyChanged(root, ['app/page.tsx'])
     await waitFor(() =>
       Boolean(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'two'))
@@ -921,14 +935,51 @@ describe('agent run isolation', () => {
     if (listed?.type === 'agent-run.state') {
       expect(listed.runs.map((run) => run.id)).toContain(started.run.id)
     }
+    expect(recorder.runUpdates.at(-1)?.runs).toContainEqual(
+      expect.objectContaining({ id: started.run.id, status: 'running' })
+    )
     await host.handleRequest({ id: 'discard-list', type: 'agent-run.discard', runId: started.run.id })
     expect(recorder.responses).toContainEqual({ id: 'discard-list', type: 'agent-run.discarded' })
+    expect(recorder.runUpdates.at(-1)?.runs ?? []).toEqual([])
     await host.handleRequest({ id: 'list-empty', type: 'agent-run.list' })
     const empty = recorder.responses.find((response) => response.id === 'list-empty')
     expect(empty?.type).toBe('agent-run.state')
     if (empty?.type === 'agent-run.state') {
       expect(empty.runs).toEqual([])
     }
+  })
+
+  it('keeps a run on the open project when that project is opened through a symlink', async () => {
+    const root = writeNextApp('symlink-run')
+    execFileSync('git', ['init'], { cwd: root })
+    execFileSync('git', ['config', 'user.email', 'carbonide@example.com'], { cwd: root })
+    execFileSync('git', ['config', 'user.name', 'Carbonide'], { cwd: root })
+    execFileSync('git', ['add', '.'], { cwd: root })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root })
+    const linkParent = mkdtempSync(join(tmpdir(), 'carbonide-host-link-'))
+    const link = join(linkParent, 'project')
+    try {
+      symlinkSync(root, link)
+    } catch {
+      return
+    }
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-link', type: 'project.open', path: link })
+    await host.handleRequest({ id: 'start-link', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-link')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    const published = recorder.runUpdates.at(-1)?.runs.find((run) => run.id === started.run.id)
+    expect(published?.projectRoot).toBe(link)
+    expect(realpathSync(published?.projectRoot ?? '')).toBe(realpathSync(root))
+    await host.handleRequest({ id: 'discard-link', type: 'agent-run.discard', runId: started.run.id })
   })
 })
 

@@ -921,6 +921,57 @@ describe('ProductWindow', () => {
     expect(window.carbonide.agentRun.stop).toHaveBeenCalledWith('run-running')
   })
 
+  it('shows Accept when the host publishes a run that is ready for review', async () => {
+    stubApi()
+    let publish: ((list: { runs: Array<Record<string, unknown>> }) => void) | undefined
+    window.carbonide.agentRun.onUpdated = vi.fn().mockImplementation((listener) => {
+      publish = listener
+      return () => undefined
+    })
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-running',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-running/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'running',
+          changed: [],
+          changes: []
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    expect(review).toHaveTextContent('Stop')
+    expect(review).not.toHaveTextContent('Accept')
+    act(() => {
+      publish?.({
+        runs: [
+          {
+            id: 'run-running',
+            projectRoot: '/tmp/mini-next',
+            canonicalRoot: '/tmp/mini-next',
+            settled: null,
+            cwd: '/tmp/carbonide-runs/run-running/workspace',
+            isolation: 'worktree',
+            warning: null,
+            status: 'review',
+            changed: ['app/page.tsx'],
+            changes: [{ path: 'app/page.tsx', kind: 'edited' }]
+          }
+        ]
+      })
+    })
+    expect(await screen.findByRole('button', { name: 'Accept' })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Agent run review' })).queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+  })
+
   it('does not list agent runs again on each heartbeat', async () => {
     const api = stubApi()
     render(<ProductWindow />)

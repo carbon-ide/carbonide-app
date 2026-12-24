@@ -189,7 +189,14 @@ function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnor
 
 function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = ''): string[] {
   const ignored: string[] = []
-  for (const submodule of checkedOutSubmodulePaths(gitRoot)) {
+  let submodules: string[] = []
+  try {
+    submodules = checkedOutSubmodulePaths(gitRoot)
+  } catch {
+    // The copy already left an unreadable submodule out. Do not fail the run for the same checkout.
+    return ignored
+  }
+  for (const submodule of submodules) {
     const checkout = join(gitRoot, submodule)
     const copy = join(treeRoot, submodule)
     const repoPrefix = prefix ? `${prefix}/${submodule}` : submodule
@@ -205,7 +212,12 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = '
     } catch {
       continue
     }
-    const nested = checkedOutSubmodulePaths(checkout)
+    let nested: string[] = []
+    try {
+      nested = checkedOutSubmodulePaths(checkout)
+    } catch {
+      continue
+    }
     files = files.filter(
       (path) =>
         !nested.some((entry) => path === entry || path.startsWith(`${entry}/`)) &&
@@ -258,7 +270,7 @@ function pathIsIgnored(relativePath: string, ignored: string[]): boolean {
 }
 
 function localGitFilters(gitRoot: string): string[] {
-  const listed = git(gitRoot, ['config', '--show-scope', '--get-regexp', '^(filter|hook|includeif)\\.'])
+  const listed = git(gitRoot, ['config', '--show-scope', '--name-only', '--get-regexp', '^(filter|hook|includeif)\\.'])
   // git config exits 1 when no key matches. Any other failure must not be treated as a clean repo.
   if (listed.status === 1) {
     return []
@@ -272,7 +284,8 @@ function localGitFilters(gitRoot: string): string[] {
     .filter((line) => line.startsWith('local\t') || line.startsWith('worktree\t'))
     // GIT_SAFE_ARGS turns these four off, and `git lfs install --local` writes them.
     // The match stays case-sensitive: filter.LFS is a different driver.
-    .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)(\s|$)/.test(line))
+    // A driver name can contain whitespace, so only these four exact keys are exempt.
+    .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)$/.test(line))
 }
 
 function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
@@ -1067,7 +1080,13 @@ function copyListedCheckout(sourceRoot: string, destRoot: string, skipped: strin
     skipped.push(prefix || '.')
     return
   }
-  const nested = new Set(checkedOutSubmodulePaths(sourceRoot))
+  let nested = new Set<string>()
+  try {
+    nested = new Set(checkedOutSubmodulePaths(sourceRoot))
+  } catch {
+    skipped.push(prefix || '.')
+    return
+  }
   for (const relativePath of listed) {
     if (!relativePath || pathSkipped(relativePath) || nested.has(relativePath)) {
       continue
@@ -1652,8 +1671,78 @@ function sameDirectoryEntry(left: string, right: string): boolean {
   }
 }
 
-function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: string[]): string[] {
-  for (const relativePath of [...paths].sort((left, right) => right.length - left.length)) {
+function caseFoldedRelativePath(root: string, relativePath: string): string | null {
+  const parts = relativePath.split('/').filter(Boolean)
+  let current = root
+  const resolved: string[] = []
+  for (const [index, part] of parts.entries()) {
+    const exact = exactEntry(current, part)
+    const name = exact ?? caseInsensitiveMatch(current, part)
+    if (!name) {
+      return null
+    }
+    resolved.push(name)
+    current = join(current, name)
+    try {
+      const stat = lstatSync(current)
+      if (stat.isSymbolicLink() && index < parts.length - 1) {
+        return null
+      }
+    } catch {
+      return null
+    }
+  }
+  return resolved.length > 0 ? resolved.join('/') : null
+}
+
+function restoreBackupSpelling(openRoot: string, relativePath: string): void {
+  const parts = relativePath.split('/').filter(Boolean)
+  let current = openRoot
+  for (const part of parts) {
+    if (exactEntry(current, part)) {
+      current = join(current, part)
+      continue
+    }
+    const occupant = caseInsensitiveMatch(current, part)
+    if (!occupant || occupant === part) {
+      return
+    }
+    const from = join(current, occupant)
+    const temp = join(current, `.carbonide-rename-${randomUUID()}`)
+    renameSync(from, temp)
+    renameSync(temp, join(current, part))
+    current = join(current, part)
+  }
+}
+
+function occupantDiffersFromRun(openRoot: string, runRoot: string | null | undefined, relativePath: string): boolean {
+  if (!runRoot) {
+    return false
+  }
+  const openSpelling = caseFoldedRelativePath(openRoot, relativePath)
+  if (!openSpelling || openSpelling === relativePath) {
+    return false
+  }
+  const runSpelling = caseFoldedRelativePath(runRoot, relativePath) ?? caseFoldedRelativePath(runRoot, openSpelling)
+  if (!runSpelling) {
+    return true
+  }
+  return !sameEntryContent(join(openRoot, openSpelling), join(runRoot, runSpelling))
+}
+
+function restoreAcceptTargets(
+  openRoot: string,
+  backupRoot: string,
+  paths: string[],
+  runRoot?: string | null
+): string[] {
+  const absent = paths.filter((relativePath) => !exactSpellingPresent(backupRoot, relativePath))
+  const present = paths.filter((relativePath) => exactSpellingPresent(backupRoot, relativePath))
+  const ordered = [
+    ...absent.sort((left, right) => right.length - left.length),
+    ...present.sort((left, right) => right.length - left.length)
+  ]
+  for (const relativePath of ordered) {
     if (sameBackupContent(openRoot, backupRoot, relativePath)) {
       restoreBackupMode(openRoot, backupRoot, relativePath)
       continue
@@ -1662,6 +1751,10 @@ function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: strin
     const backupPath = join(backupRoot, relativePath)
     try {
       if (exactSpellingPresent(backupRoot, relativePath)) {
+        if (occupantDiffersFromRun(openRoot, runRoot, relativePath)) {
+          continue
+        }
+        restoreBackupSpelling(openRoot, relativePath)
         const parent = dirname(openPath)
         const base = relativePath.split('/').at(-1) ?? relativePath
         // A case-sensitive disk can keep Button.tsx beside button.tsx. Remove the other spelling only when both names are the same file.
@@ -1683,6 +1776,25 @@ function restoreAcceptTargets(openRoot: string, backupRoot: string, paths: strin
           copyFile(backupPath, openPath)
         }
       } else if (pathExistsExact(openRoot, relativePath)) {
+        if (runRoot) {
+          const runPath = exactOpenPath(runRoot, relativePath)
+          const currentPath = exactOpenPath(openRoot, relativePath)
+          if (runPath && currentPath && !sameEntryContent(currentPath, runPath)) {
+            continue
+          }
+        }
+        // A case-insensitive disk can still show this name after the original spelling was restored.
+        const restoredAlias = present.some((backupPathName) => {
+          const backupSpelling = caseFoldedRelativePath(backupRoot, backupPathName)
+          return (
+            backupSpelling !== null &&
+            backupPathName.toLowerCase() === relativePath.toLowerCase() &&
+            sameDirectoryEntry(join(openRoot, relativePath), join(openRoot, backupPathName))
+          )
+        })
+        if (restoredAlias) {
+          continue
+        }
         rmSync(openPath, { recursive: true, force: true })
         removeEmptyParents(openRoot, relativePath)
       }
@@ -1781,13 +1893,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         continue
       }
       if (record.starting) {
-        const ownerAlive = ownerStillRunning(record)
-        if (!ownerAlive) {
-          try {
-            removeWorktree(runsDir, record)
-          } catch {
-            // Leave a start that cannot be removed. The next launch tries again.
-          }
+        // loadExisting runs once, before this host starts a run. Any unfinished start is from an earlier session.
+        try {
+          removeWorktree(runsDir, record)
+        } catch {
+          // Leave a start that cannot be removed. The next launch tries again.
         }
         continue
       }
@@ -1816,9 +1926,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
         continue
       }
-      const ownerAlive = ownerStillRunning(record)
       let rewritten = false
-      if (record.status === 'running' && !ownerAlive) {
+      // This host has not started a run yet. A saved pid can also be reused, or Windows Fast Startup can keep the old uptime.
+      if (record.status === 'running') {
         record.status = 'review'
         rewritten = true
       }
@@ -1914,9 +2024,18 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         leftAlone.push(relativePath)
         continue
       }
+      const folded = caseFoldedRelativePath(record.canonicalRoot, relativePath)
+      if (
+        folded &&
+        folded !== relativePath &&
+        occupantDiffersFromRun(record.canonicalRoot, existsSync(record.cwd) ? record.cwd : null, relativePath)
+      ) {
+        leftAlone.push(relativePath)
+        continue
+      }
       try {
         if (pathPresent(join(backupRoot, relativePath))) {
-          const unrestored = restoreAcceptTargets(record.canonicalRoot, backupRoot, [relativePath])
+          const unrestored = restoreAcceptTargets(record.canonicalRoot, backupRoot, [relativePath], record.cwd)
           if (unrestored.length > 0) {
             failed.push(relativePath)
           } else {
@@ -2351,7 +2470,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             removeEmptyParents(openRoot, relativePath)
           }
         } catch (error) {
-          const unrestored = restoreAcceptTargets(openRoot, backupRoot, targets)
+          const unrestored = restoreAcceptTargets(openRoot, backupRoot, targets, record.cwd)
           if (unrestored.length === 0) {
             record.applying = false
             record.applyTargets = []
