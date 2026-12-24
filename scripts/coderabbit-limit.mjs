@@ -9,6 +9,8 @@ const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write'])
 const IN_PROGRESS_SUMMARY = /currently processing new changes/i
 const IN_PROGRESS_MARKER = /review in progress by coderabbit/i
 const RESUME_CHECKBOX = /\[[xX]\][^\n]*Resume reviews/
+const FULL_SHA = /^[0-9a-f]{40}$/
+const FINISHED_MARKER = /<!-- claude-review-fallback:([0-9a-f]{40}):[0-9a-f]{40} -->/
 const MAX_FALLBACK_FAILURES = 2
 const FALLBACK_FAILURE_WINDOW_MS = 60 * 60 * 1000
 const RATE_LIMIT_COMMENT = /review limit reached/i
@@ -228,6 +230,38 @@ export function withCommandPermissions(comments, lookup) {
     if (!known.has(login)) known.set(login, lookup(login))
     return { ...rest, permission: known.get(login) }
   })
+}
+
+export function earlierReviewedHeads({ comments, reviews, events, sha }) {
+  // Newest first. Only the workflow's finished marker and a finished CodeRabbit
+  // review count. A review from before the pull request moved to another base
+  // branch did not see everything the pull request now contains.
+  const head = String(sha ?? '')
+  const moved = flattenComments(events)
+    .filter((event) =>
+      ['base_ref_changed', 'automatic_base_change_succeeded'].includes(String(event?.event ?? ''))
+    )
+    .map((event) => String(event?.created_at ?? ''))
+    .sort()
+    .at(-1)
+  const found = []
+  for (const comment of flattenComments(comments)) {
+    if (!isWorkflowLogin(comment?.user?.login)) continue
+    const match = String(comment?.body ?? '').match(FINISHED_MARKER)
+    if (match) found.push({ sha: match[1], time: String(comment?.created_at ?? '') })
+  }
+  for (const review of flattenComments(reviews)) {
+    const reviewed = String(review?.commit_id ?? '')
+    if (!FULL_SHA.test(reviewed) || !reviewIndicatesFinishedHead(review, reviewed)) continue
+    found.push({ sha: reviewed, time: String(review?.submitted_at ?? '') })
+  }
+  const usable = found
+    .filter((entry) => entry.time && (!moved || entry.time > moved))
+    .sort((left, right) => right.time.localeCompare(left.time))
+    .map((entry) => entry.sha)
+  // The same head is reviewed again only when its base changed, so all of it counts.
+  if (usable.includes(head)) return []
+  return [...new Set(usable)]
 }
 
 function isPauseOrResumeCommand(comment) {
@@ -760,6 +794,16 @@ function mainCommandPermissions() {
   }
 }
 
+function mainEarlierHeads() {
+  const heads = earlierReviewedHeads({
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH),
+    reviews: readJson(process.env.PULL_REVIEWS_PATH),
+    events: readJson(process.env.ISSUE_EVENTS_PATH),
+    sha: process.env.HEAD_SHA
+  })
+  for (const head of heads) console.log(head)
+}
+
 function mainBusy() {
   const decision = codeRabbitBusyHead({
     checks: readJson(process.env.CHECK_RUNS_PATH),
@@ -785,6 +829,10 @@ function main() {
   }
   if (process.argv.includes('--command-permissions')) {
     mainCommandPermissions()
+    return
+  }
+  if (process.argv.includes('--earlier-heads')) {
+    mainEarlierHeads()
     return
   }
   if (process.argv.includes('--busy')) {

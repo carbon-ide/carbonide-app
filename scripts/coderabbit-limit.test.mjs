@@ -19,6 +19,7 @@ import {
   commentIndicatesPausedReview,
   commentIndicatesRateLimit,
   decideFallback,
+  earlierReviewedHeads,
   exportCodeRabbitCommentEdits,
   exportReviewThreads,
   fallbackFailureCount,
@@ -1430,9 +1431,7 @@ describe('fallback review diff', () => {
       fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
       'utf8'
     )
-    expect(workflow).toContain(
-      'git diff ${{ steps.comparison.outputs.base_sha }} ${{ steps.pr.outputs.head_sha }}'
-    )
+    expect(workflow).toContain('diff "$BASE_SHA" "$HEAD_SHA" > "$out/pr.diff"')
     expect(workflow).not.toContain('git diff origin/${{ steps.pr.outputs.base_ref }}')
   })
 
@@ -1476,6 +1475,9 @@ describe('fallback review diff', () => {
     )
     expect(workflow).toContain('steps.busy.outputs.skip != \'true\'')
     expect(workflow).toContain('--model claude-opus-5-6 --effort max')
+    expect(workflow).toContain('--disallowedTools "Agent,Bash,')
+    expect(workflow).not.toContain('Bash(git')
+    expect(workflow).not.toContain('Bash(gh')
     expect(workflow).toContain('check-runs?filter=all')
     expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
     expect(workflow).toContain('claude-review-fallback-failed:')
@@ -1880,6 +1882,131 @@ describe('pause and resume command permissions', () => {
     expect(before.result.status).not.toBe(0)
     expect(before.log).toBe('')
   }, 20000)
+})
+
+describe('earlierReviewedHeads', () => {
+  const sha = (letter) => letter.repeat(40)
+  const marker = (head, time, login = 'github-actions[bot]') => ({
+    user: { login },
+    created_at: time,
+    body: fallbackMarker(head, sha('0'))
+  })
+  const review = (head, time, body = 'Actionable comments posted: 1') => ({
+    user: { login: 'coderabbitai[bot]' },
+    state: 'COMMENTED',
+    commit_id: head,
+    submitted_at: time,
+    body
+  })
+
+  it('lists heads that Claude or CodeRabbit finished, newest first', () => {
+    expect(
+      earlierReviewedHeads({
+        comments: [
+          marker(sha('a'), '2026-12-24T01:00:00Z'),
+          marker(sha('d'), '2026-12-24T04:00:00Z', 'stranger')
+        ],
+        reviews: [review(sha('b'), '2026-12-24T02:00:00Z'), review(sha('c'), '2026-12-24T03:00:00Z', '')],
+        events: [],
+        sha: sha('e')
+      })
+    ).toEqual([sha('b'), sha('a')])
+  })
+
+  it('drops reviews from before a base branch change, and lists nothing for the same head', () => {
+    const comments = [marker(sha('a'), '2026-12-24T01:00:00Z'), marker(sha('b'), '2026-12-24T03:00:00Z')]
+    const events = [[{ event: 'base_ref_changed', created_at: '2026-12-24T02:00:00Z' }]]
+    expect(earlierReviewedHeads({ comments, reviews: [], events, sha: sha('e') })).toEqual([sha('b')])
+    expect(earlierReviewedHeads({ comments, reviews: [], events, sha: sha('b') })).toEqual([])
+  })
+})
+
+describe.skipIf(!canRunWorkflowSteps)('saved review diff', () => {
+  function repo() {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-scope-'))
+    const git = (...args) => {
+      const result = spawnSync(
+        'git',
+        ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
+        { cwd: dir, encoding: 'utf8' }
+      )
+      if (result.status !== 0) throw new Error(result.stderr)
+      return result.stdout.trim()
+    }
+    const commit = (file, text) => {
+      writeFileSync(join(dir, file), `${text}\n`)
+      git('add', '.')
+      git('commit', '-qm', text)
+      return git('rev-parse', 'HEAD')
+    }
+    git('init', '-q', '-b', 'main')
+    const base = commit('start.txt', 'start')
+    git('checkout', '-q', '-b', 'feature')
+    return { git, commit, base, dir }
+  }
+  function save({ dir }, base, head, reviewed, events = '[[]]') {
+    const out = mkdtempSync(join(tmpdir(), 'coderabbit-diff-'))
+    const comments = reviewed.map((sha, index) => ({
+      user: { login: 'github-actions[bot]' },
+      created_at: `2026-12-24T0${index + 1}:00:00Z`,
+      body: fallbackMarker(sha, base)
+    }))
+    writeFileSync(join(out, 'issue-comments.json'), JSON.stringify([comments]))
+    writeFileSync(join(out, 'pull-reviews.json'), '[[]]')
+    const run = runWorkflowStep('Save the diff to review', [], {
+      cwd: dir,
+      env: { REVIEW_DIR: out, BASE_SHA: base, HEAD_SHA: head, GH_EVENTS: events }
+    })
+    expect(run.output).not.toContain('unexpected gh')
+    expect(run.result.status).toBe(0)
+    return {
+      diff: readFileSync(join(out, 'review.diff'), 'utf8'),
+      full: readFileSync(join(out, 'pr.diff'), 'utf8'),
+      scope: run.githubOutput
+    }
+  }
+
+  it('covers everything first, then only the new changes', () => {
+    const r = repo()
+    const first = r.commit('one.txt', 'first change')
+    const second = r.commit('two.txt', 'second change')
+    const whole = save(r, r.base, first, [])
+    expect(whole.diff).toContain('first change')
+    expect(whole.scope).toContain('whole pull request')
+    const later = save(r, r.base, second, [first])
+    expect(later.diff).toContain('second change')
+    expect(later.diff).not.toContain('first change')
+    expect(later.full).toContain('first change')
+    expect(later.scope).toContain(`only the changes since ${first}`)
+  })
+
+  it('leaves out other files that came from merging the base branch', () => {
+    const r = repo()
+    const first = r.commit('a file [1].txt', 'first change')
+    r.git('checkout', '-q', 'main')
+    const base = r.commit('other.txt', 'already on main')
+    r.git('checkout', '-q', 'feature')
+    r.git('merge', '-q', '--no-edit', 'main')
+    const head = r.commit('a file [1].txt', 'fixed change')
+    const later = save(r, base, head, [first])
+    expect(later.diff).toContain('fixed change')
+    expect(later.diff).not.toContain('already on main')
+  })
+
+  it('covers everything after a force push, a base change, or an unreadable event list', () => {
+    const r = repo()
+    const first = r.commit('one.txt', 'first change')
+    const second = r.commit('two.txt', 'second change')
+    const moved = JSON.stringify([[{ event: 'base_ref_changed', created_at: '2026-12-25T00:00:00Z' }]])
+    for (const run of [
+      save(r, r.base, second, ['f'.repeat(40)]),
+      save(r, r.base, second, [first], moved),
+      save(r, r.base, second, [first], '')
+    ]) {
+      expect(run.diff).toBe(run.full)
+      expect(run.scope).toContain('whole pull request')
+    }
+  })
 })
 
 describe('codeRabbitReviewsPaused', () => {
