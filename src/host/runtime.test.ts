@@ -326,6 +326,44 @@ describe('host graph loads', () => {
     expect(recorder.snapshots[0]?.graph.nodes.every((node) => 'doc' in node && 'symbol' in node)).toBe(
       true
     )
+
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+    expect(host.getSourceHashes()).toBeNull()
+  })
+
+  it('replaces source hashes after a reload and keeps them when a reload fails', async () => {
+    const root = writeNextApp('one')
+    let loads = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        if (loads > 2) {
+          return { ok: false, error: 'The project graph could not be loaded.' }
+        }
+        return loadCompiledProject(path)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => recorder.snapshots.length > 0)
+    const first = host.getSourceHashes()?.files['app/page.tsx']
+    expect(first).toEqual(expect.any(String))
+
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function two() { return null }\n')
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => loads > 1 && recorder.snapshots.length > 1)
+    const second = host.getSourceHashes()?.files['app/page.tsx']
+    expect(second).toEqual(expect.any(String))
+    expect(second).not.toBe(first)
+
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => loads > 2)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(second)
   })
 
   it('does not publish an older initial graph after a newer reload fails', async () => {

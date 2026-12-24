@@ -78,7 +78,7 @@ function firstSentenceMatch(text: string): string | null {
 function headerFromSource(path: string, source: string, existing?: ts.SourceFile): string | null {
   let pos = skipBom(source)
   pos = skipShebang(source, pos)
-  const comments: Array<{ body: string; end: number }> = []
+  const comments: Array<{ body: string; end: number; jsdoc: boolean }> = []
   while (pos < source.length) {
     pos = skipSpace(source, pos)
     if (pos >= source.length) {
@@ -86,7 +86,11 @@ function headerFromSource(path: string, source: string, existing?: ts.SourceFile
     }
     const comment = readComment(source, pos)
     if (comment) {
-      comments.push({ body: comment.body, end: comment.end })
+      comments.push({
+        body: comment.body,
+        end: comment.end,
+        jsdoc: source.startsWith('/**', pos) && !source.startsWith('/***', pos)
+      })
       pos = comment.end
       continue
     }
@@ -98,7 +102,7 @@ function headerFromSource(path: string, source: string, existing?: ts.SourceFile
     break
   }
   const owned = ownedHeaderIndex(path, source, comments, existing)
-  const header = comments.filter((_, idx) => idx !== owned)
+  const header = owned < 0 ? comments : comments.slice(0, owned)
   return firstUsableComment(header.map((comment) => comment.body))
 }
 
@@ -125,13 +129,19 @@ function headerFromText(path: string, source: string): string | null {
 function ownedHeaderIndex(
   path: string,
   source: string,
-  comments: Array<{ body: string; end: number }>,
+  comments: Array<{ body: string; end: number; jsdoc: boolean }>,
   existing?: ts.SourceFile
 ): number {
   let owned = -1
   for (let idx = comments.length - 1; idx >= 0; idx -= 1) {
     const comment = comments[idx]
-    if (!comment || shouldSkipComment(comment.body) || !docSentence(comment.body)) {
+    if (
+      !comment ||
+      !comment.jsdoc ||
+      isFileTagComment(comment.body) ||
+      shouldSkipComment(comment.body) ||
+      !docSentence(comment.body)
+    ) {
       continue
     }
     owned = idx
@@ -153,7 +163,35 @@ function ownedHeaderIndex(
   if (!statement || isImportLike(statement)) {
     return -1
   }
-  return ownsDeclaration(source, comment.end, statement.getStart(sourceFile)) ? owned : -1
+  const start = statement.getStart(sourceFile)
+  if (!ownsDeclaration(source, comment.end, start) || directiveBetween(source, comment.end, start)) {
+    return -1
+  }
+  return owned
+}
+
+function isFileTagComment(body: string): boolean {
+  return /^\s*@(?:fileoverview|file|overview)\b/i.test(body)
+}
+
+function directiveBetween(source: string, from: number, to: number): boolean {
+  let pos = from
+  while (pos < to) {
+    pos = skipSpace(source, pos)
+    if (pos >= to) {
+      return false
+    }
+    const directive = readDirective(source, pos)
+    if (directive !== null) {
+      return true
+    }
+    const comment = readComment(source, pos)
+    if (!comment) {
+      return false
+    }
+    pos = comment.end
+  }
+  return false
 }
 
 function firstUsableComment(comments: string[]): string | null {
@@ -275,7 +313,10 @@ function readComment(source: string, pos: number, mdx = false): { body: string; 
   if (mdx && source.startsWith('{/*', pos)) {
     const close = source.indexOf('*/}', pos + 3)
     const end = close < 0 ? source.length : close + 3
-    return { body: source.slice(pos + 3, close < 0 ? source.length : close).trim(), end }
+    return {
+      body: stripComment(source.slice(pos + 1, close < 0 ? source.length : close + 2)),
+      end
+    }
   }
   if (source.startsWith('//', pos)) {
     let end = pos + 2

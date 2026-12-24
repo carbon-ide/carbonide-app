@@ -169,6 +169,21 @@ describe('sourceHash', () => {
     expect(sourceHash('lib/join.ts', wrapped, 'joinNames')).toBe(
       sourceHash('lib/join.ts', inline, 'joinNames')
     )
+
+    const inlineProps =
+      'export function Button({ label, onClick }: { label: string; onClick: () => void }) {\n  return <button onClick={onClick}>{label}</button>;\n}\n'
+    const wrappedProps =
+      'export function Button({\n  label,\n  onClick,\n}: {\n  label: string;\n  onClick: () => void;\n}) {\n  return <button onClick={onClick}>{label}</button>;\n}\n'
+    expect(sourceHash('components/Button.tsx', wrappedProps, 'Button')).toBe(
+      sourceHash('components/Button.tsx', inlineProps, 'Button')
+    )
+    expect(sourceHash('components/Button.tsx', wrappedProps)).toBe(
+      sourceHash('components/Button.tsx', inlineProps)
+    )
+
+    const propertyThenCall = 'type T = { a; (x): void }\nexport function f(value: T) { return value }\n'
+    const method = 'type T = { a(x): void }\nexport function f(value: T) { return value }\n'
+    expect(sourceHash('lib/t.ts', propertyThenCall)).not.toBe(sourceHash('lib/t.ts', method))
   })
 
   it('keeps a method rename stable when the body calls a different function of the old name', () => {

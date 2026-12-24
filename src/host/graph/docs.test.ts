@@ -387,5 +387,27 @@ describe('doc comments', () => {
     expect(
       parseFile('content/intro.mdx', '---\ntitle: Intro\n---\n{/* Product introduction. */}\n# Intro\n').doc
     ).toBe('Product introduction.')
+    expect(parseFile('content/intro.mdx', '{/** Product introduction. */}\n# Intro\n').doc).toBe(
+      'Product introduction.'
+    )
+    expect(
+      parseFile('content/intro.mdx', '{/**\n * Product introduction.\n * More detail.\n */}\n# Intro\n').doc
+    ).toBe('Product introduction.')
+  })
+
+  it('gives a comment above the first statement to one node', () => {
+    const fn = 'export function greet() { return null }'
+    const docs = (...lines: string[]): Array<string | null | undefined> => {
+      const parsed = parseFile('lib/greet.ts', lines.join('\n'))
+      return [parsed.doc, parsed.functions[0]?.doc]
+    }
+    expect(docs('// Shared helpers.', fn)).toEqual(['Shared helpers.', null])
+    expect(docs('/** @fileoverview Shared helpers. */', fn)).toEqual(['Shared helpers.', null])
+    expect(docs('/** Shared helpers. */', "'use client'", fn)).toEqual(['Shared helpers.', null])
+    expect(docs('/** Greets a person. */', '// TODO: translate', fn)).toEqual([null, 'Greets a person.'])
+    expect(docs('/** Greets a person. */', '/* istanbul ignore next */', fn)).toEqual([
+      null,
+      'Greets a person.'
+    ])
   })
 })

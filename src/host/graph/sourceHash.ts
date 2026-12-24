@@ -103,7 +103,7 @@ function fileTokens(path: string, source: string, indexes: Map<string, FileIndex
 }
 
 function tokenKeys(
-  tokens: readonly ts.Node[],
+  tokens: readonly HashPiece[],
   sourceFile: ts.SourceFile,
   selfRefs: ReadonlySet<number> = new Set()
 ): string[] {
@@ -113,8 +113,12 @@ function tokenKeys(
     if (!token) {
       continue
     }
+    if (token === MEMBER_SEP) {
+      keys.push(MEMBER_SEP)
+      continue
+    }
     const previous = tokens[idx - 1]
-    if (previous && insertsSemicolon(previous, token, sourceFile)) {
+    if (previous && previous !== MEMBER_SEP && insertsSemicolon(previous, token, sourceFile)) {
       keys.push('asi')
     }
     keys.push(tokenKey(token, sourceFile, selfRefs))
@@ -146,7 +150,7 @@ function symbolTokens(
     return null
   }
   const parts = [...overloadSignatures(sourceFile, declaration.node), declaration.node]
-  const tokens: ts.Node[] = []
+  const tokens: HashPiece[] = []
   const selfRefs = new Set<number>()
   const omitted = new Set<string>()
   for (const part of parts) {
@@ -160,11 +164,17 @@ function symbolTokens(
     leafTokens(part, sourceFile, tokens)
   }
   return tokenKeys(
-    tokens.filter((token) => !omitted.has(`${token.getStart(sourceFile)}:${token.end}`)),
+    tokens.filter(
+      (token) => token === MEMBER_SEP || !omitted.has(`${token.getStart(sourceFile)}:${token.end}`)
+    ),
     sourceFile,
     selfRefs
   )
 }
+
+const MEMBER_SEP = 'member'
+
+type HashPiece = ts.Node | typeof MEMBER_SEP
 
 type FileIndex = {
   sourceFile: ts.SourceFile | null
@@ -297,7 +307,7 @@ function declaredNameRange(node: ts.Node): { pos: number; end: number } | null {
   return null
 }
 
-function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: ts.Node[] = []): ts.Node[] {
+function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[] = []): HashPiece[] {
   if (isCommentNode(node)) {
     return tokens
   }
@@ -315,9 +325,23 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: ts.Node[] 
     tokens.push(node)
     return tokens
   }
+  if (node.kind === ts.SyntaxKind.SyntaxList && isTypeMemberList(node.parent)) {
+    const members = children.filter((child) => !isCommentNode(child))
+    for (let idx = 0; idx < members.length; idx += 1) {
+      const member = members[idx]
+      if (member) {
+        leafTokens(member, sourceFile, tokens)
+      }
+      if (idx < members.length - 1) {
+        tokens.push(MEMBER_SEP)
+      }
+    }
+    return tokens
+  }
   const skip = node.kind === ts.SyntaxKind.SyntaxList ? trailingCommaIndex(children) : -1
+  const memberEnd = isTypeMember(node) ? typeMemberEndIndex(children) : -1
   for (let idx = 0; idx < children.length; idx += 1) {
-    if (idx === skip) {
+    if (idx === skip || idx === memberEnd) {
       continue
     }
     const child = children[idx]
@@ -326,6 +350,38 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: ts.Node[] 
     }
   }
   return tokens
+}
+
+function isTypeMemberList(node: ts.Node | undefined): boolean {
+  return (
+    !!node &&
+    (ts.isTypeLiteralNode(node) ||
+      ts.isInterfaceDeclaration(node) ||
+      ts.isMappedTypeNode(node))
+  )
+}
+
+function isTypeMember(node: ts.Node): boolean {
+  return (
+    ts.isPropertySignature(node) ||
+    ts.isMethodSignature(node) ||
+    ts.isCallSignatureDeclaration(node) ||
+    ts.isConstructSignatureDeclaration(node) ||
+    ts.isIndexSignatureDeclaration(node)
+  )
+}
+
+function typeMemberEndIndex(children: readonly ts.Node[]): number {
+  for (let idx = children.length - 1; idx >= 0; idx -= 1) {
+    const child = children[idx]
+    if (!child || isCommentNode(child)) {
+      continue
+    }
+    return child.kind === ts.SyntaxKind.SemicolonToken || child.kind === ts.SyntaxKind.CommaToken
+      ? idx
+      : -1
+  }
+  return -1
 }
 
 function trailingCommaIndex(children: readonly ts.Node[]): number {
