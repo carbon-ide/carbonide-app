@@ -9,9 +9,13 @@ import { Scene } from './scene'
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
     snapshot,
+    layout,
+    layoutEpoch,
     onLayoutChange
   }: {
     snapshot: GraphSnapshot
+    layout?: { canvases?: Record<string, Record<string, [number, number]>> }
+    layoutEpoch?: number
     onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void | Promise<void>
   }) => {
     const scene = new Scene(snapshot.graph)
@@ -43,6 +47,10 @@ vi.mock('./GraphCanvas', () => ({
           Reset layout
         </button>
         <span data-testid="reset-outcome">{resetOutcome}</span>
+        <span data-testid="layout-epoch">{layoutEpoch ?? 0}</span>
+        <span data-testid="saved-pages">
+          {JSON.stringify(layout?.canvases?.app?.['cap:pages'] ?? null)}
+        </span>
       </div>
     )
   }
@@ -461,6 +469,80 @@ describe('ProductWindow', () => {
     await waitFor(() => {
       expect(screen.getByText(notice)).toBeInTheDocument()
     })
+  })
+
+  it('reloads recovered positions before writes are allowed again', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    const openedEpoch = screen.getByTestId('layout-epoch').textContent
+    expect(screen.getByTestId('saved-pages')).toHaveTextContent('null')
+
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: { app: { 'cap:pages': [40, 80] } },
+      notices: [],
+      writable: true
+    })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2 })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
+    })
+    expect(screen.getByTestId('layout-epoch').textContent).not.toBe(openedEpoch)
+    await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).toHaveBeenCalled()
+  })
+
+  it('keeps the current canvas when a writable layout is read again', async () => {
+    stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: { app: { 'cap:pages': [40, 80] } },
+      notices: [],
+      writable: true
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
+    })
+    const openedEpoch = screen.getByTestId('layout-epoch').textContent
+
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({
+      ...SAMPLE_GRAPH,
+      generation: 2
+    })
+    const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => {
+      updated?.({ ...SAMPLE_GRAPH, generation: 2 })
+    })
+
+    await waitFor(() => {
+      expect(window.carbonide.graph.get).toHaveBeenCalled()
+    })
+    expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
+    expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
   })
 
   it('keeps a newer layout file stable across heartbeats', async () => {

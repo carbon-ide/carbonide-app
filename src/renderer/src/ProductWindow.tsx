@@ -144,8 +144,14 @@ export function ProductWindow(): ReactElement {
         if (seq !== loadSeq.current) {
           return
         }
+        const recoveredWritable =
+          layoutRootRef.current === nextRoot &&
+          layoutReadyRef.current &&
+          !layoutWritableRef.current &&
+          nextLayout.writable
         const shouldReloadLayout =
-          layoutError === null && (layoutRootRef.current !== nextRoot || !layoutReadyRef.current)
+          layoutError === null &&
+          (layoutRootRef.current !== nextRoot || !layoutReadyRef.current || recoveredWritable)
         setGraph(nextGraph)
         setLayout(nextLayout)
         setLayoutRoot(nextRoot)
