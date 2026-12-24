@@ -127,7 +127,7 @@ describe('createChildAdapter', () => {
       prompt: 'Go',
       permissionMode: 'supervised',
       model: 'fake-model',
-      instructions: [],
+      instructions: [{ path: 'AGENTS.md', text: 'Stay in the worktree.' }],
       emit: (event) => {
         events.push(event)
       }
@@ -151,6 +151,26 @@ describe('createChildAdapter', () => {
     ])
     expect(events.at(-1)).toMatchObject({ reason: 'completed' })
     expect(events.some((event) => event.text?.includes('Loaded AGENTS.md'))).toBe(true)
+
+    const firstPermission = permission?.requestId
+    const resumed: Array<{ type: string; requestId?: string; reason?: string }> = []
+    const resumedHandle = await adapter.resume({
+      sessionId: 's-child',
+      cwd: dir,
+      prompt: 'Again',
+      permissionMode: 'supervised',
+      model: 'fake-model',
+      instructions: [{ path: 'AGENTS.md', text: 'Stay in the worktree.' }],
+      emit: (event) => {
+        resumed.push(event)
+      }
+    })
+    await waitForEvent(resumed, 'permission')
+    const nextPermission = resumed.find((event) => event.type === 'permission')
+    expect(nextPermission?.requestId).toBeTruthy()
+    expect(nextPermission?.requestId).not.toBe(firstPermission)
+    resumedHandle.cancel()
+    await waitForEvent(resumed, 'session.ended')
   })
 
   it('cancels the real harness when cancel arrives during startup', async () => {

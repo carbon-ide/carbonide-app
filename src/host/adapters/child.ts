@@ -5,7 +5,6 @@ import type {
   AdapterProvider,
   PermissionDecision
 } from '../../shared/adapters'
-import { loadProjectInstructions } from './instructions'
 import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter } from './types'
 
 export const HARNESS_CHILD_MESSAGE = {
@@ -181,7 +180,7 @@ export function createChildAdapter(options: {
       prompt: context.prompt,
       permissionMode: context.permissionMode,
       model: context.model,
-      instructions: context.instructions.length > 0 ? context.instructions : loadProjectInstructions(context.cwd)
+      instructions: context.instructions
     })
 
     return {

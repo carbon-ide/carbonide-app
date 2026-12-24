@@ -209,7 +209,9 @@ async function handleRequest(request: HostRequest): Promise<void> {
     })
     return
   }
-  sessions.close()
+  if (previousRoot) {
+    sessions.stopSessionsIn(previousRoot)
+  }
   currentRoot = request.path
   watcher = nextWatcher
   publishGraph(request.path, false)

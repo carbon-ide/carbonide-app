@@ -42,6 +42,14 @@ describe('loadProjectInstructions', () => {
     expect(loadProjectInstructions(cwd)).toEqual([{ path: 'CLAUDE.md', text: 'Keep this.' }])
   })
 
+  it('loads an in-worktree instruction target whose name starts with two dots', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-dots-'))
+    writeFileSync(join(cwd, '..instructions.md'), 'Stay inside.')
+    symlinkSync(join(cwd, '..instructions.md'), join(cwd, 'AGENTS.md'))
+
+    expect(loadProjectInstructions(cwd)).toEqual([{ path: 'AGENTS.md', text: 'Stay inside.' }])
+  })
+
   it('stops reading rule files once the instruction budget is full', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-budget-'))
     writeFileSync(join(cwd, 'AGENTS.md'), 'Root first.')

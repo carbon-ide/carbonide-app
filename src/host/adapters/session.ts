@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
+import { isAbsolute, relative, sep } from 'node:path'
 import {
   EMPTY_CAPABILITIES,
   capabilityAllows,
@@ -40,6 +41,7 @@ export type SessionHost = {
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
   close: () => void
+  stopSessionsIn: (root: string) => void
 }
 
 type SessionRecord = {
@@ -62,6 +64,24 @@ function directoryExists(path: string): boolean {
     return statSync(path).isDirectory()
   } catch {
     return false
+  }
+}
+
+function cwdBelongsTo(root: string, cwd: string): boolean {
+  const contained = relative(root, cwd)
+  return contained === '' || (contained !== '..' && !contained.startsWith(`..${sep}`) && !isAbsolute(contained))
+}
+
+function stopLiveSessions(
+  sessions: Map<string, LiveSession>,
+  match: (live: LiveSession) => boolean
+): void {
+  for (const live of sessions.values()) {
+    if (!match(live)) {
+      continue
+    }
+    live.cancelRequested = true
+    live.handle?.cancel()
   }
 }
 
@@ -287,10 +307,10 @@ export function createSessionHost(
     },
     startedSessionCount: () => started,
     close: () => {
-      for (const live of sessions.values()) {
-        live.cancelRequested = true
-        live.handle?.cancel()
-      }
+      stopLiveSessions(sessions, () => true)
+    },
+    stopSessionsIn: (root) => {
+      stopLiveSessions(sessions, (live) => cwdBelongsTo(root, live.cwd))
     }
   }
 }

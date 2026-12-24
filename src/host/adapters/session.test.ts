@@ -331,7 +331,44 @@ describe('createSessionHost', () => {
       ok: true,
       sessionId: started.sessionId
     })
+    finish?.()
     expect(host.cancel(started.sessionId)).toEqual({ ok: true })
+  })
+
+  it('stops only the sessions that belong to the outgoing project', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const outgoing = worktree()
+    const other = worktree()
+    const kept = await host.start({
+      provider: 'fake',
+      cwd: other,
+      prompt: 'Stay',
+      permissionMode: 'auto'
+    })
+    const stopped = await host.start({
+      provider: 'fake',
+      cwd: outgoing,
+      prompt: 'Leave',
+      permissionMode: 'auto'
+    })
+    expect(kept.ok && stopped.ok).toBe(true)
+    if (!kept.ok || !stopped.ok) {
+      return
+    }
+    const keptQuestion = await waitFor(
+      events,
+      (event) => event.type === 'question' && event.sessionId === kept.sessionId
+    )
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === stopped.sessionId)
+    host.stopSessionsIn(outgoing)
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === stopped.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+    expect(keptQuestion.type).toBe('question')
+    expect(host.cancel(kept.sessionId)).toEqual({ ok: true })
   })
 })
 

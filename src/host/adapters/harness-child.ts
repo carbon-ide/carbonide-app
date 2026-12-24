@@ -52,10 +52,9 @@ async function start(message: ChildStart): Promise<void> {
     prompt: message.prompt,
     permissionMode: message.permissionMode,
     model: message.model,
-    instructions:
-      Array.isArray(message.instructions) && message.instructions.length > 0
-        ? message.instructions
-        : loadProjectInstructions(message.cwd),
+    instructions: Array.isArray(message.instructions)
+      ? message.instructions
+      : loadProjectInstructions(message.cwd),
     emit: writeEvent
   })
 }

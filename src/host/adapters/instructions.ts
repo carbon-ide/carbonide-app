@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import type { InstructionFile } from '../../shared/adapters'
 
 const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', 'AGENT.md'] as const
@@ -11,7 +11,7 @@ function containedPath(root: string, absolutePath: string): string | null {
   const realRoot = realpathSync(root)
   const realPath = realpathSync(absolutePath)
   const contained = relative(realRoot, realPath)
-  if (!contained || contained.startsWith('..') || isAbsolute(contained)) {
+  if (!contained || contained === '..' || contained.startsWith(`..${sep}`) || isAbsolute(contained)) {
     return null
   }
   return realPath
@@ -29,7 +29,7 @@ function readBoundedFile(root: string, absolutePath: string): InstructionFile | 
     }
     const text = readFileSync(realPath, 'utf8')
     const path = relative(root, absolutePath).replace(/\\/g, '/')
-    if (!path || path.startsWith('..')) {
+    if (!path || path === '..' || path.startsWith('../')) {
       return null
     }
     return { path, text }
