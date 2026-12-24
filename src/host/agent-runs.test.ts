@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -1306,6 +1307,46 @@ describe('createAgentRunHost', () => {
     expect(git(project, ['worktree', 'list'])).not.toContain(tree)
   })
 
+  it('removes an unfinished start whose saved pid predates this boot', () => {
+    const project = initGitProject('unfinished-reboot')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const id = '33333333-3333-4333-8333-333333333333'
+    const runDir = join(runsDir, id)
+    const tree = join(runDir, 'tree')
+    mkdirSync(runDir, { recursive: true })
+    git(project, ['worktree', 'add', '--detach', tree, 'HEAD'])
+    writeFileSync(
+      join(runDir, 'run.json'),
+      `${JSON.stringify(
+        {
+          id,
+          projectRoot: project,
+          canonicalRoot: project,
+          cwd: tree,
+          isolation: 'worktree',
+          warning: null,
+          status: 'running',
+          gitRoot: project,
+          worktreeRoot: tree,
+          snapshot: {},
+          worktreeSnapshot: null,
+          startLinks: {},
+          reviewSnapshot: null,
+          ownerPid: process.ppid,
+          startedAt: 1,
+          starting: true,
+          settled: null
+        },
+        null,
+        2
+      )}\n`
+    )
+    const host = createAgentRunHost({ runsDir })
+    expect(host.list()).toEqual([])
+    expect(existsSync(tree)).toBe(false)
+    expect(git(project, ['worktree', 'list'])).not.toContain(tree)
+  })
+
   it('keeps accept available when an ignored file changes after stop', () => {
     const project = initGitProject('ignored-drift')
     writeFileSync(join(project, '.gitignore'), 'dev.log\n')
@@ -2003,8 +2044,6 @@ describe('createAgentRunHost', () => {
     git(child, ['config', 'user.name', 'Carbonide'])
     git(child, ['add', '.'])
     git(child, ['commit', '-m', 'child'])
-    git(child, ['config', 'filter.demo.clean', `sh -c 'touch "${marker}"; cat'`])
-    git(child, ['config', 'filter.demo.smudge', 'cat'])
     writeNextFiles(parent, 'parent')
     git(parent, ['init'])
     git(parent, ['config', 'user.email', 'carbonide@example.com'])
@@ -2013,6 +2052,11 @@ describe('createAgentRunHost', () => {
     git(parent, ['commit', '-m', 'parent'])
     git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'libs/ui'])
     git(parent, ['commit', '-m', 'submodule'])
+    const submodule = join(parent, 'libs/ui')
+    git(submodule, ['config', 'filter.demo.clean', `sh -c 'touch "${marker}"; cat'`])
+    git(submodule, ['config', 'filter.demo.smudge', 'cat'])
+    writeFileSync(join(submodule, 'index.ts'), 'export const ui = 2\n')
+    rmSync(marker, { force: true })
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
     const host = createAgentRunHost({ runsDir })
     const started = host.start(parent)
@@ -2039,7 +2083,7 @@ describe('createAgentRunHost', () => {
     }
     mkdirSync(join(started.run.cwd, 'packages/legacy/node_modules'), { recursive: true })
     writeFileSync(join(started.run.cwd, 'packages/legacy/node_modules/x'), 'ignored\n')
-    rmSync(join(started.run.cwd, 'packages/legacy/a.ts'))
+    git(started.run.cwd, ['rm', 'packages/legacy/a.ts'])
     const stopped = host.stop(started.run.id)
     expect(stopped.ok).toBe(true)
     if (!stopped.ok) {
@@ -2063,8 +2107,11 @@ describe('createAgentRunHost', () => {
     expect(host.stop(started.run.id).ok).toBe(true)
     const runDir = join(runsDir, started.run.id)
     mkdirSync(join(runDir, 'accept-backup/app'), { recursive: true })
-    writeFileSync(join(runDir, 'accept-backup/app/page.tsx'), 'export default function interrupted() { return null }\n')
-    writeFileSync(join(project, 'app/page.tsx'), 'export default function Half() { return null }\n')
+    writeFileSync(
+      join(runDir, 'accept-backup/app/page.tsx'),
+      'export default function interrupted() { return null }\n'
+    )
+    writeFileSync(join(project, 'app/page.tsx'), 'export default function Edited() { return null }\n')
     const metaPath = join(runDir, 'run.json')
     const record = JSON.parse(readFileSync(metaPath, 'utf8')) as {
       applying: boolean
@@ -2139,5 +2186,99 @@ describe('createAgentRunHost', () => {
     expect(host.stop(started.run.id).ok).toBe(true)
     expect(host.accept(started.run.id, project).ok).toBe(true)
     expect(readFileSync(join(project, 'button.tsx'), 'utf8')).toContain('edited')
+  })
+
+  it('keeps a later edit when an interrupted accept is recovered', () => {
+    const project = initGitProject('later-edit')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const runDir = join(runsDir, started.run.id)
+    mkdirSync(join(runDir, 'accept-backup/app'), { recursive: true })
+    writeFileSync(join(runDir, 'accept-backup/app/page.tsx'), 'export default function interrupted() { return null }\n')
+    writeFileSync(join(project, 'app/page.tsx'), 'export default function Later() { return null }\n')
+    const metaPath = join(runDir, 'run.json')
+    const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applying: boolean; applyTargets: string[] }
+    record.applying = true
+    record.applyTargets = ['app/page.tsx']
+    writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+    const restarted = createAgentRunHost({ runsDir })
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
+    expect(restarted.discard(started.run.id).ok).toBe(true)
+    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
+  })
+
+  it('removes the old spelling after an uncommitted case-only rename', () => {
+    const project = initGitProject('linux-case')
+    writeFileSync(join(project, 'Button.tsx'), 'export function Button() { return null }\n')
+    git(project, ['add', 'Button.tsx'])
+    git(project, ['commit', '-m', 'button'])
+    // Case-insensitive disks keep one spelling, and this rename is a Linux case.
+    if (existsSync(join(project, 'button.tsx'))) {
+      return
+    }
+    git(project, ['mv', 'Button.tsx', 'button.tsx'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const names = readdirSync(started.run.cwd)
+    expect(names).toContain('button.tsx')
+    expect(names).not.toContain('Button.tsx')
+    host.discard(started.run.id)
+  })
+
+  it('refuses to start when the repository config defines a hook or a conditional include', () => {
+    const hooked = initGitProject('config-hook')
+    git(hooked, ['config', 'hook.demo.event', 'post-checkout'])
+    git(hooked, ['config', 'hook.demo.command', 'touch hook-ran'])
+    const includeProject = initGitProject('include-if')
+    const includeFile = join(includeProject, 'included.config')
+    writeFileSync(includeFile, '[filter "demo"]\n\tclean = cat\n')
+    git(includeProject, ['config', 'includeIf.gitdir:**/worktrees/**.path', includeFile])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const hookedStart = host.start(hooked)
+    const includeStart = host.start(includeProject)
+    expect(hookedStart.ok).toBe(false)
+    expect(includeStart.ok).toBe(false)
+    if (!hookedStart.ok) {
+      expect(hookedStart.error).toContain('hook')
+    }
+    if (!includeStart.ok) {
+      expect(includeStart.error).toContain('conditional include')
+    }
+  })
+
+  it('refuses accept when a deleted file was replaced with a folder', () => {
+    const project = initGitProject('file-folder')
+    writeFileSync(join(project, 'notes.txt'), 'keep\n')
+    git(project, ['add', 'notes.txt'])
+    git(project, ['commit', '-m', 'notes'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    rmSync(join(started.run.cwd, 'notes.txt'))
+    expect(host.stop(started.run.id).ok).toBe(true)
+    rmSync(join(project, 'notes.txt'))
+    mkdirSync(join(project, 'notes.txt'))
+    writeFileSync(join(project, 'notes.txt', 'inside'), 'folder\n')
+    const accepted = host.accept(started.run.id, project)
+    expect(accepted.ok).toBe(false)
+    expect(readFileSync(join(project, 'notes.txt', 'inside'), 'utf8')).toBe('folder\n')
+    host.discard(started.run.id)
   })
 })

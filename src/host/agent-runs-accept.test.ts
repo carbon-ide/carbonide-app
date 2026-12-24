@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -105,5 +105,33 @@ describe('accept rollback', () => {
     expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
     expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
     host.discard(started.run.id)
+  })
+
+  it('names the backup folder when a failed accept cannot restore a file', () => {
+    const project = initProject()
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    faults.failRenameTo = join(project, 'lib/value.ts')
+    faults.failRestore = true
+    const accepted = host.accept(started.run.id, project)
+    expect(accepted.ok).toBe(false)
+    if (!accepted.ok) {
+      expect(accepted.error).toContain('Could not restore')
+      expect(accepted.error).toContain('accept-backup')
+    }
+    faults.failRenameTo = ''
+    faults.failRestore = false
+    writeFileSync(join(project, 'lib/value.ts'), 'export const value = 1\n')
+    rmSync(join(runsDir, started.run.id, 'accept-backup/lib/value.ts'), { force: true })
+    expect(host.discard(started.run.id).ok).toBe(true)
+    expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
   })
 })
