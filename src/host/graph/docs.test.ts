@@ -772,7 +772,11 @@ describe('doc comments', () => {
       ['ACME CONFIDENTIAL', 'Do not share this file.', 'Copyright (c) 2026 Acme'],
       ['The MIT License (MIT)', '', 'Copyright (c) 2026 Acme'],
       ['(c) Acme Inc.'],
-      ['ACME CONFIDENTIAL']
+      ['ACME CONFIDENTIAL'],
+      ['Acme Inc. CONFIDENTIAL AND PROPRIETARY'],
+      ['Acme Confidential', 'Copyright (c) 2026 Acme'],
+      ['Proprietary and confidential.', 'Copyright (c) 2026 Acme'],
+      ['This file is confidential.', 'Copyright (c) 2026 Acme']
     ]) {
       const block = ['/*', ...header.map((line) => ` * ${line}`), ' */']
       const lines = header.map((line) => `// ${line}`.trimEnd())
@@ -799,6 +803,25 @@ describe('doc comments', () => {
     )
     const described = ['/**', ' * Formats dates for the blog.', ' * @license MIT', ' */']
     expect(doc(described, '// Loaded first.')).toBe('Formats dates for the blog.')
+  })
+
+  it('keeps a description that ends in the word confidential', () => {
+    for (const text of [
+      'Document sensitivity levels: PUBLIC, INTERNAL, or CONFIDENTIAL.',
+      'Levels: PUBLIC, INTERNAL, CONFIDENTIAL',
+      'Redacts fields that are marked as confidential.'
+    ]) {
+      expect(parseFile('lib/a.ts', `/** ${text} */\n\nexport const a = 1`).doc).toBe(text)
+      const parsed = parseFile(
+        'lib/a.ts',
+        `import 'a'\n\n/**\n * ${text}\n * @license MIT\n */\nexport function run() { return null }`
+      )
+      expect(parsed.functions[0]?.doc).toBe(text)
+    }
+    const licensed = '/**\n * Redacts fields that are marked as confidential.\n * @license MIT\n */'
+    expect(parseFile('lib/a.ts', `${licensed}\n\nexport const a = 1`).doc).toBe(
+      'Redacts fields that are marked as confidential.'
+    )
   })
 
   it('reads a very long comment in bounded time', () => {

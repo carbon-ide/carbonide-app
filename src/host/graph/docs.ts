@@ -379,8 +379,30 @@ function isBareLegalNotice(body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim()
   return (
     /^\([cC]\)\s*[\p{Lu}\d]/u.test(text) ||
-    /\bCONFIDENTIAL(?:\s+(?:AND|&)\s+PROPRIETARY)?[.!]?$/.test(text)
+    (/\bCONFIDENTIAL\b/.test(text) && isConfidentialNotice(text))
   )
+}
+
+/** True when all of `text` is a notice such as `Acme Confidential`, not prose or a list that ends in the word. */
+function isConfidentialNotice(text: string): boolean {
+  const line = text.replace(/\s+/g, ' ').trim()
+  const ending = /\bconfidential(?: (?:and|&) proprietary)? ?[.!]?$/i.exec(line)
+  if (!ending) {
+    return false
+  }
+  const owner = line.slice(0, ending.index).trim()
+  return (
+    /^this (?:file|document|software|program|(?:source )?code) is(?: strictly)?$/i.test(owner) ||
+    /^(?:strictly|(?:proprietary|private) (?:and|&))$/i.test(owner) ||
+    (!/:|[,/|]$/.test(owner) && owner.split(' ').length <= 6 && !hasLowercaseWord(owner))
+  )
+}
+
+/** Names capitalize each word, apart from short joining words and versions. Prose does not. */
+function hasLowercaseWord(text: string): boolean {
+  return text
+    .split(/\s+/)
+    .some((word) => /^\p{Ll}/u.test(word) && !/^(?:an?|and|by|for|of|the|v\d.*)$/.test(word))
 }
 
 /** License titles and opening lines that carry no copyright or license marker of their own. */
@@ -392,7 +414,7 @@ function isLicenseBoilerplate(sentence: string): boolean {
     ) ||
     /^\([cC]\)\s*[\p{Lu}\d]/u.test(sentence) ||
     /^this\s[^.]*\b(?:released|distributed) under\b[^.]*\blicen[sc]e\b/i.test(sentence) ||
-    /\bconfidential(?:\s+(?:and|&)\s+proprietary)?\s*[.!]?\s*$/i.test(sentence)
+    isConfidentialNotice(sentence)
   )
 }
 
