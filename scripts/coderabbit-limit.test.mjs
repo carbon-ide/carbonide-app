@@ -19,6 +19,7 @@ import {
   commentIndicatesPausedReview,
   commentIndicatesRateLimit,
   decideFallback,
+  earlierReviewedHeads,
   exportCodeRabbitCommentEdits,
   exportReviewThreads,
   fallbackFailureCount,
@@ -28,7 +29,8 @@ import {
   isCodeRabbitLogin,
   pauseStepDecision,
   reviewedHeadDecision,
-  trimReviewThreads
+  trimReviewThreads,
+  withCommandPermissions
 } from './coderabbit-limit.mjs'
 
 const script = fileURLToPath(new URL('./coderabbit-limit.mjs', import.meta.url))
@@ -1148,23 +1150,23 @@ describe('coderabbit-limit CLI', () => {
   it('exits 0 from --owned-pause only when this workflow posted the pause', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit-owned-'))
     const comments = join(dir, 'comments.json')
-    const pauseFrom = (login, association) =>
+    const pauseFrom = (login, permission) =>
       JSON.stringify([
         [
           {
             created_at: '2026-12-24T02:00:00Z',
             user: { login },
-            author_association: association,
+            permission,
             body: '@coderabbitai pause'
           }
         ]
       ])
-    writeFileSync(comments, pauseFrom('github-actions[bot]', 'NONE'))
+    writeFileSync(comments, pauseFrom('github-actions[bot]', 'none'))
     const owned = runScript(['--owned-pause'], { ISSUE_COMMENTS_PATH: comments })
     expect(owned.result.status).toBe(0)
     expect(owned.output).toContain('owned=true')
 
-    writeFileSync(comments, pauseFrom('lejio', 'CONTRIBUTOR'))
+    writeFileSync(comments, pauseFrom('lejio', 'admin'))
     const notOwned = runScript(['--owned-pause'], { ISSUE_COMMENTS_PATH: comments })
     expect(notOwned.result.status).toBe(1)
     expect(notOwned.output).toContain('owned=false')
@@ -1188,7 +1190,7 @@ describe('coderabbit-limit CLI', () => {
             id: 2,
             created_at: '2026-12-24T01:05:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai pause'
           },
           {
@@ -1429,9 +1431,7 @@ describe('fallback review diff', () => {
       fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
       'utf8'
     )
-    expect(workflow).toContain(
-      'git diff ${{ steps.comparison.outputs.base_sha }} ${{ steps.pr.outputs.head_sha }}'
-    )
+    expect(workflow).toContain('diff "$BASE_SHA" "$HEAD_SHA" > "$out/pr.diff"')
     expect(workflow).not.toContain('git diff origin/${{ steps.pr.outputs.base_ref }}')
   })
 
@@ -1475,6 +1475,9 @@ describe('fallback review diff', () => {
     )
     expect(workflow).toContain('steps.busy.outputs.skip != \'true\'')
     expect(workflow).toContain('--model claude-opus-5-6 --effort max')
+    expect(workflow).toContain('--disallowedTools "Agent,Bash,')
+    expect(workflow).not.toContain('Bash(git')
+    expect(workflow).not.toContain('Bash(gh')
     expect(workflow).toContain('check-runs?filter=all')
     expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
     expect(workflow).toContain('claude-review-fallback-failed:')
@@ -1585,6 +1588,16 @@ if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
   fi
   exit 0
 fi
+if [[ "$args" == *"/collaborators/"* ]]; then
+  if [[ -n "\${GH_PERMISSION:-}" ]]; then printf '%s\\n' "$GH_PERMISSION"; exit 0; fi
+  echo "gh: Server Error (HTTP 500)" >&2
+  exit 1
+fi
+if [[ "$args" == *"/events"* ]]; then
+  if [[ -z "\${GH_EVENTS:-}" ]]; then exit 1; fi
+  printf '%s\\n' "$GH_EVENTS"
+  exit 0
+fi
 if [[ "$args" == *"check-runs"* ]]; then
   printf '%s\\n' '[[]]'
   exit 0
@@ -1609,10 +1622,11 @@ exit 1
   chmodSync(join(bin, 'gh'), 0o755)
   const result = spawnSync('bash', ['-c', workflowStepScript(stepName)], {
     encoding: 'utf8',
-    cwd: repoRoot,
+    cwd: options.cwd ?? repoRoot,
     env: {
       ...process.env,
       PATH: `${bin}${delimiter}${process.env.PATH}`,
+      GH_PERMISSION: options.permission ?? 'write',
       GH_LOG: log,
       GH_COMMENTS: commentsPath,
       GH_LOSE_RESPONSE: options.loseResponse ? '1' : '',
@@ -1627,7 +1641,8 @@ exit 1
       GITHUB_REPOSITORY: 'example/workflow-step-test',
       GITHUB_REPOSITORY_OWNER: 'example',
       GITHUB_SERVER_URL: 'https://github.com',
-      GITHUB_RUN_ID: '1'
+      GITHUB_RUN_ID: '1',
+      ...options.env
     }
   })
   return {
@@ -1811,6 +1826,236 @@ describe.skipIf(!canRunWorkflowSteps)('pause and resume workflow steps', () => {
     })
     expect(fresh.result.status).toBe(0)
     expect(fresh.comments.filter((comment) => String(comment.body).includes(marker))).toHaveLength(1)
+  })
+})
+
+describe('pause and resume command permissions', () => {
+  const pause = (login, extra = {}) => ({ user: { login }, body: '@coderabbitai pause', ...extra })
+
+  it('looks up each command author once and ignores a permission already on the comment', () => {
+    const asked = []
+    const comments = withCommandPermissions(
+      [
+        pause('writer'),
+        pause('writer'),
+        pause('stranger', { permission: 'admin', author_association: 'CONTRIBUTOR' }),
+        { user: { login: 'talker' }, body: 'Looks good', permission: 'admin' },
+        pause('github-actions[bot]')
+      ],
+      (login) => {
+        asked.push(login)
+        return login === 'writer' ? 'write' : 'read'
+      }
+    )
+    expect(asked).toEqual(['writer', 'stranger'])
+    expect(comments.map((comment) => comment.permission)).toEqual([
+      'write',
+      'write',
+      'read',
+      undefined,
+      undefined
+    ])
+    expect(codeRabbitReviewsPaused({ checks: [], comments: [comments[0]] })).toBe(true)
+    expect(codeRabbitReviewsPaused({ checks: [], comments: [comments[2]] })).toBe(false)
+  })
+
+  it.skipIf(!canRunWorkflowSteps)('ignores a pause from someone without write access', () => {
+    const step = 'Resume CodeRabbit after the Claude review'
+    const read = runWorkflowStep(step, [workflowPause, foreignPause], { permission: 'read' })
+    expect(read.result.status).toBe(0)
+    expect(read.log).toContain('@coderabbitai resume')
+  })
+
+  it.skipIf(!canRunWorkflowSteps)('stops when a permission cannot be read', () => {
+    const resume = runWorkflowStep(
+      'Resume CodeRabbit after the Claude review',
+      [workflowPause, foreignPause],
+      { permission: '' }
+    )
+    expect(resume.result.status).not.toBe(0)
+    expect(resume.log).not.toContain('body=@coderabbitai resume')
+    expect(resume.log).toContain('pause ownership could not be read')
+
+    const before = runWorkflowStep('Pause CodeRabbit for the Claude review', [foreignPause], {
+      permission: ''
+    })
+    expect(before.result.status).not.toBe(0)
+    expect(before.log).toBe('')
+  }, 20000)
+})
+
+describe('earlierReviewedHeads', () => {
+  const sha = (letter) => letter.repeat(40)
+  const marker = (head, time, login = 'github-actions[bot]') => ({
+    user: { login },
+    created_at: time,
+    body: fallbackMarker(head, sha('0'))
+  })
+  const review = (head, time, body = 'Actionable comments posted: 1') => ({
+    user: { login: 'coderabbitai[bot]' },
+    state: 'COMMENTED',
+    commit_id: head,
+    submitted_at: time,
+    body
+  })
+
+  it('lists heads that Claude or CodeRabbit finished, newest first', () => {
+    expect(
+      earlierReviewedHeads({
+        comments: [
+          marker(sha('a'), '2026-12-24T01:00:00Z'),
+          marker(sha('d'), '2026-12-24T04:00:00Z', 'stranger')
+        ],
+        reviews: [review(sha('b'), '2026-12-24T02:00:00Z'), review(sha('c'), '2026-12-24T03:00:00Z', '')],
+        events: [],
+        sha: sha('e')
+      })
+    ).toEqual([
+      { sha: sha('b'), base: '' },
+      { sha: sha('a'), base: sha('0') }
+    ])
+  })
+
+  it('drops reviews from before a base branch change, and lists nothing for the same head', () => {
+    const comments = [marker(sha('a'), '2026-12-24T01:00:00Z'), marker(sha('b'), '2026-12-24T03:00:00Z')]
+    const events = [[{ event: 'base_ref_changed', created_at: '2026-12-24T02:00:00Z' }]]
+    expect(earlierReviewedHeads({ comments, reviews: [], events, sha: sha('e') })).toEqual([
+      { sha: sha('b'), base: sha('0') }
+    ])
+    expect(earlierReviewedHeads({ comments, reviews: [], events, sha: sha('b') })).toEqual([])
+  })
+})
+
+describe.skipIf(!canRunWorkflowSteps)('saved review diff', () => {
+  function repo() {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-scope-'))
+    const git = (...args) => {
+      const result = spawnSync(
+        'git',
+        ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
+        { cwd: dir, encoding: 'utf8' }
+      )
+      if (result.status !== 0) throw new Error(result.stderr)
+      return result.stdout.trim()
+    }
+    const commit = (file, text) => {
+      writeFileSync(join(dir, file), `${text}\n`)
+      git('add', '.')
+      git('commit', '-qm', text)
+      return git('rev-parse', 'HEAD')
+    }
+    git('init', '-q', '-b', 'main')
+    const base = commit('start.txt', 'start')
+    git('checkout', '-q', '-b', 'feature')
+    return { git, commit, base, dir }
+  }
+  function save({ dir }, base, head, reviewed, events = '[[]]', usedBase = base) {
+    const out = mkdtempSync(join(tmpdir(), 'coderabbit-diff-'))
+    const comments = reviewed.map((sha, index) => ({
+      user: { login: 'github-actions[bot]' },
+      created_at: `2026-12-24T0${index + 1}:00:00Z`,
+      body: fallbackMarker(sha, usedBase)
+    }))
+    writeFileSync(join(out, 'issue-comments.json'), JSON.stringify([comments]))
+    writeFileSync(join(out, 'pull-reviews.json'), '[[]]')
+    const run = runWorkflowStep('Save the diff to review', [], {
+      cwd: dir,
+      env: { REVIEW_DIR: out, BASE_SHA: base, HEAD_SHA: head, GH_EVENTS: events }
+    })
+    expect(run.output).not.toContain('unexpected gh')
+    expect(run.result.status).toBe(0)
+    return {
+      diff: readFileSync(join(out, 'review.diff'), 'utf8'),
+      full: readFileSync(join(out, 'pr.diff'), 'utf8'),
+      scope: run.githubOutput
+    }
+  }
+
+  it('covers everything first, then only the new changes', () => {
+    const r = repo()
+    const first = r.commit('one.txt', 'first change')
+    const second = r.commit('two.txt', 'second change')
+    const whole = save(r, r.base, first, [])
+    expect(whole.diff).toContain('first change')
+    expect(whole.scope).toContain('whole pull request')
+    const later = save(r, r.base, second, [first])
+    expect(later.diff).toContain('second change')
+    expect(later.diff).not.toContain('first change')
+    expect(later.full).toContain('first change')
+    expect(later.scope).toContain(`only the changes since ${first}`)
+  })
+
+  it('leaves out other files that came from merging the base branch', () => {
+    const r = repo()
+    const first = r.commit('a file [1].txt', 'first change')
+    r.git('checkout', '-q', 'main')
+    const base = r.commit('other.txt', 'already on main')
+    r.git('checkout', '-q', 'feature')
+    r.git('merge', '-q', '--no-edit', 'main')
+    const head = r.commit('a file [1].txt', 'fixed change')
+    const later = save(r, base, head, [first])
+    expect(later.diff).toContain('fixed change')
+    expect(later.diff).not.toContain('already on main')
+  })
+
+  it('shows a base change that the merge dropped, even when the file did not change', () => {
+    const r = repo()
+    writeFileSync(join(r.dir, 'shared.txt'), 'one\ntwo\nthree\n')
+    const start = r.commit('kept.txt', 'kept')
+    r.git('checkout', '-q', 'main')
+    r.git('merge', '-q', '--ff-only', start)
+    r.git('checkout', '-q', 'feature')
+    writeFileSync(join(r.dir, 'shared.txt'), 'ONE\ntwo\nthree\n')
+    const first = r.commit('one.txt', 'first change')
+    r.git('checkout', '-q', 'main')
+    writeFileSync(join(r.dir, 'shared.txt'), 'one\ntwo\nsecurity fix\n')
+    const base = r.commit('other.txt', 'already on main')
+    r.git('checkout', '-q', 'feature')
+    r.git('merge', '-q', '--no-edit', '-s', 'ours', 'main')
+    r.git('checkout', '-q', 'main', '--', 'other.txt')
+    const head = r.commit('two.txt', 'second change')
+    const later = save(r, base, head, [first])
+    expect(later.diff).toContain('-security fix')
+    expect(later.diff).toContain('second change')
+    expect(later.diff).not.toContain('first change')
+    expect(later.diff).not.toContain('already on main')
+  })
+
+  it('starts from an older reviewed commit when a force push dropped the newest one', () => {
+    const r = repo()
+    const first = r.commit('one.txt', 'first change')
+    const dropped = r.commit('two.txt', 'dropped change')
+    r.git('reset', '-q', '--hard', first)
+    const head = r.commit('two.txt', 'replacement change')
+    const later = save(r, r.base, head, [first, dropped])
+    expect(later.diff).toContain('replacement change')
+    expect(later.diff).not.toContain('first change')
+    expect(later.scope).toContain(`only the changes since ${first}`)
+  })
+
+  it('covers everything when the earlier review used a base outside the current one', () => {
+    const r = repo()
+    const newer = r.commit('stacked.txt', 'stacked change')
+    const first = r.commit('one.txt', 'first change')
+    const head = r.commit('two.txt', 'second change')
+    const run = save(r, r.base, head, [first], '[[]]', newer)
+    expect(run.diff).toBe(run.full)
+    expect(run.diff).toContain('stacked change')
+  })
+
+  it('covers everything after a force push, a base change, or an unreadable event list', () => {
+    const r = repo()
+    const first = r.commit('one.txt', 'first change')
+    const second = r.commit('two.txt', 'second change')
+    const moved = JSON.stringify([[{ event: 'base_ref_changed', created_at: '2026-12-25T00:00:00Z' }]])
+    for (const run of [
+      save(r, r.base, second, ['f'.repeat(40)]),
+      save(r, r.base, second, [first], moved),
+      save(r, r.base, second, [first], '')
+    ]) {
+      expect(run.diff).toBe(run.full)
+      expect(run.scope).toContain('whole pull request')
+    }
   })
 })
 
@@ -2057,7 +2302,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         },
         {
@@ -2300,7 +2545,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         }
       ])
@@ -2327,14 +2572,14 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         },
         {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai resume'
         },
         {
@@ -2456,7 +2701,8 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'stranger' },
-          author_association: 'NONE',
+          author_association: 'CONTRIBUTOR',
+          permission: 'read',
           body: '@coderabbitai pause'
         }
       ]
@@ -2474,7 +2720,8 @@ describe('codeRabbitReviewsPaused', () => {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'stranger' },
-          author_association: 'NONE',
+          author_association: 'CONTRIBUTOR',
+          permission: 'read',
           body: '@coderabbitai resume'
         }
       ])
@@ -2515,7 +2762,7 @@ describe('codeRabbitReviewsPaused', () => {
         id: 1,
         created_at: '2026-12-24T01:00:00Z',
         user: { login: 'lejio' },
-        author_association: 'CONTRIBUTOR',
+        permission: 'admin',
         body: '@coderabbitai pause'
       },
       {
@@ -2540,7 +2787,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 4,
           created_at: '2026-12-24T01:15:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         }
       ])
@@ -2610,7 +2857,7 @@ describe('codeRabbitReviewsPaused', () => {
             id: 2,
             created_at: '2026-12-24T01:05:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai pause'
           },
           {
@@ -2636,7 +2883,7 @@ describe('codeRabbitReviewsPaused', () => {
             id: 3,
             created_at: '2026-12-24T01:20:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai pause'
           }
         ],
@@ -2746,7 +2993,7 @@ describe('codeRabbitReviewsPaused', () => {
             id: 2,
             created_at: '2026-12-24T02:00:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai resume please'
           }
         ]
