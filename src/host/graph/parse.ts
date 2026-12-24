@@ -212,8 +212,59 @@ function pushFunction(
     isMethod,
     signature: snippet(sourceFile, node),
     calls: collectCalls(node),
-    doc: declarationDoc(sourceFile, node)
+    doc: declarationDoc(sourceFile, node) ?? overloadDoc(sourceFile, node)
   })
+}
+
+function overloadDoc(
+  sourceFile: ts.SourceFile,
+  node: ts.FunctionDeclaration | ts.MethodDeclaration
+): string | null {
+  const name = node.name && ts.isIdentifier(node.name) ? node.name.text : null
+  if (!name) {
+    return null
+  }
+  const siblings: readonly ts.Node[] = ts.isMethodDeclaration(node)
+    ? ts.isClassLike(node.parent)
+      ? node.parent.members
+      : []
+    : sourceFile.statements
+  const index = siblings.indexOf(node)
+  const signatures: Array<ts.FunctionDeclaration | ts.MethodDeclaration> = []
+  for (let idx = index - 1; idx >= 0; idx -= 1) {
+    const sibling = siblings[idx]
+    const signature = sibling ? overloadSignature(sibling, name) : null
+    if (!signature) {
+      break
+    }
+    signatures.push(signature)
+  }
+  for (const signature of signatures.reverse()) {
+    const doc = declarationDoc(sourceFile, signature)
+    if (doc) {
+      return doc
+    }
+  }
+  return null
+}
+
+function overloadSignature(
+  node: ts.Node,
+  name: string
+): ts.FunctionDeclaration | ts.MethodDeclaration | null {
+  if (ts.isFunctionDeclaration(node) && !node.body && node.name?.text === name) {
+    return node
+  }
+  if (
+    ts.isMethodDeclaration(node) &&
+    !node.body &&
+    node.name &&
+    ts.isIdentifier(node.name) &&
+    node.name.text === name
+  ) {
+    return node
+  }
+  return null
 }
 
 function statementFor(node: ts.Node): ts.Node | undefined {

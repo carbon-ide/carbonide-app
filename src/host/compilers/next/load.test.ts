@@ -189,6 +189,8 @@ describe('loadProject', () => {
         return
       }
       expect(loaded.unreadable).toContain('lib/greet.ts')
+      expect(loaded.hashes?.files['lib/greet.ts']).toBeUndefined()
+      expect(loaded.hashes?.files['app/page.tsx']).toEqual(expect.any(String))
       expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
       expect(loaded.graph.nodes.some((node) => node.label === 'greet')).toBe(false)
     } finally {
@@ -637,6 +639,46 @@ describe('loadProject', () => {
     }
     expect(loaded.hashes?.files['public/demo.mp4']).toBeUndefined()
     expect(loaded.unreadable).toEqual([])
+  })
+
+  it('puts docs and symbols on file, style, class, method, and duplicate nodes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-brief-nodes-'))
+    mkdirSync(join(root, 'app'))
+    mkdirSync(join(root, 'lib'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(join(root, 'app/globals.css'), '/* Shared colors. */\nbody {}\n')
+    writeFileSync(
+      join(root, 'app/page.tsx'),
+      '// Home page.\nimport "./globals.css"\nexport default function Page() { return null }\n'
+    )
+    writeFileSync(
+      join(root, 'lib/button.ts'),
+      [
+        '/** Draws buttons. */',
+        'export class Button {',
+        '  /** Draws one. */',
+        '  render() { return 1 }',
+        '}',
+        'export function greet() { return 1 }',
+        '/** Greets again. */',
+        'export function greet() { return 2 }'
+      ].join('\n')
+    )
+    const loaded = await loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    const facts = (id: string): unknown[] => {
+      const node = loaded.graph.nodes.find((item) => item.id === id)
+      return [node?.symbol, node?.doc]
+    }
+    expect(facts('route:/')).toEqual([null, 'Home page.'])
+    expect(facts('style:app/globals.css')).toEqual([null, 'Shared colors.'])
+    expect(facts('class:lib/button.ts:Button:0')).toEqual(['Button', 'Draws buttons.'])
+    expect(facts('fn:lib/button.ts:Button:render:0')).toEqual(['Button.render', 'Draws one.'])
+    expect(facts('fn:lib/button.ts::greet:1')).toEqual(['greet#2', 'Greets again.'])
+    expect(loaded.hashes?.files['package.json']).toBeUndefined()
   })
 })
 

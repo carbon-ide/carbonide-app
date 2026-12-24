@@ -30,7 +30,7 @@ describe('doc comments', () => {
     expect(
       parseFile(
         'lib/header.ts',
-        ['/** Shared helpers for names. */', 'export function greet() { return null }'].join('\n')
+        ['/** Shared helpers for names. */', '', 'export function greet() { return null }'].join('\n')
       ).doc
     ).toBe('Shared helpers for names.')
 
@@ -42,6 +42,7 @@ describe('doc comments', () => {
           '/* eslint-disable no-console */',
           '// @ts-nocheck',
           '/** Actual file docs. */',
+          '',
           'export function greet() { return null }'
         ].join('\n')
       ).doc
@@ -50,7 +51,7 @@ describe('doc comments', () => {
     expect(
       parseFile(
         'lib/tagged.ts',
-        ['/** @license MIT */', '/** Shared helpers. */', 'export function greet() { return null }'].join(
+        ['/** @license MIT */', '/** Shared helpers. */', '', 'export function greet() { return null }'].join(
           '\n'
         )
       ).doc
@@ -92,7 +93,7 @@ describe('doc comments', () => {
     expect(
       parseFile(
         'components/Button.tsx',
-        ['"use client";', '/** Client button. */', 'export function Button() { return null }'].join(
+        ['"use client";', '/** Client button. */', '', 'export function Button() { return null }'].join(
           '\n'
         )
       ).doc
@@ -101,7 +102,7 @@ describe('doc comments', () => {
     expect(
       parseFile(
         'lib/cached.ts',
-        ["'use cache'", '/** Cached loader. */', 'export function load() { return null }'].join('\n')
+        ["'use cache'", '/** Cached loader. */', '', 'export function load() { return null }'].join('\n')
       ).doc
     ).toBe('Cached loader.')
 
@@ -160,6 +161,7 @@ describe('doc comments', () => {
         'components/Footer.tsx',
         [
           '/** Site footer with the copyright notice and social links. */',
+          '',
           'export function Footer() { return null }'
         ].join('\n')
       ).doc
@@ -173,7 +175,7 @@ describe('doc comments', () => {
     expect(
       parseFile(
         'lib/eslint.ts',
-        ['/** ESLint rule for route names. */', 'export function rule() { return null }'].join('\n')
+        ['/** ESLint rule for route names. */', '', 'export function rule() { return null }'].join('\n')
       ).doc
     ).toBe('ESLint rule for route names.')
 
@@ -194,5 +196,98 @@ describe('doc comments', () => {
     const parsed = parseFile('lib/plain.ts', 'export function greet() { return null }\n')
     expect(parsed.doc).toBeNull()
     expect(parsed.functions[0]?.doc).toBeNull()
+  })
+
+  it('keeps a directive note, a banner, and a title from becoming the wrong doc', () => {
+    expect(
+      parseFile(
+        'app/error.tsx',
+        [
+          "'use client' // Error boundaries must be Client Components",
+          'export default function Error() { return null }'
+        ].join('\n')
+      ).doc
+    ).toBeNull()
+
+    expect(
+      parseFile(
+        'app/layout.tsx',
+        [
+          '/**',
+          ' * Root layout',
+          ' *',
+          ' * Wraps every page with the theme and auth providers.',
+          ' */',
+          '',
+          'export default function Layout() { return null }'
+        ].join('\n')
+      ).doc
+    ).toBe('Root layout')
+
+    expect(
+      parseFile(
+        'lib/auth.ts',
+        ['// ==========', '// Auth helpers', '// ==========', '', 'export function login() { return null }'].join(
+          '\n'
+        )
+      ).doc
+    ).toBe('Auth helpers')
+
+    expect(
+      parseFile(
+        'app/normalize.css',
+        [
+          '/*! normalize.css v8.0.1 | MIT License | github.com/necolas/normalize.css */',
+          'html { line-height: 1.15 }'
+        ].join('\n')
+      ).doc
+    ).toBeNull()
+  })
+
+  it('gives a comment beside a declaration to that declaration', () => {
+    const attached = parseFile(
+      'lib/date.ts',
+      [
+        '/** Formats a date for display. */',
+        'export function formatDate(value: Date) { return value.toISOString() }',
+        '',
+        '/** Parses an ISO date. */',
+        'export function parseDate(text: string) { return new Date(text) }'
+      ].join('\n')
+    )
+    expect(attached.doc).toBeNull()
+    expect(attached.functions.find((fun) => fun.name === 'formatDate')?.doc).toBe(
+      'Formats a date for display.'
+    )
+
+    const header = parseFile(
+      'lib/date.ts',
+      [
+        '/** File header. */',
+        '',
+        'export function formatDate(value: Date) { return value.toISOString() }'
+      ].join('\n')
+    )
+    expect(header.doc).toBe('File header.')
+    expect(header.functions[0]?.doc).toBeNull()
+  })
+
+  it('reads an overload doc when the implementation has none', () => {
+    const parsed = parseFile(
+      'lib/overloads.ts',
+      [
+        '/** Loads a value. */',
+        'export function load(id: string): string',
+        'export function load(id: string) { return id }',
+        '',
+        'export class Api {',
+        '  /** Finds a user. */',
+        '  getUser(id: string): string',
+        '  getUser(id: string) { return id }',
+        '}'
+      ].join('\n')
+    )
+    expect(parsed.functions.find((fun) => fun.name === 'load')?.doc).toBe('Loads a value.')
+    expect(parsed.functions.find((fun) => fun.name === 'getUser')?.doc).toBe('Finds a user.')
   })
 })

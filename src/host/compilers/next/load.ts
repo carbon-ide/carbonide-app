@@ -108,7 +108,7 @@ function readRegularText(root: string, name: string, unreadable: Set<string>): s
 }
 
 function isTextFile(path: string): boolean {
-  return isStyle(path) || isMdx(path) || /\.(json|md|txt|html|htm)$/.test(path)
+  return isStyle(path) || isMdx(path)
 }
 
 function isMissingError(error: unknown): boolean {

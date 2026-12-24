@@ -5,7 +5,7 @@ const DOC_LIMIT = 240
 
 export function fileHeaderDoc(path: string, source: string): string | null {
   if (scriptKind(path) !== undefined) {
-    return headerFromSource(source)
+    return headerFromSource(path, source)
   }
   return headerFromText(source)
 }
@@ -13,12 +13,18 @@ export function fileHeaderDoc(path: string, source: string): string | null {
 export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string | null {
   const attached = (node as ts.Node & { jsDoc?: ts.JSDoc[] }).jsDoc
   if (attached && attached.length > 0) {
-    return jsDocFromNode(attached)
+    const owned = attached.filter((doc) => ownsDeclaration(sourceFile.text, doc.end, node.getStart(sourceFile)))
+    if (owned.length > 0) {
+      return jsDocFromNode(owned)
+    }
   }
   const ranges = ts.getLeadingCommentRanges(sourceFile.text, node.getFullStart()) ?? []
   for (let idx = ranges.length - 1; idx >= 0; idx -= 1) {
     const range = ranges[idx]
     if (!range || range.kind !== ts.SyntaxKind.MultiLineCommentTrivia) {
+      continue
+    }
+    if (!ownsDeclaration(sourceFile.text, range.end, node.getStart(sourceFile))) {
       continue
     }
     const raw = sourceFile.text.slice(range.pos, range.end)
@@ -62,10 +68,10 @@ function firstSentenceMatch(text: string): string | null {
   return null
 }
 
-function headerFromSource(source: string): string | null {
+function headerFromSource(path: string, source: string): string | null {
   let pos = skipBom(source)
   pos = skipShebang(source, pos)
-  const comments: string[] = []
+  const comments: Array<{ body: string; end: number; jsdoc: boolean }> = []
   while (pos < source.length) {
     pos = skipSpace(source, pos)
     if (pos >= source.length) {
@@ -73,7 +79,11 @@ function headerFromSource(source: string): string | null {
     }
     const comment = readComment(source, pos)
     if (comment) {
-      comments.push(comment.body)
+      comments.push({
+        body: comment.body,
+        end: comment.end,
+        jsdoc: source.startsWith('/**', pos) && !source.startsWith('/***', pos)
+      })
       pos = comment.end
       continue
     }
@@ -84,7 +94,14 @@ function headerFromSource(source: string): string | null {
     }
     break
   }
-  return firstUsableComment(comments)
+  const declaration = firstBriefDeclarationStart(path, source)
+  const header = comments.filter((comment, idx) => {
+    if (!comment.jsdoc || declaration === null || idx !== comments.length - 1) {
+      return true
+    }
+    return !ownsDeclaration(source, comment.end, declaration)
+  })
+  return firstUsableComment(header.map((comment) => comment.body))
 }
 
 function headerFromText(source: string): string | null {
@@ -148,6 +165,12 @@ function descriptionOf(body: string): string {
     if (/^\s*@/.test(line)) {
       break
     }
+    if (!/[\p{L}\p{N}]/u.test(line)) {
+      if (lines.length > 0) {
+        break
+      }
+      continue
+    }
     lines.push(line)
   }
   return lines.join('\n').trim()
@@ -155,7 +178,7 @@ function descriptionOf(body: string): string {
 
 export function shouldSkipComment(body: string): boolean {
   const text = body.replace(/\s+/g, ' ').trim()
-  if (text.length === 0) {
+  if (text.length === 0 || text.startsWith('!')) {
     return true
   }
   if (/^@ts-/i.test(text) || /\b@ts-(?:ignore|expect-error|nocheck|check)\b/i.test(text)) {
@@ -272,9 +295,19 @@ function readDirective(source: string, pos: number): number | null {
   if (expressionContinues(source, end)) {
     return null
   }
-  end = skipSpace(source, end)
+  while (source[end] === ' ' || source[end] === '\t') {
+    end += 1
+  }
   if (source[end] === ';') {
     end += 1
+  }
+  while (source[end] === ' ' || source[end] === '\t') {
+    end += 1
+  }
+  if (source.startsWith('//', end)) {
+    while (end < source.length && source[end] !== '\n' && source[end] !== '\r') {
+      end += 1
+    }
   }
   return end
 }
@@ -360,6 +393,46 @@ function skipSpace(source: string, pos: number): number {
     cursor += 1
   }
   return cursor
+}
+
+function ownsDeclaration(source: string, commentEnd: number, declarationStart: number): boolean {
+  if (declarationStart < commentEnd) {
+    return false
+  }
+  return !/(?:\r\n|\n|\r)[ \t]*(?:\r\n|\n|\r)/.test(source.slice(commentEnd, declarationStart))
+}
+
+function firstBriefDeclarationStart(path: string, source: string): number | null {
+  const kind = scriptKind(path)
+  if (kind === undefined) {
+    return null
+  }
+  const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
+  for (const statement of sourceFile.statements) {
+    if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression)) {
+      continue
+    }
+    if (isBriefDeclaration(statement)) {
+      return statement.getStart(sourceFile)
+    }
+    return null
+  }
+  return null
+}
+
+function isBriefDeclaration(statement: ts.Statement): boolean {
+  if (ts.isFunctionDeclaration(statement) || (ts.isClassDeclaration(statement) && statement.name)) {
+    return true
+  }
+  if (!ts.isVariableStatement(statement)) {
+    return false
+  }
+  return statement.declarationList.declarations.some(
+    (decl) =>
+      ts.isIdentifier(decl.name) &&
+      decl.initializer !== undefined &&
+      (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
+  )
 }
 
 function scriptKind(path: string): ts.ScriptKind | undefined {

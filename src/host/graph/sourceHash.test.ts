@@ -227,6 +227,62 @@ describe('sourceHash', () => {
     expect(changedBy('return 3', 'return 9')).toEqual(['greet#2'])
   })
 
+  it('keeps a method rename stable when a nested function calls another name', () => {
+    const original =
+      'export class Api { getUser(id: string) { return { load() { return getUser(id) } } } }\n'
+    const renamed =
+      'export class Api { loadUser(id: string) { return { load() { return getUser(id) } } } }\n'
+    expect(sourceHash('lib/api.ts', renamed, 'Api.loadUser')).toBe(
+      sourceHash('lib/api.ts', original, 'Api.getUser')
+    )
+  })
+
+  it('does not hash a type name or HTML tag as the function name', () => {
+    const post =
+      'import type { Post } from "./types"\nexport function Post({ post }: { post: Post }) { return <h1>{post.title}</h1> }\n'
+    const postcard =
+      'import type { Post } from "./types"\nexport function PostCard({ post }: { post: Post }) { return <h1>{post.title}</h1> }\n'
+    expect(sourceHash('components/Post.tsx', postcard, 'PostCard')).toBe(
+      sourceHash('components/Post.tsx', post, 'Post')
+    )
+
+    const header = 'const header = () => <header>Hi</header>\n'
+    const banner = 'const banner = () => <header>Hi</header>\n'
+    expect(sourceHash('components/header.tsx', banner, 'banner')).toBe(
+      sourceHash('components/header.tsx', header, 'header')
+    )
+
+    const qualified = 'export function Post(value: ns.Post) { return value }\n'
+    const card = 'export function Card(value: ns.Post) { return value }\n'
+    expect(sourceHash('lib/post.ts', card, 'Card')).toBe(sourceHash('lib/post.ts', qualified, 'Post'))
+  })
+
+  it('changes when an overload signature changes', () => {
+    const original =
+      'export function f(x: string): string;\nexport function f(x: number): number;\nexport function f(x: unknown) { return x }\n'
+    const changed =
+      'export function f(x: string): string;\nexport function f(x: boolean): boolean;\nexport function f(x: unknown) { return x }\n'
+    expect(sourceHash('lib/f.ts', changed, 'f')).not.toBe(sourceHash('lib/f.ts', original, 'f'))
+
+    const method =
+      'export class Api {\n  getUser(id: string): string;\n  getUser(id: number): number;\n  getUser(id: unknown) { return id }\n}\n'
+    const methodChanged =
+      'export class Api {\n  getUser(id: string): string;\n  getUser(id: boolean): boolean;\n  getUser(id: unknown) { return id }\n}\n'
+    expect(sourceHash('lib/api.ts', methodChanged, 'Api.getUser')).not.toBe(
+      sourceHash('lib/api.ts', method, 'Api.getUser')
+    )
+  })
+
+  it('changes when a line break moves an operator or ends a labelled break', () => {
+    const postfix = 'export function f(a: number, b: number) {\n  a++\n  b\n}\n'
+    const prefix = 'export function f(a: number, b: number) {\n  a\n  ++b\n}\n'
+    expect(sourceHash('lib/f.ts', prefix, 'f')).not.toBe(sourceHash('lib/f.ts', postfix, 'f'))
+
+    const labelled = 'export function f() { outer: for (;;) { break outer } }\n'
+    const bare = 'export function f() { outer: for (;;) { break\nouter } }\n'
+    expect(sourceHash('lib/f.ts', bare, 'f')).not.toBe(sourceHash('lib/f.ts', labelled, 'f'))
+  })
+
   it('hashes a file with more tokens than the argument stack can spread', () => {
     const source = Array.from({ length: 40000 }, (_, idx) => `const v${idx} = ${idx}`).join('\n')
     expect(sourceHash('lib/huge.ts', source)).toMatch(/^[0-9a-f]{64}$/)

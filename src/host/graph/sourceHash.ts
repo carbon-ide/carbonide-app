@@ -31,34 +31,38 @@ export function collectSourceHashes(
   graph: Graph,
   texts: ReadonlyMap<string, string>
 ): SourceHashes {
-  const indexes = new Map<string, FileIndex>()
   const files: Record<string, string> = {}
-  for (const [path, source] of [...texts.entries()].sort(([left], [right]) =>
-    left < right ? -1 : left > right ? 1 : 0
-  )) {
-    const hash = hashOrSkip(() => digest(fileTokens(path, source, indexes)))
-    if (hash) {
-      files[path] = hash
-    }
-  }
-
   const symbols: Record<string, string> = {}
+  const nodesByFile = new Map<string, Graph['nodes']>()
   for (const node of graph.nodes) {
     if (!node.file || !node.symbol) {
       continue
     }
-    const source = texts.get(node.file)
-    if (source === undefined) {
-      continue
-    }
-    const file = node.file
-    const symbol = node.symbol
-    const hash = hashOrSkip(() => {
-      const tokens = symbolTokens(file, source, symbol, indexes)
-      return tokens ? digest(tokens) : null
-    })
+    const listed = nodesByFile.get(node.file) ?? []
+    listed.push(node)
+    nodesByFile.set(node.file, listed)
+  }
+
+  for (const [path, source] of [...texts.entries()].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0
+  )) {
+    const indexes = new Map<string, FileIndex>()
+    const hash = hashOrSkip(() => digest(fileTokens(path, source, indexes)))
     if (hash) {
-      symbols[node.id] = hash
+      files[path] = hash
+    }
+    for (const node of nodesByFile.get(path) ?? []) {
+      const symbol = node.symbol
+      if (!symbol) {
+        continue
+      }
+      const symbolHash = hashOrSkip(() => {
+        const tokens = symbolTokens(path, source, symbol, indexes)
+        return tokens ? digest(tokens) : null
+      })
+      if (symbolHash) {
+        symbols[node.id] = symbolHash
+      }
     }
   }
 
@@ -135,12 +139,22 @@ function symbolTokens(
   if (!declaration) {
     return null
   }
-  const omit = declaredNameRange(declaration.node)
-  const selfRefs = selfReferenceStarts(declaration.node, sourceFile)
+  const parts = [...overloadSignatures(sourceFile, declaration.node), declaration.node]
+  const tokens: ts.Node[] = []
+  const selfRefs = new Set<number>()
+  const omitted = new Set<string>()
+  for (const part of parts) {
+    const omit = declaredNameRange(part)
+    if (omit) {
+      omitted.add(`${omit.pos}:${omit.end}`)
+    }
+    for (const start of selfReferenceStarts(part, sourceFile)) {
+      selfRefs.add(start)
+    }
+    leafTokens(part, sourceFile, tokens)
+  }
   return tokenKeys(
-    leafTokens(declaration.node, sourceFile).filter(
-      (token) => !omit || token.getStart(sourceFile) !== omit.pos || token.end !== omit.end
-    ),
+    tokens.filter((token) => !omitted.has(`${token.getStart(sourceFile)}:${token.end}`)),
     sourceFile,
     selfRefs
   )
@@ -183,6 +197,51 @@ function listDeclarations(sourceFile: ts.SourceFile): Declaration[] {
     collectDeclarations(statement, classes, functions)
   }
   return [...classes, ...functions]
+}
+
+function overloadSignatures(sourceFile: ts.SourceFile, node: ts.Node): ts.Node[] {
+  const name = declaredName(node)
+  if (!name) {
+    return []
+  }
+  if (ts.isFunctionDeclaration(node)) {
+    const index = sourceFile.statements.indexOf(node)
+    const signatures: ts.Node[] = []
+    for (let idx = index - 1; idx >= 0; idx -= 1) {
+      const statement = sourceFile.statements[idx]
+      if (
+        !statement ||
+        !ts.isFunctionDeclaration(statement) ||
+        statement.body ||
+        statement.name?.text !== name
+      ) {
+        break
+      }
+      signatures.push(statement)
+    }
+    return signatures.reverse()
+  }
+  if (ts.isMethodDeclaration(node) && ts.isClassLike(node.parent)) {
+    const members = node.parent.members
+    const index = members.indexOf(node)
+    const signatures: ts.Node[] = []
+    for (let idx = index - 1; idx >= 0; idx -= 1) {
+      const member = members[idx]
+      if (
+        !member ||
+        !ts.isMethodDeclaration(member) ||
+        member.body ||
+        !member.name ||
+        !ts.isIdentifier(member.name) ||
+        member.name.text !== name
+      ) {
+        break
+      }
+      signatures.push(member)
+    }
+    return signatures.reverse()
+  }
+  return []
 }
 
 function collectDeclarations(
@@ -341,8 +400,8 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
     if (
       ts.isIdentifier(node) &&
       node.text === name &&
-      refersToDeclaredName(node, method && thisBound) &&
-      (method || !locals.has(name))
+      refersToDeclaredName(node, declaration) &&
+      (method ? thisBound : !locals.has(name))
     ) {
       hits.add(node.getStart(sourceFile))
     }
@@ -369,7 +428,8 @@ function declaredName(node: ts.Node): string | null {
   return null
 }
 
-function refersToDeclaredName(node: ts.Identifier, method: boolean): boolean {
+function refersToDeclaredName(node: ts.Identifier, declaration: ts.Node): boolean {
+  const method = ts.isMethodDeclaration(declaration)
   const parent = node.parent
   if (!parent) {
     return false
@@ -396,7 +456,27 @@ function refersToDeclaredName(node: ts.Identifier, method: boolean): boolean {
   if (ts.isBindingElement(parent) && parent.propertyName === node) {
     return false
   }
+  if (!ts.isClassDeclaration(declaration)) {
+    if (ts.isTypeReferenceNode(parent) && parent.typeName === node) {
+      return false
+    }
+    if (ts.isQualifiedName(parent) && parent.right === node) {
+      return false
+    }
+    if (isJsxTagName(parent, node) && /^[a-z]/.test(node.text)) {
+      return false
+    }
+  }
   return true
+}
+
+function isJsxTagName(parent: ts.Node, node: ts.Identifier): boolean {
+  return (
+    (ts.isJsxOpeningElement(parent) ||
+      ts.isJsxSelfClosingElement(parent) ||
+      ts.isJsxClosingElement(parent)) &&
+    parent.tagName === node
+  )
 }
 
 function hashOrSkip(run: () => string | null): string | null {
