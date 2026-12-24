@@ -560,9 +560,20 @@ jobs:
           BASE_SHA: ${{ steps.comparison.outputs.base_sha }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            -f body="Claude fallback review finished for \`${HEAD_SHA}\` against \`${BASE_SHA}\`. Cursor reads each line comment, decides which to apply, and pushes those fixes. Claude then checks that diff. Do not merge from this review.
-          <!-- claude-review-fallback:${HEAD_SHA}:${BASE_SHA} -->"
+          posted=false
+          for _ in 1 2 3 4 5; do
+            if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="Claude fallback review finished for \`${HEAD_SHA}\` against \`${BASE_SHA}\`. Cursor reads each line comment, decides which to apply, and pushes those fixes. Claude then checks that diff. Do not merge from this review.
+          <!-- claude-review-fallback:${HEAD_SHA}:${BASE_SHA} -->"; then
+              posted=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$posted" != true ]; then
+            echo "Could not record the finished Claude review for ${HEAD_SHA}"
+            exit 1
+          fi
 
       - name: Record that Claude did not review this head
         if: always() && steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome != 'skipped' && steps.busy.outputs.skip != 'true' && (steps.review.outcome != 'success' || steps.review.outputs.execution_file == '')
@@ -578,9 +589,20 @@ jobs:
           if [ "${{ steps.pause.outcome }}" = "failure" ]; then
             reason="Claude did not review \`${HEAD_SHA}\` because the CodeRabbit pause could not be confirmed. Two failures in an hour stop another attempt on this commit."
           fi
-          gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            -f body="${reason}
-          ${marker}"
+          posted=false
+          for _ in 1 2 3 4 5; do
+            if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="${reason}
+          ${marker}"; then
+              posted=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$posted" != true ]; then
+            echo "Could not record the failed Claude review for ${HEAD_SHA}"
+            exit 1
+          fi
 
       - name: Start the review loop after the Claude review
         if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success' && steps.busy.outputs.skip != 'true' && steps.review.outcome == 'success' && steps.review.outputs.execution_file != ''
@@ -589,7 +611,18 @@ jobs:
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
         run: |
           set -euo pipefail
-          gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"
+          started=false
+          for _ in 1 2 3 4 5; do
+            if gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"; then
+              started=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$started" != true ]; then
+            echo "Could not start the review loop for pull request ${PR_NUMBER}"
+            exit 1
+          fi
 
       - name: Resume CodeRabbit after the Claude review
         if: always() && steps.pause.outputs.resume == 'true'
@@ -684,6 +717,28 @@ jobs:
             if ! fetch_to /tmp/resume-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"; then
               continue
             fi
+            if ! fetch_to /tmp/resume-comment-edits.json graphql --paginate --slurp \
+              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    comments(first: 100, after: $endCursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        author { login }
+                        body
+                        userContentEdits(first: 50) {
+                          nodes { editedAt diff }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' \
+              -f owner="${GITHUB_REPOSITORY_OWNER}" \
+              -f name="${GITHUB_REPOSITORY#*/}" \
+              -F number="$PR_NUMBER"; then
+              continue
+            fi
             COMMENTS_PATH=/tmp/resume-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --annotate-permissions
             if CHECK_RUNS_PATH=/tmp/resume-check-runs.json ISSUE_COMMENTS_PATH=/tmp/resume-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/resume-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
               echo "CodeRabbit resumed pull request ${PR_NUMBER}"
@@ -699,8 +754,25 @@ jobs:
             current_sha=""
             sleep 5
           done
-          if [ -n "$current_sha" ] && [ "$current_sha" != "$HEAD_SHA" ]; then
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review' || echo "Could not ask CodeRabbit to review ${current_sha}"
+          if [ -z "$current_sha" ]; then
+            note_resume_failure
+            echo "Could not read the current head of pull request ${PR_NUMBER}"
+            exit 1
+          fi
+          if [ "$current_sha" != "$HEAD_SHA" ]; then
+            asked=false
+            for _ in 1 2 3 4 5; do
+              if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review'; then
+                asked=true
+                break
+              fi
+              sleep 5
+            done
+            if [ "$asked" != true ]; then
+              note_resume_failure
+              echo "Could not ask CodeRabbit to review ${current_sha}"
+              exit 1
+            fi
             echo "Asked CodeRabbit to review ${current_sha}"
           fi
           if [ "$resumed" = true ]; then
@@ -812,6 +884,28 @@ jobs:
             if ! fetch_to /tmp/leftover-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"; then
               continue
             fi
+            if ! fetch_to /tmp/leftover-comment-edits.json graphql --paginate --slurp \
+              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    comments(first: 100, after: $endCursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        author { login }
+                        body
+                        userContentEdits(first: 50) {
+                          nodes { editedAt diff }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' \
+              -f owner="${GITHUB_REPOSITORY_OWNER}" \
+              -f name="${GITHUB_REPOSITORY#*/}" \
+              -F number="$PR_NUMBER"; then
+              continue
+            fi
             COMMENTS_PATH=/tmp/leftover-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --annotate-permissions
             if CHECK_RUNS_PATH=/tmp/leftover-check-runs.json ISSUE_COMMENTS_PATH=/tmp/leftover-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/leftover-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
               echo "CodeRabbit resumed pull request ${PR_NUMBER}"
@@ -819,6 +913,35 @@ jobs:
               break
             fi
           done
+          current_sha=""
+          for _ in 1 2 3 4 5; do
+            if current_sha=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha); then
+              break
+            fi
+            current_sha=""
+            sleep 5
+          done
+          if [ -z "$current_sha" ]; then
+            note_resume_failure
+            echo "Could not read the current head of pull request ${PR_NUMBER}"
+            exit 1
+          fi
+          if [ "$current_sha" != "$HEAD_SHA" ]; then
+            asked=false
+            for _ in 1 2 3 4 5; do
+              if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review'; then
+                asked=true
+                break
+              fi
+              sleep 5
+            done
+            if [ "$asked" != true ]; then
+              note_resume_failure
+              echo "Could not ask CodeRabbit to review ${current_sha}"
+              exit 1
+            fi
+            echo "Asked CodeRabbit to review ${current_sha}"
+          fi
           if [ "$resumed" = true ]; then
             exit 0
           fi

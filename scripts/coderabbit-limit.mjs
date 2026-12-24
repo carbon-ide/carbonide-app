@@ -484,7 +484,7 @@ export function codeRabbitAcknowledgedResume(input) {
   const comments = input?.comments
   const command = latestResumeCommand(comments)
   if (!command) return false
-  if (codeRabbitConfirmsPaused({ checks, comments })) return false
+  if (codeRabbitConfirmsPaused({ checks, comments, edits: input?.edits })) return false
   const signals = []
   for (const check of flattenCheckRuns(checks)) {
     if (
@@ -509,6 +509,16 @@ export function codeRabbitAcknowledgedResume(input) {
       time,
       id: Number(comment?.id ?? 0),
       paused: commentIndicatesPausedReview(comment)
+    })
+  }
+  for (const edit of Array.isArray(input?.edits) ? input.edits : []) {
+    if (!editIndicatesCheckboxResume(edit)) continue
+    const time = String(edit?.editedAt ?? edit?.edited_at ?? '')
+    if (!signalIsAfter(time, edit?.id, command)) continue
+    signals.push({
+      time,
+      id: Number(edit?.id ?? 0),
+      paused: false
     })
   }
   const latest = latestPauseSignal(signals)
@@ -734,7 +744,7 @@ export function readCommentEdits(path) {
 }
 
 export function permissionFromGhResult({ status, stdout, stderr }) {
-  if (Number(status) === 0) {
+  if (status === 0) {
     return { ok: true, permission: String(stdout ?? '').trim() }
   }
   const text = `${stderr ?? ''}\n${stdout ?? ''}`

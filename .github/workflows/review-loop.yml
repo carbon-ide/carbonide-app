@@ -10,13 +10,15 @@ name: Review fix check loop
 # merge. A manual workflow dispatch does not start the loop.
 # claude-code-action cannot run on a check_run event, and a pull request or
 # comment event can swap repository config, so those starts relay through
-# workflow_dispatch. A comment starts the loop only from an account with
-# write, maintain, or admin permission.
+# workflow_dispatch. A comment or a review-thread reply starts the loop only
+# from an account with write, maintain, or admin permission.
 
 on:
   check_run:
     types: [completed]
   issue_comment:
+    types: [created]
+  pull_request_review_comment:
     types: [created]
   pull_request:
     types: [synchronize]
@@ -88,6 +90,14 @@ jobs:
               exit 0
             fi
             pr_number="${{ github.event.issue.number }}"
+          elif [ "${{ github.event_name }}" = "pull_request_review_comment" ]; then
+            login="${{ github.event.comment.user.login }}"
+            permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${login}/permission" --jq .permission || true)
+            if [ "$permission" != "admin" ] && [ "$permission" != "maintain" ] && [ "$permission" != "write" ]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            pr_number="${{ github.event.pull_request.number }}"
           elif [ "${{ github.event_name }}" = "check_run" ]; then
             pr_number="${{ github.event.check_run.pull_requests[0].number }}"
           fi
@@ -95,7 +105,21 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" > /tmp/pr.json
+          fetch_to() {
+            local dest=$1
+            shift
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
+                return 0
+              fi
+              rm -f "${dest}.attempt"
+              sleep 5
+            done
+            return 1
+          }
+          fetch_to /tmp/pr.json "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}"
           state=$(jq -r .state /tmp/pr.json)
           draft=$(jq -r .draft /tmp/pr.json)
           head_sha=$(jq -r .head.sha /tmp/pr.json)
@@ -128,10 +152,24 @@ jobs:
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/check-runs.json
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
-          gh api graphql --paginate --slurp \
+          fetch_to() {
+            local dest=$1
+            shift
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
+                return 0
+              fi
+              rm -f "${dest}.attempt"
+              sleep 5
+            done
+            return 1
+          }
+          fetch_to /tmp/issue-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          fetch_to /tmp/check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all"
+          fetch_to /tmp/pull-reviews.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews"
+          fetch_to /tmp/comment-edits.json graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
@@ -150,8 +188,8 @@ jobs:
             }' \
             -f owner="${GITHUB_REPOSITORY_OWNER}" \
             -f name="${GITHUB_REPOSITORY#*/}" \
-            -F number="$PR_NUMBER" > /tmp/comment-edits.json
-          gh api graphql --paginate --slurp \
+            -F number="$PR_NUMBER"
+          fetch_to /tmp/review-thread-pages.json graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
@@ -181,7 +219,7 @@ jobs:
             }' \
             -f owner="${GITHUB_REPOSITORY_OWNER}" \
             -f name="${GITHUB_REPOSITORY#*/}" \
-            -F number="$PR_NUMBER" > /tmp/review-thread-pages.json
+            -F number="$PR_NUMBER"
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node scripts/coderabbit-limit.mjs --export-threads
@@ -288,17 +326,31 @@ jobs:
           ROUND_CUTOFF: ${{ needs.decide.outputs.round_cutoff }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" > /tmp/pr.json
+          fetch_to() {
+            local dest=$1
+            shift
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
+                return 0
+              fi
+              rm -f "${dest}.attempt"
+              sleep 5
+            done
+            return 1
+          }
+          fetch_to /tmp/pr.json "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"
           head_sha=$(jq -r .head.sha /tmp/pr.json)
           if [ "$head_sha" != "$EXPECTED_HEAD" ]; then
             echo "head changed from ${EXPECTED_HEAD} to ${head_sha}"
             echo "stale=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/check-runs?filter=all" > /tmp/check-runs.json
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
-          gh api graphql --paginate --slurp \
+          fetch_to /tmp/issue-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          fetch_to /tmp/check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/check-runs?filter=all"
+          fetch_to /tmp/pull-reviews.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews"
+          fetch_to /tmp/comment-edits.json graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
@@ -317,8 +369,8 @@ jobs:
             }' \
             -f owner="${GITHUB_REPOSITORY_OWNER}" \
             -f name="${GITHUB_REPOSITORY#*/}" \
-            -F number="$PR_NUMBER" > /tmp/comment-edits.json
-          gh api graphql --paginate --slurp \
+            -F number="$PR_NUMBER"
+          fetch_to /tmp/review-thread-pages.json graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
@@ -348,7 +400,7 @@ jobs:
             }' \
             -f owner="${GITHUB_REPOSITORY_OWNER}" \
             -f name="${GITHUB_REPOSITORY#*/}" \
-            -F number="$PR_NUMBER" > /tmp/review-thread-pages.json
+            -F number="$PR_NUMBER"
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads
@@ -392,9 +444,23 @@ jobs:
           HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
-          gh api graphql --paginate --slurp \
+          fetch_to() {
+            local dest=$1
+            shift
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
+                return 0
+              fi
+              rm -f "${dest}.attempt"
+              sleep 5
+            done
+            return 1
+          }
+          fetch_to /tmp/issue-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          fetch_to /tmp/pull-reviews.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews"
+          fetch_to /tmp/review-thread-pages.json graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
@@ -424,7 +490,7 @@ jobs:
             }' \
             -f owner="${GITHUB_REPOSITORY_OWNER}" \
             -f name="${GITHUB_REPOSITORY#*/}" \
-            -F number="$PR_NUMBER" > /tmp/review-thread-pages.json
+            -F number="$PR_NUMBER"
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads

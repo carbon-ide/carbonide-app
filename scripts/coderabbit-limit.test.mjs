@@ -1275,6 +1275,10 @@ describe('fallback review diff', () => {
     expect(workflow).toContain("steps.dedup.outputs.skip == 'true'")
     expect(workflow).toContain('load_pause_state')
     expect(workflow).toContain('PERMISSION_COMMENT_PATHS=/tmp/pause-comments.json')
+    expect(workflow).toContain('Could not record the finished Claude review')
+    expect(workflow).toContain('Could not ask CodeRabbit to review')
+    expect(workflow).toContain('fetch_to /tmp/resume-comment-edits.json')
+    expect(workflow).toContain('fetch_to /tmp/leftover-comment-edits.json')
     expect(workflow).not.toContain('comments.map((comment) => comment?.user?.login)')
     const pauseStep = workflow.slice(
       workflow.indexOf('Pause CodeRabbit for the Claude review'),
@@ -1758,6 +1762,31 @@ describe('codeRabbitReviewsPaused', () => {
     expect(codeRabbitAcknowledgedResume({ checks, comments })).toBe(false)
     expect(
       codeRabbitAcknowledgedResume({
+        checks,
+        comments: [
+          ...comments,
+          {
+            id: 4,
+            created_at: '2026-12-24T02:00:30Z',
+            updated_at: '2026-12-24T02:00:30Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Reviews paused'
+          }
+        ],
+        edits: [
+          {
+            id: 5,
+            editedAt: '2026-12-24T02:01:00Z',
+            diff: '- [x] Resume reviews',
+            login: 'coderabbitai[bot]',
+            body: '<!-- summarize by coderabbit -->',
+            summary: true
+          }
+        ]
+      })
+    ).toBe(true)
+    expect(
+      codeRabbitAcknowledgedResume({
         checks: [
           {
             check_runs: [
@@ -1976,6 +2005,10 @@ describe('codeRabbitReviewsPaused', () => {
       permission: ''
     })
     expect(permissionFromGhResult({ status: 1, stdout: '', stderr: 'gh: HTTP 502' })).toEqual({
+      ok: false,
+      permission: ''
+    })
+    expect(permissionFromGhResult({ status: null, stdout: '', stderr: '' })).toEqual({
       ok: false,
       permission: ''
     })
