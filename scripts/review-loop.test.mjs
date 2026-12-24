@@ -1026,6 +1026,46 @@ describe('decideReviewLoop', () => {
         decision: { applied: [11], skipped: [], bodyApplied: false, summary: 'retry' }
       })
     ).toMatchObject({ phase: 'claude-applied', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix789' })
+    expect(
+      publishFailureState({
+        latest: { phase: 'cursor-check-failed', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456', loadedAt: '2026-12-24T01:05:00Z' },
+        headSha: 'fix456',
+        toSha: 'fix789',
+        action: 'claude_apply_coderabbit',
+        decision: { applied: [11], skipped: [], bodyApplied: false, summary: 'retry' },
+        loadedAt: '2026-12-24T01:05:00Z'
+      }).loadedAt
+    ).toBe('2026-12-24T01:05:00Z')
+  })
+
+  it('applies a later review body on the same commit after an unchanged retry was checked', () => {
+    const body = 'The adapter drops the source hash when a brief is rebuilt, and the saved brief then points at a stale symbol. Keep the hash with the brief.'
+    expect(
+      decideReviewLoop({
+        headSha: 'fix456',
+        baseSha: 'base',
+        comments: [
+          loopComment({ phase: 'claude-applied', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix456', applied: [11], bodyApplied: true }, 1),
+          loopComment({ phase: 'cursor-check-passed', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456', applied: [11] }, 2)
+        ],
+        checks: [{ ...finishedCheck, head_sha: 'fix456' }],
+        reviews: [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'fix456', submitted_at: '2026-12-24T00:00:03Z', body }],
+        threads: []
+      })
+    ).toMatchObject({ action: ACTIONS.CLAUDE_APPLY_CODERABBIT })
+    expect(
+      decideReviewLoop({
+        headSha: 'fix456',
+        baseSha: 'base',
+        comments: [
+          loopComment({ phase: 'claude-applied', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix456', applied: [11], bodyApplied: true }, 1),
+          loopComment({ phase: 'cursor-check-passed', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456', applied: [11] }, 2)
+        ],
+        checks: [{ ...finishedCheck, head_sha: 'fix456' }],
+        reviews: [{ user: { login: 'coderabbitai[bot]' }, commit_id: 'fix456', submitted_at: '2026-12-24T00:00:01Z', body }],
+        threads: []
+      }).action
+    ).toBe(ACTIONS.AWAIT_NEXT_REVIEW)
   })
 
   it('counts review rounds by instant, not by timestamp text', () => {
@@ -1251,6 +1291,8 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('cp /tmp/threads-loaded-at /tmp/review-loop-artifact/')
     expect(workflow).toContain('cp /tmp/review-loop-artifact/threads-loaded-at /tmp/threads-loaded-at')
     expect(workflow).toContain('changed || keepApplied ? "claude-applied"')
+    expect(workflow).toContain('String(latest.fromSha ?? "") !== head')
+    expect(workflow).toContain('threads-loaded-at')
     expect(workflow).toContain('CURSOR_AGENT_PROMPT_PATH')
     expect(workflow).toContain('git status --porcelain')
     expect(workflow).toContain('contents: read')

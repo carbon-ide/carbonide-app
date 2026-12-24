@@ -444,16 +444,18 @@ export function unfinishedStepState({ latest, headSha, action }) {
   }
 }
 
-export function publishFailureState({ latest, headSha, toSha, action, decision }) {
+export function publishFailureState({ latest, headSha, toSha, action, decision, loadedAt }) {
   const head = String(headSha ?? '')
   const published = String(toSha ?? '')
   const retry = isRetryOfHead(latest, head)
+  const loaded = String(loadedAt || latest?.loadedAt || '')
   if (published) {
     return {
       phase: action === 'claude_apply_coderabbit' ? 'claude-applied' : 'cursor-applied',
       roundSha: retry ? (latest.roundSha ?? latest.fromSha ?? head) : head,
       fromSha: head,
       toSha: published,
+      ...(loaded ? { loadedAt: loaded } : {}),
       applied: Array.isArray(decision?.applied) ? decision.applied : (latest?.applied ?? []),
       skipped: Array.isArray(decision?.skipped) ? decision.skipped : [],
       bodyApplied: decision?.bodyApplied === true,
@@ -798,14 +800,33 @@ export function decideReviewLoop({
   const reviewFinished = coderabbitDone || claudeDone
   const coderabbitOpen = unresolvedCodeRabbitThreads(threads, comments)
   const reviewBodies = codeRabbitReviewBodies(reviews, head)
+  const latestBodyReviewAt = flattenComments(reviews)
+    .filter((review) => isCodeRabbitLogin(review?.user?.login))
+    .filter((review) => String(review?.commit_id ?? '') === head)
+    .map((review) => String(review?.submitted_at ?? review?.submittedAt ?? ''))
+    .filter(Boolean)
+    .sort()
+    .at(-1) ?? ''
   const bodiesOpen =
     reviewBodiesNeedPerson(reviewBodies) &&
-    !loopStates(comments).some(
-      (state) =>
-        CLAUDE_APPLY_PHASES.has(String(state.phase ?? '')) &&
-        String(state.fromSha ?? '') === head &&
-        (state.bodyApplied === true || state.bodySkipped === true)
-    )
+    !loopStates(comments).some((state) => {
+      if (!CLAUDE_APPLY_PHASES.has(String(state.phase ?? ''))) return false
+      if (String(state.fromSha ?? '') !== head) return false
+      if (state.bodySkipped !== true && state.bodyApplied !== true) return false
+      if (state.bodyApplied === true && String(state.toSha ?? '') === head) {
+        const passed = loopStates(comments).find(
+          (item) =>
+            PASSED_PHASES.has(String(item.phase ?? '')) &&
+            String(item.toSha ?? '') === head &&
+            String(item.createdAt ?? '') >= String(state.createdAt ?? '')
+        )
+        if (!passed) return false
+        if (latestBodyReviewAt && latestBodyReviewAt > String(passed.createdAt ?? '')) return false
+        return true
+      }
+      if (latestBodyReviewAt && latestBodyReviewAt > String(state.createdAt ?? '')) return false
+      return true
+    })
   const startingRound =
     reviewFinished &&
     (coderabbitOpen.length > 0 ||
