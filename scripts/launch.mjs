@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Detect the host OS, prepare Electron for the launch target, and start the app.
+import { randomBytes } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,10 +59,14 @@ function parseTargetFlag(argv) {
 
 function isSocket(path) {
   try {
-    return lstatSync(path).isSocket()
+    return statSync(path).isSocket()
   } catch {
     return false
   }
+}
+
+function windowsElectronReady(dir) {
+  return existsSync(join(dir, 'electron.exe')) && existsSync(join(dir, '.carbonide-complete'))
 }
 
 function sameFile(left, right) {
@@ -88,17 +93,19 @@ function prepareWslgDisplay(env) {
     if (isSocket(wslgXSocket) && isSocket(clientXSocket) && sameFile(clientXSocket, wslgXSocket)) {
       env.DISPLAY = ':0'
     } else if (isSocket(wslgXSocket) && !isSocket(clientXSocket)) {
-      fail(
+      console.error(
         [
-          'WSLg is running, but /tmp/.X11-unix/X0 is missing, so DISPLAY=:0 cannot connect.',
-          'Restore the WSLg X11 socket with:',
+          'WSLg X11 is not usable because /tmp/.X11-unix/X0 is missing.',
+          'Continuing with Wayland if it is available.',
+          'To restore the X11 socket:',
           '  sudo rm -r /tmp/.X11-unix',
-          '  ln -s /mnt/wslg/.X11-unix /tmp/.X11-unix',
-          'Or restart WSL, then run this script again.'
+          '  ln -s /mnt/wslg/.X11-unix /tmp/.X11-unix'
         ].join('\n')
       )
     } else if (isSocket(clientXSocket)) {
-      fail('DISPLAY is unset, and /tmp/.X11-unix/X0 is not the WSLg socket.\nSet DISPLAY yourself if you intend to use that X server.')
+      console.error(
+        'DISPLAY is unset, and /tmp/.X11-unix/X0 is not the WSLg socket. Continuing with Wayland if it is available.'
+      )
     }
   }
 
@@ -112,6 +119,10 @@ function prepareWslgDisplay(env) {
 
   if (!env.DISPLAY && !env.WAYLAND_DISPLAY) {
     fail('No WSLg display found. Enable WSLg GUI apps, then run this script again.')
+  }
+
+  if (!env.DISPLAY) {
+    env.ELECTRON_CLI_ARGS = JSON.stringify(['--ozone-platform=wayland'])
   }
 }
 
@@ -180,13 +191,13 @@ function ensureWindowsElectronFromWsl() {
   const version = JSON.parse(readFileSync(join(electronRoot, 'package.json'), 'utf8')).version
   const dest = join(linuxLocalAppData, 'carbonide-app', `electron-win32-${electronArch()}-${version}`)
   const exe = join(dest, 'electron.exe')
-  if (!existsSync(exe)) {
+  if (!windowsElectronReady(dest)) {
     console.log(`Downloading native Windows Electron ${version}...`)
     const result = spawnSync(process.execPath, [join(root, 'scripts', 'ensure-win-electron.mjs'), dest, 'win32', electronArch()], {
       cwd: root,
       stdio: 'inherit'
     })
-    if (result.status !== 0 || !existsSync(exe)) {
+    if (result.status !== 0 || !windowsElectronReady(dest)) {
       fail(`Windows Electron did not extract to ${exe}`)
     }
   }
@@ -280,8 +291,10 @@ async function main() {
   if (target === 'windows' && os === 'wsl') {
     console.log('Preparing native Windows Electron...')
     env.ELECTRON_EXEC_PATH = ensureWindowsElectronFromWsl()
+    env.CARBONIDE_DEV_LAUNCH_TOKEN = randomBytes(16).toString('hex')
     const names = new Set((env.WSLENV || '').split(':').filter(Boolean))
     names.add('ELECTRON_RENDERER_URL')
+    names.add('CARBONIDE_DEV_LAUNCH_TOKEN')
     env.WSLENV = [...names].join(':')
   } else {
     if (target === 'linux' && os === 'wsl') {

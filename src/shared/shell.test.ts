@@ -3,6 +3,8 @@ import {
   APP_NAME,
   GRAPHITE_BACKGROUND,
   isAllowedRendererUrl,
+  launchTokenMatches,
+  rendererLaunchProbeUrl,
   resolveDevRendererUrl,
   resolvePreloadPath,
   shouldQuitOnAllWindowsClosed
@@ -39,6 +41,17 @@ describe('resolvePreloadPath', () => {
   it('rejects an empty preload path', () => {
     expect(() => resolvePreloadPath('')).toThrow('Preload path is required')
     expect(() => resolvePreloadPath('   ')).toThrow('Preload path is required')
+  })
+})
+
+describe('launch token probe', () => {
+  it('builds the local probe URL and accepts only the matching token', () => {
+    expect(rendererLaunchProbeUrl('http://localhost:5173/')).toBe(
+      'http://localhost:5173/__carbonide-launch'
+    )
+    expect(launchTokenMatches('abc', 'abc\n')).toBe(true)
+    expect(launchTokenMatches('abc', 'other')).toBe(false)
+    expect(launchTokenMatches(undefined, 'abc')).toBe(false)
   })
 })
 

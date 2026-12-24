@@ -20,6 +20,16 @@ export function resolvePreloadPath(preloadPath: string): string {
   return trimmed
 }
 
+export const DEV_LAUNCH_PROBE_PATH = '/__carbonide-launch'
+
+export function rendererLaunchProbeUrl(rendererDevUrl: string): string {
+  return new URL(DEV_LAUNCH_PROBE_PATH, rendererDevUrl).href
+}
+
+export function launchTokenMatches(expected: string | undefined, actual: string): boolean {
+  return Boolean(expected) && actual.trim() === expected
+}
+
 export function resolveDevRendererUrl(
   rendererDevUrl: string | undefined,
   isPackaged: boolean

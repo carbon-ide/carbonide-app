@@ -1,6 +1,32 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import type { Plugin } from 'vite'
+
+function launchTokenPlugin(): Plugin {
+  return {
+    name: 'carbonide-launch-token',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split('?')[0]
+        if (path !== '/__carbonide-launch') {
+          next()
+          return
+        }
+
+        const token = process.env.CARBONIDE_DEV_LAUNCH_TOKEN
+        if (!token) {
+          res.statusCode = 404
+          res.end()
+          return
+        }
+
+        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.end(token)
+      })
+    }
+  }
+}
 
 export default defineConfig({
   main: {},
@@ -11,6 +37,6 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react()]
+    plugins: [react(), launchTokenPlugin()]
   }
 })
