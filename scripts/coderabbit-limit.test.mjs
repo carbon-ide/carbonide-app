@@ -669,3 +669,16 @@ describe('coderabbit-limit CLI', () => {
     expect(output).toContain('pr_number=15')
   })
 })
+
+describe('fallback review diff', () => {
+  it('pins the review to the captured merge base and head', () => {
+    const workflow = readFileSync(
+      fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
+      'utf8'
+    )
+    expect(workflow).toContain(
+      'git diff ${{ steps.comparison.outputs.base_sha }} ${{ steps.pr.outputs.head_sha }}'
+    )
+    expect(workflow).not.toContain('git diff origin/${{ steps.pr.outputs.base_ref }}')
+  })
+})

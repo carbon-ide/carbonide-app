@@ -12,7 +12,8 @@ name: Claude review fallback
 # line comments, including whether each thread is resolved.
 #
 # A CodeRabbit rate-limit check starts a review of the pull request's current
-# head. The diff and the line comments are pinned to that head.
+# head. The diff is pinned to that head and the merge base captured for it.
+# The line comments are pinned to that head.
 #
 # Model and effort are pinned in the Compose Claude args step:
 #   --model claude-opus-5-6 --effort max
@@ -205,13 +206,13 @@ jobs:
           ref: ${{ steps.pr.outputs.head_sha }}
           fetch-depth: 0
 
-      - name: Fetch the pull request base
+      - name: Fetch the captured comparison base
         if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true'
         env:
-          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          BASE_SHA: ${{ steps.comparison.outputs.base_sha }}
         run: |
           set -euo pipefail
-          git fetch origin "$BASE_REF"
+          git fetch --no-tags origin "$BASE_SHA"
 
       - name: Restore trusted Claude config for dispatched reviews
         if: >
@@ -344,11 +345,12 @@ jobs:
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ needs.decide.outputs.pr_number }}
             BASE BRANCH: ${{ steps.pr.outputs.base_ref }}
+            BASE SHA: ${{ steps.comparison.outputs.base_sha }}
             HEAD SHA: ${{ steps.pr.outputs.head_sha }}
 
             Review only this pinned diff:
-              git diff origin/${{ steps.pr.outputs.base_ref }}...${{ steps.pr.outputs.head_sha }}
-            Do not use gh pr diff.
+              git diff ${{ steps.comparison.outputs.base_sha }} ${{ steps.pr.outputs.head_sha }}
+            Do not use gh pr diff. Do not diff against the live base branch.
             Existing pull request line comments are in /tmp/review-threads.json. Read that file first.
             Each exported thread includes isResolved. If this is a retry of the same HEAD SHA, skip a finding only when a matching thread on that head is still open.
             A resolved or answered thread does not suppress a finding that remains in the current diff, or that appears again after an earlier fix.
