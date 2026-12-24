@@ -8,6 +8,8 @@ name: Review fix check loop
 # comments, and Claude checks that diff. A fix is not done until the check
 # passes. The next review of the new commit still runs. This workflow does not
 # merge. A manual workflow dispatch does not start the loop.
+# claude-code-action cannot run on a check_run event, so a CodeRabbit check
+# relays through workflow_dispatch.
 
 on:
   check_run:
@@ -36,8 +38,10 @@ jobs:
       )
     runs-on: blacksmith-2vcpu-ubuntu-2604
     permissions:
+      actions: write
       contents: read
       pull-requests: read
+      issues: write
       checks: read
     outputs:
       action: ${{ steps.decide.outputs.action }}
@@ -47,8 +51,11 @@ jobs:
       base_sha: ${{ steps.pr.outputs.base_sha }}
       head_ref: ${{ steps.pr.outputs.head_ref }}
       skip: ${{ steps.pr.outputs.skip }}
+      relayed: ${{ steps.relay.outputs.relayed }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Resolve the pull request
         id: pr
@@ -86,11 +93,16 @@ jobs:
             exit 0
           fi
           git fetch --no-tags origin "$head_sha" "+refs/heads/${base_ref}:refs/remotes/origin/${base_ref}"
+          base_sha=$(git merge-base "origin/${base_ref}" "$head_sha")
+          if [ -z "$base_sha" ]; then
+            echo "merge base is empty"
+            exit 1
+          fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
           echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
           echo "head_ref=${head_ref}" >> "$GITHUB_OUTPUT"
-          echo "base_sha=$(git merge-base "origin/${base_ref}" "$head_sha")" >> "$GITHUB_OUTPUT"
+          echo "base_sha=${base_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Decide the next loop action
         id: decide
@@ -136,17 +148,41 @@ jobs:
             -F number="$PR_NUMBER" > /tmp/review-thread-pages.json
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
-            node scripts/coderabbit-limit.mjs --dedup
+            node scripts/coderabbit-limit.mjs --export-threads
           ISSUE_COMMENTS_PATH=/tmp/issue-comments.json \
             CHECK_RUNS_PATH=/tmp/check-runs.json \
             PULL_REVIEWS_PATH=/tmp/pull-reviews.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node scripts/review-loop.mjs
+          reason=$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const text = readFileSync(process.env.GITHUB_OUTPUT, "utf8"); const line = text.split("\n").find((entry) => entry.startsWith("reason=")); console.log(line ? line.slice(7) : "")')
+          if [[ "$reason" == *"too many times"* ]]; then
+            if ! grep -q "review-loop-limit:${HEAD_SHA}" /tmp/issue-comments.json; then
+              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                -f body="Review loop stopped after too many failed fix checks for \`${HEAD_SHA}\`. Do not merge.
+          <!-- review-loop-limit:${HEAD_SHA} -->"
+            fi
+          fi
+
+      - name: Relay a CodeRabbit check through workflow dispatch
+        id: relay
+        if: >
+          steps.pr.outputs.skip != 'true' &&
+          github.event_name == 'check_run' &&
+          steps.decide.outputs.action != 'idle' &&
+          steps.decide.outputs.action != 'await_next_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"
+          echo "relayed=true" >> "$GITHUB_OUTPUT"
 
   run:
     needs: decide
     if: >
       needs.decide.outputs.skip != 'true' &&
+      needs.decide.outputs.relayed != 'true' &&
       needs.decide.outputs.action != 'idle' &&
       needs.decide.outputs.action != 'await_next_review'
     runs-on: blacksmith-2vcpu-ubuntu-2604
@@ -182,7 +218,78 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Confirm the decision is still current
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
+          EXPECTED_HEAD: ${{ needs.decide.outputs.head_sha }}
+          EXPECTED_ACTION: ${{ needs.decide.outputs.action }}
+          BASE_SHA: ${{ needs.decide.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" > /tmp/pr.json
+          head_sha=$(jq -r .head.sha /tmp/pr.json)
+          if [ "$head_sha" != "$EXPECTED_HEAD" ]; then
+            echo "head changed from ${EXPECTED_HEAD} to ${head_sha}"
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/check-runs?filter=all" > /tmp/check-runs.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
+          gh api graphql --paginate --slurp \
+            -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  reviewThreads(first: 100, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      isResolved
+                      path
+                      comments(first: 100) {
+                        nodes {
+                          databaseId
+                          body
+                          path
+                          line
+                          originalLine
+                          originalCommit { oid }
+                          author { login }
+                          replyTo { databaseId }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }' \
+            -f owner="${GITHUB_REPOSITORY_OWNER}" \
+            -f name="${GITHUB_REPOSITORY#*/}" \
+            -F number="$PR_NUMBER" > /tmp/review-thread-pages.json
+          REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
+            REVIEW_THREADS_PATH=/tmp/review-threads.json \
+            node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads
+          printf '%s\n' '{"sender":{"login":"github-actions[bot]"}}' > /tmp/redecide-event.json
+          HEAD_SHA="$head_sha" \
+            BASE_SHA="$BASE_SHA" \
+            GITHUB_EVENT_NAME=workflow_dispatch \
+            GITHUB_EVENT_PATH=/tmp/redecide-event.json \
+            ISSUE_COMMENTS_PATH=/tmp/issue-comments.json \
+            CHECK_RUNS_PATH=/tmp/check-runs.json \
+            PULL_REVIEWS_PATH=/tmp/pull-reviews.json \
+            REVIEW_THREADS_PATH=/tmp/review-threads.json \
+            node "$RUNNER_TEMP/loop-scripts/review-loop.mjs" > /tmp/redecide.txt
+          action=$(sed -n 's/^\([^:]*\):.*/\1/p' /tmp/redecide.txt | head -1)
+          if [ "$action" != "$EXPECTED_ACTION" ]; then
+            echo "decision changed from ${EXPECTED_ACTION} to ${action}"
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "stale=false" >> "$GITHUB_OUTPUT"
+
       - name: Load review threads and loop comments
+        if: steps.current.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -190,6 +297,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/issue-comments.json
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" > /tmp/pull-reviews.json
           gh api graphql --paginate --slurp \
             -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) {
@@ -224,19 +332,23 @@ jobs:
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { unresolvedCodeRabbitThreads, unresolvedClaudeReviewThreads, latestLoopState, flattenComments, appliedIds } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { unresolvedCodeRabbitThreads, unresolvedClaudeReviewThreads, latestLoopState, flattenComments, appliedIds, roundAppliedIds, codeRabbitReviewBodies } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
             const comments = flattenComments(JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8")));
-            writeFileSync("/tmp/coderabbit-threads.json", JSON.stringify(unresolvedCodeRabbitThreads(threads)));
-            writeFileSync("/tmp/claude-threads.json", JSON.stringify(unresolvedClaudeReviewThreads(threads)));
+            const reviews = flattenComments(JSON.parse(readFileSync("/tmp/pull-reviews.json", "utf8")));
+            writeFileSync("/tmp/coderabbit-threads.json", JSON.stringify(unresolvedCodeRabbitThreads(threads, comments)));
+            writeFileSync("/tmp/claude-threads.json", JSON.stringify(unresolvedClaudeReviewThreads(threads, comments)));
+            writeFileSync("/tmp/coderabbit-bodies.json", JSON.stringify(codeRabbitReviewBodies(reviews, process.env.HEAD_SHA)));
             const latest = latestLoopState(comments);
             writeFileSync("/tmp/latest-loop.json", JSON.stringify(latest));
-            writeFileSync("/tmp/applied-ids.json", JSON.stringify(appliedIds(latest)));
+            const round = latest?.roundSha ?? latest?.fromSha ?? "";
+            const ids = round ? roundAppliedIds(comments, round) : appliedIds(latest);
+            writeFileSync("/tmp/applied-ids.json", JSON.stringify(ids.length ? ids : appliedIds(latest)));
           '
 
       - name: Install Claude Code that supports Opus 5.6
         id: claude
-        if: needs.decide.outputs.actor == 'claude'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.actor == 'claude'
         run: |
           set -euo pipefail
           npm install -g @anthropic-ai/claude-code@2.1.357
@@ -244,7 +356,7 @@ jobs:
           echo "path=$(command -v claude)" >> "$GITHUB_OUTPUT"
 
       - name: Confirm the Claude credential is present
-        if: needs.decide.outputs.actor == 'claude'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.actor == 'claude'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
@@ -255,7 +367,7 @@ jobs:
           fi
 
       - name: Confirm the Cursor credential is present
-        if: needs.decide.outputs.actor == 'cursor'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.actor == 'cursor'
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
         run: |
@@ -264,20 +376,21 @@ jobs:
             echo "CURSOR_API_KEY is not available to this workflow"
             exit 1
           fi
-          npm install --prefix "$RUNNER_TEMP/cursor-sdk" --ignore-scripts --no-audit --no-fund @cursor/sdk@1.7.0
+          npm install --prefix "$RUNNER_TEMP/loop-scripts" --ignore-scripts --no-audit --no-fund @cursor/sdk@1.7.0
 
       - name: Prepare a Claude apply of CodeRabbit comments
-        if: needs.decide.outputs.action == 'claude_apply_coderabbit'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'claude_apply_coderabbit'
         env:
           APPLY_SOURCE: coderabbit
           REVIEW_THREADS_PATH: /tmp/coderabbit-threads.json
+          REVIEW_BODIES_PATH: /tmp/coderabbit-bodies.json
           APPLY_DECISION_PATH: /tmp/review-loop-apply.json
           APPLY_PROMPT_PATH: /tmp/review-loop-apply-prompt.txt
           CHECK_FINDINGS_PATH: /tmp/latest-loop.json
         run: node "$RUNNER_TEMP/loop-scripts/review-loop-apply.mjs"
 
       - name: Prepare a Cursor apply of Claude comments
-        if: needs.decide.outputs.action == 'cursor_apply_claude'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'cursor_apply_claude'
         env:
           APPLY_SOURCE: claude
           REVIEW_THREADS_PATH: /tmp/claude-threads.json
@@ -288,7 +401,7 @@ jobs:
 
       - name: Claude applies CodeRabbit comments
         id: claude_apply
-        if: needs.decide.outputs.action == 'claude_apply_coderabbit'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'claude_apply_coderabbit'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -296,38 +409,52 @@ jobs:
           allowed_bots: coderabbitai,coderabbitai[bot],github-actions[bot]
           include_fix_links: 'false'
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode acceptEdits --setting-sources user --disallowedTools "Agent" --allowedTools "Read,Grep,Glob,Edit,Write,Bash(git diff *),Bash(git log *),Bash(git show *)"'
+          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode acceptEdits --setting-sources user --disallowedTools "Agent" --allowedTools "Read,Grep,Glob,Edit(./**),Bash(git diff *),Bash(git log *),Bash(git show *)" --json-schema "{\"type\":\"object\",\"properties\":{\"applied\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}},\"skipped\":{\"type\":\"array\"},\"summary\":{\"type\":\"string\"}},\"required\":[\"applied\",\"skipped\",\"summary\"]}"'
           prompt: |
             Read /tmp/review-loop-apply-prompt.txt and follow that apply task.
-            Write the decision JSON to /tmp/review-loop-apply.json.
-            Do not merge, approve, or push. Leave file edits in the working tree.
+            Return the decision JSON. Do not merge, approve, or push. Leave file edits in the working tree.
+
+      - name: Save the Claude apply decision
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'claude_apply_coderabbit'
+        env:
+          STRUCTURED: ${{ steps.claude_apply.outputs.structured_output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STRUCTURED}" ]; then
+            echo "Claude did not return an apply decision"
+            exit 1
+          fi
+          printf '%s\n' "$STRUCTURED" > /tmp/review-loop-apply.json
 
       - name: Cursor applies Claude review comments
-        if: needs.decide.outputs.action == 'cursor_apply_claude'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'cursor_apply_claude'
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
         run: |
           set -euo pipefail
-          export NODE_PATH="$RUNNER_TEMP/cursor-sdk/node_modules"
           CURSOR_AGENT_MODE=apply \
-            CURSOR_AGENT_PROMPT="$(cat /tmp/review-loop-apply-prompt.txt)" \
+            CURSOR_AGENT_PROMPT_PATH=/tmp/review-loop-apply-prompt.txt \
             CURSOR_AGENT_RESULT_PATH=/tmp/cursor-apply-result.txt \
             node "$RUNNER_TEMP/loop-scripts/run-cursor-agent.mjs"
           node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
+            import { existsSync, readFileSync, writeFileSync } from "node:fs";
             import { parseJsonObject } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
-            const parsed = parseJsonObject(readFileSync("/tmp/cursor-apply-result.txt", "utf8"));
+            const file = "/tmp/review-loop-apply.json";
+            const parsed = existsSync(file)
+              ? parseJsonObject(readFileSync(file, "utf8"))
+              : parseJsonObject(readFileSync("/tmp/cursor-apply-result.txt", "utf8"));
             if (!parsed) {
               console.error("Cursor did not return an apply decision");
               process.exit(1);
             }
-            writeFileSync("/tmp/review-loop-apply.json", JSON.stringify(parsed));
+            writeFileSync(file, JSON.stringify(parsed));
           '
 
       - name: Commit and push an apply fix
         id: push
-        if: needs.decide.outputs.action == 'claude_apply_coderabbit' || needs.decide.outputs.action == 'cursor_apply_claude'
+        if: steps.current.outputs.stale != 'true' && (needs.decide.outputs.action == 'claude_apply_coderabbit' || needs.decide.outputs.action == 'cursor_apply_claude')
         env:
+          GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ needs.decide.outputs.head_ref }}
           FROM_SHA: ${{ needs.decide.outputs.head_sha }}
           ACTION: ${{ needs.decide.outputs.action }}
@@ -337,10 +464,17 @@ jobs:
             echo "apply decision is missing"
             exit 1
           fi
+          paths=(.claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
+          for path in "${paths[@]}"; do
+            git checkout HEAD -- "$path" 2>/dev/null || true
+            if [ ! -e "$path" ] && git cat-file -e "HEAD:${path}" 2>/dev/null; then
+              git checkout HEAD -- "$path"
+            fi
+          done
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           applied_count=$(jq '.applied | length' /tmp/review-loop-apply.json)
-          if git diff --quiet && git diff --cached --quiet; then
+          if [ -z "$(git status --porcelain)" ]; then
             if [ "$applied_count" -gt 0 ]; then
               echo "apply listed comments but left the tree unchanged"
               exit 1
@@ -358,9 +492,10 @@ jobs:
           git push origin "HEAD:refs/heads/${HEAD_REF}"
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "to_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          gh workflow run ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${HEAD_REF}"
 
       - name: Record the apply decision
-        if: needs.decide.outputs.action == 'claude_apply_coderabbit' || needs.decide.outputs.action == 'cursor_apply_claude'
+        if: steps.current.outputs.stale != 'true' && (needs.decide.outputs.action == 'claude_apply_coderabbit' || needs.decide.outputs.action == 'cursor_apply_claude')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -372,15 +507,19 @@ jobs:
           set -euo pipefail
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            import { encodeLoopMarker } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
+            import { encodeLoopMarker, latestLoopState, flattenComments } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const decision = JSON.parse(readFileSync("/tmp/review-loop-apply.json", "utf8"));
+            const comments = flattenComments(JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8")));
+            const latest = latestLoopState(comments);
             const action = process.env.ACTION;
             const changed = process.env.CHANGED === "true";
             const phase = action === "claude_apply_coderabbit"
               ? (changed ? "claude-applied" : "claude-apply-skipped")
               : (changed ? "cursor-applied" : "cursor-apply-skipped");
+            const retry = latest && String(latest.phase ?? "").endsWith("-check-failed");
             const state = {
               phase,
+              roundSha: retry ? (latest.roundSha ?? latest.fromSha) : process.env.FROM_SHA,
               fromSha: process.env.FROM_SHA,
               toSha: process.env.TO_SHA,
               applied: decision.applied ?? [],
@@ -397,25 +536,29 @@ jobs:
           fi
 
       - name: Prepare the apply diff for the check
-        if: needs.decide.outputs.action == 'cursor_check_claude_fix' || needs.decide.outputs.action == 'claude_check_cursor_fix'
+        if: steps.current.outputs.stale != 'true' && (needs.decide.outputs.action == 'cursor_check_claude_fix' || needs.decide.outputs.action == 'claude_check_cursor_fix')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          from_sha=$(jq -r .fromSha /tmp/latest-loop.json)
+          from_sha=$(jq -r '.roundSha // .fromSha' /tmp/latest-loop.json)
           to_sha=$(jq -r .toSha /tmp/latest-loop.json)
           git fetch --no-tags origin "$from_sha" "$to_sha"
           git diff "$from_sha" "$to_sha" > /tmp/apply.diff
           node --input-type=module -e '
             import { readFileSync, writeFileSync } from "node:fs";
-            const latest = JSON.parse(readFileSync("/tmp/latest-loop.json", "utf8"));
+            import { groupReviewThreads } from "'"$RUNNER_TEMP"'/loop-scripts/review-loop.mjs";
             const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
-            const applied = new Set((latest.applied ?? []).map(Number));
-            writeFileSync("/tmp/applied-comments.json", JSON.stringify(threads.filter((thread) => applied.has(Number(thread.id)))));
+            const applied = new Set(JSON.parse(readFileSync("/tmp/applied-ids.json", "utf8")).map(Number));
+            const grouped = groupReviewThreads(threads).map((thread) => {
+              const root = (thread.comments ?? []).find((comment) => !comment.in_reply_to_id) ?? thread.comments?.[0];
+              return { id: root?.id ?? null, user: root?.user ?? "", body: root?.body ?? "", comments: thread.comments ?? [] };
+            });
+            writeFileSync("/tmp/applied-comments.json", JSON.stringify(grouped.filter((thread) => applied.has(Number(thread.id)))));
           '
 
       - name: Prepare a Cursor check of the Claude fix
-        if: needs.decide.outputs.action == 'cursor_check_claude_fix'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'cursor_check_claude_fix'
         env:
           CHECK_SOURCE: claude
           APPLIED_COMMENTS_PATH: /tmp/applied-comments.json
@@ -424,7 +567,7 @@ jobs:
         run: node "$RUNNER_TEMP/loop-scripts/review-loop-check.mjs"
 
       - name: Prepare a Claude check of the Cursor fix
-        if: needs.decide.outputs.action == 'claude_check_cursor_fix'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'claude_check_cursor_fix'
         env:
           CHECK_SOURCE: cursor
           APPLIED_COMMENTS_PATH: /tmp/applied-comments.json
@@ -433,14 +576,13 @@ jobs:
         run: node "$RUNNER_TEMP/loop-scripts/review-loop-check.mjs"
 
       - name: Cursor checks the Claude fix
-        if: needs.decide.outputs.action == 'cursor_check_claude_fix'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'cursor_check_claude_fix'
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
         run: |
           set -euo pipefail
-          export NODE_PATH="$RUNNER_TEMP/cursor-sdk/node_modules"
           CURSOR_AGENT_MODE=check \
-            CURSOR_AGENT_PROMPT="$(cat /tmp/review-loop-check-prompt.txt)" \
+            CURSOR_AGENT_PROMPT_PATH=/tmp/review-loop-check-prompt.txt \
             CURSOR_AGENT_RESULT_PATH=/tmp/cursor-check-result.txt \
             node "$RUNNER_TEMP/loop-scripts/run-cursor-agent.mjs"
           node --input-type=module -e '
@@ -456,7 +598,7 @@ jobs:
 
       - name: Claude checks the Cursor fix
         id: claude_check
-        if: needs.decide.outputs.action == 'claude_check_cursor_fix'
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'claude_check_cursor_fix'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -464,14 +606,25 @@ jobs:
           allowed_bots: coderabbitai,coderabbitai[bot],github-actions[bot]
           include_fix_links: 'false'
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode default --setting-sources user --disallowedTools "Agent,Edit,NotebookEdit" --allowedTools "Read,Grep,Glob,Write,Bash(git diff *),Bash(git show *)"'
+          claude_args: '--model claude-opus-5-6 --effort medium --permission-mode default --setting-sources user --disallowedTools "Agent,Edit,Write,NotebookEdit" --allowedTools "Read,Grep,Glob,Bash(git diff *),Bash(git show *)" --json-schema "{\"type\":\"object\",\"properties\":{\"pass\":{\"type\":\"boolean\"},\"applied\":{\"type\":\"array\"},\"extraChanges\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"pass\",\"applied\",\"extraChanges\",\"reason\"]}"'
           prompt: |
             Read /tmp/review-loop-check-prompt.txt and follow that check task.
-            Write the verdict JSON to /tmp/review-loop-verdict.json.
-            Do not edit product files, push, approve, or merge.
+            Return the verdict JSON. Do not edit product files, push, approve, or merge.
+
+      - name: Save the Claude check verdict
+        if: steps.current.outputs.stale != 'true' && needs.decide.outputs.action == 'claude_check_cursor_fix'
+        env:
+          STRUCTURED: ${{ steps.claude_check.outputs.structured_output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STRUCTURED}" ]; then
+            echo "Claude did not return a check verdict"
+            exit 1
+          fi
+          printf '%s\n' "$STRUCTURED" > /tmp/review-loop-verdict.json
 
       - name: Post the check result
-        if: needs.decide.outputs.action == 'cursor_check_claude_fix' || needs.decide.outputs.action == 'claude_check_cursor_fix'
+        if: steps.current.outputs.stale != 'true' && (needs.decide.outputs.action == 'cursor_check_claude_fix' || needs.decide.outputs.action == 'claude_check_cursor_fix')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -499,6 +652,7 @@ jobs:
               : (passed ? "claude-check-passed" : "claude-check-failed");
             const state = {
               phase,
+              roundSha: latest.roundSha ?? latest.fromSha,
               fromSha: latest.fromSha,
               toSha: process.env.HEAD_SHA,
               applied: latest.applied ?? [],
@@ -511,6 +665,4 @@ jobs:
             writeFileSync("/tmp/loop-comment.txt", body);
           '
           gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$(cat /tmp/loop-comment.txt)"
-          if [ "$CHECK_PASS" != "true" ]; then
-            gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"
-          fi
+          gh workflow run review-loop.yml --repo "${GITHUB_REPOSITORY}" --ref "${{ github.event.repository.default_branch }}" -f "pr_number=${PR_NUMBER}"

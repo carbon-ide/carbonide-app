@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { buildApplyPrompt } from './review-loop-apply.mjs'
 import {
   ACTIONS,
   claudeMayApply,
@@ -8,6 +10,7 @@ import {
   decideReviewLoop,
   encodeLoopMarker,
   evaluateCheckVerdict,
+  groupReviewThreads,
   latestLoopState,
   parseJsonObject,
   parseLoopMarker,
@@ -28,7 +31,7 @@ function loopComment(state, id = 1) {
   return {
     id,
     user: { login: 'github-actions[bot]' },
-    created_at: `2026-12-24T00:00:0${id}Z`,
+    created_at: `2026-12-24T00:00:${String(id).padStart(2, '0')}Z`,
     body: `loop\n${encodeLoopMarker(state)}`
   }
 }
@@ -62,7 +65,7 @@ describe('loop markers', () => {
 describe('review threads', () => {
   const threads = [
     { id: 1, user: 'coderabbitai[bot]', body: 'fix this', isResolved: false },
-    { id: 2, user: 'github-actions[bot]', body: 'claude finding', isResolved: false },
+    { id: 2, user: 'github-actions', body: 'claude finding', isResolved: false },
     {
       id: 3,
       user: 'github-actions[bot]',
@@ -75,6 +78,53 @@ describe('review threads', () => {
   it('separates unresolved CodeRabbit threads from Claude review threads', () => {
     expect(unresolvedCodeRabbitThreads(threads).map((thread) => thread.id)).toEqual([1])
     expect(unresolvedClaudeReviewThreads(threads).map((thread) => thread.id)).toEqual([2])
+  })
+
+  it('keeps a person reply on the CodeRabbit thread and drops a comment that already passed', () => {
+    const grouped = groupReviewThreads([
+      { id: 11, user: 'coderabbitai', body: 'rename this', isResolved: false },
+      { id: 12, in_reply_to_id: 11, user: 'lejio', body: 'will not fix', isResolved: false },
+      { id: 22, user: 'github-actions', body: 'already applied', isResolved: false }
+    ])
+    expect(grouped).toHaveLength(2)
+    expect(unresolvedCodeRabbitThreads(grouped)[0].comments.map((comment) => comment.id)).toEqual([11, 12])
+    expect(
+      unresolvedClaudeReviewThreads(
+        [{ id: 22, user: 'github-actions', body: 'already applied', isResolved: false }],
+        [loopComment({ phase: 'claude-check-passed', applied: [22] })]
+      )
+    ).toEqual([])
+  })
+})
+
+describe('apply prompt', () => {
+  it('does not treat a missing or passed check as a failed check', () => {
+    const prompt = buildApplyPrompt({
+      source: 'claude',
+      threadsPath: '/tmp/claude-threads.json',
+      decisionPath: '/tmp/review-loop-apply.json',
+      latest: null,
+      threads: [],
+      reviewBodies: []
+    })
+    expect(prompt).toContain('This is the first apply pass for this review.')
+    expect(prompt).not.toContain('A previous fix check failed')
+    expect(prompt).toContain('Reply with the decision JSON as your final message.')
+    const passed = buildApplyPrompt({
+      source: 'coderabbit',
+      threadsPath: '/tmp/coderabbit-threads.json',
+      decisionPath: '/tmp/review-loop-apply.json',
+      latest: { phase: 'cursor-check-passed' },
+      threads: [],
+      reviewBodies: []
+    })
+    expect(passed).toContain('This is the first apply pass for this review.')
+  })
+})
+
+describe('cursor agent script', () => {
+  it('parses on the workflow Node version', () => {
+    execFileSync(process.execPath, ['--check', fileURLToPath(new URL('./run-cursor-agent.mjs', import.meta.url))])
   })
 })
 
@@ -127,7 +177,7 @@ describe('decideReviewLoop', () => {
   }
   const claudeThread = {
     id: 22,
-    user: 'github-actions[bot]',
+    user: 'github-actions',
     body: 'guard the null',
     isResolved: false
   }
@@ -338,6 +388,82 @@ describe('decideReviewLoop', () => {
     ).toBe(ACTIONS.IDLE)
   })
 
+  it('counts retries by the round sha and stops after five failed Claude fixes', () => {
+    const comments = []
+    let id = 1
+    let from = 'abc123'
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const to = `fix${attempt}`
+      comments.push(
+        loopComment(
+          { phase: 'claude-applied', roundSha: 'abc123', fromSha: from, toSha: to, applied: [11] },
+          id++
+        )
+      )
+      comments.push(
+        loopComment(
+          { phase: 'cursor-check-failed', roundSha: 'abc123', fromSha: from, toSha: to, applied: [11] },
+          id++
+        )
+      )
+      from = to
+    }
+    expect(
+      decideReviewLoop({
+        headSha: 'fix5',
+        baseSha: 'base',
+        comments,
+        checks: [],
+        reviews: [],
+        threads: [coderabbitThread]
+      })
+    ).toMatchObject({ action: ACTIONS.IDLE, reason: 'Claude fix check failed too many times' })
+  })
+
+  it('applies a review that finishes on the commit whose fix check already passed', () => {
+    expect(
+      decideReviewLoop({
+        headSha: 'fix456',
+        baseSha: 'base',
+        comments: [
+          loopComment(
+            { phase: 'cursor-check-passed', roundSha: 'abc123', fromSha: 'abc123', toSha: 'fix456', applied: [11] },
+            1
+          )
+        ],
+        checks: [{ ...finishedCheck, head_sha: 'fix456' }],
+        reviews: [],
+        threads: [{ ...coderabbitThread, id: 33 }]
+      })
+    ).toMatchObject({ action: ACTIONS.CLAUDE_APPLY_CODERABBIT })
+  })
+
+  it('applies a finished CodeRabbit review even if the pull request is paused', () => {
+    expect(
+      decideReviewLoop({
+        headSha: 'abc123',
+        baseSha: 'base',
+        comments: [
+          {
+            id: 4,
+            user: { login: 'coderabbitai[bot]' },
+            body: '## Reviews paused'
+          }
+        ],
+        checks: [
+          finishedCheck,
+          {
+            name: 'CodeRabbit',
+            app: { slug: 'coderabbitai' },
+            output: { title: 'Review paused' }
+          }
+        ],
+        reviews: [],
+        threads: [coderabbitThread]
+      })
+    ).toMatchObject({ action: ACTIONS.CLAUDE_APPLY_CODERABBIT })
+  })
+
   it('does not apply comments while CodeRabbit is paused for a Claude review', () => {
     expect(
       decideReviewLoop({
@@ -389,7 +515,17 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('Do not merge')
     expect(workflow).toContain('Save the trusted loop scripts')
     expect(workflow).toContain('ref: ${{ github.event.repository.default_branch }}')
+    expect(workflow).toContain('fetch-depth: 0')
+    expect(workflow).toContain('Relay a CodeRabbit check through workflow dispatch')
+    expect(workflow).toContain('CURSOR_AGENT_PROMPT_PATH')
+    expect(workflow).toContain('git status --porcelain')
+    expect(workflow).toContain('GH_TOKEN: ${{ github.token }}')
+    expect(workflow).toContain('gh workflow run ci.yml')
+    expect(workflow).not.toContain('NODE_PATH')
+    expect(workflow).not.toContain('await using')
     expect(workflow).not.toContain('cursor_apply_coderabbit')
+    const ci = readFileSync(fileURLToPath(new URL('../.github/workflows/ci.yml', import.meta.url)), 'utf8')
+    expect(ci).toContain('workflow_dispatch:')
   })
 
   it('starts Cursor apply only after the Claude fallback review finishes', () => {

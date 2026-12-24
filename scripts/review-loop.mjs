@@ -13,6 +13,8 @@ import {
   reviewIndicatesFinishedHead
 } from './coderabbit-limit.mjs'
 
+export { flattenComments }
+
 export const MARKER_AUTHORS = new Set(['github-actions[bot]'])
 export const LOOP_MARKER = /<!-- review-loop:v1\n([\s\S]*?)\n-->/
 export const MAX_FIX_ATTEMPTS = 5
@@ -28,6 +30,7 @@ export const ACTIONS = {
 
 const CLAUDE_APPLY_PHASES = new Set(['claude-applied', 'claude-apply-skipped'])
 const CURSOR_APPLY_PHASES = new Set(['cursor-applied', 'cursor-apply-skipped'])
+const PASSED_PHASES = new Set(['cursor-check-passed', 'claude-check-passed'])
 
 export function encodeLoopMarker(state) {
   return `<!-- review-loop:v1\n${JSON.stringify(state)}\n-->`
@@ -71,7 +74,12 @@ export function latestLoopState(comments) {
 
 export function isClaudeReviewLogin(login) {
   const value = String(login ?? '')
-  return value === 'claude' || value === 'claude[bot]' || MARKER_AUTHORS.has(value)
+  return (
+    value === 'claude' ||
+    value === 'claude[bot]' ||
+    value === 'github-actions' ||
+    MARKER_AUTHORS.has(value)
+  )
 }
 
 export function isLoopControlComment(comment) {
@@ -79,40 +87,130 @@ export function isLoopControlComment(comment) {
   if (parseLoopMarker(body)) return true
   if (body.includes('<!-- claude-review-fallback:')) return true
   if (body === '@coderabbitai pause' || body === '@coderabbitai resume') return true
+  if (body.includes('<!-- review-loop-limit:')) return true
   return false
 }
 
-function threadRoot(thread) {
+function commentId(comment) {
+  const value = Number(comment?.id ?? comment?.databaseId ?? 0)
+  return Number.isInteger(value) && value > 0 ? value : null
+}
+
+function parentId(comment) {
+  const value = Number(comment?.in_reply_to_id ?? comment?.replyTo?.databaseId ?? 0)
+  return Number.isInteger(value) && value > 0 ? value : null
+}
+
+export function groupReviewThreads(threads) {
+  const list = Array.isArray(threads) ? threads : []
+  if (list.some((thread) => Array.isArray(thread?.comments))) {
+    return list.map((thread) => ({
+      isResolved: Boolean(thread?.isResolved),
+      comments: thread.comments
+    }))
+  }
+
+  const byId = new Map()
+  for (const comment of list) {
+    const id = commentId(comment)
+    if (id) byId.set(id, comment)
+  }
+
+  function rootOf(comment) {
+    let current = comment
+    const seen = new Set()
+    while (parentId(current)) {
+      const parent = byId.get(parentId(current))
+      if (!parent || seen.has(commentId(current))) break
+      seen.add(commentId(current))
+      current = parent
+    }
+    return current
+  }
+
+  const groups = new Map()
+  for (const comment of list) {
+    const root = rootOf(comment)
+    const id = commentId(root) ?? commentId(comment)
+    if (!id) continue
+    if (!groups.has(id)) {
+      groups.set(id, {
+        isResolved: Boolean(root?.isResolved ?? comment?.isResolved),
+        comments: []
+      })
+    }
+    groups.get(id).comments.push(comment)
+    if (comment?.isResolved) groups.get(id).isResolved = true
+  }
+  return [...groups.values()]
+}
+
+function threadConversation(thread) {
   const comments = Array.isArray(thread?.comments) ? thread.comments : [thread]
-  return comments.find((comment) => !comment?.in_reply_to_id) ?? comments[0] ?? thread
+  const root = comments.find((comment) => !parentId(comment)) ?? comments[0] ?? thread
+  return {
+    id: commentId(root) ?? commentId(thread),
+    user: root?.user ?? thread?.user ?? '',
+    path: root?.path ?? thread?.path ?? '',
+    line: root?.line ?? thread?.line ?? null,
+    body: root?.body ?? thread?.body ?? '',
+    isResolved: Boolean(thread?.isResolved ?? root?.isResolved),
+    comments: comments.map((comment) => ({
+      id: commentId(comment),
+      user: comment?.user ?? '',
+      body: comment?.body ?? '',
+      in_reply_to_id: parentId(comment)
+    }))
+  }
 }
 
-export function unresolvedThreads(threads, predicate) {
-  return (Array.isArray(threads) ? threads : [])
+export function passedAppliedIds(comments) {
+  const ids = new Set()
+  for (const state of loopStates(comments)) {
+    if (!PASSED_PHASES.has(String(state.phase ?? ''))) continue
+    for (const id of appliedIds(state)) ids.add(id)
+  }
+  return ids
+}
+
+export function unresolvedThreads(threads, predicate, { comments = [] } = {}) {
+  const done = passedAppliedIds(comments)
+  return groupReviewThreads(threads)
     .filter((thread) => !thread?.isResolved)
-    .map((thread) => {
-      const root = threadRoot(thread)
-      return {
-        id: root?.id ?? thread?.id ?? null,
-        user: root?.user ?? thread?.user ?? '',
-        path: root?.path ?? thread?.path ?? '',
-        line: root?.line ?? thread?.line ?? null,
-        body: root?.body ?? thread?.body ?? '',
-        isResolved: Boolean(thread?.isResolved)
-      }
-    })
-    .filter((thread) => thread.id != null && predicate(thread))
+    .map((thread) => threadConversation(thread))
+    .filter((thread) => thread.id != null && predicate(thread) && !done.has(thread.id))
 }
 
-export function unresolvedCodeRabbitThreads(threads) {
-  return unresolvedThreads(threads, (thread) => isCodeRabbitLogin(thread.user))
+export function unresolvedCodeRabbitThreads(threads, comments = []) {
+  return unresolvedThreads(threads, (thread) => isCodeRabbitLogin(thread.user), { comments })
 }
 
-export function unresolvedClaudeReviewThreads(threads) {
+export function unresolvedClaudeReviewThreads(threads, comments = []) {
   return unresolvedThreads(
     threads,
-    (thread) => isClaudeReviewLogin(thread.user) && !isLoopControlComment(thread)
+    (thread) => isClaudeReviewLogin(thread.user) && !isLoopControlComment(thread),
+    { comments }
   )
+}
+
+export function codeRabbitReviewBodies(reviews, sha) {
+  const head = String(sha ?? '')
+  return flattenComments(reviews)
+    .filter((review) => isCodeRabbitLogin(review?.user?.login))
+    .filter((review) => !head || String(review?.commit_id ?? '') === head)
+    .map((review) => String(review?.body ?? '').trim())
+    .filter(Boolean)
+}
+
+export function reviewBodiesNeedPerson(bodies) {
+  return (Array.isArray(bodies) ? bodies : []).some((body) => {
+    const text = String(body ?? '')
+    if (!text) return false
+    if (/no actionable comments|will not have any comments|review completed|lgtm/i.test(text) && text.length < 400) {
+      return false
+    }
+    return text.length >= 80
+  })
 }
 
 export function parseJsonObject(text) {
@@ -132,6 +230,18 @@ export function appliedIds(state) {
   return (Array.isArray(state?.applied) ? state.applied : [])
     .map((value) => Number(value))
     .filter((value) => Number.isInteger(value) && value > 0)
+}
+
+export function roundAppliedIds(comments, roundSha) {
+  const ids = new Set()
+  for (const state of loopStates(comments)) {
+    if (String(state.roundSha ?? state.fromSha ?? '') !== String(roundSha ?? '')) continue
+    if (!String(state.phase ?? '').includes('applied') && !String(state.phase ?? '').includes('check')) {
+      continue
+    }
+    for (const id of appliedIds(state)) ids.add(id)
+  }
+  return [...ids]
 }
 
 export function evaluateCheckVerdict({ appliedIds: ids, verdict }) {
@@ -155,10 +265,10 @@ export function evaluateCheckVerdict({ appliedIds: ids, verdict }) {
   return { pass: true, reason: 'each applied comment is fixed and the diff stayed in scope' }
 }
 
-export function fixAttemptCount(comments, fromSha, phasePrefix) {
+export function fixAttemptCount(comments, roundSha, phasePrefix) {
   return loopStates(comments).filter(
     (state) =>
-      String(state.fromSha ?? '') === String(fromSha ?? '') &&
+      String(state.roundSha ?? state.fromSha ?? '') === String(roundSha ?? '') &&
       String(state.phase ?? '').startsWith(phasePrefix)
   ).length
 }
@@ -210,6 +320,10 @@ function rateLimited({ comments, checks }) {
   )
 }
 
+function roundShaOf(state) {
+  return String(state?.roundSha ?? state?.fromSha ?? '')
+}
+
 export function decideReviewLoop({
   eventName,
   payload,
@@ -234,6 +348,8 @@ export function decideReviewLoop({
   const latest = latestLoopState(comments)
   const paused = codeRabbitReviewsPaused({ checks, comments })
   const reviewing = codeRabbitReviewing({ checks, reviews, sha: head })
+  const coderabbitDone = codeRabbitFinishedHead({ checks, reviews, sha: head })
+  const claudeDone = claudeReviewFinished({ comments, sha: head, baseSha: base })
 
   if (latest?.phase === 'claude-applied' && String(latest.toSha ?? '') === head) {
     return act(
@@ -252,7 +368,7 @@ export function decideReviewLoop({
   }
 
   if (latest?.phase === 'cursor-check-failed' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
-    if (fixAttemptCount(comments, latest.fromSha, 'claude-applied') >= MAX_FIX_ATTEMPTS) {
+    if (fixAttemptCount(comments, roundShaOf(latest), 'claude-applied') >= MAX_FIX_ATTEMPTS) {
       return idle('Claude fix check failed too many times')
     }
     return act(
@@ -263,12 +379,47 @@ export function decideReviewLoop({
   }
 
   if (latest?.phase === 'claude-check-failed' && String(latest.toSha ?? latest.fromSha ?? '') === head) {
-    if (fixAttemptCount(comments, latest.fromSha, 'cursor-applied') >= MAX_FIX_ATTEMPTS) {
+    if (fixAttemptCount(comments, roundShaOf(latest), 'cursor-applied') >= MAX_FIX_ATTEMPTS) {
       return idle('Cursor fix check failed too many times')
     }
     return act(
       ACTIONS.CURSOR_APPLY_CLAUDE,
       'Claude sent the review fix back to Cursor',
+      'cursor'
+    )
+  }
+
+  if (reviewing) {
+    return idle('CodeRabbit is still reviewing this head')
+  }
+
+  if (paused && !claudeDone && !coderabbitDone) {
+    return idle('CodeRabbit is paused while Claude reviews')
+  }
+
+  const coderabbitOpen = unresolvedCodeRabbitThreads(threads, comments)
+  const reviewBodies = codeRabbitReviewBodies(reviews, head)
+  if (
+    coderabbitDone &&
+    (coderabbitOpen.length > 0 || reviewBodiesNeedPerson(reviewBodies)) &&
+    !(latest && CLAUDE_APPLY_PHASES.has(latest.phase) && String(latest.fromSha ?? '') === head)
+  ) {
+    return act(
+      ACTIONS.CLAUDE_APPLY_CODERABBIT,
+      'CodeRabbit finished and Claude applies the chosen comments',
+      'claude'
+    )
+  }
+
+  const claudeOpen = unresolvedClaudeReviewThreads(threads, comments)
+  if (
+    claudeDone &&
+    claudeOpen.length > 0 &&
+    !(latest && CURSOR_APPLY_PHASES.has(latest.phase) && String(latest.fromSha ?? '') === head)
+  ) {
+    return act(
+      ACTIONS.CURSOR_APPLY_CLAUDE,
+      'Claude finished the fallback review and Cursor applies the chosen comments',
       'cursor'
     )
   }
@@ -284,41 +435,7 @@ export function decideReviewLoop({
     )
   }
 
-  if (reviewing) {
-    return idle('CodeRabbit is still reviewing this head')
-  }
-
-  if (paused && !claudeReviewFinished({ comments, sha: head, baseSha: base })) {
-    return idle('CodeRabbit is paused while Claude reviews')
-  }
-
-  const coderabbitOpen = unresolvedCodeRabbitThreads(threads)
-  if (
-    codeRabbitFinishedHead({ checks, reviews, sha: head }) &&
-    coderabbitOpen.length > 0 &&
-    !(latest && CLAUDE_APPLY_PHASES.has(latest.phase) && String(latest.fromSha ?? '') === head)
-  ) {
-    return act(
-      ACTIONS.CLAUDE_APPLY_CODERABBIT,
-      'CodeRabbit finished and Claude applies the chosen comments',
-      'claude'
-    )
-  }
-
-  const claudeOpen = unresolvedClaudeReviewThreads(threads)
-  if (
-    claudeReviewFinished({ comments, sha: head, baseSha: base }) &&
-    claudeOpen.length > 0 &&
-    !(latest && CURSOR_APPLY_PHASES.has(latest.phase) && String(latest.fromSha ?? '') === head)
-  ) {
-    return act(
-      ACTIONS.CURSOR_APPLY_CLAUDE,
-      'Claude finished the fallback review and Cursor applies the chosen comments',
-      'cursor'
-    )
-  }
-
-  if (rateLimited({ comments, checks }) && !codeRabbitFinishedHead({ checks, reviews, sha: head })) {
+  if (rateLimited({ comments, checks }) && !coderabbitDone) {
     return idle('CodeRabbit hit its review limit; the Claude fallback workflow reviews after the pause is confirmed')
   }
 

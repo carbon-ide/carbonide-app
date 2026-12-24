@@ -1,8 +1,9 @@
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { Agent, CursorAgentError } from '@cursor/sdk'
 
 const mode = process.env.CURSOR_AGENT_MODE
-const prompt = process.env.CURSOR_AGENT_PROMPT
+const promptPath = process.env.CURSOR_AGENT_PROMPT_PATH
+const prompt = promptPath ? readFileSync(promptPath, 'utf8') : process.env.CURSOR_AGENT_PROMPT
 const apiKey = process.env.CURSOR_API_KEY
 const cwd = process.env.CURSOR_AGENT_CWD || process.cwd()
 const resultPath = process.env.CURSOR_AGENT_RESULT_PATH
@@ -12,7 +13,7 @@ if (!apiKey) {
   process.exit(1)
 }
 if (!prompt) {
-  console.error('CURSOR_AGENT_PROMPT is required')
+  console.error('CURSOR_AGENT_PROMPT_PATH or CURSOR_AGENT_PROMPT is required')
   process.exit(1)
 }
 if (mode !== 'check' && mode !== 'apply') {
@@ -25,8 +26,9 @@ const tools =
     ? ['read', 'grep', 'glob', 'ls']
     : ['read', 'grep', 'glob', 'ls', 'edit']
 
+let agent
 try {
-  await using agent = await Agent.create({
+  agent = await Agent.create({
     apiKey,
     model: { id: 'composer-2.5' },
     tools,
@@ -47,4 +49,8 @@ try {
     process.exit(1)
   }
   throw error
+} finally {
+  if (agent && typeof agent[Symbol.asyncDispose] === 'function') {
+    await agent[Symbol.asyncDispose]()
+  }
 }
