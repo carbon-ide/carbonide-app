@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, type TestContext } from 'vitest'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostResponse } from '../shared/ipc'
 import { loadCompiledProject } from './compilers'
 import { createHostRuntime, type HostPort } from './runtime'
@@ -980,7 +980,7 @@ describe('agent run isolation', () => {
     expect(recorder.responses).toContainEqual({ id: 'discard-closed', type: 'agent-run.discarded' })
   })
 
-  it('keeps a run on the open project when that project is opened through a symlink', async () => {
+  it('keeps a run on the open project when that project is opened through a symlink', async (context) => {
     const root = writeNextApp('symlink-run')
     execFileSync('git', ['init'], { cwd: root })
     execFileSync('git', ['config', 'user.email', 'carbonide@example.com'], { cwd: root })
@@ -991,8 +991,8 @@ describe('agent run isolation', () => {
     const link = join(linkParent, 'project')
     try {
       symlinkSync(root, link)
-    } catch {
-      return
+    } catch (error) {
+      skipWithoutSymlinks(context, error)
     }
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
     const host = createHostRuntime({ watch: silentWatch, runsDir })
@@ -1015,6 +1015,15 @@ describe('agent run isolation', () => {
     await host.handleRequest({ id: 'discard-link', type: 'agent-run.discard', runId: started.run.id })
   })
 })
+
+// Windows refuses links without Developer Mode, and some filesystems do not support them.
+function skipWithoutSymlinks(context: TestContext, error: unknown): never {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+  if (['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(code)) {
+    context.skip('This system cannot create symbolic links.')
+  }
+  throw error
+}
 
 async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
   const start = Date.now()
