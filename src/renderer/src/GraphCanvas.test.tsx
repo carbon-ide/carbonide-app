@@ -18,7 +18,8 @@ const SNAPSHOT: GraphSnapshot = {
         snippet: '',
         badges: ['server'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:pages:(root)'
       },
       {
         id: 'route:/',
@@ -29,7 +30,8 @@ const SNAPSHOT: GraphSnapshot = {
         snippet: '',
         badges: ['server'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:pages:(root)'
       },
       {
         id: 'endpoint:/api/hello',
@@ -40,7 +42,8 @@ const SNAPSHOT: GraphSnapshot = {
         snippet: '',
         badges: ['GET'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:api:hello'
       },
       {
         id: 'file:lib/greet.ts',
@@ -51,7 +54,8 @@ const SNAPSHOT: GraphSnapshot = {
         snippet: '',
         badges: ['server'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:shared:lib'
       },
       {
         id: 'fn:app/page.tsx::Page:0',
@@ -62,10 +66,19 @@ const SNAPSHOT: GraphSnapshot = {
         snippet: 'export default function Page()',
         badges: [],
         parent: 'file:app/page.tsx',
-        showOnApp: false
+        showOnApp: false,
+        group: null
       }
     ],
-    edges: []
+    edges: [],
+    groups: [
+      { id: 'cap:pages', kind: 'cap', label: 'Pages', parent: null },
+      { id: 'feat:pages:(root)', kind: 'feat', label: '(root)', parent: 'cap:pages' },
+      { id: 'cap:api', kind: 'cap', label: 'API', parent: null },
+      { id: 'feat:api:hello', kind: 'feat', label: 'hello', parent: 'cap:api' },
+      { id: 'cap:shared', kind: 'cap', label: 'Shared', parent: null },
+      { id: 'feat:shared:lib', kind: 'feat', label: 'lib', parent: 'cap:shared' }
+    ]
   },
   unreadable: []
 }
@@ -182,7 +195,8 @@ describe('GraphCanvas', () => {
       hostId: 'host-b',
       graph: {
         nodes: SNAPSHOT.graph.nodes.filter((node) => node.kind !== 'endpoint'),
-        edges: []
+        edges: [],
+        groups: SNAPSHOT.graph.groups
       }
     }
     rerender(

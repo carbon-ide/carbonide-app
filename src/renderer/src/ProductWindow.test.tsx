@@ -44,7 +44,8 @@ const SAMPLE_GRAPH: GraphSnapshot = {
         snippet: '',
         badges: ['server'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:pages:(root)'
       },
       {
         id: 'endpoint:/api/hello',
@@ -55,7 +56,8 @@ const SAMPLE_GRAPH: GraphSnapshot = {
         snippet: '',
         badges: ['GET'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:api:hello'
       },
       {
         id: 'file:lib/greet.ts',
@@ -66,10 +68,19 @@ const SAMPLE_GRAPH: GraphSnapshot = {
         snippet: '',
         badges: ['server'],
         parent: null,
-        showOnApp: true
+        showOnApp: true,
+        group: 'feat:shared:lib'
       }
     ],
-    edges: []
+    edges: [],
+    groups: [
+      { id: 'cap:pages', kind: 'cap', label: 'Pages', parent: null },
+      { id: 'feat:pages:(root)', kind: 'feat', label: '(root)', parent: 'cap:pages' },
+      { id: 'cap:api', kind: 'cap', label: 'API', parent: null },
+      { id: 'feat:api:hello', kind: 'feat', label: 'hello', parent: 'cap:api' },
+      { id: 'cap:shared', kind: 'cap', label: 'Shared', parent: null },
+      { id: 'feat:shared:lib', kind: 'feat', label: 'lib', parent: 'cap:shared' }
+    ]
   },
   unreadable: []
 }

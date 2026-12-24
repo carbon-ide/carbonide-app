@@ -1,6 +1,7 @@
 import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeKind } from '../../../shared/graph'
 import { isAsset, isCode, isStyle } from '../../graph/discover'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
+import { applyNextGroups } from './groups'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
@@ -16,7 +17,7 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
   const parsed = sources.map(([path, source]) => parseFile(path, source))
   const parsedByPath = new Map(parsed.map((file) => [file.path, file]))
 
-  const graph: Graph = { nodes: [], edges: [] }
+  const graph: Graph = { nodes: [], edges: [], groups: [] }
   for (const file of parsed) {
     pushNode(graph, moduleNode(file))
   }
@@ -51,7 +52,8 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
       snippet: '',
       badges,
       parent: null,
-      showOnApp: true
+      showOnApp: true,
+      group: null
     }
     canvasForFile.set(item.file, node.id)
     if (item.layout) {
@@ -143,7 +145,8 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
         snippet: cls.signature,
         badges: ['class'],
         parent: `file:${file.path}`,
-        showOnApp: false
+        showOnApp: false,
+        group: null
       })
       pushEdge(graph, { kind: 'contains', from: `file:${file.path}`, to: id, label: '' })
     }
@@ -178,7 +181,8 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
       snippet: placed.fun.signature,
       badges,
       parent: placed.parent,
-      showOnApp: false
+      showOnApp: false,
+      group: null
     })
     pushEdge(graph, { kind: 'contains', from: placed.parent, to: placed.id, label: '' })
   }
@@ -212,7 +216,7 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
     }
   }
 
-  return graph
+  return applyNextGroups(graph)
 }
 
 function moduleNode(file: ParsedFile): GraphNode {
@@ -225,7 +229,8 @@ function moduleNode(file: ParsedFile): GraphNode {
     snippet: '',
     badges: runtimeBadges(file.client),
     parent: null,
-    showOnApp: false
+    showOnApp: false,
+    group: null
   }
 }
 
@@ -245,7 +250,8 @@ function simpleNode(
     snippet: '',
     badges: [],
     parent: null,
-    showOnApp
+    showOnApp,
+    group: null
   }
 }
 

@@ -100,7 +100,7 @@ describe('isGraphSnapshot', () => {
         root: '/tmp/mini-next',
         generation: 1,
         hostId: 'host-a',
-        graph: { nodes: [], edges: [] },
+        graph: { nodes: [], edges: [], groups: [] },
         unreadable: []
       })
     ).toBe(true)
@@ -112,7 +112,7 @@ describe('isGraphSnapshot', () => {
         root: '',
         generation: 1,
         hostId: 'host-a',
-        graph: { nodes: [], edges: [] },
+        graph: { nodes: [], edges: [], groups: [] },
         unreadable: []
       })
     ).toBe(false)
@@ -121,7 +121,7 @@ describe('isGraphSnapshot', () => {
         root: '/tmp/mini-next',
         generation: -1,
         hostId: 'host-a',
-        graph: { nodes: [], edges: [] },
+        graph: { nodes: [], edges: [], groups: [] },
         unreadable: []
       })
     ).toBe(false)
@@ -133,7 +133,7 @@ describe('isGraphSnapshot', () => {
         root: '/tmp/mini-next',
         generation: 1,
         hostId: 'host-a',
-        graph: { nodes: [], edges: [] }
+        graph: { nodes: [], edges: [], groups: [] }
       })
     ).toBe(false)
   })
@@ -143,7 +143,7 @@ describe('isGraphSnapshot', () => {
       isGraphSnapshot({
         root: '/tmp/mini-next',
         generation: 1,
-        graph: { nodes: [], edges: [] },
+        graph: { nodes: [], edges: [], groups: [] },
         unreadable: []
       })
     ).toBe(false)
