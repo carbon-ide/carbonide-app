@@ -320,37 +320,68 @@ export function codeRabbitReviewsPaused(input) {
   return Boolean(collectPauseSignals(input, true)?.paused)
 }
 
-function lastCheckboxResumeTime(edits) {
-  return (Array.isArray(edits) ? edits : [])
-    .filter(editIndicatesCheckboxResume)
-    .map((edit) => pauseSignalTime(edit?.editedAt ?? edit?.edited_at))
-    .reduce((latest, time) => (time > latest ? time : latest), '')
+function laterPauseSignal(left, right) {
+  const byTime = left.time.localeCompare(right.time)
+  if (byTime !== 0) return byTime > 0
+  return left.id > right.id
+}
+
+function commentResumeBoundary(comment) {
+  // Same resume signals pause state uses, aside from pause and resume commands.
+  // A rate-limit notice and an in-progress summary do not clear a pause.
+  if (commentIndicatesResumedReview(comment)) return true
+  if (!isCodeRabbitSummary(comment)) return false
+  if (commentIndicatesRateLimit(comment?.body)) return false
+  if (commentIndicatesInProgressReview(comment)) return false
+  return true
 }
 
 export function codeRabbitPauseOwnedByWorkflow(comments, edits = []) {
-  // A leftover pause belongs to this workflow when every pause command since
-  // the last resume command or ticked Resume reviews box was posted by
-  // github-actions[bot]. A later pause from anyone else stays in place.
-  const lastTick = lastCheckboxResumeTime(edits)
+  // A leftover pause belongs to this workflow when every pause command after
+  // the last resume was posted by github-actions[bot]. A resume is a resume
+  // command, a ticked Resume reviews box, a CodeRabbit reply that reviews have
+  // resumed, or a later CodeRabbit summary that is no longer paused. A later
+  // pause from anyone else stays in place.
+  let boundary = null
+  for (const edit of Array.isArray(edits) ? edits : []) {
+    if (!editIndicatesCheckboxResume(edit)) continue
+    const signal = {
+      time: pauseSignalTime(edit?.editedAt ?? edit?.edited_at),
+      id: Number(edit?.id ?? 0)
+    }
+    if (!boundary || laterPauseSignal(signal, boundary)) boundary = signal
+  }
+  for (const comment of flattenComments(comments)) {
+    const resumeCommand =
+      isPauseOrResumeCommand(comment) && commandText(comment) === CODERABBIT_RESUME_COMMENT
+    if (!resumeCommand && !commentResumeBoundary(comment)) continue
+    const signal = {
+      time: pauseSignalTime(
+        resumeCommand
+          ? (comment?.created_at ?? comment?.updated_at)
+          : (comment?.updated_at ?? comment?.created_at)
+      ),
+      id: Number(comment?.id ?? 0)
+    }
+    if (!boundary || laterPauseSignal(signal, boundary)) boundary = signal
+  }
   const commands = flattenComments(comments)
-    .filter(isPauseOrResumeCommand)
     .filter(
       (comment) =>
-        !lastTick || pauseSignalTime(comment?.created_at ?? comment?.updated_at) >= lastTick
+        isPauseOrResumeCommand(comment) && commandText(comment) === CODERABBIT_PAUSE_COMMENT
     )
-    .sort((left, right) => {
-      const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
-        String(right?.created_at ?? right?.updated_at ?? '')
+    .filter((comment) => {
+      if (!boundary) return true
+      return laterPauseSignal(
+        {
+          time: pauseSignalTime(comment?.created_at ?? comment?.updated_at),
+          id: Number(comment?.id ?? 0)
+        },
+        boundary
       )
-      if (byTime !== 0) return byTime
-      return Number(left?.id ?? 0) - Number(right?.id ?? 0)
     })
-  let start = 0
-  for (let index = 0; index < commands.length; index += 1) {
-    if (commandText(commands[index]) === CODERABBIT_RESUME_COMMENT) start = index + 1
-  }
   let owned = false
-  for (const command of commands.slice(start)) {
+  for (const command of commands) {
     if (!isWorkflowLogin(command?.user?.login)) return false
     owned = true
   }

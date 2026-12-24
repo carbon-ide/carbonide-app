@@ -1518,14 +1518,16 @@ function workflowStepScript(stepName) {
     .split('\n')
     .map((line) => (line.startsWith('          ') ? line.slice(10) : line))
     .join('\n')
+    .replaceAll('${{ steps.pause.outcome }}', 'success')
 }
 
-function runWorkflowStep(stepName, comments) {
+function runWorkflowStep(stepName, comments, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'coderabbit-workflow-step-'))
   const bin = join(dir, 'bin')
   const runnerTemp = join(dir, 'runner')
   const log = join(dir, 'gh.log')
   const commentsPath = join(dir, 'comments.json')
+  const lostPath = join(dir, 'lost-response')
   const outputPath = join(dir, 'github-output')
   mkdirSync(bin, { recursive: true })
   mkdirSync(runnerTemp, { recursive: true })
@@ -1577,6 +1579,10 @@ if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
     fs.writeFileSync(path, JSON.stringify([comments]))
   ' "$GH_COMMENTS" "\${args#*-f body=}"
   printf '{}\\n'
+  if [[ "\${GH_LOSE_RESPONSE:-}" == 1 && ! -f "\${GH_LOST}" ]]; then
+    : > "\${GH_LOST}"
+    exit 1
+  fi
   exit 0
 fi
 if [[ "$args" == *"check-runs"* ]]; then
@@ -1609,10 +1615,13 @@ exit 1
       PATH: `${bin}${delimiter}${process.env.PATH}`,
       GH_LOG: log,
       GH_COMMENTS: commentsPath,
+      GH_LOSE_RESPONSE: options.loseResponse ? '1' : '',
+      GH_LOST: lostPath,
       RUNNER_TEMP: runnerTemp,
       GITHUB_OUTPUT: outputPath,
       PR_NUMBER: '1',
       HEAD_SHA: 'abc123',
+      BASE_SHA: 'def456',
       GITHUB_REPOSITORY: 'example/workflow-step-test',
       GITHUB_REPOSITORY_OWNER: 'example',
       GITHUB_SERVER_URL: 'https://github.com',
@@ -1623,7 +1632,8 @@ exit 1
     result,
     log: readFileSync(log, 'utf8'),
     output: `${result.stdout}${result.stderr}`,
-    githubOutput: readFileSync(outputPath, 'utf8')
+    githubOutput: readFileSync(outputPath, 'utf8'),
+    comments: JSON.parse(readFileSync(commentsPath, 'utf8')).flat()
   }
 }
 
@@ -1692,6 +1702,62 @@ describe.skipIf(!canRunWorkflowSteps)('pause and resume workflow steps', () => {
     expect(foreign.result.status).toBe(0)
     expect(foreign.output).toContain("is not this workflow's")
     expect(foreign.log).not.toContain('@coderabbitai resume')
+  })
+
+  it('resumes a pause this workflow posted after CodeRabbit said reviews resumed', () => {
+    const resumed = runWorkflowStep('Resume CodeRabbit after the Claude review', [
+      {
+        id: 1,
+        created_at: '2026-12-24T06:00:00Z',
+        user: { login: 'reviewer' },
+        author_association: 'MEMBER',
+        body: '@coderabbitai pause'
+      },
+      {
+        id: 2,
+        created_at: '2026-12-24T06:01:00Z',
+        updated_at: '2026-12-24T06:01:00Z',
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews have resumed.'
+      },
+      {
+        id: 3,
+        created_at: '2026-12-24T06:02:00Z',
+        user: { login: 'github-actions[bot]' },
+        author_association: 'NONE',
+        body: '@coderabbitai pause'
+      },
+      {
+        id: 4,
+        created_at: '2026-12-24T06:02:10Z',
+        updated_at: '2026-12-24T06:02:10Z',
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews paused.'
+      }
+    ])
+    expect(resumed.result.status).toBe(0)
+    expect(resumed.log).toContain('@coderabbitai resume')
+  })
+
+  it('records one fallback failure when GitHub stores the comment and the post still fails', () => {
+    const marker = fallbackFailureMarker('abc123', 'def456')
+    const earlier = {
+      id: 1,
+      created_at: new Date().toISOString(),
+      user: { login: 'github-actions[bot]' },
+      body: marker
+    }
+    const lost = runWorkflowStep('Record that Claude did not review this head', [earlier], {
+      loseResponse: true
+    })
+    expect(lost.result.status).toBe(0)
+    expect(lost.comments.filter((comment) => String(comment.body).includes(marker))).toHaveLength(2)
+
+    const fresh = runWorkflowStep('Record that Claude did not review this head', [], {
+      loseResponse: true
+    })
+    expect(fresh.result.status).toBe(0)
+    expect(fresh.comments.filter((comment) => String(comment.body).includes(marker))).toHaveLength(1)
   })
 })
 
@@ -2387,6 +2453,70 @@ describe('codeRabbitReviewsPaused', () => {
           }
         ]
       })
+    ).toBe(true)
+  })
+
+  it('ignores a pause that CodeRabbit already resumed when deciding who owns the next pause', () => {
+    const comments = [
+      {
+        id: 1,
+        created_at: '2026-12-24T01:00:00Z',
+        user: { login: 'lejio' },
+        author_association: 'CONTRIBUTOR',
+        body: '@coderabbitai pause'
+      },
+      {
+        id: 2,
+        created_at: '2026-12-24T01:05:00Z',
+        updated_at: '2026-12-24T01:05:00Z',
+        user: { login: 'coderabbitai[bot]' },
+        body: 'Reviews have resumed. Review rate limited. More included reviews will be available in 6 minutes.'
+      },
+      {
+        id: 3,
+        created_at: '2026-12-24T01:10:00Z',
+        user: { login: 'github-actions[bot]' },
+        body: '@coderabbitai pause'
+      }
+    ]
+    expect(codeRabbitPauseOwnedByWorkflow(comments)).toBe(true)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        ...comments,
+        {
+          id: 4,
+          created_at: '2026-12-24T01:15:00Z',
+          user: { login: 'lejio' },
+          author_association: 'CONTRIBUTOR',
+          body: '@coderabbitai pause'
+        }
+      ])
+    ).toBe(false)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        comments[0],
+        {
+          id: 2,
+          created_at: '2026-12-24T01:05:00Z',
+          updated_at: '2026-12-24T01:05:00Z',
+          user: { login: 'coderabbitai[bot]' },
+          body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+        },
+        comments[2]
+      ])
+    ).toBe(false)
+    expect(
+      codeRabbitPauseOwnedByWorkflow([
+        comments[0],
+        {
+          id: 2,
+          created_at: '2026-12-24T01:05:00Z',
+          updated_at: '2026-12-24T01:05:00Z',
+          user: { login: 'coderabbitai[bot]' },
+          body: '<!-- summarize by coderabbit -->\nReview completed'
+        },
+        comments[2]
+      ])
     ).toBe(true)
   })
 
