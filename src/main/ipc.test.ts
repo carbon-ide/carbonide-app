@@ -71,6 +71,24 @@ describe('openProjectPath', () => {
     expect(readSettings(dir).lastProjectPath).toBe(root)
   })
 
+  it('saves the project when the host finishes the open after the timeout', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
+    rememberOpenedProject(dir, '/tmp/previous-next')
+    let finishLate: ((root: string) => void) | undefined
+    const context = contextFor(dir, async (_path, onLateOpen) => {
+      finishLate = onLateOpen
+      throw new Error('Host request timed out')
+    })
+
+    const result = await openProjectPath(context, '/tmp/slow-next')
+    expect(result).toEqual({ ok: false, canceled: false, error: 'Host request timed out' })
+    expect(readSettings(dir).lastProjectPath).toBe('/tmp/previous-next')
+
+    finishLate?.('/tmp/slow-next')
+    expect(readSettings(dir).lastProjectPath).toBe('/tmp/slow-next')
+    expect(readSettings(dir).recentProjects).toEqual(['/tmp/slow-next', '/tmp/previous-next'])
+  })
+
   it('still reports a successful open when settings cannot be saved', async () => {
     const blocked = mkdtempSync(join(tmpdir(), 'carbonide-ipc-file-'))
     const filePath = join(blocked, 'not-a-directory')

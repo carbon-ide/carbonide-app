@@ -25,8 +25,10 @@ export type HostRuntime = {
   start: () => void
   stop: () => void
   heartbeat: () => Promise<HeartbeatPayload>
+  /** `onLateOpen` runs if the Host finishes this open after the request timed out. */
   openProject: (
-    path: string
+    path: string,
+    onLateOpen?: (root: string) => void
   ) => Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }>
   getProject: () => Promise<string | null>
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
@@ -53,6 +55,8 @@ export function createHostRuntime(options: {
   let stopped = false
   let openRoot: string | null = null
   const pending = new Map<string, Pending>()
+  /** Opens that timed out here but that the Host may still finish, by request id. */
+  const lateOpens = new Map<string, (root: string) => void>()
   const heartbeatListeners = new Set<(payload: HeartbeatPayload) => void>()
   const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
   const graphUpdatedListeners = new Set<(snapshot: GraphSnapshot) => void>()
@@ -70,6 +74,7 @@ export function createHostRuntime(options: {
       waiter.reject(error)
     }
     pending.clear()
+    lateOpens.clear()
   }
 
   function handleHostMessage(message: unknown): void {
@@ -108,6 +113,17 @@ export function createHostRuntime(options: {
       if (waiter) {
         pending.delete(envelope.id)
         waiter.resolve(envelope as HostResponse)
+        return
+      }
+      const finishLateOpen = lateOpens.get(envelope.id)
+      if (finishLateOpen) {
+        lateOpens.delete(envelope.id)
+        const response = envelope as HostResponse
+        // The Host answers opens in order, so a late reply never replaces a newer open.
+        if (response.type === 'project.opened') {
+          openRoot = response.root
+          finishLateOpen(response.root)
+        }
       }
     }
   }
@@ -177,10 +193,12 @@ export function createHostRuntime(options: {
   }
 
   async function openProject(
-    path: string
+    path: string,
+    onLateOpen?: (root: string) => void
   ): Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }> {
+    const id = randomUUID()
     try {
-      const response = await request({ id: randomUUID(), type: 'project.open', path })
+      const response = await request({ id, type: 'project.open', path })
       if (response.type === 'project.opened') {
         openRoot = response.root
         return { ok: true, root: response.root }
@@ -200,6 +218,7 @@ export function createHostRuntime(options: {
       if (!(error instanceof Error) || error.message !== 'Host request timed out') {
         throw error
       }
+      lateOpens.set(id, (root) => onLateOpen?.(root))
       try {
         openRoot = await readProject()
       } catch {
