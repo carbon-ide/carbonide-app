@@ -1269,6 +1269,46 @@ describe('host graph loads', () => {
     expect(started?.type).toBe('adapter.started')
   })
 
+  it('keeps a run started after a project close released the project', async () => {
+    const root = writeNextApp('one')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({ watch: () => ({ ...silentWatch(), close: () => gate }) })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const start = async (id: string): Promise<string> => {
+      await host.handleRequest({
+        id,
+        type: 'adapter.start',
+        provider: 'fake',
+        cwd: root,
+        prompt: 'Work in the project',
+        permissionMode: 'auto'
+      })
+      const response = recorder.responses.find((candidate) => candidate.id === id)
+      if (response?.type !== 'adapter.started') {
+        throw new Error('The fake run did not start.')
+      }
+      return response.sessionId
+    }
+    const hasEnded = (sessionId: string): boolean =>
+      recorder.adapterEvents.some((event) => event.type === 'session.ended' && event.sessionId === sessionId)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const before = await start('before')
+    const closing = host.handleRequest({ id: 'close', type: 'project.close' })
+    const after = await start('after')
+    release?.()
+    await closing
+
+    await waitFor(() => hasEnded(before))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(hasEnded(after)).toBe(false)
+  })
+
   it('does not commit an open that finishes after the caller deadline', async () => {
     const first = writeNextApp('first')
     const second = writeNextApp('second')

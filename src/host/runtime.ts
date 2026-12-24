@@ -360,10 +360,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'project.close') {
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
-      await closeWatcher()
       if (releasedRoot) {
         sessions.stopSessionsIn(releasedRoot)
       }
+      await closeWatcher()
       send({ id: request.id, type: 'project.closed' })
       return
     }
