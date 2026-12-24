@@ -11,15 +11,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { relativeInventoryPath } from './discover'
+import { relativeInventoryPath } from '../../graph/discover'
 import { loadProject } from './load'
 import { structuralNodes } from './routes'
 
-const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../fixtures')
+const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../fixtures')
 
 describe('loadProject', () => {
-  it('projects the Stage 2 mini-next fixture', () => {
-    const loaded = loadProject(join(fixturesDir, 'mini-next'))
+  it('projects the Stage 2 mini-next fixture', async () => {
+    const loaded = await loadProject(join(fixturesDir, 'mini-next'))
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -77,8 +77,8 @@ describe('loadProject', () => {
     expect(loaded.unreadable).toEqual([])
   })
 
-  it('matches the committed mini-next golden graph exactly', () => {
-    const loaded = loadProject(join(fixturesDir, 'mini-next'))
+  it('matches the committed mini-next golden graph exactly', async () => {
+    const loaded = await loadProject(join(fixturesDir, 'mini-next'))
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -91,10 +91,10 @@ describe('loadProject', () => {
     expect(loaded.unreadable).toEqual([])
   })
 
-  it('gives byte-identical JSON from two loads of the same files', () => {
+  it('gives byte-identical JSON from two loads of the same files', async () => {
     const root = join(fixturesDir, 'mini-next')
-    const first = loadProject(root)
-    const second = loadProject(root)
+    const first = await loadProject(root)
+    const second = await loadProject(root)
     expect(first.ok && second.ok).toBe(true)
     if (!first.ok || !second.ok) {
       return
@@ -102,13 +102,13 @@ describe('loadProject', () => {
     expect(JSON.stringify(first.graph)).toBe(JSON.stringify(second.graph))
   })
 
-  it('gives byte-identical JSON from copies at two absolute paths', () => {
+  it('gives byte-identical JSON from copies at two absolute paths', async () => {
     const left = mkdtempSync(join(tmpdir(), 'carbonide-golden-a-'))
     const right = mkdtempSync(join(tmpdir(), 'carbonide-golden-b-'))
     cpSync(join(fixturesDir, 'mini-next'), left, { recursive: true })
     cpSync(join(fixturesDir, 'mini-next'), right, { recursive: true })
-    const first = loadProject(left)
-    const second = loadProject(right)
+    const first = await loadProject(left)
+    const second = await loadProject(right)
     expect(first.ok && second.ok).toBe(true)
     if (!first.ok || !second.ok) {
       return
@@ -120,13 +120,13 @@ describe('loadProject', () => {
     expect(serialized.includes(fixturesDir)).toBe(false)
   })
 
-  it('loads the same graph when files are created in a different order', () => {
+  it('loads the same graph when files are created in a different order', async () => {
     const firstRoot = mkdtempSync(join(tmpdir(), 'carbonide-order-a-'))
     const secondRoot = mkdtempSync(join(tmpdir(), 'carbonide-order-b-'))
     writeMiniProject(firstRoot, ['lib/greet.ts', 'app/page.tsx', 'package.json'])
     writeMiniProject(secondRoot, ['package.json', 'app/page.tsx', 'lib/greet.ts'])
-    const first = loadProject(firstRoot)
-    const second = loadProject(secondRoot)
+    const first = await loadProject(firstRoot)
+    const second = await loadProject(secondRoot)
     expect(first.ok && second.ok).toBe(true)
     if (!first.ok || !second.ok) {
       return
@@ -134,7 +134,7 @@ describe('loadProject', () => {
     expect(JSON.stringify(first.graph)).toBe(JSON.stringify(second.graph))
   })
 
-  it('keeps the first path when two files claim the same URL', () => {
+  it('keeps the first path when two files claim the same URL', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-url-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     mkdirSync(join(root, 'app/(home)'), { recursive: true })
@@ -143,7 +143,7 @@ describe('loadProject', () => {
       'export default function Grouped() { return null }\n'
     )
     writeFileSync(join(root, 'app/page.tsx'), 'export default function Home() { return null }\n')
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -153,7 +153,7 @@ describe('loadProject', () => {
     expect(loaded.graph.nodes.filter((node) => node.id === 'route:/')).toHaveLength(1)
   })
 
-  it('numbers repeated function names in one file by position', () => {
+  it('numbers repeated function names in one file by position', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-dup-fn-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     mkdirSync(join(root, 'app'), { recursive: true })
@@ -165,7 +165,7 @@ describe('loadProject', () => {
         'export function greet() { return 2 }'
       ].join('\n')
     )
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -174,7 +174,7 @@ describe('loadProject', () => {
     expect(loaded.graph.nodes.some((node) => node.id === 'fn:app/page.tsx::greet:1')).toBe(true)
   })
 
-  it('reports an unreadable file and still loads the rest of the project', () => {
+  it('reports an unreadable file and still loads the rest of the project', async () => {
     if (!canTestPermissions()) {
       return
     }
@@ -183,7 +183,7 @@ describe('loadProject', () => {
     const secret = join(root, 'lib/greet.ts')
     chmodSync(secret, 0)
     try {
-      const loaded = loadProject(root)
+      const loaded = await loadProject(root)
       expect(loaded.ok).toBe(true)
       if (!loaded.ok) {
         return
@@ -196,12 +196,12 @@ describe('loadProject', () => {
     }
   })
 
-  it('keeps a readable non-code file without requiring its contents as text', () => {
+  it('keeps a readable non-code file without requiring its contents as text', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-noncode-probe-'))
     writeMiniProject(root, ['package.json', 'app/page.tsx', 'lib/greet.ts'])
     mkdirSync(join(root, 'public'), { recursive: true })
     writeFileSync(join(root, 'public/blob.bin'), Buffer.from([0xff, 0xfe, 0x00, 0x80]))
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -210,7 +210,7 @@ describe('loadProject', () => {
     expect(loaded.graph.nodes.some((node) => node.id === 'route:/')).toBe(true)
   })
 
-  it('reports an unreadable non-code file and still loads the rest of the project', () => {
+  it('reports an unreadable non-code file and still loads the rest of the project', async () => {
     if (!canTestPermissions()) {
       return
     }
@@ -225,7 +225,7 @@ describe('loadProject', () => {
     const stylesheet = join(root, 'components/button.module.css')
     chmodSync(stylesheet, 0)
     try {
-      const loaded = loadProject(root)
+      const loaded = await loadProject(root)
       expect(loaded.ok).toBe(true)
       if (!loaded.ok) {
         return
@@ -237,7 +237,7 @@ describe('loadProject', () => {
     }
   })
 
-  it('reports an unreadable folder and still loads the rest of the project', () => {
+  it('reports an unreadable folder and still loads the rest of the project', async () => {
     if (!canTestPermissions()) {
       return
     }
@@ -246,7 +246,7 @@ describe('loadProject', () => {
     const folder = join(root, 'lib')
     chmodSync(folder, 0)
     try {
-      const loaded = loadProject(root)
+      const loaded = await loadProject(root)
       expect(loaded.ok).toBe(true)
       if (!loaded.ok) {
         return
@@ -259,8 +259,8 @@ describe('loadProject', () => {
     }
   })
 
-  it('refuses a project without next', () => {
-    const loaded = loadProject(join(fixturesDir, 'not-next'))
+  it('refuses a project without next', async () => {
+    const loaded = await loadProject(join(fixturesDir, 'not-next'))
     expect(loaded.ok).toBe(false)
     if (loaded.ok) {
       return
@@ -268,7 +268,7 @@ describe('loadProject', () => {
     expect(loaded.error).toContain('not a Next.js app')
   })
 
-  it('loads Pages Router index and API files', () => {
+  it('loads Pages Router index and API files', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-pages-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     mkdirSync(join(root, 'pages/api'), { recursive: true })
@@ -280,7 +280,7 @@ describe('loadProject', () => {
       join(root, 'pages/api/hello.ts'),
       "export default function handler(_req: unknown, res: { end(body: string): void }) { res.end('ok') }\n"
     )
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -289,17 +289,17 @@ describe('loadProject', () => {
     expect(loaded.graph.nodes.some((node) => node.id === 'endpoint:/api/hello')).toBe(true)
   })
 
-  it('keeps route ids stable after a file rewrite', () => {
+  it('keeps route ids stable after a file rewrite', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-reload-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     mkdirSync(join(root, 'app'), { recursive: true })
     writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
-    const first = loadProject(root)
+    const first = await loadProject(root)
     writeFileSync(
       join(root, 'app/page.tsx'),
       'export default function Page() { return "saved" }\nexport function extra() { return 1 }\n'
     )
-    const second = loadProject(root)
+    const second = await loadProject(root)
     expect(first.ok && second.ok).toBe(true)
     if (!first.ok || !second.ok) {
       return
@@ -308,7 +308,7 @@ describe('loadProject', () => {
     expect(second.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
   })
 
-  it('skips private App Router folders and keeps nested slot pages', () => {
+  it('skips private App Router folders and keeps nested slot pages', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-private-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     mkdirSync(join(root, 'app/_components'), { recursive: true })
@@ -324,7 +324,7 @@ describe('loadProject', () => {
       'export default function Settings() { return null }\n'
     )
     writeFileSync(join(root, 'proxy.ts'), 'export function proxy() {}\n')
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -340,7 +340,7 @@ describe('loadProject', () => {
     )
   })
 
-  it('resolves dotted imports, baseUrl paths, and imported call targets', () => {
+  it('resolves dotted imports, baseUrl paths, and imported call targets', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-resolve-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     writeFileSync(
@@ -378,7 +378,7 @@ describe('loadProject', () => {
       join(root, 'app/about/page.tsx'),
       'export default function About() { redirect(); return null }\n'
     )
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -417,7 +417,7 @@ describe('loadProject', () => {
     ).toBe(false)
   })
 
-  it('prefers a directory index over a style file for an extensionless import', () => {
+  it('prefers a directory index over a style file for an extensionless import', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-probe-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     mkdirSync(join(root, 'app'), { recursive: true })
@@ -428,7 +428,7 @@ describe('loadProject', () => {
     )
     writeFileSync(join(root, 'widget.css'), 'body { color: red }\n')
     writeFileSync(join(root, 'widget/index.tsx'), 'export default function Widget() { return null }\n')
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -446,7 +446,7 @@ describe('loadProject', () => {
     ).toBe(false)
   })
 
-  it('does not inventory a symbolic link to a file outside the project', () => {
+  it('does not inventory a symbolic link to a file outside the project', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-link-'))
     const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
@@ -454,7 +454,7 @@ describe('loadProject', () => {
     writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
     writeFileSync(join(outside, 'secret.ts'), 'export function leaked() { return 1 }\n')
     symlinkSync(join(outside, 'secret.ts'), join(root, 'app/secret.ts'))
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -463,7 +463,7 @@ describe('loadProject', () => {
     expect(loaded.graph.nodes.some((node) => node.label === 'leaked')).toBe(false)
   })
 
-  it('does not rewrite a literal backslash in a POSIX filename into a nested path', () => {
+  it('does not rewrite a literal backslash in a POSIX filename into a nested path', async () => {
     if (process.platform === 'win32') {
       return
     }
@@ -476,7 +476,7 @@ describe('loadProject', () => {
     const outsideName = outside.slice(outside.lastIndexOf('/') + 1)
     const sneaky = `..\\${outsideName}\\secret.ts`
     writeFileSync(join(root, sneaky), 'export function inside() { return 1 }\n')
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -485,7 +485,7 @@ describe('loadProject', () => {
     expect(loaded.graph.nodes.some((node) => node.file === sneaky)).toBe(true)
   })
 
-  it('keeps a nested coverage route and reads aliases from jsconfig.json', () => {
+  it('keeps a nested coverage route and reads aliases from jsconfig.json', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-jsconfig-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
     writeFileSync(
@@ -503,7 +503,7 @@ describe('loadProject', () => {
       'export default function Coverage() { return null }\n'
     )
     writeFileSync(join(root, 'lib/greet.ts'), 'export function greet() { return 1 }\n')
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return
@@ -517,7 +517,7 @@ describe('loadProject', () => {
     expect(loaded.graph.nodes.find((node) => node.id === 'file:lib/greet.ts')?.showOnApp).toBe(true)
   })
 
-  it('does not follow a linked tsconfig.json outside the project', () => {
+  it('does not follow a linked tsconfig.json outside the project', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-tsconfig-link-'))
     const outside = mkdtempSync(join(tmpdir(), 'carbonide-tsconfig-out-'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
@@ -533,7 +533,7 @@ describe('loadProject', () => {
       JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['*'] } } })
     )
     symlinkSync(join(outside, 'tsconfig.json'), join(root, 'tsconfig.json'))
-    const loaded = loadProject(root)
+    const loaded = await loadProject(root)
     expect(loaded.ok).toBe(true)
     if (!loaded.ok) {
       return

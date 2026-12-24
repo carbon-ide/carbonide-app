@@ -1,18 +1,16 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Graph } from '../../shared/graph'
-import { inspectNextProject } from '../project'
+import { inventory, isCode, probeReadable, readTextResult } from '../../graph/discover'
+import type { LoadResult } from '../types'
 import { assemble } from './assemble'
-import { inventory, isCode, probeReadable, readTextResult } from './discover'
+import { inspectNextProject } from './project'
 
-export type LoadProjectResult =
-  | { ok: true; graph: Graph; unreadable: string[] }
-  | { ok: false; error: string }
+export type LoadProjectResult = LoadResult
 
-export function loadProject(root: string): LoadProjectResult {
+export async function loadProject(root: string): Promise<LoadProjectResult> {
   const check = inspectNextProject(root)
   if (!check.ok) {
-    return { ok: false, error: check.error }
+    return { ok: false, error: check.error, code: check.code }
   }
   try {
     const listed = inventory(root)

@@ -1,4 +1,4 @@
-import type { NodeKind } from '../../shared/graph'
+import type { NodeKind } from '../../../shared/graph'
 
 export type Structural = {
   kind: NodeKind
