@@ -38,6 +38,18 @@ function pageMarker(root: string): string {
   return 'one'
 }
 
+function silentWatch(): {
+  ready: Promise<void>
+  failed: () => boolean
+  close: () => Promise<void>
+} {
+  return {
+    ready: Promise.resolve(),
+    failed: () => false,
+    close: async () => undefined
+  }
+}
+
 function createRecorder(): {
   port: HostPort
   snapshots: GraphSnapshot[]
@@ -166,7 +178,8 @@ describe('host graph loads', () => {
           }
         }
         return loadCompiledProject(root)
-      }
+      },
+      watch: () => silentWatch()
     })
     hosts.push(host)
     const recorder = createRecorder()
@@ -192,6 +205,91 @@ describe('host graph loads', () => {
     const latest = recorder.snapshots.at(-1)
     expect(latest?.root).toBe(second)
     expect(latest?.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
+  })
+
+  it('reloads the new project before an outgoing slow reload finishes', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let firstLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === first) {
+          firstLoads += 1
+          if (firstLoads > 1) {
+            await gate
+          }
+        }
+        return loadCompiledProject(root)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    host.notifyChanged(first, ['app/page.tsx'])
+    await waitFor(() => firstLoads > 1)
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    writeFileSync(
+      join(second, 'app/page.tsx'),
+      'export default function second() { return null }\nexport function extra() { return 1 }\n'
+    )
+    host.notifyChanged(second, ['app/page.tsx'])
+    await waitFor(() =>
+      recorder.snapshots.some(
+        (snapshot) =>
+          snapshot.root === second && snapshot.graph.nodes.some((node) => node.label === 'extra')
+      )
+    )
+
+    const latest = recorder.snapshots.at(-1)
+    expect(latest?.root).toBe(second)
+    expect(latest?.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
+    release?.()
+  })
+
+  it('keeps the first graph when a reload fails before the initial load returns', async () => {
+    const root = writeNextApp('one')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let loads = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        if (loads === 1) {
+          const loaded = await loadCompiledProject(path)
+          await gate
+          return loaded
+        }
+        return { ok: false, error: 'The project graph could not be loaded.' }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    const opening = host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => loads > 0)
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => loads > 1)
+    release?.()
+    await opening
+    await host.handleRequest({ id: 'graph', type: 'graph.get' })
+
+    expect(recorder.responses.at(-1)).toMatchObject({
+      id: 'graph',
+      type: 'graph.state',
+      snapshot: { root }
+    })
+    expect(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'one')).toBe(true)
   })
 
   it('acknowledges the new project without waiting for the previous reload', async () => {

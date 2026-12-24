@@ -64,9 +64,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let graphSnapshot: GraphSnapshot | null = null
   let generation = 0
   let loadSeq = 0
+  let publishedSeq = 0
+  let watchSeq = 0
   let reloadQueued = false
   let reloadLoop: Promise<void> | null = null
   let reloadRoot: string | null = null
+  let reloadWatchSeq = 0
   const hostId = randomUUID()
   const heartbeatTimer = setInterval(() => {
     count += 1
@@ -92,15 +95,20 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function invalidateLoads(): void {
     loadSeq += 1
     reloadQueued = false
+    watchSeq += 1
   }
 
   async function publishGraph(root: string, keepLastOnFailure: boolean): Promise<boolean> {
     const seq = ++loadSeq
+    const owner = watchSeq
     const loaded = await load(root)
-    if (seq !== loadSeq || currentRoot !== root) {
+    if (owner !== watchSeq || currentRoot !== root) {
       return false
     }
     if (!loaded.ok) {
+      if (seq !== loadSeq) {
+        return false
+      }
       if (!keepLastOnFailure) {
         clearGraph()
       }
@@ -110,6 +118,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       })
       return false
     }
+    if (seq < publishedSeq) {
+      return false
+    }
+    publishedSeq = seq
     generation += 1
     graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
     send({
@@ -121,20 +133,27 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   function scheduleReload(root: string): void {
     reloadQueued = true
-    if (!reloadLoop) {
-      reloadRoot = root
-      reloadLoop = runReloadLoop(root).finally(() => {
-        reloadLoop = null
-        reloadRoot = null
-        if (reloadQueued && currentRoot) {
-          scheduleReload(currentRoot)
-        }
-      })
+    if (reloadLoop && reloadWatchSeq === watchSeq) {
+      return
     }
+    const owner = watchSeq
+    reloadWatchSeq = owner
+    reloadRoot = root
+    const loop = runReloadLoop(root, owner).finally(() => {
+      if (reloadLoop !== loop) {
+        return
+      }
+      reloadLoop = null
+      reloadRoot = null
+      if (reloadQueued && currentRoot) {
+        scheduleReload(currentRoot)
+      }
+    })
+    reloadLoop = loop
   }
 
   async function awaitReloadFor(root: string): Promise<void> {
-    if (reloadLoop && reloadRoot === root) {
+    if (reloadLoop && reloadRoot === root && reloadWatchSeq === watchSeq) {
       await reloadLoop
     }
   }
@@ -143,8 +162,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     return watcher === expected && currentRoot === root && !expected.failed()
   }
 
-  async function runReloadLoop(root: string): Promise<void> {
-    while (reloadQueued && currentRoot === root) {
+  async function runReloadLoop(root: string, owner: number): Promise<void> {
+    while (reloadQueued && currentRoot === root && watchSeq === owner) {
       reloadQueued = false
       await publishGraph(root, true)
     }
