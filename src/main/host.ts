@@ -27,7 +27,9 @@ export type HostRuntime = {
   start: () => void
   stop: () => void
   heartbeat: () => Promise<HeartbeatPayload>
-  openProject: (path: string) => Promise<{ ok: true; root: string } | { ok: false; error: string }>
+  openProject: (
+    path: string
+  ) => Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }>
   getProject: () => Promise<string | null>
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
@@ -178,7 +180,9 @@ export function createHostRuntime(options: {
     return response.type === 'project.state' ? response.root : null
   }
 
-  async function openProject(path: string): Promise<{ ok: true; root: string } | { ok: false; error: string }> {
+  async function openProject(
+    path: string
+  ): Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }> {
     try {
       const response = await request({ id: randomUUID(), type: 'project.open', path })
       if (response.type === 'project.opened') {
@@ -191,7 +195,9 @@ export function createHostRuntime(options: {
         } catch {
           // Keep the remembered root if the host cannot say what is still open.
         }
-        return { ok: false, error: response.error }
+        return response.code
+          ? { ok: false, error: response.error, code: response.code }
+          : { ok: false, error: response.error }
       }
       return { ok: false, error: 'Host could not open the project' }
     } catch (error) {

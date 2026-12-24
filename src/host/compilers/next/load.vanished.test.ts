@@ -5,8 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 const vanished = new Set<string>()
 
-vi.mock('./discover', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./discover')>()
+vi.mock('../../graph/discover', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../graph/discover')>()
   return {
     ...actual,
     readTextResult: (path: string) => {
@@ -35,7 +35,7 @@ describe('loadProject vanished files', () => {
     writeFileSync(join(root, 'lib/gone.ts'), 'export function gone() { return 1 }\n')
     vanished.add(`${join('lib', 'gone.ts')}`)
     try {
-      const loaded = loadProject(root)
+      const loaded = await loadProject(root)
       expect(loaded.ok).toBe(true)
       if (!loaded.ok) {
         return
