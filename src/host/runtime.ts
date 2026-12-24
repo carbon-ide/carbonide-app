@@ -269,6 +269,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
   }
 
+  async function applyDeferredWatchFault(): Promise<void> {
+    if (!deferredWatchFault) {
+      return
+    }
+    sessions.stopSessionsIn(deferredWatchFault)
+    await closeWatcher()
+  }
+
   function trackWatchFailure(nextWatcher: ProjectWatcher): void {
     let resolve: () => void = () => undefined
     const failed = new Promise<void>((done) => {
@@ -425,11 +433,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       try {
         nextWatcher = await startWatch(request.path)
       } catch (error) {
-        const failedDuringOpen = deferredWatchFault
-        if (failedDuringOpen) {
-          sessions.stopSessionsIn(canonicalRoot(failedDuringOpen))
-          await closeWatcher()
-        }
+        await applyDeferredWatchFault()
         sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
         send({
           id: request.id,
@@ -441,6 +445,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
       if (pathChanged()) {
         await nextWatcher.close()
+        await applyDeferredWatchFault()
         stopAttemptedRuns()
         send({
           id: request.id,

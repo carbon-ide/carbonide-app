@@ -1436,6 +1436,70 @@ describe('host graph loads', () => {
     }
   })
 
+  it('releases the project when its watch fails during a reopen whose alias moves', async () => {
+    const root = writeNextApp('first')
+    const other = writeNextApp('second')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-fault-alias-')), 'project')
+    symlinkSync(root, alias)
+    let failWatch: (() => void) | undefined
+    let watchClosed = false
+    let aliasWatched = false
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      watch: (watchedRoot, _onChange, _debounceMs, onError) => {
+        if (watchedRoot === alias) {
+          aliasWatched = true
+          return { ...silentWatch(), ready: gate }
+        }
+        let failed = false
+        failWatch = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+        return {
+          ready: Promise.resolve(),
+          failed: () => failed,
+          close: async () => {
+            watchClosed = true
+          }
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Running when the watch failed',
+      permissionMode: 'auto'
+    })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+    await waitFor(() => aliasWatched)
+    failWatch?.()
+    unlinkSync(alias)
+    symlinkSync(other, alias)
+    release?.()
+    await opening
+
+    expect(recorder.responses.at(-1)).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project path changed while it was opening.'
+    })
+    expect(watchClosed).toBe(true)
+    await waitFor(() => recorder.adapterEvents.some((event) => event.type === 'session.ended'))
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+  })
+
   it('does not let a delayed watch fault stop a run started after recovery', async () => {
     const root = writeNextApp('watch-fault')
     let failWatch: (() => void) | undefined
