@@ -2168,16 +2168,16 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         if (restored.failed.length === 0 && restored.leftAlone.length === 0) {
           record.applying = false
           record.applyTargets = []
-          try {
-            writeMeta(join(runsDir, record.id), record)
-          } catch {
-            // Keep the restored project even if the record cannot be rewritten yet.
-          }
         } else {
           record.warning = mergeWarning(
             record.warning,
             `Accept was interrupted. Original files are in ${backupRootFor(record)}.`
           )
+        }
+        try {
+          writeMeta(join(runsDir, record.id), record)
+        } catch {
+          // Keep the restored project even if the record cannot be rewritten yet.
         }
       }
       if (record.settled) {
@@ -2360,10 +2360,12 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         `Accept was interrupted. Later edits were left in place. Original files are in ${backupRoot}.`
       )
     }
-    return {
-      failed: failed.filter((relativePath) => !sameBackupContent(record.canonicalRoot, backupRoot, relativePath)),
-      leftAlone
-    }
+    const stillFailed = failed.filter(
+      (relativePath) => !sameBackupContent(record.canonicalRoot, backupRoot, relativePath)
+    )
+    // A restored file is finished. Checking it again later could undo newer work that matches the run's output.
+    record.applyTargets = [...stillFailed, ...leftAlone]
+    return { failed: stillFailed, leftAlone }
   }
 
   function drop(record: RunRecord): void {

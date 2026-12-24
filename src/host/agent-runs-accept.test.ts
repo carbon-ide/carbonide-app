@@ -226,6 +226,62 @@ describe('accept rollback', () => {
     expect(readFileSync(page, 'utf8')).toContain('Later')
   })
 
+  it.each(['discard', 'restart', 'second restart'])('does not undo work done after a partial rollback on %s', (kind) => {
+    const project = initProject()
+    writeFileSync(join(project, 'lib/old.ts'), 'export const old = 1\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'old'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    const host = createAgentRunHost({ runsDir })
+    const started = host.start(project)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const page = join(project, 'app/page.tsx')
+    const added = join(project, 'app/new.tsx')
+    const value = join(project, 'lib/value.ts')
+    const old = join(project, 'lib/old.ts')
+    writeFileSync(join(started.run.cwd, 'app/new.tsx'), 'export const added = 1\n')
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
+    rmSync(join(started.run.cwd, 'lib/old.ts'))
+    expect(host.stop(started.run.id).ok).toBe(true)
+    faults.beforeCopy = (to) => {
+      if (to.startsWith(join(project, 'lib'))) {
+        faults.beforeCopy = null
+        writeFileSync(page, 'export default function Later() { return null }\n')
+      }
+    }
+    faults.failRenameTo = value
+    expect(host.accept(started.run.id, project).ok).toBe(false)
+    expect(readFileSync(old, 'utf8')).toContain('old = 1')
+    expect(readFileSync(value, 'utf8')).toContain('value = 1')
+    const metaPath = join(runsDir, started.run.id, 'run.json')
+    if (kind === 'second restart') {
+      // The app stopped before the rollback was saved, so the first launch finds every target in the record.
+      const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applyTargets: string[] }
+      record.applyTargets = ['lib/old.ts', 'app/new.tsx', 'app/page.tsx', 'lib/value.ts']
+      writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
+      createAgentRunHost({ runsDir })
+    }
+
+    // The user applies the other edits by hand.
+    writeFileSync(added, 'export const added = 1\n')
+    writeFileSync(value, 'export const value = 2\n')
+    rmSync(old)
+    if (kind === 'discard') {
+      expect(host.discard(started.run.id).ok).toBe(false)
+    } else {
+      createAgentRunHost({ runsDir })
+    }
+    expect(readFileSync(page, 'utf8')).toContain('Later')
+    expect(existsSync(added)).toBe(true)
+    expect(readFileSync(value, 'utf8')).toContain('value = 2')
+    expect(existsSync(old)).toBe(false)
+    expect(JSON.parse(readFileSync(metaPath, 'utf8')).applyTargets).toEqual(['app/page.tsx'])
+  })
+
   it('removes an added file on rollback when the isolated copy changed after staging', () => {
     const project = initProject()
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
