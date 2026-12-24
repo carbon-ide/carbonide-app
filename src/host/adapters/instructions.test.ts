@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -40,6 +41,50 @@ describe('loadProjectInstructions', () => {
     writeFileSync(join(cwd, 'CLAUDE.md'), 'Keep this.')
 
     expect(loadProjectInstructions(cwd)).toEqual([{ path: 'CLAUDE.md', text: 'Keep this.' }])
+  })
+
+  it('does not load instruction text from a path replaced during the read', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-race-'))
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-instructions-race-outside-'))
+    const agents = join(cwd, 'AGENTS.md')
+    const secret = join(outside, 'secret.md')
+    writeFileSync(secret, 'Do not load this.')
+    writeFileSync(agents, 'Stay inside.')
+
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const fs = require('node:fs')
+const agents = process.argv[1]
+const secret = process.argv[2]
+const end = Date.now() + 1200
+while (Date.now() < end) {
+  try { fs.unlinkSync(agents) } catch {}
+  try { fs.writeFileSync(agents, 'Stay inside.') } catch {}
+  try { fs.unlinkSync(agents) } catch {}
+  try { fs.symlinkSync(secret, agents) } catch {}
+}`,
+        agents,
+        secret
+      ],
+      { stdio: 'ignore' }
+    )
+
+    const loadedTexts = new Set<string>()
+    const deadline = Date.now() + 700
+    try {
+      while (Date.now() < deadline) {
+        for (const file of loadProjectInstructions(cwd)) {
+          loadedTexts.add(file.text)
+        }
+      }
+    } finally {
+      child.kill()
+      await new Promise<void>((resolve) => child.once('exit', () => resolve()))
+    }
+
+    expect(loadedTexts.has('Do not load this.')).toBe(false)
   })
 
   it('loads an in-worktree instruction target whose name starts with two dots', () => {

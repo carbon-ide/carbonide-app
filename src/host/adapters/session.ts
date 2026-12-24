@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
 import {
   EMPTY_CAPABILITIES,
@@ -67,8 +67,16 @@ function directoryExists(path: string): boolean {
   }
 }
 
+function resolvedPath(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
 function cwdBelongsTo(root: string, cwd: string): boolean {
-  const contained = relative(root, cwd)
+  const contained = relative(resolvedPath(root), resolvedPath(cwd))
   return contained === '' || (contained !== '..' && !contained.startsWith(`..${sep}`) && !isAbsolute(contained))
 }
 

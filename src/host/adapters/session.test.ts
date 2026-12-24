@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -369,6 +369,56 @@ describe('createSessionHost', () => {
     expect(ended).toMatchObject({ reason: 'cancelled' })
     expect(keptQuestion.type).toBe('question')
     expect(host.cancel(kept.sessionId)).toEqual({ ok: true })
+  })
+
+  it('stops a run whose directory resolves into the released project', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-adapter-alias-')), 'project')
+    symlinkSync(project, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Leave with the project',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
+    host.stopSessionsIn(project)
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('keeps a run whose directory spelling sits under the project but resolves elsewhere', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const other = worktree()
+    const alias = join(project, 'linked-worktree')
+    symlinkSync(other, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Stay in the other worktree',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
+    host.stopSessionsIn(project)
+    expect(events.some((event) => event.type === 'session.ended' && event.sessionId === started.sessionId)).toBe(
+      false
+    )
+    expect(host.cancel(started.sessionId)).toEqual({ ok: true })
   })
 
   it('keeps host-wide cancellation separate from a project-scoped stop', async () => {
