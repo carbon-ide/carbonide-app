@@ -17,7 +17,7 @@ const VENDOR_STATUS: Record<VendorProvider, { command: string; args: string[] }>
 }
 
 const VENDOR_ENV_KEYS: Record<VendorProvider, readonly string[]> = {
-  claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+  claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
   codex: ['CODEX_API_KEY', 'OPENAI_API_KEY'],
   cursor: ['CURSOR_API_KEY']
 }

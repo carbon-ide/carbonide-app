@@ -25,6 +25,14 @@ describe('detectVendorLogin', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
+  it('treats a Claude setup token as a ready login', async () => {
+    const run = vi.fn<CommandRunner>()
+    await expect(
+      detectVendorLogin('claude', { env: { CLAUDE_CODE_OAUTH_TOKEN: 'present' }, run })
+    ).resolves.toEqual({ provider: 'claude', state: 'ready', hint: null })
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it('asks the vendor status command and never reads a credential file', async () => {
     const run = vi.fn<CommandRunner>(async (command, args) => {
       expect(command).toBe('claude')
@@ -114,7 +122,12 @@ describe('detectVendorLogin', () => {
       return result({ missing: true, code: null })
     }
     await detectAllVendorLogins({
-      env: { PATH: '/bin', ANTHROPIC_API_KEY: 'claude-key', CURSOR_API_KEY: ' ' },
+      env: {
+        PATH: '/bin',
+        ANTHROPIC_API_KEY: 'claude-key',
+        CLAUDE_CODE_OAUTH_TOKEN: 'claude-token',
+        CURSOR_API_KEY: ' '
+      },
       run
     })
     expect(seen).toEqual([
