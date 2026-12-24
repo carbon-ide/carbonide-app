@@ -257,6 +257,32 @@ describe('sourceHash', () => {
     expect(sourceHash('lib/post.ts', card, 'Card')).toBe(sourceHash('lib/post.ts', qualified, 'Post'))
   })
 
+  it('keeps a rename stable next to a qualified type or a method of the same name', () => {
+    const user = 'export class User { static fromRow(row: db.User): User { return new User(row) } }\n'
+    const account =
+      'export class Account { static fromRow(row: db.User): Account { return new Account(row) } }\n'
+    expect(sourceHash('lib/user.ts', account, 'Account')).toBe(sourceHash('lib/user.ts', user, 'User'))
+
+    const load = 'export function load(id: string) { return { load() { return load(id) } } }\n'
+    const fetchItem =
+      'export function fetchItem(id: string) { return { load() { return fetchItem(id) } } }\n'
+    expect(sourceHash('lib/load.ts', fetchItem, 'fetchItem')).toBe(sourceHash('lib/load.ts', load, 'load'))
+  })
+
+  it('hashes stylesheet and MDX text, including comment edits, and ignores CRLF', () => {
+    const css = '/* Shared colors. */\nbody { color: black }\n'
+    const cssEdited = '/* Brand colors. */\nbody { color: black }\n'
+    const cssCrlf = '/* Shared colors. */\r\nbody { color: black }\r\n'
+    expect(sourceHash('app/globals.css', cssEdited)).not.toBe(sourceHash('app/globals.css', css))
+    expect(sourceHash('app/globals.css', cssCrlf)).toBe(sourceHash('app/globals.css', css))
+
+    const mdx = '{/* Product introduction. */}\n# Intro\n'
+    const mdxEdited = '{/* Welcome. */}\n# Intro\n'
+    const mdxCrlf = '{/* Product introduction. */}\r\n# Intro\r\n'
+    expect(sourceHash('content/intro.mdx', mdxEdited)).not.toBe(sourceHash('content/intro.mdx', mdx))
+    expect(sourceHash('content/intro.mdx', mdxCrlf)).toBe(sourceHash('content/intro.mdx', mdx))
+  })
+
   it('changes when an overload signature changes', () => {
     const original =
       'export function f(x: string): string;\nexport function f(x: number): number;\nexport function f(x: unknown) { return x }\n'

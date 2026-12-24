@@ -33,7 +33,17 @@ export function assemble(
   }
   for (const file of files) {
     if (isConfigFile(file)) {
-      pushNode(graph, simpleNode('config', `config:${file}`, file, file, true, fileDoc(file, textByPath)))
+      pushNode(
+        graph,
+        simpleNode(
+          'config',
+          `config:${file}`,
+          file,
+          file,
+          true,
+          parsedByPath.get(file)?.doc ?? fileDoc(file, textByPath)
+        )
+      )
     }
   }
 
@@ -67,7 +77,7 @@ export function assemble(
       parent: null,
       showOnApp: true,
       group: null,
-      doc: fileDoc(item.file, textByPath),
+      doc: file?.doc ?? fileDoc(item.file, textByPath),
       symbol: null
     }
     canvasForFile.set(item.file, node.id)

@@ -602,6 +602,7 @@ describe('loadProject', () => {
       return
     }
     expect(edited.hashes.groups['feat:shared:lib']).toBe(group)
+    expect(edited.hashes.groups['cap:shared']).toBe(first.hashes.groups['cap:shared'])
     expect(edited.hashes.files['lib/greet.ts']).not.toBe(fileHash)
 
     writeFileSync(join(root, 'lib/wave.ts'), 'export function wave() { return 1 }\n')
@@ -623,6 +624,27 @@ describe('loadProject', () => {
       return
     }
     expect(added.hashes.groups['feat:shared:lib']).not.toBe(group)
+    expect(added.hashes.groups['cap:shared']).not.toBe(first.hashes.groups['cap:shared'])
+  })
+
+  it('skips a file that cannot be hashed and still hashes the others', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-deep-hash-'))
+    mkdirSync(join(root, 'app'))
+    mkdirSync(join(root, 'lib'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    writeFileSync(
+      join(root, 'lib/deep.ts'),
+      `export function greet() { return 1 }\nexport const deep = ${Array(20000).fill('1').join(' + ')}\n`
+    )
+    const loaded = await loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.hashes?.files['lib/deep.ts']).toBeUndefined()
+    expect(loaded.hashes?.files['app/page.tsx']).toEqual(expect.any(String))
+    expect(loaded.hashes?.symbols['fn:lib/deep.ts::greet:0']).toEqual(expect.any(String))
   })
 
   it('does not read binary files while collecting brief facts', async () => {
@@ -646,7 +668,9 @@ describe('loadProject', () => {
     mkdirSync(join(root, 'app'))
     mkdirSync(join(root, 'lib'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    mkdirSync(join(root, 'content'))
     writeFileSync(join(root, 'app/globals.css'), '/* Shared colors. */\nbody {}\n')
+    writeFileSync(join(root, 'content/intro.mdx'), '{/* Product introduction. */}\n# Intro\n')
     writeFileSync(
       join(root, 'app/page.tsx'),
       '// Home page.\nimport "./globals.css"\nexport default function Page() { return null }\n'
@@ -675,6 +699,7 @@ describe('loadProject', () => {
     }
     expect(facts('route:/')).toEqual([null, 'Home page.'])
     expect(facts('style:app/globals.css')).toEqual([null, 'Shared colors.'])
+    expect(facts('content:content/intro.mdx')).toEqual([null, 'Product introduction.'])
     expect(facts('class:lib/button.ts:Button:0')).toEqual(['Button', 'Draws buttons.'])
     expect(facts('fn:lib/button.ts:Button:render:0')).toEqual(['Button.render', 'Draws one.'])
     expect(facts('fn:lib/button.ts::greet:1')).toEqual(['greet#2', 'Greets again.'])

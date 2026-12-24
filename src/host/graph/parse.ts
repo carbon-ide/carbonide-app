@@ -29,6 +29,9 @@ export type ParsedFile = {
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
 
 export function parseFile(path: string, source: string): ParsedFile {
+  const kind = scriptKind(path)
+  const sourceFile =
+    kind === undefined ? undefined : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
   const parsed: ParsedFile = {
     path,
     client: false,
@@ -36,15 +39,12 @@ export function parseFile(path: string, source: string): ParsedFile {
     functions: [],
     classes: [],
     httpMethods: [],
-    doc: fileHeaderDoc(path, source)
+    doc: fileHeaderDoc(path, source, sourceFile)
   }
 
-  const kind = scriptKind(path)
-  if (kind === undefined) {
+  if (!sourceFile) {
     return parsed
   }
-
-  const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
   parsed.client = isClientDirective(sourceFile)
   const exported = new Set<string>()
   for (const statement of sourceFile.statements) {

@@ -93,7 +93,13 @@ function fileTokens(path: string, source: string, indexes: Map<string, FileIndex
   if (!isCode(path)) {
     return [normalizeNewlines(source)]
   }
-  return indexFile(path, source, indexes).fileTokens
+  const index = indexFile(path, source, indexes)
+  if (!index.fileTokens) {
+    index.fileTokens = index.sourceFile
+      ? tokenKeys(leafTokens(index.sourceFile, index.sourceFile), index.sourceFile)
+      : [normalizeNewlines(source)]
+  }
+  return index.fileTokens
 }
 
 function tokenKeys(
@@ -164,7 +170,7 @@ type FileIndex = {
   sourceFile: ts.SourceFile | null
   parsed: ReturnType<typeof parseFile>
   declarations: Declaration[]
-  fileTokens: string[]
+  fileTokens: string[] | null
 }
 
 function indexFile(path: string, source: string, indexes: Map<string, FileIndex>): FileIndex {
@@ -178,9 +184,7 @@ function indexFile(path: string, source: string, indexes: Map<string, FileIndex>
     sourceFile,
     parsed,
     declarations: sourceFile ? listDeclarations(sourceFile) : [],
-    fileTokens: sourceFile
-      ? tokenKeys(leafTokens(sourceFile, sourceFile), sourceFile)
-      : [normalizeNewlines(source)]
+    fileTokens: null
   }
   indexes.set(path, index)
   return index
@@ -456,11 +460,11 @@ function refersToDeclaredName(node: ts.Identifier, declaration: ts.Node): boolea
   if (ts.isBindingElement(parent) && parent.propertyName === node) {
     return false
   }
+  if (ts.isQualifiedName(parent) && parent.right === node) {
+    return false
+  }
   if (!ts.isClassDeclaration(declaration)) {
     if (ts.isTypeReferenceNode(parent) && parent.typeName === node) {
-      return false
-    }
-    if (ts.isQualifiedName(parent) && parent.right === node) {
       return false
     }
     if (isJsxTagName(parent, node) && /^[a-z]/.test(node.text)) {
@@ -510,11 +514,19 @@ function nestedLocals(node: ts.Node, declaration: ts.Node): Set<string> | null {
   if (node === declaration) {
     return null
   }
-  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) {
+  if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) {
     const locals = new Set<string>()
     if (node.name && ts.isIdentifier(node.name)) {
       locals.add(node.name.text)
     }
+    addParameterNames(node, locals)
+    if (node.body) {
+      addVarNames(node.body, locals)
+    }
+    return locals
+  }
+  if (ts.isMethodDeclaration(node)) {
+    const locals = new Set<string>()
     addParameterNames(node, locals)
     if (node.body) {
       addVarNames(node.body, locals)

@@ -3,17 +3,24 @@ import * as ts from 'typescript'
 const DIRECTIVES = new Set(['use client', 'use strict', 'use server'])
 const DOC_LIMIT = 240
 
-export function fileHeaderDoc(path: string, source: string): string | null {
+export function fileHeaderDoc(
+  path: string,
+  source: string,
+  sourceFile?: ts.SourceFile
+): string | null {
   if (scriptKind(path) !== undefined) {
-    return headerFromSource(path, source)
+    return headerFromSource(path, source, sourceFile)
   }
-  return headerFromText(source)
+  return headerFromText(path, source)
 }
 
 export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string | null {
+  const tight = isFirstStatement(sourceFile, node)
   const attached = (node as ts.Node & { jsDoc?: ts.JSDoc[] }).jsDoc
   if (attached && attached.length > 0) {
-    const owned = attached.filter((doc) => ownsDeclaration(sourceFile.text, doc.end, node.getStart(sourceFile)))
+    const owned = tight
+      ? attached.filter((doc) => ownsDeclaration(sourceFile.text, doc.end, node.getStart(sourceFile)))
+      : attached
     if (owned.length > 0) {
       return jsDocFromNode(owned)
     }
@@ -24,7 +31,7 @@ export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string
     if (!range || range.kind !== ts.SyntaxKind.MultiLineCommentTrivia) {
       continue
     }
-    if (!ownsDeclaration(sourceFile.text, range.end, node.getStart(sourceFile))) {
+    if (tight && !ownsDeclaration(sourceFile.text, range.end, node.getStart(sourceFile))) {
       continue
     }
     const raw = sourceFile.text.slice(range.pos, range.end)
@@ -68,10 +75,10 @@ function firstSentenceMatch(text: string): string | null {
   return null
 }
 
-function headerFromSource(path: string, source: string): string | null {
+function headerFromSource(path: string, source: string, existing?: ts.SourceFile): string | null {
   let pos = skipBom(source)
   pos = skipShebang(source, pos)
-  const comments: Array<{ body: string; end: number; jsdoc: boolean }> = []
+  const comments: Array<{ body: string; end: number }> = []
   while (pos < source.length) {
     pos = skipSpace(source, pos)
     if (pos >= source.length) {
@@ -79,11 +86,7 @@ function headerFromSource(path: string, source: string): string | null {
     }
     const comment = readComment(source, pos)
     if (comment) {
-      comments.push({
-        body: comment.body,
-        end: comment.end,
-        jsdoc: source.startsWith('/**', pos) && !source.startsWith('/***', pos)
-      })
+      comments.push({ body: comment.body, end: comment.end })
       pos = comment.end
       continue
     }
@@ -94,23 +97,22 @@ function headerFromSource(path: string, source: string): string | null {
     }
     break
   }
-  const declaration = firstBriefDeclarationStart(path, source)
-  const header = comments.filter((comment, idx) => {
-    if (!comment.jsdoc || declaration === null || idx !== comments.length - 1) {
-      return true
-    }
-    return !ownsDeclaration(source, comment.end, declaration)
-  })
+  const owned = ownedHeaderIndex(path, source, comments, existing)
+  const header = comments.filter((_, idx) => idx !== owned)
   return firstUsableComment(header.map((comment) => comment.body))
 }
 
-function headerFromText(source: string): string | null {
+function headerFromText(path: string, source: string): string | null {
   let pos = skipBom(source)
   pos = skipShebang(source, pos)
+  if (path.endsWith('.mdx')) {
+    pos = skipFrontMatter(source, pos)
+  }
   const comments: string[] = []
+  const mdx = path.endsWith('.mdx')
   while (pos < source.length) {
     pos = skipSpace(source, pos)
-    const comment = readComment(source, pos)
+    const comment = readComment(source, pos, mdx)
     if (!comment) {
       break
     }
@@ -118,6 +120,40 @@ function headerFromText(source: string): string | null {
     pos = comment.end
   }
   return firstUsableComment(comments)
+}
+
+function ownedHeaderIndex(
+  path: string,
+  source: string,
+  comments: Array<{ body: string; end: number }>,
+  existing?: ts.SourceFile
+): number {
+  let owned = -1
+  for (let idx = comments.length - 1; idx >= 0; idx -= 1) {
+    const comment = comments[idx]
+    if (!comment || shouldSkipComment(comment.body) || !docSentence(comment.body)) {
+      continue
+    }
+    owned = idx
+    break
+  }
+  const comment = owned >= 0 ? comments[owned] : undefined
+  if (!comment) {
+    return -1
+  }
+  const kind = scriptKind(path)
+  if (kind === undefined) {
+    return -1
+  }
+  if (!existing && separatedByBlankLine(source, comment.end)) {
+    return -1
+  }
+  const sourceFile = existing ?? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
+  const statement = firstCodeStatement(sourceFile)
+  if (!statement || isImportLike(statement)) {
+    return -1
+  }
+  return ownsDeclaration(source, comment.end, statement.getStart(sourceFile)) ? owned : -1
 }
 
 function firstUsableComment(comments: string[]): string | null {
@@ -161,7 +197,11 @@ function docSentence(body: string): string | null {
 
 function descriptionOf(body: string): string {
   const lines: string[] = []
-  for (const line of body.split('\n')) {
+  const text = body
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/^\s*@(?:fileoverview|file|overview)\b[ \t]*/i, '')
+  for (const line of text.split('\n')) {
     if (/^\s*@/.test(line)) {
       break
     }
@@ -204,7 +244,8 @@ function isLicenseComment(body: string): boolean {
     /^copyright\b/i.test(text) ||
     /(?:©|\(c\))\s*\d{4}/i.test(text) ||
     /\bcopyright\s+(?:©|\(c\)|\d{4})/i.test(text) ||
-    /\bspdx-license-identifier\b/i.test(text) ||
+    /\bspdx-(?:license-identifier|filecopyrighttext)\b/i.test(text) ||
+    /^this source code form is subject to the terms\b/i.test(text) ||
     /\ball rights reserved\b/i.test(text) ||
     /\blicensed under\b/i.test(text) ||
     /\B@license\b/i.test(text) ||
@@ -230,7 +271,12 @@ function stripComment(raw: string): string {
     .trim()
 }
 
-function readComment(source: string, pos: number): { body: string; end: number } | null {
+function readComment(source: string, pos: number, mdx = false): { body: string; end: number } | null {
+  if (mdx && source.startsWith('{/*', pos)) {
+    const close = source.indexOf('*/}', pos + 3)
+    const end = close < 0 ? source.length : close + 3
+    return { body: source.slice(pos + 3, close < 0 ? source.length : close).trim(), end }
+  }
   if (source.startsWith('//', pos)) {
     let end = pos + 2
     while (end < source.length && source[end] !== '\n' && source[end] !== '\r') {
@@ -395,44 +441,98 @@ function skipSpace(source: string, pos: number): number {
   return cursor
 }
 
+function separatedByBlankLine(source: string, commentEnd: number): boolean {
+  let cursor = commentEnd
+  while (cursor < source.length) {
+    const next = skipSpace(source, cursor)
+    if (next >= source.length) {
+      return false
+    }
+    if (!ownsDeclaration(source, commentEnd, next) && next > commentEnd) {
+      return true
+    }
+    const comment = readComment(source, next)
+    if (comment) {
+      cursor = comment.end
+      continue
+    }
+    const directive = readDirective(source, next)
+    if (directive !== null) {
+      cursor = directive
+      continue
+    }
+    return false
+  }
+  return false
+}
+
 function ownsDeclaration(source: string, commentEnd: number, declarationStart: number): boolean {
   if (declarationStart < commentEnd) {
     return false
   }
-  return !/(?:\r\n|\n|\r)[ \t]*(?:\r\n|\n|\r)/.test(source.slice(commentEnd, declarationStart))
+  return !/(?:\r\n|\n|\r(?!\n))[ \t]*(?:\r\n|\n|\r)/.test(source.slice(commentEnd, declarationStart))
 }
 
-function firstBriefDeclarationStart(path: string, source: string): number | null {
-  const kind = scriptKind(path)
-  if (kind === undefined) {
-    return null
-  }
-  const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
+function firstCodeStatement(sourceFile: ts.SourceFile): ts.Statement | null {
   for (const statement of sourceFile.statements) {
     if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression)) {
       continue
     }
-    if (isBriefDeclaration(statement)) {
-      return statement.getStart(sourceFile)
-    }
-    return null
+    return statement
   }
   return null
 }
 
-function isBriefDeclaration(statement: ts.Statement): boolean {
-  if (ts.isFunctionDeclaration(statement) || (ts.isClassDeclaration(statement) && statement.name)) {
+function isImportLike(statement: ts.Statement): boolean {
+  if (ts.isImportDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) {
+    return true
+  }
+  return ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined
+}
+
+function isFirstStatement(sourceFile: ts.SourceFile, node: ts.Node): boolean {
+  const statement = firstCodeStatement(sourceFile)
+  if (!statement) {
+    return false
+  }
+  if (node === statement) {
     return true
   }
   if (!ts.isVariableStatement(statement)) {
     return false
   }
   return statement.declarationList.declarations.some(
-    (decl) =>
-      ts.isIdentifier(decl.name) &&
-      decl.initializer !== undefined &&
-      (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
+    (decl) => decl === node || decl.initializer === node
   )
+}
+
+function skipFrontMatter(source: string, pos: number): number {
+  if (!source.startsWith('---', pos)) {
+    return pos
+  }
+  const afterOpen = pos + 3
+  if (afterOpen < source.length && source[afterOpen] !== '\n' && source[afterOpen] !== '\r') {
+    return pos
+  }
+  let cursor = afterOpen
+  while (cursor < source.length) {
+    if (source[cursor] === '\r') {
+      cursor += 1
+    }
+    if (source[cursor] === '\n') {
+      cursor += 1
+    }
+    if (source.startsWith('---', cursor)) {
+      const end = cursor + 3
+      if (end >= source.length || source[end] === '\n' || source[end] === '\r') {
+        return end
+      }
+    }
+    while (cursor < source.length && source[cursor] !== '\n' && source[cursor] !== '\r') {
+      cursor += 1
+    }
+  }
+  return pos
 }
 
 function scriptKind(path: string): ts.ScriptKind | undefined {

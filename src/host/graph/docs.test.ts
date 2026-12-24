@@ -60,21 +60,21 @@ describe('doc comments', () => {
     expect(
       parseFile(
         'lib/directive.ts',
-        ['// @ts-nocheck', '', '// Shared helpers.', 'export const value = 1'].join('\n')
+        ['// @ts-nocheck', '', '// Shared helpers.', '', 'export const value = 1'].join('\n')
       ).doc
     ).toBe('Shared helpers.')
 
     expect(
       parseFile(
         'lib/adjacent.ts',
-        ['// @ts-nocheck', '// Shared helpers.', 'export const value = 1'].join('\n')
+        ['// @ts-nocheck', '// Shared helpers.', '', 'export const value = 1'].join('\n')
       ).doc
     ).toBe('Shared helpers.')
 
     expect(
       parseFile(
         'lib/joined.ts',
-        ['// Shared helpers', '// for names.', 'export const value = 1'].join('\n')
+        ['// Shared helpers', '// for names.', '', 'export const value = 1'].join('\n')
       ).doc
     ).toBe('Shared helpers for names.')
 
@@ -85,6 +85,7 @@ describe('doc comments', () => {
           '// Copyright 2026 Carbon.',
           '// Permission is hereby granted, free of charge, to any person obtaining a copy.',
           '/** Shared helpers. */',
+          '',
           'export const value = 1'
         ].join('\n')
       ).doc
@@ -168,7 +169,10 @@ describe('doc comments', () => {
     ).toBe('Site footer with the copyright notice and social links.')
 
     expect(
-      parseFile('lib/license.ts', ['/** License key settings form. */', 'export const form = 1'].join('\n'))
+      parseFile(
+        'lib/license.ts',
+        ['/** License key settings form. */', '', 'export const form = 1'].join('\n')
+      )
         .doc
     ).toBe('License key settings form.')
 
@@ -187,7 +191,7 @@ describe('doc comments', () => {
 
   it('caps a doc that has no sentence ending', () => {
     const body = 'x'.repeat(300)
-    expect(parseFile('lib/long.ts', [`/** ${body} */`, 'export const value = 1'].join('\n')).doc).toBe(
+    expect(parseFile('lib/long.ts', [`/** ${body} */`, '', 'export const value = 1'].join('\n')).doc).toBe(
       `${'x'.repeat(237)}...`
     )
   })
@@ -289,5 +293,99 @@ describe('doc comments', () => {
     )
     expect(parsed.functions.find((fun) => fun.name === 'load')?.doc).toBe('Loads a value.')
     expect(parsed.functions.find((fun) => fun.name === 'getUser')?.doc).toBe('Finds a user.')
+  })
+
+  it('reads a declaration doc from a CRLF file', () => {
+    const parsed = parseFile(
+      'lib/date.ts',
+      [
+        '/** Formats a date for display. */',
+        'export function formatDate(value: Date) { return value.toISOString() }'
+      ].join('\r\n')
+    )
+    expect(parsed.doc).toBeNull()
+    expect(parsed.functions[0]?.doc).toBe('Formats a date for display.')
+  })
+
+  it('reads @file and @fileoverview headers', () => {
+    expect(
+      parseFile(
+        'lib/names.ts',
+        ['/**', ' * @fileoverview Shared helpers for names.', ' */', '', 'export function greet() { return null }'].join(
+          '\n'
+        )
+      ).doc
+    ).toBe('Shared helpers for names.')
+    expect(
+      parseFile(
+        'lib/names.ts',
+        ['/** @file Shared helpers for names. */', '', 'export function greet() { return null }'].join('\n')
+      ).doc
+    ).toBe('Shared helpers for names.')
+  })
+
+  it('does not give a declaration comment to the file', () => {
+    expect(parseFile('lib/types.ts', '/** A blog post. */\nexport interface Post { title: string }\n').doc).toBeNull()
+    expect(
+      parseFile(
+        'app/page.tsx',
+        '/** Revalidate every hour. */\nexport const revalidate = 3600\nexport default function Page() { return null }\n'
+      ).doc
+    ).toBeNull()
+
+    const chart = parseFile(
+      'components/Chart.tsx',
+      [
+        '/** Renders the chart. */',
+        '// eslint-disable-next-line react/display-name',
+        'export const Chart = () => null'
+      ].join('\n')
+    )
+    expect(chart.doc).toBeNull()
+    expect(chart.functions[0]?.doc).toBe('Renders the chart.')
+
+    const later = parseFile(
+      'lib/date.ts',
+      ['import { x } from "./x"', '', '/** Formats a date. */', '', 'export function formatDate() { return x }'].join(
+        '\n'
+      )
+    )
+    expect(later.doc).toBeNull()
+    expect(later.functions[0]?.doc).toBe('Formats a date.')
+  })
+
+  it('skips MPL and REUSE license headers', () => {
+    expect(
+      parseFile(
+        'lib/mpl.ts',
+        [
+          '/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */',
+          '/** Real header. */',
+          '',
+          'export const value = 1'
+        ].join('\n')
+      ).doc
+    ).toBe('Real header.')
+    expect(
+      parseFile(
+        'lib/reuse.ts',
+        [
+          '// SPDX-FileCopyrightText: 2026 Acme Inc.',
+          '// SPDX-License-Identifier: MIT',
+          '/** Real header. */',
+          '',
+          'export const value = 1'
+        ].join('\n')
+      ).doc
+    ).toBe('Real header.')
+  })
+
+  it('reads an MDX comment after front matter', () => {
+    expect(parseFile('content/intro.mdx', '{/* Product introduction. */}\n# Intro\n').doc).toBe(
+      'Product introduction.'
+    )
+    expect(
+      parseFile('content/intro.mdx', '---\ntitle: Intro\n---\n{/* Product introduction. */}\n# Intro\n').doc
+    ).toBe('Product introduction.')
   })
 })
