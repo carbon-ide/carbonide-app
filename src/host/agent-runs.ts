@@ -1696,7 +1696,16 @@ function caseFoldedRelativePath(root: string, relativePath: string): string | nu
   return resolved.length > 0 ? resolved.join('/') : null
 }
 
-function restoreBackupSpelling(openRoot: string, relativePath: string, runRoot?: string | null): void {
+function spellingPresentInSnapshot(snapshot: Record<string, string>, relativePath: string): boolean {
+  return Boolean(snapshot[relativePath]) || Object.keys(snapshot).some((path) => path.startsWith(`${relativePath}/`))
+}
+
+function restoreBackupSpelling(
+  openRoot: string,
+  relativePath: string,
+  runRoot?: string | null,
+  startSnapshot?: Record<string, string> | null
+): void {
   const parts = relativePath.split('/').filter(Boolean)
   let current = openRoot
   let relative = ''
@@ -1724,7 +1733,16 @@ function restoreBackupSpelling(openRoot: string, relativePath: string, runRoot?:
       if (!occupantIsDirectory || pathPresent(to)) {
         return
       }
-      if (runRoot && !sameEntryContent(from, join(runRoot, occupantRelative))) {
+      const originalRelative = relative ? `${relative}/${part}` : part
+      // A folder that already existed under the other spelling is a separate entry, even if the run emptied the original folder.
+      if (startSnapshot && spellingPresentInSnapshot(startSnapshot, occupantRelative)) {
+        return
+      }
+      // Rename the other folder only when the run itself moved that folder to the new spelling.
+      if (
+        runRoot &&
+        (pathExistsExact(runRoot, originalRelative) || !sameEntryContent(from, join(runRoot, occupantRelative)))
+      ) {
         return
       }
     }
@@ -1755,7 +1773,8 @@ function restoreAcceptTargets(
   openRoot: string,
   backupRoot: string,
   paths: string[],
-  runRoot?: string | null
+  runRoot?: string | null,
+  startSnapshot?: Record<string, string> | null
 ): string[] {
   const absent = paths.filter((relativePath) => !exactSpellingPresent(backupRoot, relativePath))
   const present = paths.filter((relativePath) => exactSpellingPresent(backupRoot, relativePath))
@@ -1775,7 +1794,7 @@ function restoreAcceptTargets(
         if (occupantDiffersFromRun(openRoot, runRoot, relativePath)) {
           continue
         }
-        restoreBackupSpelling(openRoot, relativePath, runRoot)
+        restoreBackupSpelling(openRoot, relativePath, runRoot, startSnapshot)
         const parent = dirname(openPath)
         const base = relativePath.split('/').at(-1) ?? relativePath
         // A case-sensitive disk can keep Button.tsx beside button.tsx. Remove the other spelling only when both names are the same file.
@@ -2061,7 +2080,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     }
     if (restorePaths.length > 0) {
       try {
-        const unrestored = restoreAcceptTargets(record.canonicalRoot, backupRoot, restorePaths, record.cwd)
+        const unrestored = restoreAcceptTargets(
+          record.canonicalRoot,
+          backupRoot,
+          restorePaths,
+          record.cwd,
+          record.snapshot
+        )
         for (const relativePath of restorePaths) {
           if (unrestored.includes(relativePath)) {
             failed.push(relativePath)
@@ -2488,7 +2513,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             removeEmptyParents(openRoot, relativePath)
           }
         } catch (error) {
-          const unrestored = restoreAcceptTargets(openRoot, backupRoot, targets, record.cwd)
+          const unrestored = restoreAcceptTargets(openRoot, backupRoot, targets, record.cwd, record.snapshot)
           if (unrestored.length === 0) {
             record.applying = false
             record.applyTargets = []
