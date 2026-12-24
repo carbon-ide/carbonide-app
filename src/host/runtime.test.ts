@@ -54,9 +54,11 @@ function createRecorder(): {
   port: HostPort
   snapshots: GraphSnapshot[]
   responses: HostResponse[]
+  changes: Array<{ root: string; paths: string[] }>
 } {
   const snapshots: GraphSnapshot[] = []
   const responses: HostResponse[] = []
+  const changes: Array<{ root: string; paths: string[] }> = []
   const port: HostPort = {
     on() {},
     start() {},
@@ -69,9 +71,12 @@ function createRecorder(): {
       if (envelope.event?.type === 'graph.updated') {
         snapshots.push(envelope.event.payload)
       }
+      if (envelope.event?.type === 'project.changed') {
+        changes.push(envelope.event.payload)
+      }
     }
   }
-  return { port, snapshots, responses }
+  return { port, snapshots, responses, changes }
 }
 
 describe('host graph loads', () => {
@@ -490,6 +495,120 @@ describe('host graph loads', () => {
 
     expect(recorder.responses[0]).toEqual({ id: 'open', type: 'project.opened', root })
     expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+  })
+
+  it('rejects an open when the compiler detector rejects', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    const host = createHostRuntime({
+      detect: async (root) => {
+        if (root === second) {
+          throw new Error('The compiler detector rejected.')
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+
+    expect(recorder.responses[1]).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The compiler detector rejected.'
+    })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+  })
+
+  it('restores the previous project without waiting for a failed watcher compile', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let failSecond: (() => void) | undefined
+    let secondLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === second) {
+          secondLoads += 1
+          await gate
+        }
+        return loadCompiledProject(root)
+      },
+      watch: (root, _onChange, _debounceMs, onError) => {
+        if (root !== second) {
+          return silentWatch()
+        }
+        let failed = false
+        failSecond = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+        return {
+          ready: Promise.resolve(),
+          failed: () => failed,
+          close: async () => undefined
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await waitFor(() => secondLoads > 0 && failSecond !== undefined)
+    failSecond?.()
+    await opening
+
+    expect(recorder.responses.at(-1)).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project could not be watched.'
+    })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    release?.()
+  })
+
+  it('records a retiring watcher flush without reloading the outgoing project', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let firstLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === first) {
+          firstLoads += 1
+        }
+        return loadCompiledProject(root)
+      },
+      watch: (root, onChange) => ({
+        ready: Promise.resolve(),
+        failed: () => false,
+        close: async () => {
+          if (root === first) {
+            onChange(['app/page.tsx'])
+          }
+        }
+      })
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+
+    expect(recorder.changes).toContainEqual({ root: first, paths: ['app/page.tsx'] })
+    expect(firstLoads).toBe(1)
+    expect(recorder.snapshots.at(-1)?.root).toBe(second)
   })
 })
 

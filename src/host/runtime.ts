@@ -70,6 +70,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let reloadLoop: Promise<void> | null = null
   let reloadRoot: string | null = null
   let reloadWatchSeq = 0
+  let closingWatcher: ProjectWatcher | null = null
+  let closingRoot: string | null = null
+  const watchFailures = new WeakMap<ProjectWatcher, Promise<void>>()
+  const resolveWatchFailure = new WeakMap<ProjectWatcher, () => void>()
   const hostId = randomUUID()
   const heartbeatTimer = setInterval(() => {
     count += 1
@@ -174,11 +178,45 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function closeWatcher(): Promise<void> {
     invalidateLoads()
     const closing = watcher
+    const root = currentRoot
     watcher = null
     currentRoot = null
     clearGraph()
-    if (closing) {
-      await closing.close()
+    closingWatcher = closing
+    closingRoot = root
+    try {
+      if (closing) {
+        await closing.close()
+      }
+    } finally {
+      if (closingWatcher === closing) {
+        closingWatcher = null
+        closingRoot = null
+      }
+    }
+  }
+
+  function trackWatchFailure(nextWatcher: ProjectWatcher): void {
+    let resolve: () => void = () => undefined
+    const failed = new Promise<void>((done) => {
+      resolve = done
+    })
+    watchFailures.set(nextWatcher, failed)
+    resolveWatchFailure.set(nextWatcher, resolve)
+    if (nextWatcher.failed()) {
+      resolve()
+    }
+  }
+
+  async function publishUntilOwned(
+    root: string,
+    expected: ProjectWatcher
+  ): Promise<void> {
+    const published = publishGraph(root, false)
+    const failed = watchFailures.get(expected) ?? Promise.resolve()
+    await Promise.race([published.then(() => undefined), failed])
+    if (watchStillOwns(root, expected)) {
+      await published
     }
   }
 
@@ -255,7 +293,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
-    const check = await detect(request.path)
+    let check: Awaited<ReturnType<typeof detect>>
+    try {
+      check = await detect(request.path)
+    } catch (error) {
+      send({
+        id: request.id,
+        type: 'project.rejected',
+        error: error instanceof Error ? error.message : 'The project could not be opened.'
+      })
+      return
+    }
     if (!check.ok) {
       send({ id: request.id, type: 'project.rejected', error: check.error, code: check.code })
       return
@@ -287,7 +335,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     currentRoot = request.path
     watcher = nextWatcher
-    await publishGraph(request.path, false)
+    await publishUntilOwned(request.path, nextWatcher)
     if (!watchStillOwns(request.path, nextWatcher)) {
       if (watcher === nextWatcher) {
         await closeWatcher()
@@ -311,11 +359,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       },
       undefined,
       () => {
+        resolveWatchFailure.get(nextWatcher)?.()
         if (watcher === nextWatcher) {
           void closeWatcher()
         }
       }
     )
+    trackWatchFailure(nextWatcher)
     try {
       await waitForWatcher(nextWatcher)
       if (nextWatcher.failed()) {
@@ -333,14 +383,18 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     paths: string[],
     expectedWatcher: ProjectWatcher | null = watcher
   ): void {
-    if (watcher !== expectedWatcher || currentRoot !== path) {
+    const live = watcher === expectedWatcher && currentRoot === path
+    const retiring = closingWatcher === expectedWatcher && closingRoot === path
+    if (!live && !retiring) {
       return
     }
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'project.changed', payload: { root: path, paths } }
     })
-    scheduleReload(path)
+    if (live) {
+      scheduleReload(path)
+    }
   }
 
   async function restoreWatch(path: string | null): Promise<void> {
@@ -355,7 +409,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
       currentRoot = path
       watcher = restored
-      await publishGraph(path, false)
+      await publishUntilOwned(path, restored)
       if (!watchStillOwns(path, restored)) {
         if (watcher === restored) {
           await closeWatcher()
