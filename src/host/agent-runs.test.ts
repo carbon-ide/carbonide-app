@@ -14,6 +14,7 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -3515,6 +3516,38 @@ describe('createAgentRunHost', () => {
     } finally {
       process.env.PATH = previous
     }
+  })
+
+  it('copies git lfs files outside the opened monorepo folder', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'carbonide-lfs-mono-'))
+    const project = join(repo, 'apps/web')
+    mkdirSync(project, { recursive: true })
+    mkdirSync(join(repo, 'packages/assets'), { recursive: true })
+    writeNextFiles(project, 'lfs-mono')
+    writeFileSync(join(repo, '.gitattributes'), '*.png filter=lfs\n')
+    const logo = join(repo, 'packages/assets/logo.png')
+    writeFileSync(logo, 'real image\n')
+    // An old timestamp lets git trust its index instead of reading the file again.
+    const old = new Date(Date.now() - 60_000)
+    utimesSync(logo, old, old)
+    git(repo, ['init'])
+    git(repo, ['config', 'user.email', 'carbonide@example.com'])
+    git(repo, ['config', 'user.name', 'Carbonide'])
+    git(repo, ['-c', 'filter.lfs.clean=echo pointer', 'add', '.'])
+    git(repo, ['commit', '-m', 'init'])
+    expect(git(repo, ['show', 'HEAD:packages/assets/logo.png'])).toBe('pointer')
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started.ok, started.ok ? '' : started.error).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    expect(readFileSync(join(started.run.cwd, '../../packages/assets/logo.png'), 'utf8')).toBe('real image\n')
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
+    expect(host.stop(started.run.id).ok).toBe(true)
+    const accepted = host.accept(started.run.id, project)
+    expect(accepted.ok, accepted.ok ? '' : accepted.error).toBe(true)
+    expect(readFileSync(logo, 'utf8')).toBe('real image\n')
   })
 
   it('accepts edits under a folder whose case on disk differs from git', () => {

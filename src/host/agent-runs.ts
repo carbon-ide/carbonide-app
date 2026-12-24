@@ -1056,7 +1056,12 @@ function copyTrackedWorkingFiles(
   if (!listed.ok) {
     throw new Error(listed.stderr || 'The tracked files could not be read.')
   }
-  for (const relativePath of listed.stdout.split('\0').filter(Boolean)) {
+  const tracked = listed.stdout.split('\0').filter(Boolean)
+  if (prefix) {
+    // The checkout runs without the LFS filter, so LFS files outside the opened folder would stay pointer text.
+    tracked.push(...gitPathList(gitRoot, ['ls-files', '-z', '--', ':(attr:filter=lfs)']))
+  }
+  for (const relativePath of new Set(tracked)) {
     if (pathSkipped(relativePath)) {
       continue
     }
