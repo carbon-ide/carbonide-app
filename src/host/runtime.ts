@@ -34,10 +34,12 @@ export type HostRuntimeOptions = {
     debounceMs?: number,
     onError?: (error: Error) => void
   ) => ProjectWatcher
+  openTimeoutMs?: number
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
 const WATCH_READY_TIMEOUT_MS = 4000
+const OPEN_COMPILE_TIMEOUT_MS = 20000
 const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
@@ -55,6 +57,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     options.detect ??
     ((root: string) => (compilers ? detectProject(root, compilers) : detectProject(root)))
   const watch = options.watch ?? watchProject
+  const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
 
   let count = 0
   let currentRoot: string | null = null
@@ -64,7 +67,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let graphSnapshot: GraphSnapshot | null = null
   let generation = 0
   let loadSeq = 0
-  let publishedSeq = 0
+  let settledSeq = 0
   let watchSeq = 0
   let reloadQueued = false
   let reloadLoop: Promise<void> | null = null
@@ -124,16 +127,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       if (!keepLastOnFailure) {
         clearGraph()
       }
+      settledSeq = seq
       send({
         type: HOST_MESSAGE.event,
         event: { type: 'graph.failed', payload: { root, error: loaded.error } }
       })
       return false
     }
-    if (seq < publishedSeq) {
+    if (seq < settledSeq) {
       return false
     }
-    publishedSeq = seq
+    settledSeq = seq
     generation += 1
     graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
     send({
@@ -211,12 +215,31 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function publishUntilOwned(
     root: string,
     expected: ProjectWatcher
-  ): Promise<void> {
+  ): Promise<'owned' | 'lost' | 'timeout'> {
     const published = publishGraph(root, false)
     const failed = watchFailures.get(expected) ?? Promise.resolve()
-    await Promise.race([published.then(() => undefined), failed])
-    if (watchStillOwns(root, expected)) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), openTimeoutMs)
+    })
+    try {
+      const winner = await Promise.race([
+        published.then(() => 'published' as const),
+        failed.then(() => 'failed' as const),
+        timeout
+      ])
+      if (winner === 'timeout') {
+        return 'timeout'
+      }
+      if (!watchStillOwns(root, expected)) {
+        return 'lost'
+      }
       await published
+      return watchStillOwns(root, expected) ? 'owned' : 'lost'
+    } finally {
+      if (timer) {
+        clearTimeout(timer)
+      }
     }
   }
 
@@ -335,8 +358,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     currentRoot = request.path
     watcher = nextWatcher
-    await publishUntilOwned(request.path, nextWatcher)
-    if (!watchStillOwns(request.path, nextWatcher)) {
+    const opened = await publishUntilOwned(request.path, nextWatcher)
+    if (opened !== 'owned') {
       if (watcher === nextWatcher) {
         await closeWatcher()
       }
@@ -344,7 +367,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       send({
         id: request.id,
         type: 'project.rejected',
-        error: 'The project could not be watched.'
+        error:
+          opened === 'timeout'
+            ? 'The project could not be opened in time.'
+            : 'The project could not be watched.'
       })
       return
     }
@@ -409,8 +435,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
       currentRoot = path
       watcher = restored
-      await publishUntilOwned(path, restored)
-      if (!watchStillOwns(path, restored)) {
+      const restoredOpen = await publishUntilOwned(path, restored)
+      if (restoredOpen !== 'owned') {
         if (watcher === restored) {
           await closeWatcher()
         }

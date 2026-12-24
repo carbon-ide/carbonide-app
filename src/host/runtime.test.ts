@@ -259,7 +259,38 @@ describe('host graph loads', () => {
     release?.()
   })
 
-  it('keeps the first graph when a reload fails before the initial load returns', async () => {
+  it('keeps the published graph when a later reload fails', async () => {
+    const root = writeNextApp('one')
+    let loads = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        if (loads > 1) {
+          return { ok: false, error: 'The project graph could not be loaded.' }
+        }
+        return loadCompiledProject(path)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => loads > 1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await host.handleRequest({ id: 'graph', type: 'graph.get' })
+
+    expect(recorder.responses.at(-1)).toMatchObject({
+      id: 'graph',
+      type: 'graph.state',
+      snapshot: { root }
+    })
+    expect(recorder.snapshots).toHaveLength(1)
+  })
+
+  it('does not publish an older initial graph after a newer reload fails', async () => {
     const root = writeNextApp('one')
     let release: (() => void) | undefined
     const gate = new Promise<void>((resolve) => {
@@ -290,12 +321,43 @@ describe('host graph loads', () => {
     await opening
     await host.handleRequest({ id: 'graph', type: 'graph.get' })
 
-    expect(recorder.responses.at(-1)).toMatchObject({
-      id: 'graph',
-      type: 'graph.state',
-      snapshot: { root }
+    expect(recorder.snapshots).toHaveLength(0)
+    expect(recorder.responses.at(-1)).toEqual({ id: 'graph', type: 'graph.state', snapshot: null })
+  })
+
+  it('rejects an open that does not finish compiling in time', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
     })
-    expect(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'one')).toBe(true)
+    const host = createHostRuntime({
+      openTimeoutMs: 40,
+      load: async (root) => {
+        if (root === second) {
+          await gate
+        }
+        return loadCompiledProject(root)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    release?.()
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+
+    expect(recorder.responses[1]).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project could not be opened in time.'
+    })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.snapshots.at(-1)?.root).toBe(first)
   })
 
   it('acknowledges the new project without waiting for the previous reload', async () => {
