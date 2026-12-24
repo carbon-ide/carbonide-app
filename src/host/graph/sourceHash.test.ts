@@ -72,6 +72,12 @@ describe('sourceHash', () => {
     expect(sourceHash('components/Tail.tsx', spaced, 'Tail')).not.toBe(
       sourceHash('components/Tail.tsx', tight, 'Tail')
     )
+
+    const gap = 'export function Pair() { return <p><b>a</b> <i>b</i></p> }\n'
+    const joined = 'export function Pair() { return <p><b>a</b><i>b</i></p> }\n'
+    expect(sourceHash('components/Pair.tsx', gap, 'Pair')).not.toBe(
+      sourceHash('components/Pair.tsx', joined, 'Pair')
+    )
   })
 
   it('keeps hashes stable across multiline templates and JSX wrapping', () => {
