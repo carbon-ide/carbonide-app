@@ -7,8 +7,14 @@ import { describe, expect, it } from 'vitest'
 import {
   alreadyReviewedHead,
   checkIndicatesFinishedReview,
+  checkIndicatesPausedReview,
   checkIndicatesRateLimit,
+  codeRabbitAcknowledgedResume,
+  codeRabbitBusyHead,
+  codeRabbitConfirmsPaused,
   codeRabbitFinishedHead,
+  codeRabbitReviewsPaused,
+  commentIndicatesPausedReview,
   commentIndicatesRateLimit,
   decideFallback,
   exportReviewThreads,
@@ -131,13 +137,31 @@ describe('decideFallback', () => {
     ).toBe(false)
   })
 
-  it('starts a manual dispatch for the requested pull request', () => {
+  it('refuses a manual dispatch even when a pull request number is given', () => {
     expect(
       decideFallback({
         eventName: 'workflow_dispatch',
-        payload: { inputs: { pr_number: '15' } }
+        payload: {
+          sender: { login: 'lejio' },
+          inputs: { pr_number: '15' }
+        }
       })
-    ).toMatchObject({ shouldRun: true, prNumber: 15, reason: 'manual dispatch' })
+    ).toMatchObject({
+      shouldRun: false,
+      reason: 'manual workflow dispatch does not start a Claude review'
+    })
+  })
+
+  it('starts a review only for the rate-limit check relay dispatch', () => {
+    expect(
+      decideFallback({
+        eventName: 'workflow_dispatch',
+        payload: {
+          sender: { login: 'github-actions[bot]' },
+          inputs: { pr_number: '15' }
+        }
+      })
+    ).toMatchObject({ shouldRun: true, prNumber: 15, reason: 'CodeRabbit rate-limit check relay' })
   })
 
   it('starts a review when CodeRabbit edits its own rate-limit comment', () => {
@@ -189,11 +213,14 @@ describe('decideFallback', () => {
     ).toBe(false)
   })
 
-  it('rejects a dispatch with an invalid pull request number', () => {
+  it('rejects a relay dispatch with an invalid pull request number', () => {
     expect(
       decideFallback({
         eventName: 'workflow_dispatch',
-        payload: { inputs: { pr_number: 'nope' } }
+        payload: {
+          sender: { login: 'github-actions[bot]' },
+          inputs: { pr_number: 'nope' }
+        }
       }).shouldRun
     ).toBe(false)
   })
@@ -796,6 +823,54 @@ describe('coderabbit-limit CLI', () => {
     expect(output).toContain('skip=false')
   })
 
+  it('exits 0 from --paused only when CodeRabbit shows the review as paused', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderabbit-paused-'))
+    const checks = join(dir, 'checks.json')
+    const comments = join(dir, 'comments.json')
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              output: { title: 'Review paused' }
+            }
+          ]
+        }
+      ])
+    )
+    writeFileSync(comments, '[[]]')
+    const paused = runScript(['--paused'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(paused.result.status).toBe(0)
+    expect(paused.output).toContain('paused=true')
+
+    writeFileSync(
+      checks,
+      JSON.stringify([
+        {
+          check_runs: [
+            {
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              output: { title: 'Review rate limited' }
+            }
+          ]
+        }
+      ])
+    )
+    const open = runScript(['--paused'], {
+      CHECK_RUNS_PATH: checks,
+      ISSUE_COMMENTS_PATH: comments
+    })
+    expect(open.result.status).toBe(1)
+    expect(open.output).toContain('paused=false')
+  })
+
   it('runs the CLI when the script path contains a space', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit limit '))
     const copy = join(dir, 'coderabbit-limit.mjs')
@@ -839,9 +914,539 @@ describe('fallback review diff', () => {
       fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
       'utf8'
     )
-    expect(workflow).toContain('commits/${HEAD_SHA}/check-runs')
+    expect(workflow).toContain('commits/${HEAD_SHA}/check-runs?filter=all')
     expect(workflow).toContain('pulls/${PR_NUMBER}/reviews')
     expect(workflow).toContain('CHECK_RUNS_PATH=/tmp/check-runs.json')
     expect(workflow).toContain('PULL_REVIEWS_PATH=/tmp/pull-reviews.json')
+  })
+
+  it('refuses a manual dispatch and pauses CodeRabbit around the Claude review', () => {
+    const workflow = readFileSync(
+      fileURLToPath(new URL('../.github/workflows/claude-review-fallback.yml', import.meta.url)),
+      'utf8'
+    )
+    expect(workflow).toContain('A manual dispatch does not start a review')
+    expect(workflow).toContain("-f body='@coderabbitai pause'")
+    expect(workflow).toContain("-f body='@coderabbitai resume'")
+    expect(workflow).toContain("always() && steps.pause.outputs.resume == 'true'")
+    expect(workflow).toContain('node scripts/coderabbit-limit.mjs --paused')
+    expect(workflow).toContain('node scripts/coderabbit-limit.mjs --confirmed-paused')
+    expect(workflow).toContain('node scripts/coderabbit-limit.mjs --busy')
+    expect(workflow.indexOf('Skip if CodeRabbit is still reviewing this head')).toBeGreaterThan(
+      workflow.indexOf('Pause CodeRabbit for the Claude review')
+    )
+    expect(workflow).toContain('steps.busy.outputs.skip != \'true\'')
+    expect(workflow).toContain('--model claude-opus-5-6 --effort max')
+    expect(workflow).toContain('check-runs?filter=all')
+    expect(workflow).toContain('Claude does not review while CodeRabbit can still review')
+    expect(workflow).toContain('CodeRabbit resumed pull request')
+    expect(workflow).not.toContain('Reviewing anyway')
+    const saveHelper = workflow.indexOf('cp scripts/coderabbit-limit.mjs "$RUNNER_TEMP/coderabbit-limit.mjs"')
+    const reviewCheckout = workflow.indexOf('ref: ${{ steps.pr.outputs.head_sha }}')
+    expect(saveHelper).toBeGreaterThan(-1)
+    expect(reviewCheckout).toBeGreaterThan(saveHelper)
+    expect(workflow).toContain('node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged')
+    expect(workflow).not.toContain(
+      'ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node scripts/coderabbit-limit.mjs --paused'
+    )
+    expect(workflow).not.toContain(
+      'ISSUE_COMMENTS_PATH=/tmp/resume-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --paused'
+    )
+  })
+})
+
+describe('codeRabbitReviewsPaused', () => {
+  it('treats a CodeRabbit pause check or pause comment as paused', () => {
+    expect(
+      checkIndicatesPausedReview({
+        name: 'CodeRabbit',
+        app: { slug: 'coderabbitai' },
+        output: { title: 'Review paused' }
+      })
+    ).toBe(true)
+    expect(
+      commentIndicatesPausedReview({
+        user: { login: 'coderabbitai[bot]' },
+        body: '## Reviews paused'
+      })
+    ).toBe(true)
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: []
+      })
+    ).toBe(false)
+  })
+
+  it('keeps an earlier pause when a later rate-limit notice hides it', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              },
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            updated_at: '2026-12-24T02:00:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+          }
+        ]
+      })
+    ).toBe(true)
+    expect(
+      codeRabbitConfirmsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              },
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            updated_at: '2026-12-24T02:00:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+          }
+        ]
+      })
+    ).toBe(true)
+  })
+
+  it('treats a resume command after an old pause check as not paused', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            created_at: '2026-12-24T02:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai resume'
+          },
+          {
+            id: 3,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+          }
+        ]
+      })
+    ).toBe(false)
+    expect(
+      codeRabbitConfirmsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            created_at: '2026-12-24T02:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai resume'
+          },
+          {
+            id: 3,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+          }
+        ]
+      })
+    ).toBe(false)
+  })
+
+  it('does not let a pause command confirm the pause', () => {
+    expect(
+      codeRabbitConfirmsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            created_at: '2026-12-24T02:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai resume'
+          },
+          {
+            id: 3,
+            created_at: '2026-12-24T03:00:00Z',
+            user: { login: 'github-actions[bot]' },
+            body: '@coderabbitai pause'
+          }
+        ]
+      })
+    ).toBe(false)
+  })
+
+  it('keeps a pause command when the summary was replaced and this head has no pause check', () => {
+    const input = {
+      checks: [
+        {
+          check_runs: [
+            {
+              id: 2,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              completed_at: '2026-12-24T02:00:00Z',
+              output: { title: 'Review rate limited' }
+            }
+          ]
+        }
+      ],
+      comments: [
+        {
+          id: 1,
+          created_at: '2026-12-24T01:00:00Z',
+          user: { login: 'lejio' },
+          body: '@coderabbitai pause'
+        },
+        {
+          id: 3,
+          updated_at: '2026-12-24T02:01:00Z',
+          user: { login: 'coderabbitai[bot]' },
+          body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+        }
+      ]
+    }
+    expect(codeRabbitReviewsPaused(input)).toBe(true)
+    expect(codeRabbitConfirmsPaused(input)).toBe(false)
+  })
+
+  it('treats a later CodeRabbit summary that is not paused as resumed', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 2,
+            updated_at: '2026-12-24T02:00:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Walkthrough'
+          }
+        ]
+      })
+    ).toBe(false)
+  })
+
+  it('keeps the pause when a later finished check arrives and the summary still says paused', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 1,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T01:00:00Z',
+                output: { title: 'Review paused' }
+              },
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review completed' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 3,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '<!-- summarize by coderabbit -->\n## Reviews paused'
+          }
+        ]
+      })
+    ).toBe(true)
+  })
+
+  it('treats a current pause comment as paused even if the latest check is the rate limit', () => {
+    expect(
+      codeRabbitReviewsPaused({
+        checks: [
+          {
+            check_runs: [
+              {
+                id: 2,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:00:00Z',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments: [
+          {
+            id: 3,
+            updated_at: '2026-12-24T02:01:00Z',
+            user: { login: 'coderabbitai[bot]' },
+            body: '## Reviews paused'
+          }
+        ]
+      })
+    ).toBe(true)
+  })
+
+  it('skips Claude when CodeRabbit is still reviewing the head', () => {
+    expect(
+      codeRabbitBusyHead({
+        sha: 'abc',
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                head_sha: 'abc',
+                status: 'in_progress'
+              }
+            ]
+          }
+        ],
+        reviews: []
+      })
+    ).toEqual({ skip: true, reason: 'CodeRabbit is still reviewing abc' })
+    expect(
+      codeRabbitBusyHead({
+        sha: 'abc',
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                head_sha: 'abc',
+                status: 'completed',
+                conclusion: 'success',
+                output: { title: 'Review completed' }
+              }
+            ]
+          }
+        ],
+        reviews: []
+      })
+    ).toEqual({ skip: true, reason: 'CodeRabbit already reviewed abc' })
+    expect(
+      codeRabbitBusyHead({
+        sha: 'abc',
+        checks: [
+          {
+            check_runs: [
+              {
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                head_sha: 'abc',
+                status: 'completed',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        reviews: []
+      })
+    ).toEqual({ skip: false, reason: 'CodeRabbit is not reviewing abc' })
+  })
+
+  it('does not treat the resume command as CodeRabbit acknowledgement', () => {
+    const checks = [
+      {
+        check_runs: [
+          {
+            id: 1,
+            name: 'CodeRabbit',
+            app: { slug: 'coderabbitai' },
+            completed_at: '2026-12-24T01:00:00Z',
+            output: { title: 'Review paused' }
+          }
+        ]
+      }
+    ]
+    const comments = [
+      {
+        id: 2,
+        created_at: '2026-12-24T02:00:00Z',
+        user: { login: 'github-actions[bot]' },
+        body: '@coderabbitai resume'
+      },
+      {
+        id: 3,
+        updated_at: '2026-12-24T01:30:00Z',
+        user: { login: 'coderabbitai[bot]' },
+        body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+      }
+    ]
+    expect(codeRabbitReviewsPaused({ checks, comments })).toBe(false)
+    expect(codeRabbitAcknowledgedResume({ checks, comments })).toBe(false)
+    expect(
+      codeRabbitAcknowledgedResume({
+        checks: [
+          {
+            check_runs: [
+              ...checks[0].check_runs,
+              {
+                id: 4,
+                name: 'CodeRabbit',
+                app: { slug: 'coderabbitai' },
+                completed_at: '2026-12-24T02:01:00Z',
+                output: { title: 'Review rate limited' }
+              }
+            ]
+          }
+        ],
+        comments
+      })
+    ).toBe(true)
+  })
+
+  it('does not acknowledge a resume when a later pause is still confirmed', () => {
+    const input = {
+      checks: [
+        {
+          check_runs: [
+            {
+              id: 3,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              completed_at: '2026-12-24T02:01:00Z',
+              output: { title: 'Review paused' }
+            },
+            {
+              id: 4,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              completed_at: '2026-12-24T02:02:00Z',
+              output: { title: 'Review rate limited' }
+            },
+            {
+              id: 5,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              status: 'completed',
+              conclusion: 'success',
+              completed_at: '2026-12-24T02:03:00Z',
+              output: { title: 'Review completed' }
+            }
+          ]
+        }
+      ],
+      comments: [
+        {
+          id: 2,
+          created_at: '2026-12-24T02:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai resume'
+        },
+        {
+          id: 6,
+          updated_at: '2026-12-24T02:02:30Z',
+          user: { login: 'coderabbitai[bot]' },
+          body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+        }
+      ]
+    }
+    expect(codeRabbitConfirmsPaused(input)).toBe(true)
+    expect(codeRabbitAcknowledgedResume(input)).toBe(false)
+  })
+
+  it('ignores a pause title from another app', () => {
+    expect(
+      checkIndicatesPausedReview({
+        name: 'CodeRabbit',
+        app: { slug: 'other-app' },
+        output: { title: 'Review paused' }
+      })
+    ).toBe(false)
   })
 })

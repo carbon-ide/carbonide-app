@@ -7,8 +7,13 @@ const MARKER_AUTHORS = new Set(['github-actions[bot]'])
 const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
+const PAUSED_CHECK_TITLE = 'Review paused'
+const PAUSED_COMMENT = /reviews paused/i
+const RELAY_DISPATCH_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
+export const CODERABBIT_PAUSE_COMMENT = '@coderabbitai pause'
+export const CODERABBIT_RESUME_COMMENT = '@coderabbitai resume'
 const NON_LIMIT_CHECK_TITLES = new Set([
-  'Review paused',
+  PAUSED_CHECK_TITLE,
   'Review skipped',
   ...FINISHED_CHECK_TITLES
 ])
@@ -98,6 +103,232 @@ export function alreadyReviewedHead(comments, sha, baseSha) {
   )
 }
 
+export function checkIndicatesPausedReview(check) {
+  const name = String(check?.name ?? '')
+  const title = String(check?.title ?? check?.output?.title ?? '')
+  const app = String(check?.app?.slug ?? '')
+  if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
+  return title === PAUSED_CHECK_TITLE
+}
+
+export function commentIndicatesPausedReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  return PAUSED_COMMENT.test(String(comment?.body ?? ''))
+}
+
+function checkTime(check) {
+  return String(check?.completed_at ?? check?.started_at ?? '')
+}
+
+export function latestCodeRabbitCheck(checks) {
+  const runs = flattenCheckRuns(checks).filter(
+    (check) =>
+      String(check?.name ?? '') === 'CodeRabbit' &&
+      String(check?.app?.slug ?? '') === CODERABBIT_APP_SLUG
+  )
+  if (runs.length === 0) return null
+  return runs.sort((left, right) => {
+    const byTime = checkTime(left).localeCompare(checkTime(right))
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+export function latestCodeRabbitComment(comments) {
+  const matches = flattenComments(comments).filter((comment) =>
+    isCodeRabbitLogin(comment?.user?.login)
+  )
+  if (matches.length === 0) return null
+  return matches.sort((left, right) => {
+    const byTime = String(left?.updated_at ?? left?.created_at ?? '').localeCompare(
+      String(right?.updated_at ?? right?.created_at ?? '')
+    )
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+function isCodeRabbitSummary(comment) {
+  return (
+    isCodeRabbitLogin(comment?.user?.login) &&
+    String(comment?.body ?? '').includes('summarize by coderabbit')
+  )
+}
+
+function pauseSignalTime(value) {
+  return String(value ?? '')
+}
+
+function commandText(comment) {
+  return String(comment?.body ?? '').trim()
+}
+
+function isPauseOrResumeCommand(comment) {
+  if (isCodeRabbitLogin(comment?.user?.login)) return false
+  const body = commandText(comment)
+  return body === CODERABBIT_PAUSE_COMMENT || body === CODERABBIT_RESUME_COMMENT
+}
+
+function latestPauseSignal(signals) {
+  if (signals.length === 0) return null
+  signals.sort((left, right) => {
+    const byTime = left.time.localeCompare(right.time)
+    if (byTime !== 0) return byTime
+    return left.id - right.id
+  })
+  return signals.at(-1)
+}
+
+function collectPauseSignals({ checks, comments }, includeCommands) {
+  // Rate-limit notices hide an earlier pause. Pause and resume commands stay
+  // in the conversation after CodeRabbit replaces its summary, so a later
+  // resume command clears an old Review paused check. A finished check does
+  // not clear a pause, because a one-off review can finish while the pull
+  // request stays paused.
+  const signals = []
+  for (const check of flattenCheckRuns(checks)) {
+    if (!checkIndicatesPausedReview(check)) continue
+    signals.push({
+      time: pauseSignalTime(check?.completed_at ?? check?.started_at),
+      id: Number(check?.id ?? 0),
+      paused: true,
+      confirmed: true
+    })
+  }
+  for (const comment of flattenComments(comments)) {
+    if (includeCommands && isPauseOrResumeCommand(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.created_at ?? comment?.updated_at),
+        id: Number(comment?.id ?? 0),
+        paused: commandText(comment) === CODERABBIT_PAUSE_COMMENT,
+        confirmed: false
+      })
+      continue
+    }
+    if (commentIndicatesPausedReview(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+        id: Number(comment?.id ?? 0),
+        paused: true,
+        confirmed: true
+      })
+      continue
+    }
+    if (!isCodeRabbitSummary(comment)) continue
+    if (commentIndicatesRateLimit(comment?.body)) continue
+    signals.push({
+      time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+      id: Number(comment?.id ?? 0),
+      paused: false,
+      confirmed: false
+    })
+  }
+  return latestPauseSignal(signals)
+}
+
+export function codeRabbitConfirmsPaused(input) {
+  // Only CodeRabbit's own pause check or pause comment confirms the pause.
+  // A pause command does not confirm itself, and a later resume command
+  // keeps an older Review paused check from confirming a new pause.
+  const latest = collectPauseSignals(input, true)
+  return Boolean(latest?.paused && latest?.confirmed)
+}
+
+export function codeRabbitReviewsPaused(input) {
+  return Boolean(collectPauseSignals(input, true)?.paused)
+}
+
+function latestResumeCommand(comments) {
+  const matches = flattenComments(comments).filter(
+    (comment) =>
+      !isCodeRabbitLogin(comment?.user?.login) &&
+      commandText(comment) === CODERABBIT_RESUME_COMMENT
+  )
+  if (matches.length === 0) return null
+  return matches.sort((left, right) => {
+    const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
+      String(right?.created_at ?? right?.updated_at ?? '')
+    )
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+function signalIsAfter(time, id, command) {
+  const commandTime = String(command?.created_at ?? command?.updated_at ?? '')
+  const byTime = String(time ?? '').localeCompare(commandTime)
+  if (byTime !== 0) return byTime > 0
+  return Number(id ?? 0) > Number(command?.id ?? 0)
+}
+
+export function codeRabbitAcknowledgedResume(input) {
+  // The resume command stays in the conversation and clears a stale pause
+  // check for the next run. It does not prove CodeRabbit resumed. The resume
+  // poll waits for a newer CodeRabbit check or comment. If CodeRabbit confirms
+  // a pause after that command, a later rate-limit notice or finished review
+  // does not clear the pause.
+  const checks = input?.checks
+  const comments = input?.comments
+  const command = latestResumeCommand(comments)
+  if (!command) return false
+  if (codeRabbitConfirmsPaused({ checks, comments })) return false
+  const signals = []
+  for (const check of flattenCheckRuns(checks)) {
+    if (
+      String(check?.name ?? '') !== 'CodeRabbit' ||
+      String(check?.app?.slug ?? '') !== CODERABBIT_APP_SLUG
+    ) {
+      continue
+    }
+    const time = checkTime(check)
+    if (!signalIsAfter(time, check?.id, command)) continue
+    signals.push({
+      time,
+      id: Number(check?.id ?? 0),
+      paused: checkIndicatesPausedReview(check)
+    })
+  }
+  for (const comment of flattenComments(comments)) {
+    if (!isCodeRabbitLogin(comment?.user?.login)) continue
+    const time = String(comment?.updated_at ?? comment?.created_at ?? '')
+    if (!signalIsAfter(time, comment?.id, command)) continue
+    signals.push({
+      time,
+      id: Number(comment?.id ?? 0),
+      paused: commentIndicatesPausedReview(comment)
+    })
+  }
+  const latest = latestPauseSignal(signals)
+  return Boolean(latest && !latest.paused)
+}
+
+export function checkIndicatesUnfinishedReview(check, sha) {
+  const head = String(sha ?? '')
+  const name = String(check?.name ?? '')
+  const app = String(check?.app?.slug ?? '')
+  const status = String(check?.status ?? '')
+  const checkHead = String(check?.head_sha ?? '')
+  if (!head) return false
+  if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
+  if (!status || status === 'completed') return false
+  if (checkHead && checkHead !== head) return false
+  return true
+}
+
+export function codeRabbitBusyHead({ checks, reviews, sha }) {
+  const head = String(sha ?? '')
+  if (!head) return { skip: false, reason: 'missing head sha' }
+  if (codeRabbitFinishedHead({ checks, reviews, sha: head })) {
+    return { skip: true, reason: `CodeRabbit already reviewed ${head}` }
+  }
+  if (flattenCheckRuns(checks).some((check) => checkIndicatesUnfinishedReview(check, head))) {
+    return { skip: true, reason: `CodeRabbit is still reviewing ${head}` }
+  }
+  return { skip: false, reason: `CodeRabbit is not reviewing ${head}` }
+}
+
 export function reviewedHeadDecision({ issueComments, checks, reviews, sha, baseSha }) {
   const head = String(sha ?? '')
   const base = String(baseSha ?? '')
@@ -163,11 +394,15 @@ function run(prNumber, headSha, reason) {
 
 export function decideFallback({ eventName, payload }) {
   if (eventName === 'workflow_dispatch') {
+    const sender = String(payload?.sender?.login ?? '')
+    if (!RELAY_DISPATCH_LOGINS.has(sender)) {
+      return skip('manual workflow dispatch does not start a Claude review')
+    }
     const prNumber = Number(payload?.inputs?.pr_number)
     if (!Number.isInteger(prNumber) || prNumber < 1) {
       return skip('workflow_dispatch is missing a pull request number')
     }
-    return run(prNumber, null, 'manual dispatch')
+    return run(prNumber, null, 'CodeRabbit rate-limit check relay')
   }
 
   if (eventName === 'issue_comment') {
@@ -254,9 +489,83 @@ function mainDedup() {
   writeDedupOutputs(decision)
 }
 
+function mainPaused(confirmOnly) {
+  const input = {
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH)
+  }
+  const paused = confirmOnly ? codeRabbitConfirmsPaused(input) : codeRabbitReviewsPaused(input)
+  console.log(paused ? 'CodeRabbit reviews are paused' : 'CodeRabbit reviews are not paused')
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `paused=${paused ? 'true' : 'false'}\n`)
+  }
+  process.exit(paused ? 0 : 1)
+}
+
+function mainResumeAcknowledged() {
+  const acknowledged = codeRabbitAcknowledgedResume({
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH)
+  })
+  console.log(
+    acknowledged
+      ? 'CodeRabbit acknowledged the resume'
+      : 'CodeRabbit has not acknowledged the resume'
+  )
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `resumed=${acknowledged ? 'true' : 'false'}\n`)
+  }
+  process.exit(acknowledged ? 0 : 1)
+}
+
+function mainBusy() {
+  const decision = codeRabbitBusyHead({
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    reviews: readJson(process.env.PULL_REVIEWS_PATH),
+    sha: process.env.HEAD_SHA
+  })
+  console.log(decision.reason)
+  writeDedupOutputs(decision)
+}
+
+function mainExportThreads() {
+  const threadsPath = process.env.REVIEW_THREADS_PATH
+  if (!threadsPath) {
+    console.error('REVIEW_THREADS_PATH is required')
+    process.exit(1)
+  }
+  const graphqlPath = process.env.REVIEW_THREAD_GRAPHQL_PATH
+  const threads = graphqlPath
+    ? exportReviewThreads(JSON.parse(readFileSync(graphqlPath, 'utf8')))
+    : trimReviewThreads(readComments(process.env.REVIEW_COMMENTS_PATH))
+  writeFileSync(threadsPath, JSON.stringify(threads))
+}
+
 function main() {
+  if (process.argv.includes('--export-threads')) {
+    mainExportThreads()
+    return
+  }
   if (process.argv.includes('--dedup')) {
     mainDedup()
+    return
+  }
+  if (process.argv.includes('--confirmed-paused')) {
+    mainPaused(true)
+    return
+  }
+  if (process.argv.includes('--paused')) {
+    mainPaused(false)
+    return
+  }
+  if (process.argv.includes('--busy')) {
+    mainBusy()
+    return
+  }
+  if (process.argv.includes('--resume-acknowledged')) {
+    mainResumeAcknowledged()
     return
   }
 
