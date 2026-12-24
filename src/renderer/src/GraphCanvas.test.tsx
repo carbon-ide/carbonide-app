@@ -304,6 +304,35 @@ describe('GraphCanvas', () => {
     expect(pages?.getAttribute('style') ?? '').toContain('translate(12px,24px)')
   })
 
+  it('puts moved cards back on their defaults when Reset layout is saved', async () => {
+    const onLayoutChange = vi.fn().mockResolvedValue(undefined)
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas
+          snapshot={SNAPSHOT}
+          layout={{ version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }}
+          onLayoutChange={onLayoutChange}
+        />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
+    })
+    const moved = document.querySelector('.react-flow__node[data-id="cap:pages"]')
+    expect(moved?.getAttribute('style') ?? '').toContain('translate(40px,80px)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
+    await waitFor(() => {
+      expect(onLayoutChange).toHaveBeenCalledWith('app', {})
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeDisabled()
+    })
+    const pages = document.querySelector('.react-flow__node[data-id="cap:pages"]')
+    expect(pages?.getAttribute('style') ?? '').toContain('translate(0px,130px)')
+  })
+
   it('puts moved cards back when Reset layout cannot be saved', async () => {
     const onLayoutChange = vi.fn().mockRejectedValue(new Error('The layout could not be saved.'))
     render(

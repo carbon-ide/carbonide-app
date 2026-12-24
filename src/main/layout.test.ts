@@ -31,6 +31,21 @@ describe('personal layout files', () => {
     expect(readFileSync(layoutFilePath(userData, first), 'utf8')).toContain('"version": 4')
   })
 
+  it('clears one canvas on reset and keeps the other canvases', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    writeProjectLayoutCanvas(userData, root, 'app', { 'cap:pages': [12, 34] })
+    writeProjectLayoutCanvas(userData, root, 'feat:pages:blog', { 'route:/blog': [9, 9] })
+
+    const reset = writeProjectLayoutCanvas(userData, root, 'app', {})
+    expect(reset.canvases.app).toBeUndefined()
+    expect(reset.canvases['feat:pages:blog']?.['route:/blog']).toEqual([9, 9])
+    expect(readProjectLayout(userData, root).canvases.app).toBeUndefined()
+    expect(readProjectLayout(userData, root).canvases['feat:pages:blog']?.['route:/blog']).toEqual([
+      9, 9
+    ])
+  })
+
   it('writes a late save to the named project after a switch', () => {
     const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
     const first = mkdtempSync(join(tmpdir(), 'carbonide-project-a-'))

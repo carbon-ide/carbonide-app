@@ -450,9 +450,12 @@ describe('Scene', () => {
   })
 
   it('keeps Next.js grouping strings out of the canvas', () => {
-    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'scene.ts'), 'utf8')
-    for (const token of ['pages', 'api', 'shared', 'app/', 'src/app/']) {
-      expect(source).not.toContain(token)
+    const dir = dirname(fileURLToPath(import.meta.url))
+    for (const file of ['scene.ts', 'defaultLayout.ts']) {
+      const source = readFileSync(join(dir, file), 'utf8')
+      for (const token of ['pages', 'api', 'shared', 'app/', 'src/app/']) {
+        expect(source).not.toContain(token)
+      }
     }
   })
 })

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,9 +12,10 @@ vi.mock('./GraphCanvas', () => ({
     onLayoutChange
   }: {
     snapshot: GraphSnapshot
-    onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void
+    onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void | Promise<void>
   }) => {
     const scene = new Scene(snapshot.graph)
+    const [resetOutcome, setResetOutcome] = useState('')
     return (
       <div>
         {scene.visibleIds().map((id) => (
@@ -29,6 +31,18 @@ vi.mock('./GraphCanvas', () => ({
         >
           Save layout
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            void Promise.resolve(onLayoutChange('app', {})).then(
+              () => setResetOutcome('resolved'),
+              () => setResetOutcome('rejected')
+            )
+          }}
+        >
+          Reset layout
+        </button>
+        <span data-testid="reset-outcome">{resetOutcome}</span>
       </div>
     )
   }
@@ -382,6 +396,11 @@ describe('ProductWindow', () => {
       screen.getByText('Saved positions use a newer format and were left unchanged at /tmp/layout.json.')
     ).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(window.carbonide.layout.set).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Reset layout' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('reset-outcome')).toHaveTextContent('resolved')
+    })
     expect(window.carbonide.layout.set).not.toHaveBeenCalled()
   })
 
