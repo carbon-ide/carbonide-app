@@ -21,6 +21,13 @@ export const EDGE_KINDS = ['wraps', 'imports', 'calls', 'styles', 'contains'] as
 
 export type EdgeKind = (typeof EDGE_KINDS)[number]
 
+export const GROUP_KINDS = ['cap', 'feat'] as const
+
+export type GroupKind = (typeof GROUP_KINDS)[number]
+
+/** Feature key used when a file-level node has no URL or folder segment. */
+export const ROOT_FEATURE = '(root)'
+
 /**
  * Node ids come from paths, URLs, and names. They do not include the project root.
  *
@@ -44,6 +51,7 @@ export type GraphNode = {
   badges: string[]
   parent: string | null
   showOnApp: boolean
+  group: string | null
 }
 
 export type GraphEdge = {
@@ -53,9 +61,21 @@ export type GraphEdge = {
   label: string
 }
 
+/**
+ * Group ids are `cap:<key>` and `feat:<cap key>:<key>`. A feature's parent is
+ * the matching capability id. The canvas drills and restores layouts from these ids.
+ */
+export type GraphGroup = {
+  id: string
+  kind: GroupKind
+  label: string
+  parent: string | null
+}
+
 export type Graph = {
   nodes: GraphNode[]
   edges: GraphEdge[]
+  groups: GraphGroup[]
 }
 
 export type GraphSnapshot = {
@@ -75,7 +95,7 @@ export type LayoutFile = {
 
 export const LAYOUT_VERSION = 3
 
-export const EMPTY_GRAPH: Graph = { nodes: [], edges: [] }
+export const EMPTY_GRAPH: Graph = { nodes: [], edges: [], groups: [] }
 
 export function isNodeKind(value: unknown): value is NodeKind {
   return typeof value === 'string' && (NODE_KINDS as readonly string[]).includes(value)
@@ -83,6 +103,10 @@ export function isNodeKind(value: unknown): value is NodeKind {
 
 export function isEdgeKind(value: unknown): value is EdgeKind {
   return typeof value === 'string' && (EDGE_KINDS as readonly string[]).includes(value)
+}
+
+export function isGroupKind(value: unknown): value is GroupKind {
+  return typeof value === 'string' && (GROUP_KINDS as readonly string[]).includes(value)
 }
 
 export function isGraphNode(value: unknown): value is GraphNode {
@@ -101,7 +125,8 @@ export function isGraphNode(value: unknown): value is GraphNode {
     Array.isArray(node.badges) &&
     node.badges.every((badge) => typeof badge === 'string') &&
     (node.parent === null || typeof node.parent === 'string') &&
-    typeof node.showOnApp === 'boolean'
+    typeof node.showOnApp === 'boolean' &&
+    (node.group === null || (typeof node.group === 'string' && node.group.length > 0))
   )
 }
 
@@ -118,17 +143,79 @@ export function isGraphEdge(value: unknown): value is GraphEdge {
   )
 }
 
+export function isGraphGroup(value: unknown): value is GraphGroup {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const group = value as GraphGroup
+  return (
+    typeof group.id === 'string' &&
+    group.id.length > 0 &&
+    isGroupKind(group.kind) &&
+    typeof group.label === 'string' &&
+    (group.parent === null || (typeof group.parent === 'string' && group.parent.length > 0))
+  )
+}
+
 export function isGraph(value: unknown): value is Graph {
   if (!value || typeof value !== 'object') {
     return false
   }
   const graph = value as Graph
-  return (
-    Array.isArray(graph.nodes) &&
-    graph.nodes.every(isGraphNode) &&
-    Array.isArray(graph.edges) &&
-    graph.edges.every(isGraphEdge)
-  )
+  if (
+    !Array.isArray(graph.nodes) ||
+    !graph.nodes.every(isGraphNode) ||
+    !Array.isArray(graph.edges) ||
+    !graph.edges.every(isGraphEdge) ||
+    !Array.isArray(graph.groups) ||
+    !graph.groups.every(isGraphGroup)
+  ) {
+    return false
+  }
+
+  const groups = new Map<string, GraphGroup>()
+  for (const group of graph.groups) {
+    if (groups.has(group.id)) {
+      return false
+    }
+    groups.set(group.id, group)
+  }
+
+  for (const group of graph.groups) {
+    if (group.kind === 'cap') {
+      if (group.parent !== null || capabilityKeyFromId(group.id) === undefined) {
+        return false
+      }
+      continue
+    }
+    if (group.parent === null) {
+      return false
+    }
+    const parent = groups.get(group.parent)
+    const parentKey = parent ? capabilityKeyFromId(parent.id) : undefined
+    if (!parent || parent.kind !== 'cap' || parentKey === undefined) {
+      return false
+    }
+    const prefix = `feat:${parentKey}:`
+    if (!group.id.startsWith(prefix) || group.id.length <= prefix.length) {
+      return false
+    }
+  }
+
+  for (const node of graph.nodes) {
+    if (node.group === null) {
+      continue
+    }
+    if (!isFileLevel(node.kind)) {
+      return false
+    }
+    const group = groups.get(node.group)
+    if (!group || group.kind !== 'feat') {
+      return false
+    }
+  }
+
+  return true
 }
 
 export function isGraphSnapshot(value: unknown): value is GraphSnapshot {
@@ -167,6 +254,17 @@ export function isLayoutPositions(value: unknown): value is LayoutPositions {
 
 export function nodeById(graph: Graph, id: string): GraphNode | undefined {
   return graph.nodes.find((node) => node.id === id)
+}
+
+export function groupById(graph: Graph, id: string): GraphGroup | undefined {
+  return graph.groups.find((group) => group.id === id)
+}
+
+function capabilityKeyFromId(id: string): string | undefined {
+  if (!id.startsWith('cap:') || id.length <= 4) {
+    return undefined
+  }
+  return id.slice(4)
 }
 
 export function isFileLevel(kind: NodeKind): boolean {

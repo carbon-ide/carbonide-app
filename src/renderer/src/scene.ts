@@ -1,22 +1,23 @@
 import {
+  EMPTY_GRAPH,
+  groupById,
   isFileLevel,
   isSymbol,
   nodeById,
   type Graph,
   type GraphEdge,
+  type GraphGroup,
   type GraphNode,
   type LayoutPositions,
   type NodeKind
-} from '../../shared/graph'
+} from './graph'
 
-export const ROOT_FEATURE = '(root)'
-
-export type CapKind = 'pages' | 'api' | 'shared'
+export { ROOT_FEATURE } from './graph'
 
 export type Focus =
   | { type: 'app' }
-  | { type: 'cap'; cap: CapKind }
-  | { type: 'feature'; cap: CapKind; key: string }
+  | { type: 'cap'; cap: string }
+  | { type: 'feature'; cap: string; key: string }
   | { type: 'file'; id: string }
   | { type: 'symbol'; id: string }
 
@@ -33,8 +34,6 @@ export type GroupInfo = {
   snippet: string
 }
 
-const CAPS: CapKind[] = ['pages', 'api', 'shared']
-
 export class Scene {
   graph: Graph
   stack: Focus[]
@@ -44,7 +43,7 @@ export class Scene {
   private nodeIdsBeforeReplace: Set<string> | null
   private userPlaced: Set<string>
 
-  constructor(graph: Graph = { nodes: [], edges: [] }) {
+  constructor(graph: Graph = EMPTY_GRAPH) {
     this.graph = graph
     this.stack = [{ type: 'app' }]
     this.positions = {}
@@ -114,16 +113,21 @@ export class Scene {
   }
 
   drill(id: string): void {
-    const cap = parseCapId(id)
-    if (cap) {
-      this.stack.push({ type: 'cap', cap })
-      this.activateCanvas(this.canvasKey())
+    const group = groupById(this.graph, id)
+    if (group?.kind === 'cap') {
+      const cap = capabilityKey(group)
+      if (cap) {
+        this.stack.push({ type: 'cap', cap })
+        this.activateCanvas(this.canvasKey())
+      }
       return
     }
-    const feat = parseFeatId(id)
-    if (feat) {
-      this.stack.push({ type: 'feature', cap: feat.cap, key: feat.key })
-      this.activateCanvas(this.canvasKey())
+    if (group?.kind === 'feat') {
+      const feature = featureFocus(this.graph, group)
+      if (feature) {
+        this.stack.push({ type: 'feature', cap: feature.cap, key: feature.key })
+        this.activateCanvas(this.canvasKey())
+      }
       return
     }
     const node = nodeById(this.graph, id)
@@ -196,27 +200,34 @@ export class Scene {
   }
 
   groupInfo(id: string): GroupInfo | undefined {
-    const cap = parseCapId(id)
-    if (cap) {
+    const group = groupById(this.graph, id)
+    if (!group) {
+      return undefined
+    }
+    if (group.kind === 'cap') {
+      const cap = capabilityKey(group)
+      if (!cap) {
+        return undefined
+      }
       return {
         id,
         kind: 'cap',
-        label: capLabel(cap),
+        label: group.label,
         leafCount: this.capMembers(cap).length,
         snippet: cap
       }
     }
-    const feat = parseFeatId(id)
-    if (feat) {
-      return {
-        id,
-        kind: 'feat',
-        label: feat.key,
-        leafCount: this.featureLeaves(feat.cap, feat.key).length,
-        snippet: `${feat.cap}/${feat.key}`
-      }
+    const feature = featureFocus(this.graph, group)
+    if (!feature) {
+      return undefined
     }
-    return undefined
+    return {
+      id,
+      kind: 'feat',
+      label: group.label,
+      leafCount: this.featureLeaves(feature.cap, feature.key).length,
+      snippet: `${feature.cap}/${feature.key}`
+    }
   }
 
   node(id: string): GraphNode | undefined {
@@ -228,10 +239,10 @@ export class Scene {
       return 'App'
     }
     if (focus.type === 'cap') {
-      return capLabel(focus.cap)
+      return groupById(this.graph, `cap:${focus.cap}`)?.label ?? focus.cap
     }
     if (focus.type === 'feature') {
-      return focus.key
+      return groupById(this.graph, `feat:${focus.cap}:${focus.key}`)?.label ?? focus.key
     }
     return nodeById(this.graph, focus.id)?.label ?? focus.id
   }
@@ -254,26 +265,40 @@ export class Scene {
   }
 
   private capIds(): string[] {
-    return CAPS.filter((cap) => this.capMembers(cap).length > 0).map((cap) => `cap:${cap}`)
+    return this.graph.groups
+      .filter((group) => group.kind === 'cap')
+      .map((group) => capabilityKey(group))
+      .filter((cap): cap is string => cap !== undefined && this.capMembers(cap).length > 0)
+      .map((cap) => `cap:${cap}`)
   }
 
-  private featureIds(cap: CapKind): string[] {
-    const features = new Set<string>()
-    for (const node of this.capMembers(cap)) {
-      features.add(featureKey(cap, node))
-    }
-    return [...features].sort().map((key) => `feat:${cap}:${key}`)
+  private featureIds(cap: string): string[] {
+    const parent = `cap:${cap}`
+    return this.graph.groups
+      .filter((group) => group.kind === 'feat' && group.parent === parent)
+      .map((group) => featureFocus(this.graph, group))
+      .filter((feature): feature is { cap: string; key: string } => {
+        return feature !== undefined && this.featureLeaves(feature.cap, feature.key).length > 0
+      })
+      .map((feature) => `feat:${feature.cap}:${feature.key}`)
+      .sort()
   }
 
-  private featureLeaves(cap: CapKind, key: string): string[] {
-    return this.capMembers(cap)
-      .filter((node) => featureKey(cap, node) === key)
+  private featureLeaves(cap: string, key: string): string[] {
+    const groupId = `feat:${cap}:${key}`
+    return this.graph.nodes
+      .filter((node) => node.group === groupId)
       .map((node) => node.id)
       .sort()
   }
 
-  private capMembers(cap: CapKind): GraphNode[] {
-    return this.graph.nodes.filter((node) => nodeCap(node) === cap)
+  private capMembers(cap: string): GraphNode[] {
+    const featureIds = new Set(
+      this.graph.groups
+        .filter((group) => group.kind === 'feat' && group.parent === `cap:${cap}`)
+        .map((group) => group.id)
+    )
+    return this.graph.nodes.filter((node) => node.group !== null && featureIds.has(node.group))
   }
 
   private fileSymbols(fileId: string): string[] {
@@ -475,135 +500,27 @@ export function isGroupId(id: string): boolean {
   return id.startsWith('cap:') || id.startsWith('feat:')
 }
 
-function parseCapId(id: string): CapKind | undefined {
-  if (!id.startsWith('cap:')) {
+function capabilityKey(group: GraphGroup): string | undefined {
+  if (group.kind !== 'cap' || !group.id.startsWith('cap:') || group.id.length <= 4) {
     return undefined
   }
-  const cap = id.slice(4)
-  if (cap === 'pages' || cap === 'api' || cap === 'shared') {
-    return cap
-  }
-  return undefined
+  return group.id.slice(4)
 }
 
-function parseFeatId(id: string): { cap: CapKind; key: string } | undefined {
-  if (!id.startsWith('feat:')) {
+function featureFocus(graph: Graph, group: GraphGroup): { cap: string; key: string } | undefined {
+  if (group.kind !== 'feat' || !group.parent) {
     return undefined
   }
-  const rest = id.slice(5)
-  const split = rest.indexOf(':')
-  if (split < 0) {
+  const parent = groupById(graph, group.parent)
+  const cap = parent ? capabilityKey(parent) : undefined
+  if (!cap) {
     return undefined
   }
-  const cap = rest.slice(0, split)
-  if (cap !== 'pages' && cap !== 'api' && cap !== 'shared') {
+  const prefix = `feat:${cap}:`
+  if (!group.id.startsWith(prefix) || group.id.length <= prefix.length) {
     return undefined
   }
-  return { cap, key: rest.slice(split + 1) }
-}
-
-function capLabel(cap: CapKind): string {
-  if (cap === 'pages') {
-    return 'Pages'
-  }
-  if (cap === 'api') {
-    return 'API'
-  }
-  return 'Shared'
-}
-
-function nodeCap(node: GraphNode): CapKind | undefined {
-  if (node.kind === 'route' || node.kind === 'layout' || node.kind === 'convention' || node.kind === 'slot') {
-    return 'pages'
-  }
-  if (node.kind === 'endpoint' || node.kind === 'middleware') {
-    return 'api'
-  }
-  if (
-    (node.kind === 'module' ||
-      node.kind === 'content' ||
-      node.kind === 'style' ||
-      node.kind === 'config' ||
-      node.kind === 'asset') &&
-    node.showOnApp
-  ) {
-    return 'shared'
-  }
-  return undefined
-}
-
-function featureKey(cap: CapKind, node: GraphNode): string {
-  if (cap === 'pages') {
-    return pagesFeatureKey(node)
-  }
-  if (cap === 'api') {
-    return apiFeatureKey(node)
-  }
-  return sharedFeatureKey(node)
-}
-
-function pagesFeatureKey(node: GraphNode): string {
-  if (node.kind === 'route') {
-    return urlSegments(node.label)[0] ?? ROOT_FEATURE
-  }
-  if (node.kind === 'layout' || node.kind === 'convention' || node.kind === 'slot') {
-    return fileAppSegments(node.file)?.[0] ?? ROOT_FEATURE
-  }
-  return ROOT_FEATURE
-}
-
-function apiFeatureKey(node: GraphNode): string {
-  if (node.kind === 'endpoint') {
-    const segs = urlSegments(node.label)
-    if (segs[0] === 'api') {
-      return segs[1] ?? ROOT_FEATURE
-    }
-    return segs[0] ?? ROOT_FEATURE
-  }
-  return ROOT_FEATURE
-}
-
-function sharedFeatureKey(node: GraphNode): string {
-  const file = node.file
-  if (!file) {
-    return ROOT_FEATURE
-  }
-  const first = file.split('/').find((seg) => seg.length > 0 && seg !== '.')
-  return first ?? ROOT_FEATURE
-}
-
-function urlSegments(label: string): string[] {
-  return label
-    .replace(/^\/+|\/+$/g, '')
-    .split('/')
-    .filter((seg) => seg.length > 0)
-}
-
-function fileAppSegments(file: string | null): string[] | undefined {
-  if (!file) {
-    return undefined
-  }
-  const rest =
-    file.startsWith('src/app/')
-      ? file.slice('src/app/'.length)
-      : file.startsWith('app/')
-        ? file.slice('app/'.length)
-        : file.startsWith('src/pages/')
-          ? file.slice('src/pages/'.length)
-          : file.startsWith('pages/')
-            ? file.slice('pages/'.length)
-            : undefined
-  if (rest === undefined) {
-    return undefined
-  }
-  const dir = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/')) : ''
-  return dir
-    .split('/')
-    .filter((seg) => seg.length > 0 && seg !== '.' && !isRouteGroup(seg))
-}
-
-function isRouteGroup(seg: string): boolean {
-  return seg.startsWith('(') && seg.endsWith(')') && !seg.startsWith('(.')
+  return { cap, key: group.id.slice(prefix.length) }
 }
 
 function edgeMatches(focus: Focus, kind: GraphEdge['kind']): boolean {
@@ -640,4 +557,3 @@ function kindColumn(kind: NodeKind): number {
   }
   return 5
 }
-
