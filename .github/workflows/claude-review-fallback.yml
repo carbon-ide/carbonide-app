@@ -244,36 +244,47 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
-          gh api graphql --paginate --slurp \
-            -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
-              repository(owner: $owner, name: $name) {
-                pullRequest(number: $number) {
-                  comments(first: 100, after: $endCursor) {
-                    pageInfo { hasNextPage endCursor }
-                    nodes {
-                      author { login }
-                      body
-                      userContentEdits(first: 50) {
-                        nodes { editedAt diff }
+          fetch_to() {
+            local dest=$1
+            shift
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
+                return 0
+              fi
+              rm -f "${dest}.attempt"
+              sleep 5
+            done
+            return 1
+          }
+          load_pause_state() {
+            fetch_to /tmp/pause-check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
+            fetch_to /tmp/pause-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            fetch_to /tmp/pause-comment-edits.json graphql --paginate --slurp \
+              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    comments(first: 100, after: $endCursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        author { login }
+                        body
+                        userContentEdits(first: 50) {
+                          nodes { editedAt diff }
+                        }
                       }
                     }
                   }
                 }
-              }
-            }' \
-            -f owner="${GITHUB_REPOSITORY_OWNER}" \
-            -f name="${GITHUB_REPOSITORY#*/}" \
-            -F number="$PR_NUMBER" > /tmp/pause-comment-edits.json
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/pause-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
-          '
-          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+              }' \
+              -f owner="${GITHUB_REPOSITORY_OWNER}" \
+              -f name="${GITHUB_REPOSITORY#*/}" \
+              -F number="$PR_NUMBER" || return 1
+          }
+          load_pause_state
+          PERMISSION_COMMENT_PATHS=/tmp/pause-comments.json \
+            PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
             PERMISSIONS_PATH=/tmp/permissions.json \
             FAILED_LOGINS_PATH=/tmp/failed-logins.json \
             node scripts/coderabbit-limit.mjs --lookup-permissions
@@ -310,38 +321,28 @@ jobs:
             echo "A pause from this workflow is already on pull request ${PR_NUMBER}"
             echo "resume=true" >> "$GITHUB_OUTPUT"
           else
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'
             if [ "$paused" = true ] && [ "$owns" != true ]; then
               echo "A person already paused pull request ${PR_NUMBER}, so it stays paused after this run"
               echo "resume=false" >> "$GITHUB_OUTPUT"
             else
               echo "resume=true" >> "$GITHUB_OUTPUT"
             fi
+            posted_pause=false
+            for _ in 1 2 3 4 5; do
+              if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai pause'; then
+                posted_pause=true
+                break
+              fi
+              sleep 5
+            done
+            if [ "$posted_pause" != true ]; then
+              echo "Could not post the pause command on pull request ${PR_NUMBER}"
+              exit 1
+            fi
           fi
           for _ in $(seq 1 18); do
             sleep 10
-            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" > /tmp/pause-check-runs.json
-            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/pause-comments.json
-            gh api graphql --paginate --slurp \
-              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
-                repository(owner: $owner, name: $name) {
-                  pullRequest(number: $number) {
-                    comments(first: 100, after: $endCursor) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes {
-                        author { login }
-                        body
-                        userContentEdits(first: 50) {
-                          nodes { editedAt diff }
-                        }
-                      }
-                    }
-                  }
-                }
-              }' \
-              -f owner="${GITHUB_REPOSITORY_OWNER}" \
-              -f name="${GITHUB_REPOSITORY#*/}" \
-              -F number="$PR_NUMBER" > /tmp/pause-comment-edits.json
+            load_pause_state
             COMMENTS_PATH=/tmp/pause-comments.json PERMISSIONS_PATH=/tmp/permissions.json node scripts/coderabbit-limit.mjs --annotate-permissions
             if CHECK_RUNS_PATH=/tmp/pause-check-runs.json ISSUE_COMMENTS_PATH=/tmp/pause-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/pause-comment-edits.json node scripts/coderabbit-limit.mjs --confirmed-paused; then
               echo "CodeRabbit paused pull request ${PR_NUMBER}"
@@ -564,7 +565,7 @@ jobs:
           <!-- claude-review-fallback:${HEAD_SHA}:${BASE_SHA} -->"
 
       - name: Record that Claude did not review this head
-        if: always() && steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success' && steps.busy.outputs.skip != 'true' && (steps.review.outcome != 'success' || steps.review.outputs.execution_file == '')
+        if: always() && steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome != 'skipped' && steps.busy.outputs.skip != 'true' && (steps.review.outcome != 'success' || steps.review.outputs.execution_file == '')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
@@ -573,8 +574,12 @@ jobs:
         run: |
           set -euo pipefail
           marker="<!-- claude-review-fallback-failed:${HEAD_SHA}:${BASE_SHA} -->"
+          reason="Claude did not finish a review of \`${HEAD_SHA}\` against \`${BASE_SHA}\`. Two failures in an hour stop another attempt on this commit."
+          if [ "${{ steps.pause.outcome }}" = "failure" ]; then
+            reason="Claude did not review \`${HEAD_SHA}\` because the CodeRabbit pause could not be confirmed. Two failures in an hour stop another attempt on this commit."
+          fi
           gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            -f body="Claude did not finish a review of \`${HEAD_SHA}\` against \`${BASE_SHA}\`. Two failures in an hour stop another attempt on this commit.
+            -f body="${reason}
           ${marker}"
 
       - name: Start the review loop after the Claude review
@@ -642,14 +647,8 @@ jobs:
             echo "Could not read summary edits before resuming CodeRabbit"
             exit 1
           fi
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/resume-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const logins = [...new Set(comments.map((comment) => comment?.user?.login).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
-          '
-          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+          PERMISSION_COMMENT_PATHS=/tmp/resume-comments.json \
+            PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
             PERMISSIONS_PATH=/tmp/permissions.json \
             FAILED_LOGINS_PATH=/tmp/failed-logins.json \
             node "$RUNNER_TEMP/coderabbit-limit.mjs" --lookup-permissions
@@ -704,6 +703,122 @@ jobs:
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai review' || echo "Could not ask CodeRabbit to review ${current_sha}"
             echo "Asked CodeRabbit to review ${current_sha}"
           fi
+          if [ "$resumed" = true ]; then
+            exit 0
+          fi
+          note_resume_failure
+          echo "CodeRabbit did not confirm the resume on pull request ${PR_NUMBER}"
+          exit 1
+
+      - name: Resume a pause this workflow left behind
+        if: always() && steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          fetch_to() {
+            local dest=$1
+            shift
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if gh api "$@" > "${dest}.attempt"; then
+                mv "${dest}.attempt" "$dest"
+                return 0
+              fi
+              rm -f "${dest}.attempt"
+              sleep 5
+            done
+            return 1
+          }
+          note_resume_failure() {
+            local run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="CodeRabbit may still be paused on this pull request because the resume could not be sent. A \`@coderabbitai resume\` comment lifts that pause. [Run log](${run_url})" || true
+          }
+          if ! fetch_to /tmp/leftover-check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all"; then
+            note_resume_failure
+            echo "Could not read CodeRabbit checks before resuming a leftover pause"
+            exit 1
+          fi
+          if ! fetch_to /tmp/leftover-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"; then
+            note_resume_failure
+            echo "Could not read pull request comments before resuming a leftover pause"
+            exit 1
+          fi
+          if ! fetch_to /tmp/leftover-comment-edits.json graphql --paginate --slurp \
+            -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  comments(first: 100, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      author { login }
+                      body
+                      userContentEdits(first: 50) {
+                        nodes { editedAt diff }
+                      }
+                    }
+                  }
+                }
+              }
+            }' \
+            -f owner="${GITHUB_REPOSITORY_OWNER}" \
+            -f name="${GITHUB_REPOSITORY#*/}" \
+            -F number="$PR_NUMBER"; then
+            note_resume_failure
+            echo "Could not read summary edits before resuming a leftover pause"
+            exit 1
+          fi
+          PERMISSION_COMMENT_PATHS=/tmp/leftover-comments.json \
+            PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+            PERMISSIONS_PATH=/tmp/permissions.json \
+            FAILED_LOGINS_PATH=/tmp/failed-logins.json \
+            node "$RUNNER_TEMP/coderabbit-limit.mjs" --lookup-permissions
+          COMMENTS_PATH=/tmp/leftover-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --annotate-permissions
+          if ! ISSUE_COMMENTS_PATH=/tmp/leftover-comments.json FAILED_LOGINS_PATH=/tmp/failed-logins.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --pause-authors-readable; then
+            note_resume_failure
+            echo "Could not read a pause command author's permission, so CodeRabbit stays paused"
+            exit 1
+          fi
+          if ! ISSUE_COMMENTS_PATH=/tmp/leftover-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/leftover-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --owned-pause; then
+            echo "No leftover pause from this workflow on pull request ${PR_NUMBER}"
+            exit 0
+          fi
+          if ! CHECK_RUNS_PATH=/tmp/leftover-check-runs.json ISSUE_COMMENTS_PATH=/tmp/leftover-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/leftover-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --paused; then
+            echo "Pull request ${PR_NUMBER} is not paused"
+            exit 0
+          fi
+          posted=false
+          for _ in 1 2 3 4 5; do
+            if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body='@coderabbitai resume'; then
+              posted=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$posted" != true ]; then
+            note_resume_failure
+            echo "Could not post the resume command on pull request ${PR_NUMBER}"
+            exit 1
+          fi
+          resumed=false
+          for _ in $(seq 1 18); do
+            sleep 10
+            if ! fetch_to /tmp/leftover-check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all"; then
+              continue
+            fi
+            if ! fetch_to /tmp/leftover-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"; then
+              continue
+            fi
+            COMMENTS_PATH=/tmp/leftover-comments.json PERMISSIONS_PATH=/tmp/permissions.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --annotate-permissions
+            if CHECK_RUNS_PATH=/tmp/leftover-check-runs.json ISSUE_COMMENTS_PATH=/tmp/leftover-comments.json COMMENT_EDIT_GRAPHQL_PATH=/tmp/leftover-comment-edits.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --resume-acknowledged; then
+              echo "CodeRabbit resumed pull request ${PR_NUMBER}"
+              resumed=true
+              break
+            fi
+          done
           if [ "$resumed" = true ]; then
             exit 0
           fi

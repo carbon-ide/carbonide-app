@@ -46,7 +46,7 @@ jobs:
     permissions:
       actions: write
       contents: read
-      pull-requests: read
+      pull-requests: write
       issues: write
       checks: read
     outputs:
@@ -185,20 +185,8 @@ jobs:
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node scripts/coderabbit-limit.mjs --export-threads
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
-            const loginOf = (comment) => {
-              const user = comment?.user;
-              if (user && typeof user === "object") return user.login || "";
-              return user || "";
-            };
-            const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
-          '
-          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+          PERMISSION_COMMENT_PATHS=/tmp/issue-comments.json:/tmp/review-threads.json \
+            PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
             PERMISSIONS_PATH=/tmp/permissions.json \
             FAILED_LOGINS_PATH=/tmp/failed-logins.json \
             node scripts/coderabbit-limit.mjs --lookup-permissions
@@ -261,7 +249,7 @@ jobs:
     permissions:
       actions: write
       contents: read
-      pull-requests: read
+      pull-requests: write
       issues: write
       checks: read
     outputs:
@@ -364,20 +352,8 @@ jobs:
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
-            const loginOf = (comment) => {
-              const user = comment?.user;
-              if (user && typeof user === "object") return user.login || "";
-              return user || "";
-            };
-            const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
-          '
-          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+          PERMISSION_COMMENT_PATHS=/tmp/issue-comments.json:/tmp/review-threads.json \
+            PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
             PERMISSIONS_PATH=/tmp/permissions.json \
             FAILED_LOGINS_PATH=/tmp/failed-logins.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --lookup-permissions
@@ -452,20 +428,8 @@ jobs:
           REVIEW_THREAD_GRAPHQL_PATH=/tmp/review-thread-pages.json \
             REVIEW_THREADS_PATH=/tmp/review-threads.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --export-threads
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const pages = JSON.parse(readFileSync("/tmp/issue-comments.json", "utf8"));
-            const comments = Array.isArray(pages?.[0]) ? pages.flat() : pages;
-            const threads = JSON.parse(readFileSync("/tmp/review-threads.json", "utf8"));
-            const loginOf = (comment) => {
-              const user = comment?.user;
-              if (user && typeof user === "object") return user.login || "";
-              return user || "";
-            };
-            const logins = [...new Set([...comments, ...threads].map(loginOf).filter(Boolean))];
-            writeFileSync("/tmp/permission-logins.txt", logins.length ? `${logins.join("\n")}\n` : "");
-          '
-          PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
+          PERMISSION_COMMENT_PATHS=/tmp/issue-comments.json:/tmp/review-threads.json \
+            PERMISSION_LOGINS_PATH=/tmp/permission-logins.txt \
             PERMISSIONS_PATH=/tmp/permissions.json \
             FAILED_LOGINS_PATH=/tmp/failed-logins.json \
             node "$RUNNER_TEMP/loop-scripts/coderabbit-limit.mjs" --lookup-permissions

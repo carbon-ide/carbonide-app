@@ -9,8 +9,11 @@ const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
 const PAUSED_CHECK_TITLE = 'Review paused'
-const PAUSED_HEADING = /(?:^|\n)[> \t]*(?:#+[ \t]*)?reviews paused\b/i
+const IN_PROGRESS_SUMMARY = /currently processing new changes/i
+const IN_PROGRESS_MARKER = /review in progress by coderabbit/i
+const PAUSED_HEADING = /(?:^|\n)[> \t]*(?:#+[ \t]*)?reviews paused\.?[ \t]*(?=\n|$)/i
 const PAUSED_REPLY = /(?:^|\n)[> \t]*(?:#+[ \t]*)?reviews (?:have been |have |are )paused\b/i
+const RESUMED_COMMENT = /(?:^|\n)[ \t]*reviews (?:have )?resumed\b/i
 const RESUME_CHECKBOX = /\[[xX]\][^\n]*Resume reviews/
 const MAX_FALLBACK_FAILURES = 2
 const FALLBACK_FAILURE_WINDOW_MS = 60 * 60 * 1000
@@ -207,7 +210,21 @@ function pauseSignalTime(value) {
 }
 
 function commandText(comment) {
-  return String(comment?.body ?? '').trim()
+  const match = String(comment?.body ?? '')
+    .trim()
+    .match(/^@coderabbitai\s+(pause|resume)\b/i)
+  return match ? `@coderabbitai ${match[1].toLowerCase()}` : ''
+}
+
+function commentIndicatesInProgressReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  const body = String(comment?.body ?? '')
+  return IN_PROGRESS_SUMMARY.test(body) || IN_PROGRESS_MARKER.test(body)
+}
+
+function commentIndicatesResumedReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  return RESUMED_COMMENT.test(String(comment?.body ?? ''))
 }
 
 const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write'])
@@ -294,7 +311,8 @@ function commentResumeBoundary(comment) {
   if (!isCodeRabbitLogin(comment?.user?.login)) return false
   if (commentIndicatesPausedReview(comment)) return false
   if (commentIndicatesRateLimit(comment?.body)) return false
-  if (/\breviews (?:have )?resumed\b/i.test(String(comment?.body ?? ''))) return true
+  if (commentIndicatesInProgressReview(comment)) return false
+  if (commentIndicatesResumedReview(comment)) return true
   return isCodeRabbitSummary(comment)
 }
 
@@ -390,7 +408,7 @@ function collectPauseSignals({ checks, comments, edits }, includeCommands) {
       })
       continue
     }
-    if (/\breviews (?:have )?resumed\b/i.test(String(comment?.body ?? '')) && isCodeRabbitLogin(comment?.user?.login)) {
+    if (commentIndicatesResumedReview(comment)) {
       signals.push({
         time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
         id: Number(comment?.id ?? 0),
@@ -401,6 +419,7 @@ function collectPauseSignals({ checks, comments, edits }, includeCommands) {
     }
     if (!isCodeRabbitSummary(comment)) continue
     if (commentIndicatesRateLimit(comment?.body)) continue
+    if (commentIndicatesInProgressReview(comment)) continue
     signals.push({
       time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
       id: Number(comment?.id ?? 0),
@@ -531,9 +550,8 @@ export function reviewedHeadDecision({ issueComments, checks, reviews, sha, base
   if (!base) {
     return { skip: false, reason: 'missing base sha' }
   }
-  if (codeRabbitFinishedHead({ checks, reviews, sha: head })) {
-    return { skip: true, reason: `CodeRabbit already reviewed ${head}` }
-  }
+  const coderabbit = codeRabbitBusyHead({ checks, reviews, sha: head })
+  if (coderabbit.skip) return coderabbit
   if (alreadyReviewedHead(issueComments, head, base)) {
     return { skip: true, reason: `Claude already reviewed ${head} against ${base}` }
   }
@@ -807,22 +825,35 @@ function lookupOnePermission(login) {
   return last
 }
 
+function permissionCommentGroups() {
+  const paths = String(process.env.PERMISSION_COMMENT_PATHS ?? '')
+    .split(':')
+    .map((path) => path.trim())
+    .filter(Boolean)
+  if (paths.length === 0) return null
+  return paths.map((path) => JSON.parse(readFileSync(path, 'utf8')))
+}
+
 function mainLookupPermissions() {
+  const commentGroups = permissionCommentGroups()
   const loginsPath = process.env.PERMISSION_LOGINS_PATH
   const permissionsPath = process.env.PERMISSIONS_PATH
   const failedPath = process.env.FAILED_LOGINS_PATH
-  if (!loginsPath || !permissionsPath || !failedPath) {
-    console.error('PERMISSION_LOGINS_PATH, PERMISSIONS_PATH, and FAILED_LOGINS_PATH are required')
+  if ((!commentGroups && !loginsPath) || !permissionsPath || !failedPath) {
+    console.error('PERMISSION_COMMENT_PATHS or PERMISSION_LOGINS_PATH, plus PERMISSIONS_PATH and FAILED_LOGINS_PATH, are required')
     process.exit(1)
   }
   if (!process.env.GITHUB_REPOSITORY) {
     console.error('GITHUB_REPOSITORY is required')
     process.exit(1)
   }
-  const logins = readFileSync(loginsPath, 'utf8')
-    .split('\n')
-    .map((login) => login.trim())
-    .filter(Boolean)
+  const logins = commentGroups
+    ? permissionLogins(...commentGroups)
+    : readFileSync(loginsPath, 'utf8')
+        .split('\n')
+        .map((login) => login.trim())
+        .filter(Boolean)
+  if (loginsPath) writeFileSync(loginsPath, permissionLoginFile(logins))
   const permissions = {}
   const failed = []
   for (const login of logins) {
