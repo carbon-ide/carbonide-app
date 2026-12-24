@@ -160,26 +160,58 @@ function pauseSignalTime(value) {
   return String(value ?? '')
 }
 
-export function codeRabbitReviewsPaused({ checks, comments }) {
-  // Rate-limit notices hide an earlier pause. A later CodeRabbit summary that
-  // no longer says reviews are paused is the resume signal. A finished check
-  // does not clear a pause, because a one-off review can finish while the
-  // pull request stays paused.
+function commandText(comment) {
+  return String(comment?.body ?? '').trim()
+}
+
+function isPauseOrResumeCommand(comment) {
+  if (isCodeRabbitLogin(comment?.user?.login)) return false
+  const body = commandText(comment)
+  return body === CODERABBIT_PAUSE_COMMENT || body === CODERABBIT_RESUME_COMMENT
+}
+
+function latestPauseSignal(signals) {
+  if (signals.length === 0) return null
+  signals.sort((left, right) => {
+    const byTime = left.time.localeCompare(right.time)
+    if (byTime !== 0) return byTime
+    return left.id - right.id
+  })
+  return signals.at(-1)
+}
+
+function collectPauseSignals({ checks, comments }, includeCommands) {
+  // Rate-limit notices hide an earlier pause. Pause and resume commands stay
+  // in the conversation after CodeRabbit replaces its summary, so a later
+  // resume command clears an old Review paused check. A finished check does
+  // not clear a pause, because a one-off review can finish while the pull
+  // request stays paused.
   const signals = []
   for (const check of flattenCheckRuns(checks)) {
     if (!checkIndicatesPausedReview(check)) continue
     signals.push({
       time: pauseSignalTime(check?.completed_at ?? check?.started_at),
       id: Number(check?.id ?? 0),
-      paused: true
+      paused: true,
+      confirmed: true
     })
   }
   for (const comment of flattenComments(comments)) {
+    if (includeCommands && isPauseOrResumeCommand(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.created_at ?? comment?.updated_at),
+        id: Number(comment?.id ?? 0),
+        paused: commandText(comment) === CODERABBIT_PAUSE_COMMENT,
+        confirmed: false
+      })
+      continue
+    }
     if (commentIndicatesPausedReview(comment)) {
       signals.push({
         time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
         id: Number(comment?.id ?? 0),
-        paused: true
+        paused: true,
+        confirmed: true
       })
       continue
     }
@@ -188,16 +220,49 @@ export function codeRabbitReviewsPaused({ checks, comments }) {
     signals.push({
       time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
       id: Number(comment?.id ?? 0),
-      paused: false
+      paused: false,
+      confirmed: false
     })
   }
-  if (signals.length === 0) return false
-  signals.sort((left, right) => {
-    const byTime = left.time.localeCompare(right.time)
-    if (byTime !== 0) return byTime
-    return left.id - right.id
-  })
-  return signals.at(-1).paused
+  return latestPauseSignal(signals)
+}
+
+export function codeRabbitConfirmsPaused(input) {
+  // Only CodeRabbit's own pause check or pause comment confirms the pause.
+  // A pause command does not confirm itself, and a later resume command
+  // keeps an older Review paused check from confirming a new pause.
+  const latest = collectPauseSignals(input, true)
+  return Boolean(latest?.paused && latest?.confirmed)
+}
+
+export function codeRabbitReviewsPaused(input) {
+  return Boolean(collectPauseSignals(input, true)?.paused)
+}
+
+export function checkIndicatesUnfinishedReview(check, sha) {
+  const head = String(sha ?? '')
+  const name = String(check?.name ?? '')
+  const app = String(check?.app?.slug ?? '')
+  const status = String(check?.status ?? '')
+  const checkHead = String(check?.head_sha ?? '')
+  if (!head) return false
+  if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
+  if (!status || status === 'completed') return false
+  if (checkHead && checkHead !== head) return false
+  return true
+}
+
+export function codeRabbitBusyHead({ checks, reviews, sha }) {
+  const head = String(sha ?? '')
+  if (!head) return { skip: false, reason: 'missing head sha' }
+  if (codeRabbitFinishedHead({ checks, reviews, sha: head })) {
+    return { skip: true, reason: `CodeRabbit already reviewed ${head}` }
+  }
+  if (flattenCheckRuns(checks).some((check) => checkIndicatesUnfinishedReview(check, head))) {
+    return { skip: true, reason: `CodeRabbit is still reviewing ${head}` }
+  }
+  return { skip: false, reason: `CodeRabbit is not reviewing ${head}` }
 }
 
 export function reviewedHeadDecision({ issueComments, checks, reviews, sha, baseSha }) {
@@ -360,11 +425,12 @@ function mainDedup() {
   writeDedupOutputs(decision)
 }
 
-function mainPaused() {
-  const paused = codeRabbitReviewsPaused({
+function mainPaused(confirmOnly) {
+  const input = {
     checks: readJson(process.env.CHECK_RUNS_PATH),
     comments: readComments(process.env.ISSUE_COMMENTS_PATH)
-  })
+  }
+  const paused = confirmOnly ? codeRabbitConfirmsPaused(input) : codeRabbitReviewsPaused(input)
   console.log(paused ? 'CodeRabbit reviews are paused' : 'CodeRabbit reviews are not paused')
   const path = process.env.GITHUB_OUTPUT
   if (path) {
@@ -373,13 +439,31 @@ function mainPaused() {
   process.exit(paused ? 0 : 1)
 }
 
+function mainBusy() {
+  const decision = codeRabbitBusyHead({
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    reviews: readJson(process.env.PULL_REVIEWS_PATH),
+    sha: process.env.HEAD_SHA
+  })
+  console.log(decision.reason)
+  writeDedupOutputs(decision)
+}
+
 function main() {
   if (process.argv.includes('--dedup')) {
     mainDedup()
     return
   }
+  if (process.argv.includes('--confirmed-paused')) {
+    mainPaused(true)
+    return
+  }
   if (process.argv.includes('--paused')) {
-    mainPaused()
+    mainPaused(false)
+    return
+  }
+  if (process.argv.includes('--busy')) {
+    mainBusy()
     return
   }
 
