@@ -1,14 +1,26 @@
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const CODERABBIT_LOGINS = new Set(['coderabbitai', 'coderabbitai[bot]'])
 const CODERABBIT_APP_SLUG = 'coderabbitai'
 const MARKER_AUTHORS = new Set(['github-actions[bot]'])
+const COMMAND_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR'])
+const IN_PROGRESS_SUMMARY = /currently processing new changes/i
+const IN_PROGRESS_MARKER = /review in progress by coderabbit/i
+const RESUME_CHECKBOX = /\[[xX]\][^\n]*Resume reviews/
+const MAX_FALLBACK_FAILURES = 2
+const FALLBACK_FAILURE_WINDOW_MS = 60 * 60 * 1000
 const RATE_LIMIT_COMMENT = /review limit reached/i
 const RATE_LIMIT_CHECK_TITLE = 'Review rate limited'
 const FINISHED_CHECK_TITLES = new Set(['Finished', 'Review completed', 'Review approved'])
+const PAUSED_CHECK_TITLE = 'Review paused'
+const PAUSED_COMMENT = /^[> \t]*(?:#+[ \t]*)?reviews paused\.?[ \t]*$/im
+const RESUMED_COMMENT = /^[ \t]*reviews (?:have )?resumed\b/im
+const RELAY_DISPATCH_LOGINS = new Set(['github-actions', 'github-actions[bot]'])
+export const CODERABBIT_PAUSE_COMMENT = '@coderabbitai pause'
+export const CODERABBIT_RESUME_COMMENT = '@coderabbitai resume'
 const NON_LIMIT_CHECK_TITLES = new Set([
-  'Review paused',
+  PAUSED_CHECK_TITLE,
   'Review skipped',
   ...FINISHED_CHECK_TITLES
 ])
@@ -64,6 +76,9 @@ export function reviewIndicatesFinishedHead(review, sha) {
   if (!head) return false
   if (!isCodeRabbitLogin(review?.user?.login)) return false
   if (String(review?.state ?? '') === 'PENDING') return false
+  // A thread reply is also a COMMENTED review on the current head, and GitHub
+  // stores it with an empty body. A finished CodeRabbit review has a body.
+  if (!String(review?.body ?? '').trim()) return false
   return String(review?.commit_id ?? '') === head
 }
 
@@ -78,6 +93,24 @@ export function codeRabbitFinishedHead({ checks, reviews, sha }) {
 
 export function fallbackMarker(sha, baseSha) {
   return `<!-- claude-review-fallback:${sha}:${baseSha} -->`
+}
+
+export function fallbackFailureMarker(sha, baseSha) {
+  return `<!-- claude-review-fallback-failed:${sha}:${baseSha} -->`
+}
+
+export function fallbackFailureCount(comments, sha, baseSha, now = Date.now()) {
+  const head = String(sha ?? '')
+  const base = String(baseSha ?? '')
+  if (!head || !base) return 0
+  const marker = fallbackFailureMarker(head, base)
+  return flattenComments(comments).filter((comment) => {
+    if (!MARKER_AUTHORS.has(String(comment?.user?.login ?? ''))) return false
+    if (!String(comment?.body ?? '').includes(marker)) return false
+    const created = Date.parse(comment?.created_at ?? '')
+    if (!Number.isFinite(created)) return true
+    return now - created <= FALLBACK_FAILURE_WINDOW_MS
+  }).length
 }
 
 export function flattenComments(comments) {
@@ -98,6 +131,360 @@ export function alreadyReviewedHead(comments, sha, baseSha) {
   )
 }
 
+export function checkIndicatesPausedReview(check) {
+  const name = String(check?.name ?? '')
+  const title = String(check?.title ?? check?.output?.title ?? '')
+  const app = String(check?.app?.slug ?? '')
+  if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
+  return title === PAUSED_CHECK_TITLE
+}
+
+export function commentIndicatesPausedReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  return PAUSED_COMMENT.test(String(comment?.body ?? ''))
+}
+
+export function commentIndicatesResumedReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  return RESUMED_COMMENT.test(String(comment?.body ?? ''))
+}
+
+function checkTime(check) {
+  return String(check?.completed_at ?? check?.started_at ?? '')
+}
+
+export function latestCodeRabbitCheck(checks) {
+  const runs = flattenCheckRuns(checks).filter(
+    (check) =>
+      String(check?.name ?? '') === 'CodeRabbit' &&
+      String(check?.app?.slug ?? '') === CODERABBIT_APP_SLUG
+  )
+  if (runs.length === 0) return null
+  return runs.sort((left, right) => {
+    const byTime = checkTime(left).localeCompare(checkTime(right))
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+export function latestCodeRabbitComment(comments) {
+  const matches = flattenComments(comments).filter((comment) =>
+    isCodeRabbitLogin(comment?.user?.login)
+  )
+  if (matches.length === 0) return null
+  return matches.sort((left, right) => {
+    const byTime = String(left?.updated_at ?? left?.created_at ?? '').localeCompare(
+      String(right?.updated_at ?? right?.created_at ?? '')
+    )
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+function isCodeRabbitSummary(comment) {
+  return (
+    isCodeRabbitLogin(comment?.user?.login) &&
+    String(comment?.body ?? '').includes('summarize by coderabbit')
+  )
+}
+
+function pauseSignalTime(value) {
+  return String(value ?? '')
+}
+
+function commandText(comment) {
+  const match = String(comment?.body ?? '')
+    .trim()
+    .match(/^@coderabbitai\s+(pause|resume)\b/i)
+  return match ? `@coderabbitai ${match[1].toLowerCase()}` : ''
+}
+
+function isWorkflowLogin(login) {
+  return MARKER_AUTHORS.has(String(login ?? ''))
+}
+
+function isTrustedCommandAuthor(comment) {
+  const login = String(comment?.user?.login ?? '')
+  if (isCodeRabbitLogin(login)) return false
+  if (isWorkflowLogin(login)) return true
+  return COMMAND_ASSOCIATIONS.has(String(comment?.author_association ?? ''))
+}
+
+function isPauseOrResumeCommand(comment) {
+  if (!isTrustedCommandAuthor(comment)) return false
+  const body = commandText(comment)
+  return body === CODERABBIT_PAUSE_COMMENT || body === CODERABBIT_RESUME_COMMENT
+}
+
+function commentIndicatesInProgressReview(comment) {
+  if (!isCodeRabbitLogin(comment?.user?.login)) return false
+  const body = String(comment?.body ?? '')
+  return IN_PROGRESS_SUMMARY.test(body) || IN_PROGRESS_MARKER.test(body)
+}
+
+function editIndicatesCheckboxResume(edit) {
+  return RESUME_CHECKBOX.test(String(edit?.body ?? edit?.diff ?? ''))
+}
+
+function latestPauseSignal(signals) {
+  if (signals.length === 0) return null
+  signals.sort((left, right) => {
+    const byTime = left.time.localeCompare(right.time)
+    if (byTime !== 0) return byTime
+    return left.id - right.id
+  })
+  return signals.at(-1)
+}
+
+function collectPauseSignals({ checks, comments, edits }, includeCommands) {
+  // Rate-limit notices hide an earlier pause. An in-progress summary does the
+  // same while CodeRabbit is reviewing. Pause and resume commands stay in the
+  // conversation after CodeRabbit replaces its summary, so a later resume
+  // command clears an old Review paused check. A checked Resume reviews box
+  // in the summary edit history also clears that pause, because the checkbox
+  // leaves no resume comment. A finished check does not clear a pause,
+  // because a one-off review can finish while the pull request stays paused.
+  const signals = []
+  for (const check of flattenCheckRuns(checks)) {
+    if (!checkIndicatesPausedReview(check)) continue
+    signals.push({
+      time: pauseSignalTime(check?.completed_at ?? check?.started_at),
+      id: Number(check?.id ?? 0),
+      paused: true,
+      confirmed: true
+    })
+  }
+  for (const comment of flattenComments(comments)) {
+    if (includeCommands && isPauseOrResumeCommand(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.created_at ?? comment?.updated_at),
+        id: Number(comment?.id ?? 0),
+        paused: commandText(comment) === CODERABBIT_PAUSE_COMMENT,
+        confirmed: false
+      })
+      continue
+    }
+    if (commentIndicatesPausedReview(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+        id: Number(comment?.id ?? 0),
+        paused: true,
+        confirmed: true
+      })
+      continue
+    }
+    // A command reply such as "Reviews have resumed." is not the summary
+    // comment. It still means CodeRabbit lifted the pause, including when
+    // the same reply also says the review is rate limited.
+    if (commentIndicatesResumedReview(comment)) {
+      signals.push({
+        time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+        id: Number(comment?.id ?? 0),
+        paused: false,
+        confirmed: false
+      })
+      continue
+    }
+    if (!isCodeRabbitSummary(comment)) continue
+    if (commentIndicatesRateLimit(comment?.body)) continue
+    if (commentIndicatesInProgressReview(comment)) continue
+    signals.push({
+      time: pauseSignalTime(comment?.updated_at ?? comment?.created_at),
+      id: Number(comment?.id ?? 0),
+      paused: false,
+      confirmed: false
+    })
+  }
+  for (const edit of Array.isArray(edits) ? edits : []) {
+    if (!editIndicatesCheckboxResume(edit)) continue
+    signals.push({
+      time: pauseSignalTime(edit?.editedAt ?? edit?.edited_at),
+      id: Number(edit?.id ?? 0),
+      paused: false,
+      confirmed: false
+    })
+  }
+  return latestPauseSignal(signals)
+}
+
+export function codeRabbitConfirmsPaused(input) {
+  // Only CodeRabbit's own pause check or pause comment confirms the pause.
+  // A pause command does not confirm itself, and a later resume command
+  // keeps an older Review paused check from confirming a new pause.
+  const latest = collectPauseSignals(input, true)
+  return Boolean(latest?.paused && latest?.confirmed)
+}
+
+export function codeRabbitReviewsPaused(input) {
+  return Boolean(collectPauseSignals(input, true)?.paused)
+}
+
+function laterPauseSignal(left, right) {
+  const byTime = left.time.localeCompare(right.time)
+  if (byTime !== 0) return byTime > 0
+  return left.id > right.id
+}
+
+function commentResumeBoundary(comment) {
+  // Same resume signals pause state uses, aside from pause and resume commands.
+  // A paused summary is a pause, not a resume. A rate-limit notice and an
+  // in-progress summary do not clear a pause.
+  if (commentIndicatesPausedReview(comment)) return false
+  if (commentIndicatesResumedReview(comment)) return true
+  if (!isCodeRabbitSummary(comment)) return false
+  if (commentIndicatesRateLimit(comment?.body)) return false
+  if (commentIndicatesInProgressReview(comment)) return false
+  return true
+}
+
+export function codeRabbitPauseOwnedByWorkflow(comments, edits = []) {
+  // A leftover pause belongs to this workflow when every pause command after
+  // the last resume was posted by github-actions[bot]. A resume is a resume
+  // command, a ticked Resume reviews box, a CodeRabbit reply that reviews have
+  // resumed, or a later CodeRabbit summary that is no longer paused. A later
+  // pause from anyone else stays in place.
+  let boundary = null
+  for (const edit of Array.isArray(edits) ? edits : []) {
+    if (!editIndicatesCheckboxResume(edit)) continue
+    const signal = {
+      time: pauseSignalTime(edit?.editedAt ?? edit?.edited_at),
+      id: Number(edit?.id ?? 0)
+    }
+    if (!boundary || laterPauseSignal(signal, boundary)) boundary = signal
+  }
+  for (const comment of flattenComments(comments)) {
+    const resumeCommand =
+      isPauseOrResumeCommand(comment) && commandText(comment) === CODERABBIT_RESUME_COMMENT
+    if (!resumeCommand && !commentResumeBoundary(comment)) continue
+    const signal = {
+      time: pauseSignalTime(
+        resumeCommand
+          ? (comment?.created_at ?? comment?.updated_at)
+          : (comment?.updated_at ?? comment?.created_at)
+      ),
+      id: Number(comment?.id ?? 0)
+    }
+    if (!boundary || laterPauseSignal(signal, boundary)) boundary = signal
+  }
+  const commands = flattenComments(comments)
+    .filter(
+      (comment) =>
+        isPauseOrResumeCommand(comment) && commandText(comment) === CODERABBIT_PAUSE_COMMENT
+    )
+    .filter((comment) => {
+      if (!boundary) return true
+      return laterPauseSignal(
+        {
+          time: pauseSignalTime(comment?.created_at ?? comment?.updated_at),
+          id: Number(comment?.id ?? 0)
+        },
+        boundary
+      )
+    })
+  let owned = false
+  for (const command of commands) {
+    if (!isWorkflowLogin(command?.user?.login)) return false
+    owned = true
+  }
+  return owned
+}
+
+export function pauseStepDecision({ paused, confirmed, owned }) {
+  if (paused && confirmed) {
+    return { post: false, resume: Boolean(owned) }
+  }
+  return { post: true, resume: Boolean(owned) || !paused }
+}
+
+function latestResumeCommand(comments) {
+  const matches = flattenComments(comments).filter(
+    (comment) => isPauseOrResumeCommand(comment) && commandText(comment) === CODERABBIT_RESUME_COMMENT
+  )
+  if (matches.length === 0) return null
+  return matches.sort((left, right) => {
+    const byTime = String(left?.created_at ?? left?.updated_at ?? '').localeCompare(
+      String(right?.created_at ?? right?.updated_at ?? '')
+    )
+    if (byTime !== 0) return byTime
+    return Number(left?.id ?? 0) - Number(right?.id ?? 0)
+  }).at(-1)
+}
+
+function signalIsAfter(time, id, command) {
+  const commandTime = String(command?.created_at ?? command?.updated_at ?? '')
+  const byTime = String(time ?? '').localeCompare(commandTime)
+  if (byTime !== 0) return byTime > 0
+  return Number(id ?? 0) > Number(command?.id ?? 0)
+}
+
+export function codeRabbitAcknowledgedResume(input) {
+  // The resume command stays in the conversation and clears a stale pause
+  // check for the next run. It does not prove CodeRabbit resumed. The resume
+  // poll waits for a newer CodeRabbit check or comment. If CodeRabbit confirms
+  // a pause after that command, a later rate-limit notice or finished review
+  // does not clear the pause.
+  const checks = input?.checks
+  const comments = input?.comments
+  const command = latestResumeCommand(comments)
+  if (!command) return false
+  if (codeRabbitConfirmsPaused({ checks, comments, edits: input?.edits })) return false
+  const signals = []
+  for (const check of flattenCheckRuns(checks)) {
+    if (
+      String(check?.name ?? '') !== 'CodeRabbit' ||
+      String(check?.app?.slug ?? '') !== CODERABBIT_APP_SLUG
+    ) {
+      continue
+    }
+    const time = checkTime(check)
+    if (!signalIsAfter(time, check?.id, command)) continue
+    signals.push({
+      time,
+      id: Number(check?.id ?? 0),
+      paused: checkIndicatesPausedReview(check)
+    })
+  }
+  for (const comment of flattenComments(comments)) {
+    if (!isCodeRabbitLogin(comment?.user?.login)) continue
+    const time = String(comment?.updated_at ?? comment?.created_at ?? '')
+    if (!signalIsAfter(time, comment?.id, command)) continue
+    signals.push({
+      time,
+      id: Number(comment?.id ?? 0),
+      paused: commentIndicatesPausedReview(comment)
+    })
+  }
+  const latest = latestPauseSignal(signals)
+  return Boolean(latest && !latest.paused)
+}
+
+export function checkIndicatesUnfinishedReview(check, sha) {
+  const head = String(sha ?? '')
+  const name = String(check?.name ?? '')
+  const app = String(check?.app?.slug ?? '')
+  const status = String(check?.status ?? '')
+  const checkHead = String(check?.head_sha ?? '')
+  if (!head) return false
+  if (name !== 'CodeRabbit') return false
+  if (app !== CODERABBIT_APP_SLUG) return false
+  if (!status || status === 'completed') return false
+  if (checkHead && checkHead !== head) return false
+  return true
+}
+
+export function codeRabbitBusyHead({ checks, reviews, sha }) {
+  const head = String(sha ?? '')
+  if (!head) return { skip: false, reason: 'missing head sha' }
+  if (codeRabbitFinishedHead({ checks, reviews, sha: head })) {
+    return { skip: true, reason: `CodeRabbit already reviewed ${head}` }
+  }
+  if (flattenCheckRuns(checks).some((check) => checkIndicatesUnfinishedReview(check, head))) {
+    return { skip: true, reason: `CodeRabbit is still reviewing ${head}` }
+  }
+  return { skip: false, reason: `CodeRabbit is not reviewing ${head}` }
+}
+
 export function reviewedHeadDecision({ issueComments, checks, reviews, sha, baseSha }) {
   const head = String(sha ?? '')
   const base = String(baseSha ?? '')
@@ -107,11 +494,16 @@ export function reviewedHeadDecision({ issueComments, checks, reviews, sha, base
   if (!base) {
     return { skip: false, reason: 'missing base sha' }
   }
-  if (codeRabbitFinishedHead({ checks, reviews, sha: head })) {
-    return { skip: true, reason: `CodeRabbit already reviewed ${head}` }
-  }
+  const coderabbit = codeRabbitBusyHead({ checks, reviews, sha: head })
+  if (coderabbit.skip) return coderabbit
   if (alreadyReviewedHead(issueComments, head, base)) {
     return { skip: true, reason: `Claude already reviewed ${head} against ${base}` }
+  }
+  if (fallbackFailureCount(issueComments, head, base, Date.now()) >= MAX_FALLBACK_FAILURES) {
+    return {
+      skip: true,
+      reason: `Claude already failed to review ${head} against ${base} ${MAX_FALLBACK_FAILURES} times`
+    }
   }
   return { skip: false, reason: `no completed Claude review for ${head} against ${base}` }
 }
@@ -127,6 +519,20 @@ export function trimReviewThreads(comments) {
     isResolved: Boolean(comment?.isResolved),
     body: comment?.body ?? ''
   }))
+}
+
+export function exportCodeRabbitCommentEdits(pages) {
+  const responses = Array.isArray(pages) ? pages : [pages]
+  return responses.flatMap((page) => {
+    const nodes = page?.data?.repository?.pullRequest?.comments?.nodes ?? []
+    return nodes.flatMap((comment) => {
+      if (!isCodeRabbitLogin(comment?.author?.login)) return []
+      return (comment?.userContentEdits?.nodes ?? []).map((edit) => ({
+        editedAt: edit?.editedAt ?? '',
+        body: edit?.diff ?? ''
+      }))
+    })
+  })
 }
 
 export function exportReviewThreads(pages) {
@@ -163,11 +569,15 @@ function run(prNumber, headSha, reason) {
 
 export function decideFallback({ eventName, payload }) {
   if (eventName === 'workflow_dispatch') {
+    const sender = String(payload?.sender?.login ?? '')
+    if (!RELAY_DISPATCH_LOGINS.has(sender)) {
+      return skip('manual workflow dispatch does not start a Claude review')
+    }
     const prNumber = Number(payload?.inputs?.pr_number)
     if (!Number.isInteger(prNumber) || prNumber < 1) {
       return skip('workflow_dispatch is missing a pull request number')
     }
-    return run(prNumber, null, 'manual dispatch')
+    return run(prNumber, null, 'CodeRabbit rate-limit check relay')
   }
 
   if (eventName === 'issue_comment') {
@@ -254,10 +664,127 @@ function mainDedup() {
   writeDedupOutputs(decision)
 }
 
+function readCommentEdits() {
+  const graphqlPath = process.env.COMMENT_EDIT_GRAPHQL_PATH
+  if (!graphqlPath) return []
+  return exportCodeRabbitCommentEdits(JSON.parse(readFileSync(graphqlPath, 'utf8')))
+}
+
+function mainPaused(confirmOnly) {
+  const input = {
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH),
+    edits: readCommentEdits()
+  }
+  const paused = confirmOnly ? codeRabbitConfirmsPaused(input) : codeRabbitReviewsPaused(input)
+  console.log(paused ? 'CodeRabbit reviews are paused' : 'CodeRabbit reviews are not paused')
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `paused=${paused ? 'true' : 'false'}\n`)
+  }
+  process.exit(paused ? 0 : 1)
+}
+
+function mainOwnedPause() {
+  const owned = codeRabbitPauseOwnedByWorkflow(
+    readComments(process.env.ISSUE_COMMENTS_PATH),
+    readCommentEdits()
+  )
+  console.log(
+    owned
+      ? 'This workflow owns the CodeRabbit pause'
+      : 'This workflow does not own the CodeRabbit pause'
+  )
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `owned=${owned ? 'true' : 'false'}\n`)
+  }
+  process.exit(owned ? 0 : 1)
+}
+
+function mainResumeAcknowledged() {
+  const acknowledged = codeRabbitAcknowledgedResume({
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    comments: readComments(process.env.ISSUE_COMMENTS_PATH),
+    edits: readCommentEdits()
+  })
+  console.log(
+    acknowledged
+      ? 'CodeRabbit acknowledged the resume'
+      : 'CodeRabbit has not acknowledged the resume'
+  )
+  const path = process.env.GITHUB_OUTPUT
+  if (path) {
+    appendFileSync(path, `resumed=${acknowledged ? 'true' : 'false'}\n`)
+  }
+  process.exit(acknowledged ? 0 : 1)
+}
+
+function mainBusy() {
+  const decision = codeRabbitBusyHead({
+    checks: readJson(process.env.CHECK_RUNS_PATH),
+    reviews: readJson(process.env.PULL_REVIEWS_PATH),
+    sha: process.env.HEAD_SHA
+  })
+  console.log(decision.reason)
+  writeDedupOutputs(decision)
+}
+
 function main() {
   if (process.argv.includes('--dedup')) {
     mainDedup()
     return
+  }
+  if (process.argv.includes('--confirmed-paused')) {
+    mainPaused(true)
+    return
+  }
+  if (process.argv.includes('--paused')) {
+    mainPaused(false)
+    return
+  }
+  if (process.argv.includes('--busy')) {
+    mainBusy()
+    return
+  }
+  if (process.argv.includes('--resume-acknowledged')) {
+    mainResumeAcknowledged()
+    return
+  }
+  if (process.argv.includes('--owned-pause')) {
+    mainOwnedPause()
+    return
+  }
+  if (process.argv.includes('--pause-decision')) {
+    const decision = pauseStepDecision({
+      paused: process.env.PAUSED === 'true',
+      confirmed: process.env.CONFIRMED === 'true',
+      owned: process.env.OWNED === 'true'
+    })
+    console.log(`post=${decision.post ? 'true' : 'false'}`)
+    console.log(`resume=${decision.resume ? 'true' : 'false'}`)
+    const path = process.env.GITHUB_OUTPUT
+    if (path) {
+      appendFileSync(
+        path,
+        `post=${decision.post ? 'true' : 'false'}\nresume=${decision.resume ? 'true' : 'false'}\n`
+      )
+    }
+    return
+  }
+  if (process.argv.includes('--failure-count')) {
+    const count = fallbackFailureCount(
+      readComments(process.env.ISSUE_COMMENTS_PATH),
+      process.env.HEAD_SHA,
+      process.env.BASE_SHA
+    )
+    console.log(`failures=${count}`)
+    process.exit(0)
+  }
+  const unknownOption = process.argv.slice(2).find((option) => option.startsWith('--'))
+  if (unknownOption) {
+    console.error(`Unknown option ${unknownOption}`)
+    process.exit(1)
   }
 
   const eventName = process.env.GITHUB_EVENT_NAME
@@ -277,6 +804,17 @@ function main() {
   writeOutputs(decision)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectRun() {
+  if (!process.argv[1]) return false
+  try {
+    // A copied helper can sit behind a symlink, as macOS temp folders do.
+    // Comparing the unresolved path would skip main() and exit 0.
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+  } catch {
+    return false
+  }
+}
+
+if (isDirectRun()) {
   main()
 }

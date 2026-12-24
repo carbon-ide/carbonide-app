@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { IPC_CHANNELS } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 
 vi.mock('electron', () => ({
@@ -37,6 +38,23 @@ describe('exposeCarbonideApi', () => {
       'Carbonide requires context isolation'
     )
     expect(expose).not.toHaveBeenCalled()
+  })
+
+  it('passes the project root on layout reads and saves', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const api = createCarbonideApi()
+
+    await api.layout.get('/tmp/mini-next')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.layoutGet, '/tmp/mini-next')
+
+    await api.layout.set('/tmp/mini-next', 'app', { 'cap:pages': [1, 2] })
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.layoutSet,
+      '/tmp/mini-next',
+      'app',
+      { 'cap:pages': [1, 2] }
+    )
   })
 
   it('does not expose APIs outside an Electron preload process', async () => {
