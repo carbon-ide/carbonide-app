@@ -252,6 +252,37 @@ describe('sourceHash', () => {
     expect(sourceHash('lib/api.ts', renamed, 'Api.g')).toBe(sourceHash('lib/api.ts', original, 'Api.f'))
   })
 
+  it('keeps the enclosing receiver in computed names and class heritage', () => {
+    const hash = (name: string, body: string): string | null =>
+      sourceHash('lib/api.ts', `export class Api { ${name}() { ${body} } }\n`, `Api.${name}`)
+    const enclosing = [
+      'return { [typeof this.NAME]() { return 1 } }',
+      'return { get [this.NAME.name]() { return 1 } }',
+      'return { set [this.NAME.name](value) {} }',
+      'return () => ({ [typeof this.NAME]() { return 1 } })',
+      'return class { [this.NAME.name]() { return 1 } }',
+      'return class { static [this.NAME.name] = 1 }',
+      'return class extends mixin(this.NAME) {}',
+      'class Local extends mixin(this.NAME) {}'
+    ]
+    for (const body of enclosing) {
+      expect(hash('g', body.replace('NAME', 'g'))).toBe(hash('f', body.replace('NAME', 'f')))
+    }
+
+    const nested = [
+      'return { read() { return this.f } }',
+      'return { read() { return { [typeof this.f]() { return 1 } } } }',
+      'return class { read() { return this.f } }',
+      'return class { value = this.f }',
+      'return class { static { this.f } }',
+      'return class { constructor() { this.f } }'
+    ]
+    for (const body of nested) {
+      expect(hash('g', body)).toBe(hash('f', body))
+      expect(hash('g', body.replace('this.f', 'this.g'))).not.toBe(hash('f', body))
+    }
+  })
+
   it('keeps a rename stable when a loop or catch binding shadows the function', () => {
     const loop = 'export function f(xs: number[]) { for (const f of xs) { consume(f) } }\n'
     const renamedLoop = 'export function g(xs: number[]) { for (const f of xs) { consume(f) } }\n'
@@ -349,6 +380,26 @@ describe('sourceHash', () => {
       'export class Api {\n  getUser(id: string): string;\n  getUser(id: boolean): boolean;\n  getUser(id: unknown) { return id }\n}\n'
     expect(sourceHash('lib/api.ts', methodChanged, 'Api.getUser')).not.toBe(
       sourceHash('lib/api.ts', method, 'Api.getUser')
+    )
+  })
+
+  it('changes when an overload of a private, quoted, or computed method changes', () => {
+    const source = (name: string, type: string): string =>
+      [
+        'export class Api {',
+        `  ${name}(x: string): string;`,
+        `  ${name}(x: ${type}): ${type};`,
+        `  ${name}(x: unknown) { return x }`,
+        '}'
+      ].join('\n')
+    for (const name of ['#f', "'get-user'", '42', '[Symbol.iterator]']) {
+      const symbol = `Api.${name}`
+      const original = sourceHash('lib/api.ts', source(name, 'number'), symbol)
+      expect(original).not.toBeNull()
+      expect(sourceHash('lib/api.ts', source(name, 'boolean'), symbol)).not.toBe(original)
+    }
+    expect(sourceHash('lib/api.ts', source('#g', 'number'), 'Api.#g')).toBe(
+      sourceHash('lib/api.ts', source('#f', 'number'), 'Api.#f')
     )
   })
 

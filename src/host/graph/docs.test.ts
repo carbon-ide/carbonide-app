@@ -185,6 +185,56 @@ describe('doc comments', () => {
     ).toBeNull()
   })
 
+  it('reads a header between a directive and an independent unary statement', () => {
+    const doc = (...lines: string[]): string | null => parseFile('lib/worker.ts', lines.join('\n')).doc
+    for (const statement of ['!startWorker()', '~startWorker()', '++count', '--count']) {
+      expect(doc("'use client'", '/** Starts the worker. */', statement)).toBe('Starts the worker.')
+    }
+    expect(doc("'use client' /* starts", 'here */ !startWorker()', '/** Later. */')).toBe('starts here')
+    for (const rest of ['.toUpperCase()', '!== mode', '!= mode', '+ mode', '- mode']) {
+      expect(doc("'use client'", '/** Internal calculation. */', rest)).toBeNull()
+    }
+    expect(doc("'use client' /** Internal calculation. */ !.toUpperCase()")).toBeNull()
+  })
+
+  it('keeps a file-tagged description off the declaration below it', () => {
+    const docs = (...lines: string[]): Array<string | null | undefined> => {
+      const parsed = parseFile('lib/date.ts', lines.join('\n'))
+      return [parsed.doc, parsed.functions[0]?.doc]
+    }
+    const fn = 'export function formatDate() {}'
+    for (const tag of ['@file lib/date.ts', '@fileoverview', '@overview']) {
+      const header = [`/** ${tag}`, ' * @description Date helpers.', ' */']
+      expect(docs(...header, fn)).toEqual(['Date helpers.', null])
+      expect(docs(...header, 'export const formatDate = () => null')).toEqual(['Date helpers.', null])
+      expect(docs(...header, '/** Formats a date. */', fn)).toEqual(['Date helpers.', 'Formats a date.'])
+    }
+    expect(docs('/** @file Date helpers. */', fn)).toEqual(['Date helpers.', null])
+  })
+
+  it('reads overload docs for quoted, private, numeric, and computed method names', () => {
+    const doc = (signature: string, implementation = signature): string | null | undefined =>
+      parseFile(
+        'lib/api.ts',
+        [
+          'class Api {',
+          '  /** Finds a user. */',
+          `  ${signature}(id: string): string`,
+          `  ${implementation}(id: string) { return id }`,
+          '}'
+        ].join('\n')
+      ).functions[0]?.doc
+    for (const name of ['getUser', "'get-user'", '#getUser', '42', '[Symbol.iterator]', "['get-user']"]) {
+      expect(doc(name)).toBe('Finds a user.')
+    }
+    expect(doc("'get-user'", '"get-user"')).toBe('Finds a user.')
+    expect(doc("'getUser'", 'getUser')).toBe('Finds a user.')
+    expect(doc("'get-user'", "'get-post'")).toBeNull()
+    expect(doc("'#getUser'", '#getUser')).toBeNull()
+    expect(doc('[first]', '[second]')).toBeNull()
+    expect(doc('[first]', 'first')).toBeNull()
+  })
+
   it('keeps prose that only mentions copyright, license, or eslint', () => {
     expect(
       parseFile(

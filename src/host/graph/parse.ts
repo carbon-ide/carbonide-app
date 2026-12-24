@@ -220,7 +220,7 @@ function overloadDoc(
   sourceFile: ts.SourceFile,
   node: ts.FunctionDeclaration | ts.MethodDeclaration
 ): string | null {
-  const name = node.name && ts.isIdentifier(node.name) ? node.name.text : null
+  const name = node.name ? overloadNameKey(node.name) : null
   if (!name) {
     return null
   }
@@ -252,19 +252,27 @@ function overloadSignature(
   node: ts.Node,
   name: string
 ): ts.FunctionDeclaration | ts.MethodDeclaration | null {
-  if (ts.isFunctionDeclaration(node) && !node.body && node.name?.text === name) {
-    return node
-  }
   if (
-    ts.isMethodDeclaration(node) &&
+    (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
     !node.body &&
     node.name &&
-    ts.isIdentifier(node.name) &&
-    node.name.text === name
+    overloadNameKey(node.name) === name
   ) {
     return node
   }
   return null
+}
+
+/** Equal for names that declare the same member, so `'load'` matches `load` but not `#load` or `[load]`. */
+export function overloadNameKey(name: ts.PropertyName): string {
+  const value = ts.isComputedPropertyName(name) ? name.expression : name
+  if (ts.isStringLiteralLike(value) || ts.isNumericLiteral(value)) {
+    return `name:${value.text}`
+  }
+  if (ts.isComputedPropertyName(name)) {
+    return `computed:${value.getText()}`
+  }
+  return ts.isPrivateIdentifier(name) ? `private:${name.text}` : `name:${name.text}`
 }
 
 function statementFor(node: ts.Node): ts.Node | undefined {

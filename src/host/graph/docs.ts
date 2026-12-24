@@ -18,9 +18,11 @@ export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string
   const tight = isFirstStatement(sourceFile, node)
   const attached = (node as ts.Node & { jsDoc?: ts.JSDoc[] }).jsDoc
   if (attached && attached.length > 0) {
-    const owned = tight
-      ? attached.filter((doc) => ownsDeclaration(sourceFile.text, doc.end, node.getStart(sourceFile)))
-      : attached
+    const owned = attached.filter(
+      (doc) =>
+        !isFileTagComment(stripComment(sourceFile.text.slice(doc.pos, doc.end))) &&
+        (!tight || ownsDeclaration(sourceFile.text, doc.end, node.getStart(sourceFile)))
+    )
     if (owned.length > 0) {
       return jsDocFromNode(owned)
     }
@@ -39,7 +41,7 @@ export function declarationDoc(sourceFile: ts.SourceFile, node: ts.Node): string
       continue
     }
     const body = stripComment(raw)
-    if (shouldSkipComment(body)) {
+    if (isFileTagComment(body) || shouldSkipComment(body)) {
       continue
     }
     return docSentence(body)
@@ -489,6 +491,9 @@ function expressionContinues(source: string, pos: number): boolean {
   }
   if (source.startsWith('?.', cursor)) {
     return true
+  }
+  if (/[\n\r]/.test(source.slice(pos, cursor)) && /^(?:!(?!=)|~|\+\+|--)/.test(source.slice(cursor, cursor + 2))) {
+    return false
   }
   return '.([{`+-*/%|&^!~?<>=,'.includes(source[cursor] ?? '')
 }

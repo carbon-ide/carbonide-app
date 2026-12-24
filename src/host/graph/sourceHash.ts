@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import * as ts from 'typescript'
 import { isCode } from './discover'
-import { parseFile } from './parse'
+import { overloadNameKey, parseFile } from './parse'
 import { listBriefSymbols } from './symbols'
 import type { Graph } from '../../shared/graph'
 
@@ -214,11 +214,8 @@ function listDeclarations(sourceFile: ts.SourceFile): Declaration[] {
 }
 
 function overloadSignatures(sourceFile: ts.SourceFile, node: ts.Node): ts.Node[] {
-  const name = declaredName(node)
-  if (!name) {
-    return []
-  }
-  if (ts.isFunctionDeclaration(node)) {
+  if (ts.isFunctionDeclaration(node) && node.name) {
+    const name = node.name.text
     const index = sourceFile.statements.indexOf(node)
     const signatures: ts.Node[] = []
     for (let idx = index - 1; idx >= 0; idx -= 1) {
@@ -236,6 +233,7 @@ function overloadSignatures(sourceFile: ts.SourceFile, node: ts.Node): ts.Node[]
     return signatures.reverse()
   }
   if (ts.isMethodDeclaration(node) && ts.isClassLike(node.parent)) {
+    const name = overloadNameKey(node.name)
     const members = node.parent.members
     const index = members.indexOf(node)
     const signatures: ts.Node[] = []
@@ -245,9 +243,7 @@ function overloadSignatures(sourceFile: ts.SourceFile, node: ts.Node): ts.Node[]
         !member ||
         !ts.isMethodDeclaration(member) ||
         member.body ||
-        !member.name ||
-        !ts.isIdentifier(member.name) ||
-        member.name.text !== name
+        overloadNameKey(member.name) !== name
       ) {
         break
       }
@@ -504,7 +500,10 @@ function selfReferenceStarts(declaration: ts.Node, sourceFile: ts.SourceFile): S
     const nested = nestedLocals(node, declaration)
     const scope = nested ? unionNames(locals, nested) : locals
     const childThis = node !== declaration && bindsNewThis(node) ? false : thisBound
-    ts.forEachChild(node, (child) => visit(child, scope, childThis))
+    ts.forEachChild(node, (child) =>
+      // A computed member name is evaluated before its member exists, so it keeps the outer `this`.
+      visit(child, scope, ts.isComputedPropertyName(child) ? thisBound : childThis)
+    )
   }
   visit(declaration, declarationLocals(declaration), true)
   return hits
@@ -650,8 +649,8 @@ function bindsNewThis(node: ts.Node): boolean {
     ts.isConstructorDeclaration(node) ||
     ts.isGetAccessorDeclaration(node) ||
     ts.isSetAccessorDeclaration(node) ||
-    ts.isClassDeclaration(node) ||
-    ts.isClassExpression(node)
+    ts.isPropertyDeclaration(node) ||
+    ts.isClassStaticBlockDeclaration(node)
   )
 }
 
