@@ -556,6 +556,38 @@ describe('sourceHash', () => {
     )
   })
 
+  it('ignores parentheses around a plain arrow parameter or && inside ||', () => {
+    const hash = (source: string): string => sourceHash('lib/rows.ts', source)
+    for (const [bare, wrapped] of [
+      ['rows.map(row => row.id)', 'rows.map((row) => row.id)'],
+      ['run(async row => row.id)', 'run(async (row) => row.id)'],
+      ['const x = a && b || c', 'const x = (a && b) || c'],
+      ['const x = a || b && c', 'const x = a || (b && c)']
+    ] as const) {
+      expect(hash(wrapped)).toBe(hash(bare))
+    }
+    const symbol = (source: string): string | null => sourceHash('lib/rows.ts', source, 'ids')
+    expect(symbol('const ids = (rows) => rows.map((row) => row.id)')).toBe(
+      symbol('const ids = rows => rows.map(row => row.id)')
+    )
+    expect(hash('const f = (...x) => x')).not.toBe(hash('const f = x => x'))
+    expect(hash('const f = (x = 1) => x')).not.toBe(hash('const f = x => x'))
+    expect(hash('const f = ({ x }) => x')).not.toBe(hash('const f = x => x'))
+    expect(hash('const x = a && (b || c)')).not.toBe(hash('const x = a && b || c'))
+  })
+
+  it('ignores CRLF inside a JSX attribute, but not an escaped line break', () => {
+    const lf = 'export function Icon() {\n  return <i className="flex\n    gap-2" />\n}\n'
+    const crlf = lf.replaceAll('\n', '\r\n')
+    expect(sourceHash('components/Icon.tsx', crlf)).toBe(sourceHash('components/Icon.tsx', lf))
+    expect(sourceHash('components/Icon.tsx', crlf, 'Icon')).toBe(
+      sourceHash('components/Icon.tsx', lf, 'Icon')
+    )
+    expect(sourceHash('lib/eol.ts', "const eol = '\\r\\n'")).not.toBe(
+      sourceHash('lib/eol.ts', "const eol = '\\n'")
+    )
+  })
+
   it('ignores the quote style of a string', () => {
     const hash = (source: string): string => sourceHash('lib/text.tsx', source)
     expect(hash(`"use client"\nconst a = "it's"\nconst b = <i title="x" />`)).toBe(

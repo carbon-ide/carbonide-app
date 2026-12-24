@@ -131,9 +131,8 @@ function symbolTokens(
   if (!sourceFile) {
     return null
   }
-  const listed = listBriefSymbols(index.parsed)
-  const symbolIndex = listed.findIndex((item) => item.symbol === symbol)
-  if (symbolIndex < 0) {
+  const symbolIndex = index.symbolIndexes.get(symbol)
+  if (symbolIndex === undefined) {
     return null
   }
   const declaration = index.declarations[symbolIndex]
@@ -189,7 +188,8 @@ type HashPiece = ts.Node | JsxTextPiece | typeof MEMBER_SEP | typeof STATEMENT_E
 
 type FileIndex = {
   sourceFile: ts.SourceFile | null
-  parsed: ReturnType<typeof parseFile>
+  /** Position of each symbol in `declarations`. */
+  symbolIndexes: ReadonlyMap<string, number>
   declarations: Declaration[]
   fileTokens: string[] | null
   /** Where each class refers to itself, shared by the hashes of its methods. */
@@ -202,10 +202,15 @@ function indexFile(path: string, source: string, indexes: Map<string, FileIndex>
     return cached
   }
   const sourceFile = createSource(path, source)
-  const parsed = parseFile(path, source)
+  const symbolIndexes = new Map<string, number>()
+  for (const [position, { symbol }] of listBriefSymbols(parseFile(path, source)).entries()) {
+    if (!symbolIndexes.has(symbol)) {
+      symbolIndexes.set(symbol, position)
+    }
+  }
   const index: FileIndex = {
     sourceFile,
-    parsed,
+    symbolIndexes,
     declarations: sourceFile ? listDeclarations(sourceFile) : [],
     fileTokens: null,
     classRefs: new Map()
@@ -361,12 +366,19 @@ function leafTokens(node: ts.Node, sourceFile: ts.SourceFile, tokens: HashPiece[
   const leading = node.kind === ts.SyntaxKind.SyntaxList ? leadingUnionBarIndex(node, children) : -1
   const terminated = takesTerminator(node)
   const memberEnd = terminated || isTypeMember(node) ? terminatorIndex(children) : -1
+  const plainArrow = hasPlainArrowParameter(node)
   for (let idx = 0; idx < children.length; idx += 1) {
-    if (idx === skip || idx === leading || idx === memberEnd) {
+    if (idx === skip|| idx === leading || idx === memberEnd) {
       continue
     }
     const child = children[idx]
     if (child && ts.isMappedTypeNode(node) && child.kind === ts.SyntaxKind.SemicolonToken) {
+      continue
+    }
+    if (
+      plainArrow &&
+      (child?.kind === ts.SyntaxKind.OpenParenToken || child?.kind === ts.SyntaxKind.CloseParenToken)
+    ) {
       continue
     }
     if (child) {
@@ -412,7 +424,26 @@ function jsxChildTokens(
   return tokens
 }
 
-/** Parentheses that Prettier adds or drops around JSX, a returned or thrown value, or an arrow body. */
+/** An arrow function such as `(x) => x`, which can also be written `x => x`. */
+function hasPlainArrowParameter(node: ts.Node): boolean {
+  if (!ts.isArrowFunction(node) || node.typeParameters || node.type || node.parameters.length !== 1) {
+    return false
+  }
+  const parameter = node.parameters[0]
+  return (
+    !!parameter &&
+    ts.isIdentifier(parameter.name) &&
+    !parameter.type &&
+    !parameter.initializer &&
+    !parameter.dotDotDotToken &&
+    !parameter.questionToken
+  )
+}
+
+/**
+ * Parentheses that Prettier adds or drops around JSX, a returned or thrown value, an arrow body,
+ * or `&&` inside `||`.
+ */
 function isRedundantParenthesis(node: ts.ParenthesizedExpression): boolean {
   let inner = node.expression
   while (ts.isParenthesizedExpression(inner)) {
@@ -426,6 +457,14 @@ function isRedundantParenthesis(node: ts.ParenthesizedExpression): boolean {
     parent = parent.parent
   }
   if (ts.isReturnStatement(parent) || ts.isThrowStatement(parent)) {
+    return true
+  }
+  if (
+    ts.isBinaryExpression(inner) &&
+    inner.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+    ts.isBinaryExpression(parent) &&
+    parent.operatorToken.kind === ts.SyntaxKind.BarBarToken
+  ) {
     return true
   }
   // `() => ({})` and `() => (a, b)` parse differently without their parentheses.
@@ -582,7 +621,9 @@ function isCommentNode(node: ts.Node): boolean {
 function tokenKey(token: ts.Node, sourceFile: ts.SourceFile, selfRefs: ReadonlySet<number>): string {
   if (ts.isStringLiteral(token)) {
     // The value, so that the quote style does not count.
-    return `${token.kind}:${JSON.stringify(token.text)}`
+    // A JSX attribute keeps its raw line breaks, while `\r\n` in another string is an escape.
+    const value = ts.isJsxAttribute(token.parent) ? normalizeNewlines(token.text) : token.text
+    return `${token.kind}:${JSON.stringify(value)}`
   }
   if (
     (token.kind === ts.SyntaxKind.Identifier || token.kind === ts.SyntaxKind.PrivateIdentifier) &&
