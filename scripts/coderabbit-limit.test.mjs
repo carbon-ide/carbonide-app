@@ -1390,6 +1390,56 @@ describe('codeRabbitReviewsPaused', () => {
     ).toBe(true)
   })
 
+  it('does not acknowledge a resume when a later pause is still confirmed', () => {
+    const input = {
+      checks: [
+        {
+          check_runs: [
+            {
+              id: 3,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              completed_at: '2026-12-24T02:01:00Z',
+              output: { title: 'Review paused' }
+            },
+            {
+              id: 4,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              completed_at: '2026-12-24T02:02:00Z',
+              output: { title: 'Review rate limited' }
+            },
+            {
+              id: 5,
+              name: 'CodeRabbit',
+              app: { slug: 'coderabbitai' },
+              status: 'completed',
+              conclusion: 'success',
+              completed_at: '2026-12-24T02:03:00Z',
+              output: { title: 'Review completed' }
+            }
+          ]
+        }
+      ],
+      comments: [
+        {
+          id: 2,
+          created_at: '2026-12-24T02:00:00Z',
+          user: { login: 'github-actions[bot]' },
+          body: '@coderabbitai resume'
+        },
+        {
+          id: 6,
+          updated_at: '2026-12-24T02:02:30Z',
+          user: { login: 'coderabbitai[bot]' },
+          body: '<!-- summarize by coderabbit -->\n## Review limit reached'
+        }
+      ]
+    }
+    expect(codeRabbitConfirmsPaused(input)).toBe(true)
+    expect(codeRabbitAcknowledgedResume(input)).toBe(false)
+  })
+
   it('ignores a pause title from another app', () => {
     expect(
       checkIndicatesPausedReview({

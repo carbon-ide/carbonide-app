@@ -262,15 +262,17 @@ function signalIsAfter(time, id, command) {
   return Number(id ?? 0) > Number(command?.id ?? 0)
 }
 
-export function codeRabbitAcknowledgedResume({ checks, comments }) {
+export function codeRabbitAcknowledgedResume(input) {
   // The resume command stays in the conversation and clears a stale pause
   // check for the next run. It does not prove CodeRabbit resumed. The resume
-  // poll waits for a newer CodeRabbit check or comment. A later pause signal
-  // means the pull request is still paused. A rate-limit notice after the
-  // command means CodeRabbit acted on it, and it does not clear a pause that
-  // is still confirmed.
+  // poll waits for a newer CodeRabbit check or comment. If CodeRabbit confirms
+  // a pause after that command, a later rate-limit notice or finished review
+  // does not clear the pause.
+  const checks = input?.checks
+  const comments = input?.comments
   const command = latestResumeCommand(comments)
   if (!command) return false
+  if (codeRabbitConfirmsPaused({ checks, comments })) return false
   const signals = []
   for (const check of flattenCheckRuns(checks)) {
     if (
