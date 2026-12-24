@@ -808,26 +808,34 @@ export function decideReviewLoop({
     .filter(Boolean)
     .sort()
     .at(-1) ?? ''
+  const roundSha = String(latest?.roundSha ?? latest?.fromSha ?? head)
+  const firstRoundApply = loopStates(comments).find((state) => {
+    if (!CLAUDE_APPLY_PHASES.has(String(state.phase ?? ''))) return false
+    return String(state.roundSha ?? state.fromSha ?? '') === roundSha
+  })
+  const roundLoadedAt = String(firstRoundApply?.loadedAt || firstRoundApply?.createdAt || '')
+  const laterBody = Boolean(roundLoadedAt && latestBodyReviewAt && latestBodyReviewAt > roundLoadedAt)
   const bodiesOpen =
     reviewBodiesNeedPerson(reviewBodies) &&
-    !loopStates(comments).some((state) => {
-      if (!CLAUDE_APPLY_PHASES.has(String(state.phase ?? ''))) return false
-      if (String(state.fromSha ?? '') !== head) return false
-      if (state.bodySkipped !== true && state.bodyApplied !== true) return false
-      if (state.bodyApplied === true && String(state.toSha ?? '') === head) {
-        const passed = loopStates(comments).find(
-          (item) =>
-            PASSED_PHASES.has(String(item.phase ?? '')) &&
-            String(item.toSha ?? '') === head &&
-            String(item.createdAt ?? '') >= String(state.createdAt ?? '')
-        )
-        if (!passed) return false
+    (laterBody ||
+      !loopStates(comments).some((state) => {
+        if (!CLAUDE_APPLY_PHASES.has(String(state.phase ?? ''))) return false
+        if (String(state.fromSha ?? '') !== head) return false
+        if (state.bodySkipped !== true && state.bodyApplied !== true) return false
+        if (state.bodyApplied === true && String(state.toSha ?? '') === head) {
+          const passed = loopStates(comments).find(
+            (item) =>
+              PASSED_PHASES.has(String(item.phase ?? '')) &&
+              String(item.toSha ?? '') === head &&
+              String(item.createdAt ?? '') >= String(state.createdAt ?? '')
+          )
+          if (!passed) return false
+          if (latestBodyReviewAt && latestBodyReviewAt > String(state.loadedAt || state.createdAt || '')) return false
+          return true
+        }
         if (latestBodyReviewAt && latestBodyReviewAt > String(state.loadedAt || state.createdAt || '')) return false
         return true
-      }
-      if (latestBodyReviewAt && latestBodyReviewAt > String(state.loadedAt || state.createdAt || '')) return false
-      return true
-    })
+      }))
   const startingRound =
     reviewFinished &&
     (coderabbitOpen.length > 0 ||

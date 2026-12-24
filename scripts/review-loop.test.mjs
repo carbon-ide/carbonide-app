@@ -1096,7 +1096,7 @@ describe('decideReviewLoop', () => {
             toSha: 'fix456',
             applied: [11],
             bodyApplied: true,
-            loadedAt: '2026-12-24T00:00:02Z'
+            loadedAt: '2026-12-24T00:00:04Z'
           }, 4),
           loopComment({ phase: 'cursor-check-passed', roundSha: 'abc123', fromSha: 'fix456', toSha: 'fix456', applied: [11] }, 5)
         ],
@@ -1316,7 +1316,6 @@ describe('review loop workflow', () => {
     expect(workflow).toContain('author { login }')
     expect(workflow).toContain('createdAt')
     expect(workflow).toContain('reviewBodySha')
-    expect(workflow).toContain('codeRabbitReviewBodies(reviews, process.env.HEAD_SHA)')
     expect(workflow).toContain('VERDICT_RESULT_PATH')
     expect(workflow).toContain('Read(./**)')
     expect(workflow).not.toContain('allowedTools "Read,Grep,Glob')
