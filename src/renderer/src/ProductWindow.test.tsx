@@ -21,7 +21,12 @@ vi.mock('./GraphCanvas', () => ({
             {scene.groupInfo(id)?.label ?? scene.node(id)?.label ?? id}
           </button>
         ))}
-        <button type="button" onClick={() => onLayoutChange('app', { 'cap:pages': [1, 2] })}>
+        <button
+          type="button"
+          onClick={() => {
+            void Promise.resolve(onLayoutChange('app', { 'cap:pages': [1, 2] })).catch(() => undefined)
+          }}
+        >
           Save layout
         </button>
       </div>
@@ -330,6 +335,34 @@ describe('ProductWindow', () => {
     ).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
     expect(window.carbonide.layout.set).not.toHaveBeenCalled()
+  })
+
+  it('keeps a newer layout file stable across heartbeats', async () => {
+    const api = stubApi()
+    window.carbonide.layout.get = vi.fn().mockResolvedValue({
+      version: 4,
+      canvases: {},
+      notices: ['Saved positions use a newer format and were left unchanged at /tmp/layout.json.'],
+      writable: false
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    })
+    const layoutReads = vi.mocked(window.carbonide.layout.get).mock.calls.length
+
+    act(() => {
+      api.emitHeartbeat(4)
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText('Host 4')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(vi.mocked(window.carbonide.layout.get).mock.calls.length).toBe(layoutReads)
   })
 
   it('lists unreadable paths even when saved positions cannot be read', async () => {

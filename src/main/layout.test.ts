@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -34,6 +43,27 @@ describe('personal layout files', () => {
     expect(readProjectLayout(userData, second).canvases['feat:pages:blog']?.['route:/blog']).toEqual([
       9, 9
     ])
+  })
+
+  it('leaves an unreadable layout file in place', () => {
+    const userData = mkdtempSync(join(tmpdir(), 'carbonide-userdata-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-project-'))
+    mkdirSync(join(userData, 'layouts'))
+    const path = layoutFilePath(userData, root)
+    const original = `${JSON.stringify({ version: 4, canvases: { app: { 'cap:pages': [1, 2] } } }, null, 2)}\n`
+    writeFileSync(path, original)
+    chmodSync(path, 0)
+    try {
+      expect(() => readProjectLayout(userData, root)).toThrow()
+      expect(existsSync(path)).toBe(true)
+      expect(readdirSync(join(userData, 'layouts')).some((name) => name.endsWith('.damaged'))).toBe(
+        false
+      )
+    } finally {
+      chmodSync(path, 0o644)
+    }
+    expect(readFileSync(path, 'utf8')).toBe(original)
+    expect(readProjectLayout(userData, root).canvases.app?.['cap:pages']).toEqual([1, 2])
   })
 
   it('sets a damaged file aside, names it, and shows defaults', () => {

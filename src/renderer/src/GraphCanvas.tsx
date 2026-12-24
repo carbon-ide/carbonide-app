@@ -24,7 +24,7 @@ type GraphCanvasProps = {
   snapshot: GraphSnapshot
   layout: LayoutFile
   layoutEpoch?: number
-  onLayoutChange: (canvas: string, positions: LayoutPositions) => void
+  onLayoutChange: (canvas: string, positions: LayoutPositions) => void | Promise<void>
 }
 
 function sceneNodes(
@@ -178,7 +178,7 @@ function GraphCanvasInner({
 
   const persist = useCallback(() => {
     const scene = sceneRef.current
-    onLayoutChange(scene.canvasKey(), scene.movedPositions())
+    return Promise.resolve(onLayoutChange(scene.canvasKey(), scene.movedPositions()))
   }, [onLayoutChange])
 
   persistRef.current = persist
@@ -204,7 +204,7 @@ function GraphCanvasInner({
     (_event, node) => {
       const scene = sceneRef.current
       scene.commitDrag(node.id, [node.position.x, node.position.y])
-      persist()
+      void persist().catch(() => undefined)
       setCanReset(scene.hasMovedCards())
       syncFlow(selectedId)
     },
@@ -213,11 +213,17 @@ function GraphCanvasInner({
 
   const resetLayout = useCallback(() => {
     const scene = sceneRef.current
+    const previous = scene.movedPositions()
+    const canvas = scene.canvasKey()
     scene.resetLayout()
-    persist()
     setCanReset(false)
     syncFlow(selectedId)
     requestFit()
+    void persist().catch(() => {
+      scene.loadCanvases({ ...scene.snapshotCanvases(), [canvas]: previous })
+      setCanReset(scene.hasMovedCards())
+      syncFlow(selectedIdRef.current)
+    })
   }, [persist, requestFit, selectedId, syncFlow])
 
   const crumbs = sceneRef.current.crumbs()

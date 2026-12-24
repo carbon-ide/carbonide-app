@@ -72,6 +72,7 @@ export function ProductWindow(): ReactElement {
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
   const layoutReadyRef = useRef(true)
+  const layoutWritableRef = useRef(true)
   const reportedLayoutNotice = useRef<string | null>(null)
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
@@ -129,7 +130,8 @@ export function ProductWindow(): ReactElement {
         setGraph(nextGraph)
         setLayout(nextLayout)
         setLayoutRoot(nextRoot)
-        layoutReadyRef.current = layoutError === null && nextLayout.writable
+        layoutReadyRef.current = layoutError === null
+        layoutWritableRef.current = layoutError === null && nextLayout.writable
         if (nextGraph) {
           reportUnreadable(nextGraph)
         }
@@ -177,6 +179,7 @@ export function ProductWindow(): ReactElement {
       setLayout(EMPTY_LAYOUT)
       setLayoutRoot(null)
       layoutReadyRef.current = true
+      layoutWritableRef.current = true
       reportedLayoutNotice.current = null
       setGraphError(null)
       setGraphLoading(false)
@@ -310,25 +313,24 @@ export function ProductWindow(): ReactElement {
   )
 
   const saveLayout = useCallback(
-    (canvas: string, positions: LayoutPositions) => {
+    async (canvas: string, positions: LayoutPositions) => {
       const root = layoutRootRef.current
-      if (!root || !layoutReadyRef.current) {
-        return
+      if (!root || !layoutReadyRef.current || !layoutWritableRef.current || !api) {
+        throw new Error('The layout could not be saved.')
       }
-      void api?.layout
-        .set(root, canvas, positions)
-        .then((next) => {
-          if (layoutRootRef.current === root) {
-            setLayout((current) => ({
-              ...next,
-              notices: current.notices,
-              writable: current.writable
-            }))
-          }
-        })
-        .catch((saveError) => {
-          pushLine(saveError instanceof Error ? saveError.message : 'The layout could not be saved.')
-        })
+      try {
+        const next = await api.layout.set(root, canvas, positions)
+        if (layoutRootRef.current === root) {
+          setLayout((current) => ({
+            ...next,
+            notices: current.notices,
+            writable: current.writable
+          }))
+        }
+      } catch (saveError) {
+        pushLine(saveError instanceof Error ? saveError.message : 'The layout could not be saved.')
+        throw saveError instanceof Error ? saveError : new Error('The layout could not be saved.')
+      }
     },
     [api, pushLine]
   )

@@ -28,7 +28,10 @@ export function layoutFilePath(userDataDir: string, projectRoot: string): string
 }
 
 export function readProjectLayout(userDataDir: string, projectRoot: string): LayoutLoad {
-  const path = layoutFilePath(userDataDir, projectRoot)
+  return readLayoutFile(layoutFilePath(userDataDir, projectRoot))
+}
+
+function readLayoutFile(path: string): LayoutLoad {
   if (!pathExists(path)) {
     return { ...EMPTY_LAYOUT, canvases: {}, notices: [], writable: true }
   }
@@ -36,9 +39,10 @@ export function readProjectLayout(userDataDir: string, projectRoot: string): Lay
   if (!stat.isFile() || stat.isSymbolicLink()) {
     return damagedLayout(path, 'Saved positions could not be read.')
   }
+  const text = readFileSync(path, 'utf8')
   let parsed: unknown
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    parsed = JSON.parse(text) as unknown
   } catch {
     return damagedLayout(path, 'Saved positions could not be read.')
   }
@@ -74,7 +78,8 @@ export function writeProjectLayoutCanvas(
   if (!isLayoutPositions(positions)) {
     throw new Error('Layout positions were not valid.')
   }
-  const current = readProjectLayout(userDataDir, projectRoot)
+  const path = layoutFilePath(userDataDir, projectRoot)
+  const current = readLayoutFile(path)
   if (!current.writable) {
     throw new Error(current.notices[0] ?? 'Saved positions could not be saved.')
   }
@@ -88,7 +93,7 @@ export function writeProjectLayoutCanvas(
   if (Object.keys(positions).length === 0) {
     delete next.canvases[canvas]
   }
-  writeLayoutFile(layoutFilePath(userDataDir, projectRoot), next)
+  writeLayoutFile(path, next)
   return next
 }
 

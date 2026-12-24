@@ -214,6 +214,30 @@ describe('GraphCanvas', () => {
     expect(screen.queryByText('API')).not.toBeInTheDocument()
   })
 
+  it('puts moved cards back when Reset layout cannot be saved', async () => {
+    const onLayoutChange = vi.fn().mockRejectedValue(new Error('The layout could not be saved.'))
+    render(
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas
+          snapshot={SNAPSHOT}
+          layout={{ version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }}
+          onLayoutChange={onLayoutChange}
+        />
+      </div>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
+    await waitFor(() => {
+      expect(onLayoutChange).toHaveBeenCalledWith('app', {})
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
+    })
+  })
+
   it('adopts a replacement graph when the host lifetime changes at the same generation', async () => {
     const { rerender } = render(
       <div style={{ width: 800, height: 600 }}>
