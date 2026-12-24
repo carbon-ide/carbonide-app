@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../shared/ipc'
@@ -529,5 +529,87 @@ describe('ProductWindow', () => {
     expect(review).toHaveTextContent('Stop')
     expect(review).not.toHaveTextContent('Accept')
     expect(screen.queryByText('/tmp/other')).not.toBeInTheDocument()
+    await user.click(within(review).getByRole('button', { name: 'Stop' }))
+    expect(window.carbonide.agentRun.stop).toHaveBeenCalledWith('run-running')
+  })
+
+  it('does not list agent runs again on each heartbeat', async () => {
+    const api = stubApi()
+    render(<ProductWindow />)
+    await waitFor(() => {
+      expect(window.carbonide.agentRun.list).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      api.emitHeartbeat(3)
+    })
+    expect(window.carbonide.agentRun.list).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a refused stop, accept, or discard error and ignores a second accept click', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          projectRoot: '/tmp/plain',
+          cwd: '/tmp/carbonide-runs/run-1/workspace',
+          isolation: 'copy',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx']
+        }
+      ]
+    })
+    let finishAccept: ((result: { ok: false; error: string }) => void) | undefined
+    window.carbonide.agentRun.accept = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishAccept = resolve
+        })
+    )
+    window.carbonide.agentRun.discard = vi.fn().mockResolvedValue({
+      ok: false,
+      error: 'That agent run is not available.'
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    const accept = await screen.findByRole('button', { name: 'Accept' })
+    await user.click(accept)
+    expect(accept).toBeDisabled()
+    await user.click(accept)
+    expect(window.carbonide.agentRun.accept).toHaveBeenCalledTimes(1)
+    finishAccept?.({ ok: false, error: 'The open project changed app/page.tsx while this run was isolated.' })
+    expect(await screen.findByText('The open project changed app/page.tsx while this run was isolated.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(await screen.findByText('That agent run is not available.')).toBeInTheDocument()
+  })
+
+  it('shows a refused stop error', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-running',
+          projectRoot: '/tmp/mini-next',
+          cwd: '/tmp/carbonide-runs/run-running/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'running',
+          changed: []
+        }
+      ]
+    })
+    window.carbonide.agentRun.stop = vi.fn().mockResolvedValue({
+      ok: false,
+      error: 'The isolated copy could not be read.'
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    await user.click(within(review).getByRole('button', { name: 'Stop' }))
+    expect(await screen.findByText('The isolated copy could not be read.')).toBeInTheDocument()
   })
 })

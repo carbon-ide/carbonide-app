@@ -452,6 +452,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       try {
         const accepted = agentRuns.accept(request.runId, currentRoot)
         if (!accepted.ok) {
+          publishRuns()
           send({ id: request.id, type: 'agent-run.rejected', error: accepted.error })
           return
         }

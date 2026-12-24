@@ -72,6 +72,7 @@ export function ProductWindow(): ReactElement {
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<string | null>(null)
+  const [busyRunId, setBusyRunId] = useState<string | null>(null)
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -230,9 +231,6 @@ export function ProductWindow(): ReactElement {
       heartbeatCount.current = payload.count
       setHeartbeat(payload)
       void refreshProject()
-      void api.agentRun.list().then((list) => {
-        setAgentRuns(list.runs)
-      })
     })
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
       const paths = event.paths.join(', ')
@@ -489,11 +487,15 @@ export function ProductWindow(): ReactElement {
                     <Button
                       kind="secondary"
                       size="small"
+                      disabled={busyRunId === run.id}
                       onClick={() => {
+                        setBusyRunId(run.id)
                         void api?.agentRun.stop(run.id).then((result) => {
                           if (!result.ok) {
                             setRunError(result.error)
                           }
+                        }).finally(() => {
+                          setBusyRunId(null)
                         })
                       }}
                     >
@@ -503,13 +505,17 @@ export function ProductWindow(): ReactElement {
                   <Button
                     kind="primary"
                     size="small"
+                    disabled={busyRunId === run.id}
                     onClick={() => {
+                      setBusyRunId(run.id)
                       void api?.agentRun.accept(run.id).then((result) => {
                         if (!result.ok) {
                           setRunError(result.error)
                           return
                         }
                         setRunError(null)
+                      }).finally(() => {
+                        setBusyRunId(null)
                       })
                     }}
                   >
@@ -519,13 +525,17 @@ export function ProductWindow(): ReactElement {
                   <Button
                     kind="danger"
                     size="small"
+                    disabled={busyRunId === run.id}
                     onClick={() => {
+                      setBusyRunId(run.id)
                       void api?.agentRun.discard(run.id).then((result) => {
                         if (!result.ok) {
                           setRunError(result.error)
                           return
                         }
                         setRunError(null)
+                      }).finally(() => {
+                        setBusyRunId(null)
                       })
                     }}
                   >

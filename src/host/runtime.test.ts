@@ -878,6 +878,49 @@ describe('agent run isolation', () => {
       error: 'The isolated edits could not be applied.'
     })
   })
+
+  it('lists and discards a run, and refuses start when no project is open', async () => {
+    const root = writeNextApp('list')
+    execFileSync('git', ['init'], { cwd: root })
+    execFileSync('git', ['config', 'user.email', 'carbonide@example.com'], { cwd: root })
+    execFileSync('git', ['config', 'user.name', 'Carbonide'], { cwd: root })
+    execFileSync('git', ['add', '.'], { cwd: root })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root })
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'start-closed', type: 'agent-run.start' })
+    expect(recorder.responses).toContainEqual({
+      id: 'start-closed',
+      type: 'agent-run.rejected',
+      error: 'Open a project before starting an agent run.'
+    })
+
+    await host.handleRequest({ id: 'open-list', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'start-list', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-list')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    await host.handleRequest({ id: 'list-runs', type: 'agent-run.list' })
+    const listed = recorder.responses.find((response) => response.id === 'list-runs')
+    expect(listed?.type).toBe('agent-run.state')
+    if (listed?.type === 'agent-run.state') {
+      expect(listed.runs.map((run) => run.id)).toContain(started.run.id)
+    }
+    await host.handleRequest({ id: 'discard-list', type: 'agent-run.discard', runId: started.run.id })
+    expect(recorder.responses).toContainEqual({ id: 'discard-list', type: 'agent-run.discarded' })
+    await host.handleRequest({ id: 'list-empty', type: 'agent-run.list' })
+    const empty = recorder.responses.find((response) => response.id === 'list-empty')
+    expect(empty?.type).toBe('agent-run.state')
+    if (empty?.type === 'agent-run.state') {
+      expect(empty.runs).toEqual([])
+    }
+  })
 })
 
 async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {

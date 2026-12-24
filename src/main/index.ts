@@ -16,6 +16,21 @@ import { readSettings, updateSettings } from './persist'
 import { createMainWindowOptions } from './window'
 
 let mainWindow: BrowserWindow | null = null
+const singleInstance = app.requestSingleInstanceLock()
+
+if (!singleInstance) {
+  app.quit()
+}
+
+app.on('second-instance', () => {
+  if (!mainWindow) {
+    return
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore()
+  }
+  mainWindow.focus()
+})
 
 const host = createHostRuntime({
   fork: () => forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'))
@@ -125,6 +140,9 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  if (!singleInstance) {
+    return
+  }
   host.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
