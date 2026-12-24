@@ -1,10 +1,11 @@
 import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
 const CODERABBIT_LOGINS = new Set(['coderabbitai', 'coderabbitai[bot]'])
 const CODERABBIT_APP_SLUG = 'coderabbitai'
 const MARKER_AUTHORS = new Set(['github-actions[bot]'])
-const COMMAND_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR'])
+const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write'])
 const IN_PROGRESS_SUMMARY = /currently processing new changes/i
 const IN_PROGRESS_MARKER = /review in progress by coderabbit/i
 const RESUME_CHECKBOX = /\[[xX]\][^\n]*Resume reviews/
@@ -208,7 +209,25 @@ function isTrustedCommandAuthor(comment) {
   const login = String(comment?.user?.login ?? '')
   if (isCodeRabbitLogin(login)) return false
   if (isWorkflowLogin(login)) return true
-  return COMMAND_ASSOCIATIONS.has(String(comment?.author_association ?? ''))
+  // author_association does not show write access. A past contributor has none,
+  // and an admin with private membership can also show as CONTRIBUTOR. The
+  // --command-permissions step adds the permission GitHub reports.
+  return WRITE_PERMISSIONS.has(String(comment?.permission ?? ''))
+}
+
+export function withCommandPermissions(comments, lookup) {
+  // Look up only people who wrote a pause or resume command. Drop any
+  // permission already on a comment, so only this lookup can grant one.
+  const known = new Map()
+  return flattenComments(comments).map((comment) => {
+    const { permission: _ignored, ...rest } = comment ?? {}
+    const login = String(rest.user?.login ?? '')
+    if (!login || !commandText(rest) || isWorkflowLogin(login) || isCodeRabbitLogin(login)) {
+      return rest
+    }
+    if (!known.has(login)) known.set(login, lookup(login))
+    return { ...rest, permission: known.get(login) }
+  })
 }
 
 function isPauseOrResumeCommand(comment) {
@@ -720,6 +739,27 @@ function mainResumeAcknowledged() {
   process.exit(acknowledged ? 0 : 1)
 }
 
+function lookupPermission(login) {
+  const path = `repos/${process.env.GITHUB_REPOSITORY}/collaborators/${encodeURIComponent(login)}/permission`
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const result = spawnSync('gh', ['api', path, '--jq', '.permission'], { encoding: 'utf8' })
+    if (result.status === 0) return String(result.stdout ?? '').trim()
+    if (/HTTP 404/.test(String(result.stderr ?? ''))) return 'none'
+    if (attempt < 3) spawnSync('sleep', ['5'])
+  }
+  throw new Error(`Could not read the repository permission of ${login}`)
+}
+
+function mainCommandPermissions() {
+  const path = process.env.ISSUE_COMMENTS_PATH
+  try {
+    writeFileSync(path, JSON.stringify(withCommandPermissions(readComments(path), lookupPermission)))
+  } catch (error) {
+    console.error(error.message)
+    process.exit(1)
+  }
+}
+
 function mainBusy() {
   const decision = codeRabbitBusyHead({
     checks: readJson(process.env.CHECK_RUNS_PATH),
@@ -741,6 +781,10 @@ function main() {
   }
   if (process.argv.includes('--paused')) {
     mainPaused(false)
+    return
+  }
+  if (process.argv.includes('--command-permissions')) {
+    mainCommandPermissions()
     return
   }
   if (process.argv.includes('--busy')) {

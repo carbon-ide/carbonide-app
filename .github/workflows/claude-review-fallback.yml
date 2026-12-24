@@ -34,7 +34,8 @@ name: Claude review fallback
 # A rate-limit notice does not hide that earlier pause. An in-progress
 # CodeRabbit summary does not count as a resume. A pause or resume command
 # stays visible after CodeRabbit replaces its summary. Only this workflow
-# and a commenter with a repository association can issue those commands.
+# and people with write access to the repository can issue those commands. If
+# that access cannot be read, the job stops instead of guessing.
 # A checked Resume reviews box in the summary history also counts as a
 # resume. A pause command does not confirm itself. Before pausing, Claude
 # skips a head that CodeRabbit finished or is still reviewing. After
@@ -266,6 +267,7 @@ jobs:
           load_pause_state() {
             fetch_to /tmp/pause-check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
             fetch_to /tmp/pause-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions || return 1
             fetch_to /tmp/pause-comment-edits.json graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
@@ -366,6 +368,7 @@ jobs:
             local edits_path=$3
             fetch_to "$checks_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
             fetch_to "$comments_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            ISSUE_COMMENTS_PATH="$comments_path" node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions || return 1
             fetch_to "$edits_path" graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
@@ -762,6 +765,7 @@ jobs:
             local edits_path=$3
             fetch_to "$checks_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
             fetch_to "$comments_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            ISSUE_COMMENTS_PATH="$comments_path" node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions || return 1
             fetch_to "$edits_path" graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
@@ -785,6 +789,7 @@ jobs:
           listed=false
           for _ in 1 2 3 4 5; do
             if gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-owner-comments.json &&
+              ISSUE_COMMENTS_PATH=/tmp/resume-owner-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions &&
               gh api graphql --paginate --slurp \
                 -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                   repository(owner: $owner, name: $name) {

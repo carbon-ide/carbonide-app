@@ -28,7 +28,8 @@ import {
   isCodeRabbitLogin,
   pauseStepDecision,
   reviewedHeadDecision,
-  trimReviewThreads
+  trimReviewThreads,
+  withCommandPermissions
 } from './coderabbit-limit.mjs'
 
 const script = fileURLToPath(new URL('./coderabbit-limit.mjs', import.meta.url))
@@ -1148,23 +1149,23 @@ describe('coderabbit-limit CLI', () => {
   it('exits 0 from --owned-pause only when this workflow posted the pause', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coderabbit-owned-'))
     const comments = join(dir, 'comments.json')
-    const pauseFrom = (login, association) =>
+    const pauseFrom = (login, permission) =>
       JSON.stringify([
         [
           {
             created_at: '2026-12-24T02:00:00Z',
             user: { login },
-            author_association: association,
+            permission,
             body: '@coderabbitai pause'
           }
         ]
       ])
-    writeFileSync(comments, pauseFrom('github-actions[bot]', 'NONE'))
+    writeFileSync(comments, pauseFrom('github-actions[bot]', 'none'))
     const owned = runScript(['--owned-pause'], { ISSUE_COMMENTS_PATH: comments })
     expect(owned.result.status).toBe(0)
     expect(owned.output).toContain('owned=true')
 
-    writeFileSync(comments, pauseFrom('lejio', 'CONTRIBUTOR'))
+    writeFileSync(comments, pauseFrom('lejio', 'admin'))
     const notOwned = runScript(['--owned-pause'], { ISSUE_COMMENTS_PATH: comments })
     expect(notOwned.result.status).toBe(1)
     expect(notOwned.output).toContain('owned=false')
@@ -1188,7 +1189,7 @@ describe('coderabbit-limit CLI', () => {
             id: 2,
             created_at: '2026-12-24T01:05:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai pause'
           },
           {
@@ -1585,6 +1586,16 @@ if [[ "$args" == *"/comments"* && "$args" == *"-f body="* ]]; then
   fi
   exit 0
 fi
+if [[ "$args" == *"/collaborators/"* ]]; then
+  if [[ -n "\${GH_PERMISSION:-}" ]]; then printf '%s\\n' "$GH_PERMISSION"; exit 0; fi
+  echo "gh: Server Error (HTTP 500)" >&2
+  exit 1
+fi
+if [[ "$args" == *"/events"* ]]; then
+  if [[ -z "\${GH_EVENTS:-}" ]]; then exit 1; fi
+  printf '%s\\n' "$GH_EVENTS"
+  exit 0
+fi
 if [[ "$args" == *"check-runs"* ]]; then
   printf '%s\\n' '[[]]'
   exit 0
@@ -1609,10 +1620,11 @@ exit 1
   chmodSync(join(bin, 'gh'), 0o755)
   const result = spawnSync('bash', ['-c', workflowStepScript(stepName)], {
     encoding: 'utf8',
-    cwd: repoRoot,
+    cwd: options.cwd ?? repoRoot,
     env: {
       ...process.env,
       PATH: `${bin}${delimiter}${process.env.PATH}`,
+      GH_PERMISSION: options.permission ?? 'write',
       GH_LOG: log,
       GH_COMMENTS: commentsPath,
       GH_LOSE_RESPONSE: options.loseResponse ? '1' : '',
@@ -1627,7 +1639,8 @@ exit 1
       GITHUB_REPOSITORY: 'example/workflow-step-test',
       GITHUB_REPOSITORY_OWNER: 'example',
       GITHUB_SERVER_URL: 'https://github.com',
-      GITHUB_RUN_ID: '1'
+      GITHUB_RUN_ID: '1',
+      ...options.env
     }
   })
   return {
@@ -1812,6 +1825,61 @@ describe.skipIf(!canRunWorkflowSteps)('pause and resume workflow steps', () => {
     expect(fresh.result.status).toBe(0)
     expect(fresh.comments.filter((comment) => String(comment.body).includes(marker))).toHaveLength(1)
   })
+})
+
+describe('pause and resume command permissions', () => {
+  const pause = (login, extra = {}) => ({ user: { login }, body: '@coderabbitai pause', ...extra })
+
+  it('looks up each command author once and ignores a permission already on the comment', () => {
+    const asked = []
+    const comments = withCommandPermissions(
+      [
+        pause('writer'),
+        pause('writer'),
+        pause('stranger', { permission: 'admin', author_association: 'CONTRIBUTOR' }),
+        { user: { login: 'talker' }, body: 'Looks good', permission: 'admin' },
+        pause('github-actions[bot]')
+      ],
+      (login) => {
+        asked.push(login)
+        return login === 'writer' ? 'write' : 'read'
+      }
+    )
+    expect(asked).toEqual(['writer', 'stranger'])
+    expect(comments.map((comment) => comment.permission)).toEqual([
+      'write',
+      'write',
+      'read',
+      undefined,
+      undefined
+    ])
+    expect(codeRabbitReviewsPaused({ checks: [], comments: [comments[0]] })).toBe(true)
+    expect(codeRabbitReviewsPaused({ checks: [], comments: [comments[2]] })).toBe(false)
+  })
+
+  it.skipIf(!canRunWorkflowSteps)('ignores a pause from someone without write access', () => {
+    const step = 'Resume CodeRabbit after the Claude review'
+    const read = runWorkflowStep(step, [workflowPause, foreignPause], { permission: 'read' })
+    expect(read.result.status).toBe(0)
+    expect(read.log).toContain('@coderabbitai resume')
+  })
+
+  it.skipIf(!canRunWorkflowSteps)('stops when a permission cannot be read', () => {
+    const resume = runWorkflowStep(
+      'Resume CodeRabbit after the Claude review',
+      [workflowPause, foreignPause],
+      { permission: '' }
+    )
+    expect(resume.result.status).not.toBe(0)
+    expect(resume.log).not.toContain('body=@coderabbitai resume')
+    expect(resume.log).toContain('pause ownership could not be read')
+
+    const before = runWorkflowStep('Pause CodeRabbit for the Claude review', [foreignPause], {
+      permission: ''
+    })
+    expect(before.result.status).not.toBe(0)
+    expect(before.log).toBe('')
+  }, 20000)
 })
 
 describe('codeRabbitReviewsPaused', () => {
@@ -2057,7 +2125,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         },
         {
@@ -2300,7 +2368,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         }
       ])
@@ -2327,14 +2395,14 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         },
         {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai resume'
         },
         {
@@ -2456,7 +2524,8 @@ describe('codeRabbitReviewsPaused', () => {
           id: 1,
           created_at: '2026-12-24T01:00:00Z',
           user: { login: 'stranger' },
-          author_association: 'NONE',
+          author_association: 'CONTRIBUTOR',
+          permission: 'read',
           body: '@coderabbitai pause'
         }
       ]
@@ -2474,7 +2543,8 @@ describe('codeRabbitReviewsPaused', () => {
           id: 2,
           created_at: '2026-12-24T01:05:00Z',
           user: { login: 'stranger' },
-          author_association: 'NONE',
+          author_association: 'CONTRIBUTOR',
+          permission: 'read',
           body: '@coderabbitai resume'
         }
       ])
@@ -2515,7 +2585,7 @@ describe('codeRabbitReviewsPaused', () => {
         id: 1,
         created_at: '2026-12-24T01:00:00Z',
         user: { login: 'lejio' },
-        author_association: 'CONTRIBUTOR',
+        permission: 'admin',
         body: '@coderabbitai pause'
       },
       {
@@ -2540,7 +2610,7 @@ describe('codeRabbitReviewsPaused', () => {
           id: 4,
           created_at: '2026-12-24T01:15:00Z',
           user: { login: 'lejio' },
-          author_association: 'CONTRIBUTOR',
+          permission: 'admin',
           body: '@coderabbitai pause'
         }
       ])
@@ -2610,7 +2680,7 @@ describe('codeRabbitReviewsPaused', () => {
             id: 2,
             created_at: '2026-12-24T01:05:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai pause'
           },
           {
@@ -2636,7 +2706,7 @@ describe('codeRabbitReviewsPaused', () => {
             id: 3,
             created_at: '2026-12-24T01:20:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai pause'
           }
         ],
@@ -2746,7 +2816,7 @@ describe('codeRabbitReviewsPaused', () => {
             id: 2,
             created_at: '2026-12-24T02:00:00Z',
             user: { login: 'lejio' },
-            author_association: 'CONTRIBUTOR',
+            permission: 'admin',
             body: '@coderabbitai resume please'
           }
         ]
