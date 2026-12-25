@@ -78,6 +78,10 @@ function walk(root: string, path: string, stored: StoredBriefs): void {
       continue
     }
     if (!entry.name.endsWith('.json')) {
+      // It can stand for a folder with briefs, which are not read, so that must not look like no briefs.
+      if (entry.isSymbolicLink()) {
+        stored.problems.set(child, 'is a symlink')
+      }
       continue
     }
     const target = briefTarget(child)

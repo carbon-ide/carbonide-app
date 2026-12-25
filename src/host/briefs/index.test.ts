@@ -335,6 +335,21 @@ describe('marking briefs', () => {
     await waitFor(() => [FILE, HI, BYE, group].every((id) => index.snapshot()?.marks.includes(id)))
   })
 
+  it('names a symlinked folder of briefs, and does not mark its briefs as missing', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const folder = join(root, '.carbon/briefs/files/lib')
+    const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'lib')
+    renameSync(folder, outside)
+    symlinkSync(outside, folder)
+    const index = await open(root, 60000, undefined, 50)
+    expect(index.snapshot()?.notices).toEqual(['.carbon/briefs/files/lib is a symlink. It was left alone.'])
+    index.sourcesChanged([GREET_PATH, 'app/page.tsx'])
+    await index.refresh()
+    await waitFor(() => index.snapshot()?.marks.includes('file:app/page.tsx') === true)
+    expect([FILE, HI, BYE].filter((id) => index.snapshot()?.marks.includes(id))).toEqual([])
+  })
+
   it('says when git ignores the briefs', async () => {
     const root = makeProject({ '.gitignore': '.carbon/\n' })
     commitAll(root)
