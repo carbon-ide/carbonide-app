@@ -35,6 +35,8 @@ The app opens a graphite Carbonide window. The host heartbeat appears in the sta
 
 An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. The open project, map, and briefs stay unchanged until you accept or discard. Accept copies the isolated files onto the open project. Ignored files created by the run stay out of that copy. Discard removes the isolated copy. Carbonide does not commit.
 
+The host can run Codex through `codex app-server` over stdio. Install Codex and run `codex login` first. Carbonide asks Codex whether you are signed in, does not read Codex's credential files, and does not change its config. There is no chat window for it yet.
+
 The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 ## Scripts

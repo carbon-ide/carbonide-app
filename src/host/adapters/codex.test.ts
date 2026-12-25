@@ -1,0 +1,347 @@
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import {
+  isAdapterDescriptor,
+  isAdapterEvent,
+  type AdapterEvent,
+  type AdapterStartRequest
+} from '../../shared/adapters'
+import { createCodexAdapter } from './codex'
+import { createSessionHost } from './session'
+
+const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
+
+type Sent = {
+  id?: number
+  method?: string
+  params?: Record<string, unknown>
+  result?: Record<string, unknown>
+  cwd?: string
+}
+
+function setup(env: Record<string, string> = {}, launch: { command?: string } = {}) {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-codex-')))
+  const home = mkdtempSync(join(tmpdir(), 'carbonide-codex-home-'))
+  const log = join(home, 'messages.jsonl')
+  writeFileSync(join(cwd, 'AGENTS.md'), 'Stay in the worktree.')
+  const host = createSessionHost({
+    adapters: [
+      createCodexAdapter({
+        command: launch.command ?? process.execPath,
+        args: [SERVER],
+        env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: log, ...env }
+      })
+    ],
+    env: {},
+    run: async () => ({ code: null, stdout: '', stderr: '', timedOut: false, missing: true })
+  })
+  const events: AdapterEvent[] = []
+  host.onEvent((event) => {
+    events.push(event)
+  })
+
+  async function until<Match>(find: () => Match | undefined | false): Promise<Match> {
+    const started = Date.now()
+    while (Date.now() - started < 4000) {
+      const match = find()
+      if (match) {
+        return match
+      }
+      await new Promise((done) => setTimeout(done, 5))
+    }
+    throw new Error(`Timed out. Saw: ${JSON.stringify(events)}`)
+  }
+
+  const waitFor = <Type extends AdapterEvent['type']>(type: Type, nth = 0) =>
+    until(
+      () => events.filter((event): event is Extract<AdapterEvent, { type: Type }> => event.type === type)[nth]
+    )
+  const sent = (): Sent[] =>
+    existsSync(log)
+      ? readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Sent)
+      : []
+  const params = (method: string, nth = 0) => sent().filter((message) => message.method === method)[nth]?.params
+  const text = (): string => events.map((event) => (event.type === 'text' ? event.text : '')).join('')
+
+  async function start(prompt: string, options: Partial<AdapterStartRequest> = {}): Promise<string> {
+    const started = await host.start({
+      provider: 'codex',
+      cwd,
+      prompt,
+      permissionMode: 'supervised',
+      ...options
+    })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    return started.sessionId
+  }
+
+  return { cwd, host, events, until, waitFor, sent, params, text, start }
+}
+
+describe('createCodexAdapter sessions', () => {
+  it('completes the handshake, opens a thread in the worktree, streams, and finishes', async () => {
+    const codex = setup()
+    await codex.start('Say hello')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+
+    const methods = codex.sent().flatMap((message) => message.method ?? [])
+    expect(methods.slice(0, 2)).toEqual(['initialize', 'initialized'])
+    expect(methods.indexOf('thread/start')).toBeLessThan(methods.indexOf('turn/start'))
+    expect(codex.text()).toBe('Hello café')
+    expect(codex.sent()[0]?.cwd).toBe(codex.cwd)
+    expect(codex.params('thread/start')?.cwd).toBe(codex.cwd)
+    expect(codex.params('turn/start')?.cwd).toBe(codex.cwd)
+    expect(codex.events.every(isAdapterEvent)).toBe(true)
+  })
+
+  it('reports the instruction files Codex loaded', async () => {
+    const codex = setup()
+    await codex.start('Say hello')
+    await expect(codex.waitFor('instructions')).resolves.toMatchObject({
+      files: [join(codex.cwd, 'AGENTS.md')]
+    })
+  })
+
+  it('waits for each approval and sends back only what the user chose', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('command then edit')
+    const command = await codex.waitFor('permission')
+    expect(command).toMatchObject({ tool: 'Run', detail: 'npm test\nRun the tests' })
+    await new Promise((done) => setTimeout(done, 100))
+    expect(codex.sent().some((message) => message.result)).toBe(false)
+    expect(codex.events.some((event) => event.type === 'session.ended')).toBe(false)
+
+    expect(codex.host.answerPermission(sessionId, command.requestId, 'allow')).toEqual({ ok: true })
+    const edit = await codex.waitFor('permission', 1)
+    expect(edit).toMatchObject({ tool: 'Edit', detail: 'app/page.tsx' })
+    codex.host.answerPermission(sessionId, edit.requestId, 'deny')
+    await codex.waitFor('session.ended')
+    expect(codex.text()).toContain('command:accept')
+    expect(codex.text()).toContain('edit:decline')
+  })
+
+  it('asks each question in a group and returns the answers together', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('question')
+    const first = await codex.waitFor('question')
+    expect(first).toMatchObject({ prompt: 'Which file?', options: [{ label: 'a.ts', description: 'First' }] })
+    codex.host.answerQuestion(sessionId, first.requestId, 'a.ts')
+    const second = await codex.waitFor('question', 1)
+    expect(codex.sent().some((message) => message.result)).toBe(false)
+    codex.host.answerQuestion(sessionId, second.requestId, 'Because')
+    await codex.waitFor('session.ended')
+    expect(codex.text()).toContain('answers:{"q1":{"answers":["a.ts"]},"q2":{"answers":["Because"]}}')
+  })
+
+  it('interrupts the turn on cancel without answering the open approval', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('command')
+    await codex.waitFor('permission')
+    codex.host.cancel(sessionId)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    expect(codex.params('turn/interrupt')).toMatchObject({ threadId: 'thread-1' })
+    expect(codex.sent().some((message) => message.result)).toBe(false)
+  })
+
+  it('cancels while Codex is still starting', async () => {
+    const codex = setup({ FAKE_CODEX_HANG: 'thread/start' })
+    const starting = codex.start('Say hello')
+    const { sessionId } = await codex.waitFor('session.started')
+    await codex.until(() => codex.params('thread/start'))
+    codex.host.cancel(sessionId)
+    await starting
+    expect(codex.events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+    expect(codex.params('turn/start')).toBeUndefined()
+  })
+
+  it('reports a failed turn and a crashed process', async () => {
+    const failed = setup()
+    const crashed = setup()
+    await Promise.all([failed.start('fail'), crashed.start('crash')])
+    await expect(failed.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      error: 'Model overloaded'
+    })
+    await expect(crashed.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      error: 'Codex stopped before the session finished.'
+    })
+  })
+
+  it('drops an approval Codex withdraws and refuses a request it does not know', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('withdraw unknown')
+    const permission = await codex.waitFor('permission')
+    await expect(codex.waitFor('request.resolved')).resolves.toMatchObject({ requestId: permission.requestId })
+    expect(codex.host.answerPermission(sessionId, permission.requestId, 'allow')).toMatchObject({ ok: false })
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.text()).toContain('refused:-32601')
+  })
+})
+
+describe('createCodexAdapter capabilities', () => {
+  it('lists the models and only the permission modes Codex allows', async () => {
+    const codex = setup({
+      FAKE_CODEX_REQUIREMENTS: JSON.stringify({
+        allowedApprovalPolicies: ['untrusted', 'on-request'],
+        allowedSandboxModes: ['read-only', 'workspace-write'],
+        allowedApprovalsReviewers: ['user']
+      })
+    })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    expect(isAdapterDescriptor(descriptor)).toBe(true)
+    expect(descriptor).toMatchObject({ available: true, login: { state: 'ready', hint: null } })
+    expect(descriptor?.capabilities.permissionModes).toEqual(['supervised', 'accept-edits'])
+    expect(descriptor?.capabilities.models).toEqual([
+      { id: 'gpt-default', label: 'Default', efforts: ['low', 'high'], defaultEffort: 'low' },
+      { id: 'gpt-other', label: 'Other', efforts: [] }
+    ])
+
+    await expect(codex.start('Go', { permissionMode: 'full-access' })).rejects.toThrow(
+      'Codex does not allow that permission mode.'
+    )
+    expect(codex.params('thread/start')).toBeUndefined()
+  })
+
+  it('reports a missing login from Codex itself', async () => {
+    const codex = setup({ FAKE_CODEX_ACCOUNT: 'none' })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    expect(descriptor?.login).toEqual({
+      provider: 'codex',
+      state: 'missing',
+      hint: 'Run `codex login`, then try again.'
+    })
+    await expect(codex.start('Go')).rejects.toThrow('Run `codex login`, then try again.')
+    expect(codex.events.at(-1)).toMatchObject({ reason: 'error', error: 'Run `codex login`, then try again.' })
+    expect(codex.sent().some((message) => message.method?.startsWith('account/login'))).toBe(false)
+  })
+
+  it('says how to install Codex when the command is missing', async () => {
+    const codex = setup({}, { command: 'carbonide-no-such-codex' })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    expect(descriptor).toMatchObject({
+      available: false,
+      login: { state: 'unavailable', hint: 'Install Codex and run `codex login`, then try again.' }
+    })
+    await expect(codex.start('Go')).rejects.toThrow('Install Codex')
+  })
+
+  it('never opens a thread with a writable sandbox, which would edit the Codex config', async () => {
+    const codex = setup()
+    await codex.start('Go', { permissionMode: 'accept-edits' })
+    await codex.waitFor('session.ended')
+    expect(codex.params('thread/start')).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'on-request' })
+    expect(codex.params('turn/start')).toMatchObject({
+      sandboxPolicy: { type: 'workspaceWrite' },
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user'
+    })
+    expect(codex.sent().some((message) => message.method?.startsWith('config/'))).toBe(false)
+  })
+
+  it('passes the model, effort, attachments, plan mode, and session MCP servers', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('plan', {
+      model: 'gpt-other',
+      effort: 'high',
+      plan: true,
+      attachments: [
+        { kind: 'image', path: '/tmp/shot.png' },
+        { kind: 'file', path: '/tmp/notes.md' }
+      ],
+      mcpServers: [
+        { name: 'docs', command: 'docs-mcp', env: { TOKEN: 'x' } },
+        { name: 'web', url: 'https://example.com/mcp' }
+      ]
+    })
+    await expect(codex.waitFor('plan')).resolves.toMatchObject({
+      explanation: 'Two steps',
+      steps: [
+        { step: 'Read', status: 'completed' },
+        { step: 'Write', status: 'in-progress' }
+      ]
+    })
+    await codex.waitFor('session.ended')
+    expect(codex.params('thread/start')).toMatchObject({
+      model: 'gpt-other',
+      config: {
+        mcp_servers: {
+          docs: { command: 'docs-mcp', args: [], env: { TOKEN: 'x' } },
+          web: { url: 'https://example.com/mcp', http_headers: {} }
+        }
+      }
+    })
+    expect(codex.params('turn/start')).toMatchObject({
+      effort: 'high',
+      input: [
+        { type: 'text', text: 'plan\nAttached file: /tmp/notes.md' },
+        { type: 'localImage', path: '/tmp/shot.png' }
+      ],
+      collaborationMode: { mode: 'plan', settings: { model: 'gpt-other', reasoning_effort: 'high' } }
+    })
+
+    await codex.host.resume({ sessionId, prompt: 'Now build it' })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1', cwd: codex.cwd })
+    expect(codex.params('turn/start', 1)).toMatchObject({ collaborationMode: { mode: 'default' } })
+  })
+
+  it('steers the running turn', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('hold')
+    await expect(codex.host.steer(sessionId, 'Use tabs', [])).resolves.toEqual({ ok: true })
+    await codex.until(() => codex.text().includes('steered:Use tabs:true'))
+    codex.host.cancel(sessionId)
+    await codex.waitFor('session.ended')
+  })
+
+  it('keeps the session open while Codex works on a goal', async () => {
+    const codex = setup()
+    await codex.start('Go', { goal: 'Finish the page' })
+    await expect(codex.waitFor('goal')).resolves.toMatchObject({
+      objective: 'Finish the page',
+      status: 'complete'
+    })
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.text()).toContain('goal work')
+  })
+
+  it('compacts, rewinds, and clears the goal of an idle session', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    await expect(codex.host.control(sessionId, { type: 'compact' })).resolves.toEqual({ ok: true })
+    await codex.waitFor('compacted')
+    await expect(codex.host.control(sessionId, { type: 'rewind', turns: 2 })).resolves.toEqual({ ok: true })
+    expect(codex.params('thread/rollback')).toEqual({ threadId: 'thread-1', numTurns: 2 })
+    await expect(codex.host.control(sessionId, { type: 'goal', objective: null })).resolves.toEqual({ ok: true })
+    expect(codex.params('thread/goal/clear')).toEqual({ threadId: 'thread-1' })
+  })
+
+  it('reports subagents without mixing in their text or ending with their turn', async () => {
+    const codex = setup()
+    await codex.start('subagent')
+    await codex.waitFor('session.ended')
+    expect(codex.events.filter((event) => event.type === 'subagent')).toMatchObject([
+      { agentId: 'thread-child', status: 'running', detail: 'Look' },
+      { agentId: 'thread-child', status: 'completed', detail: 'Found it' }
+    ])
+    expect(codex.text()).toBe('Hello café after subagent')
+  })
+
+  it('reports usage limits', async () => {
+    const codex = setup()
+    await codex.start('Go')
+    await expect(codex.waitFor('usage-limits')).resolves.toMatchObject({
+      windows: [{ label: 'primary', usedPercent: 25, windowMinutes: 300, resetsAt: 1700000000 }]
+    })
+    await codex.waitFor('session.ended')
+  })
+})
