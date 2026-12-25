@@ -892,6 +892,35 @@ describe('moving briefs', () => {
     })
   }
 
+  for (const closed of [false, true]) {
+    it(`keeps an agent's line on a copy that was already there when the other copy goes${closed ? ' while closed' : ''}`, async () => {
+      const [modal, team] = ['app/@modal/default.tsx', 'app/@team/default.tsx']
+      const empty = 'export default function Default() { return null }\n'
+      const root = makeProject({ [modal]: empty, [team]: empty })
+      writeBriefs(root, modal, { symbols: { Default: { line: 'Renders nothing' } } })
+      writeBriefs(root, team, { symbols: { Default: { line: 'Shows no team panel' } } })
+      commitAll(root)
+      put(root, briefFile(modal), read(root, briefFile(modal)).replace('Renders nothing', 'Keeps the modal closed'))
+      let index = await open(root, 0)
+      if (closed) {
+        index.close()
+      }
+      rmSync(join(root, modal))
+      if (closed) {
+        index = await open(root, 0)
+      } else {
+        await index.reload()
+      }
+      await index.refresh()
+      expect(index.snapshot()?.briefs[`fn:${team}::Default:0`]).toEqual({
+        status: 'current',
+        line: 'Shows no team panel'
+      })
+      // After a time while closed this could also be a rename, so the person's line is not thrown away.
+      expect(existsSync(join(root, briefFile(modal)))).toBe(closed)
+    })
+  }
+
   it.skipIf(process.platform === 'win32')('leaves a brief with its file when the code returns while its move waits for git', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
