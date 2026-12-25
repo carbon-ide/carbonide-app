@@ -293,6 +293,14 @@ export function createSessionHost(
       if (event.type === 'question') {
         current.pendingQuestion = event.requestId
       }
+      if (event.type === 'request.withdrawn') {
+        if (current.pendingPermission === event.requestId) {
+          current.pendingPermission = null
+        }
+        if (current.pendingQuestion === event.requestId) {
+          current.pendingQuestion = null
+        }
+      }
       if (event.type === 'session.ended') {
         sessions.delete(event.sessionId)
       }

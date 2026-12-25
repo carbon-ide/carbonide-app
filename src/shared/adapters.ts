@@ -125,6 +125,8 @@ export type AdapterEvent =
       options?: AdapterQuestionOption[]
       multiSelect?: boolean
     }
+  /** The agent took back a permission request or question, so it can no longer be answered. */
+  | { type: 'request.withdrawn'; sessionId: string; requestId: string }
   | { type: 'plan'; sessionId: string; plan: string }
   | { type: 'checkpoint'; sessionId: string; checkpointId: string }
   | { type: 'compacted'; sessionId: string; trigger: 'manual' | 'auto' }
@@ -343,6 +345,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
               !!option && typeof option.label === 'string' && typeof option.description === 'string'
           )))
     )
+  }
+  if (event.type === 'request.withdrawn') {
+    return typeof event.requestId === 'string' && event.requestId.length > 0
   }
   if (event.type === 'plan') {
     return typeof event.plan === 'string'

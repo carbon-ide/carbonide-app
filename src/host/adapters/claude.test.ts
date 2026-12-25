@@ -333,6 +333,33 @@ describe('createClaudeAdapter', () => {
     expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
   })
 
+  it('reports a withdrawn request and refuses a late answer to it', async () => {
+    const permissionAbort = new AbortController()
+    const questionAbort = new AbortController()
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('Write', { file_path: 'a' }, permissionAbort.signal)
+        await turn.ask(
+          'AskUserQuestion',
+          { questions: [{ question: 'Which file?', options: [], multiSelect: false }] },
+          questionAbort.signal
+        )
+      }
+    })
+    const sessionId = await start()
+    const permission = await waitFor('permission')
+    permissionAbort.abort()
+    expect(await waitFor('request.withdrawn')).toMatchObject({ requestId: permission.requestId })
+    expect(host.answerPermission(sessionId, permission.requestId, 'allow')).toMatchObject({ ok: false })
+
+    const question = await waitFor('question')
+    questionAbort.abort()
+    expect(await waitFor('request.withdrawn', 2)).toMatchObject({ requestId: question.requestId })
+    expect(host.answerQuestion(sessionId, question.requestId, 'a')).toMatchObject({ ok: false })
+    host.cancel(sessionId)
+    await waitFor('session.ended')
+  })
+
   it('cancels while waiting for permission', async () => {
     let answer: unknown
     const { host, interrupt, waitFor, start } = setup({

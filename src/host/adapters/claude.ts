@@ -293,7 +293,10 @@ export function createClaudeAdapter(
               return
             }
             const requestId = randomUUID()
-            const abort = (): void => settle(null)
+            const abort = (): void => {
+              settle(null)
+              emit({ type: 'request.withdrawn', sessionId, requestId })
+            }
             const settle = (value: string | null): void => {
               signal.removeEventListener('abort', abort)
               if (pending?.requestId === requestId) {
