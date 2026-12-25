@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Agent, Cursor, InMemoryCredentialStore } from '@cursor/sdk'
 import config from '../../../electron.vite.config'
 import { SUPERVISED_EXCLUDED_TOOLS, SUPERVISED_TOOLS } from './cursor'
@@ -56,6 +56,10 @@ describe('resolveCursorPlatform', () => {
 })
 
 describe('@cursor/sdk', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
   it('has the calls the adapter uses', async () => {
     expect(typeof Agent.create).toBe('function')
     expect(typeof Agent.resume).toBe('function')
@@ -69,9 +73,13 @@ describe('@cursor/sdk', () => {
     { option: 'tools', names: SUPERVISED_TOOLS },
     { option: 'disallowedTools', names: SUPERVISED_EXCLUDED_TOOLS }
   ])('knows every tool name that Supervised passes in $option', async ({ option, names }) => {
-    // The SDK names only the unknown tools, and refuses before it creates or contacts anything.
+    // With any key, the SDK looks up the model online before it checks the tool names. The empty
+    // `apiKey` skips that lookup, and the bad key here fails the test if the SDK reads it anyway.
+    vi.stubEnv('CURSOR_API_KEY', 'not-a-key')
+    // The SDK names only the unknown tools.
     await expect(
       Agent.create({
+        apiKey: '',
         model: { id: 'default' },
         local: { cwd: root, settingSources: [] },
         [option]: [...names, 'not-a-tool']
