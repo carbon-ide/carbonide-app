@@ -463,6 +463,43 @@ describe('createClaudeAdapter', () => {
     expect(listed).toMatchObject({ available: false, capabilities: { permissionModes: [] } })
   })
 
+  it('keeps working with the last capabilities while a refresh is slow and after it fails', async () => {
+    const fake = fakeSdk({
+      script: async (turn) => {
+        await turn.nextPrompt()
+        await turn.nextPrompt()
+        turn.result()
+      }
+    })
+    let failRefresh: (error: Error) => void = () => undefined
+    let refreshing = false
+    const { host, waitFor, start } = setup(
+      {},
+      {
+        loadSdk: () => {
+          if (!refreshing) {
+            return Promise.resolve(fake.sdk)
+          }
+          refreshing = false
+          return new Promise((_, reject) => {
+            failRefresh = reject
+          })
+        }
+      }
+    )
+    await start()
+    refreshing = true
+    const listing = host.list()
+    const sessionId = await start()
+    failRefresh(new Error('Claude did not report its capabilities in time.'))
+    expect((await listing).find((entry) => entry.provider === 'claude')).toMatchObject({ available: false })
+    expect(host.steer(sessionId, 'Use tabs')).toEqual({ ok: true })
+    const ended = await waitFor('session.ended')
+    expect(ended).toMatchObject({ sessionId, reason: 'completed' })
+    const checkpoint = await waitFor('checkpoint', 2)
+    expect(await host.rewind(sessionId, checkpoint.checkpointId)).toMatchObject({ ok: true })
+  })
+
   it('stops when Claude falls back to a mode the user did not choose', async () => {
     const { waitFor, start } = setup({ initMode: 'acceptEdits' })
     await start()

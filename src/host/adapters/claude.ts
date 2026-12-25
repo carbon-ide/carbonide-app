@@ -234,23 +234,14 @@ export function createClaudeAdapter(
   }
 
   function prepare({ refresh }: { refresh: boolean }): Promise<void> {
-    if (probing) {
-      return probing
-    }
+    // A failed or slow refresh keeps the last answer, because sessions that already work still depend on it.
     if (probed && !refresh) {
       return Promise.resolve()
     }
-    probing = probe()
-      .then(
-        () => {
-          probed = true
-        },
-        (error: unknown) => {
-          probed = false
-          capabilities = EMPTY_CAPABILITIES
-          throw error
-        }
-      )
+    probing ??= probe()
+      .then(() => {
+        probed = true
+      })
       .finally(() => {
         probing = null
       })
