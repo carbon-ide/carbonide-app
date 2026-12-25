@@ -174,6 +174,25 @@ describe('loadProject with files that change between listing and reading', () =>
     })
   }
 
+  for (const { kind, path, text } of [STYLE, MDX]) {
+    it(`reads only the checked size of a ${kind} that grows during the read`, async () => {
+      const root = makeProject({ [path]: text('original') })
+      const original = (await load(root)).hashes?.().files[path]
+      expect(original).toEqual(expect.any(String))
+      hooks.afterListing = () => {
+        // The file in app/docs is the first one that is read after the listing.
+        hooks.beforeRead = () => {
+          hooks.beforeRead = undefined
+          appendFileSync(join(root, path), 'a{}\n'.repeat(300_000))
+        }
+      }
+      const loaded = await load(root)
+      expect(hooks.beforeRead).toBeUndefined()
+      expect(loaded.unreadable).toEqual([])
+      expect(loaded.hashes?.().files[path]).toBe(original)
+    })
+  }
+
   it('opens a project on a drive that reports no file IDs', async () => {
     const root = makeProject({
       [CODE.path]: CODE.text('code'),
