@@ -4,7 +4,13 @@ import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { groupHasFiles } from '../compilers/next/groups'
 import { inventory, isCode, type Inventory } from '../graph/discover'
-import { groupMembers, hashSourceFile, type SourceFileHashes } from '../graph/sourceHash'
+import {
+  HASH_TEXT_LIMIT,
+  HASH_TURN_MS,
+  groupMembers,
+  hashSourceFile,
+  type SourceFileHashes
+} from '../graph/sourceHash'
 import {
   BRIEFS_DIR,
   CARBON_DIR,
@@ -81,10 +87,11 @@ type ReadSource = (path: string) => Source
 
 type LostBrief = { target: BriefTarget; symbol: string | null; brief: Brief }
 
-type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: string }
-
 /** The hashes are left out for files that are not code. */
 type Version = { id: string; hashes: SourceFileHashes | undefined }
+
+/** `to` is the version of the file at `path` that the brief moves to. */
+type Move = { from: LostBrief; path: string; symbol: string | null; to: Version }
 
 /** A file and its places that have no brief yet. `blocked` says that its brief file was left alone. */
 type OpenFile = Version & { path: string; free: ReadonlySet<string | null>; blocked: boolean }
@@ -106,8 +113,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const { root } = options
   const cleanupDelayMs = options.cleanupDelayMs ?? CLEANUP_DELAY_MS
   const history = createGitHistory(root)
-  /** Text of briefed versions seen while the project is open, so a rename before the first commit is found. */
-  const seen = new Map<string, string>()
+  /**
+   * Hashes of briefed versions seen while the project is open, by `versionKey`, so a rename before
+   * the first commit is found.
+   */
+  const seen = new Map<string, SourceFileHashes>()
+  /** Seen versions that are not hashed yet. Only a file above `HASH_TEXT_LIMIT` keeps its text here. */
+  const unhashed = new Map<string, { path: string; id: string; text: string }>()
+  let hashingSeen = false
   /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
   /** Where HEAD was when `lostSince` was last used. */
@@ -174,6 +187,40 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return hashed
   }
 
+  function seenHashes(key: string): SourceFileHashes | undefined {
+    const version = unhashed.get(key)
+    if (version) {
+      seen.set(key, hashesOf(version.path, version.id, version.text))
+      unhashed.delete(key)
+    }
+    return seen.get(key)
+  }
+
+  /** Hashes seen versions in short turns, so their text does not stay in memory. */
+  function hashSeen(): void {
+    if (hashingSeen) {
+      return
+    }
+    hashingSeen = true
+    setImmediate(() => {
+      hashingSeen = false
+      const turnEnd = performance.now() + HASH_TURN_MS
+      for (const [key, { text }] of unhashed) {
+        if (closed) {
+          return
+        }
+        if (text.length > HASH_TEXT_LIMIT) {
+          continue
+        }
+        if (performance.now() >= turnEnd) {
+          hashSeen()
+          return
+        }
+        seenHashes(key)
+      }
+    })
+  }
+
   function refresh(loaded?: boolean): Promise<void> {
     graphLoaded = loaded ?? graphLoaded
     if (closed) {
@@ -238,9 +285,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
         const gone = new Set(findLost(stored, graph, readAgain).map(lostKey))
         const stillLost = lost.filter((item) => gone.has(lostKey(item)))
-        const ready = moves.filter(({ from, path, inputHash }) => {
+        const ready = moves.filter(({ from, path, to }) => {
           const place = readAgain(path)
-          if (place.status === 'ok' && place.id === inputHash) {
+          if (place.status === 'ok' && place.id === to.id) {
             return gone.has(lostKey(from))
           }
           undecided.add(from)
@@ -303,19 +350,23 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         if (!brief) {
           continue
         }
-        referenced.add(brief.inputHash)
-        if (source.status === 'ok' && source.id === brief.inputHash) {
-          seen.set(source.id, source.text)
-        } else {
-          wanted.set(versionKey(target.path, brief.inputHash), { id: brief.inputHash, path: target.path })
+        const key = versionKey(target.path, brief.inputHash)
+        referenced.add(key)
+        if (source.status !== 'ok' || source.id !== brief.inputHash) {
+          wanted.set(key, { id: brief.inputHash, path: target.path })
+        } else if (!seen.has(key)) {
+          unhashed.set(key, { path: target.path, id: source.id, text: source.text })
         }
       }
     }
-    for (const id of seen.keys()) {
-      if (!referenced.has(id)) {
-        seen.delete(id)
+    for (const versions of [seen, unhashed]) {
+      for (const key of versions.keys()) {
+        if (!referenced.has(key)) {
+          versions.delete(key)
+        }
       }
     }
+    hashSeen()
 
     const committed = new Map<string, SourceFileHashes>()
     const unknown = new Set<string>()
@@ -489,10 +540,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const key = versionKey(path, id)
       let hashes: SourceFileHashes | undefined
       if (isCode(path)) {
-        const text = seen.get(id)
-        hashes =
-          old.committed.get(key) ??
-          (text === undefined ? open.find((file) => file.id === id)?.hashes : hashesOf(path, id, text))
+        hashes = old.committed.get(key) ?? seenHashes(key) ?? open.find((file) => file.id === id)?.hashes
         if (!hashes) {
           if (old.unknown.has(key)) {
             undecided.add(from)
@@ -509,7 +557,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       )
       const matches = places
         .filter(({ file }) => !file.blocked)
-        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, inputHash: file.id }))
+        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, to: file }))
       if (matches.length === 1) {
         moves.push(...matches)
       } else if (matches.length === 0 && places.length > 0) {
@@ -528,10 +576,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const placed: LostBrief[] = []
       const result = updateBriefDoc(root, { kind: 'file', path }, (current) => {
         const doc = copyDoc(current)
-        for (const { from, symbol, inputHash } of group) {
+        for (const { from, symbol, to } of group) {
           if (!getBrief(doc, symbol)) {
-            setBrief(doc, symbol, { ...from.brief, inputHash })
+            setBrief(doc, symbol, { ...from.brief, inputHash: to.id })
             placed.push(from)
+            if (to.hashes) {
+              // The code can change again before the next pass sees this version.
+              seen.set(versionKey(path, to.id), to.hashes)
+            }
           }
         }
         return doc

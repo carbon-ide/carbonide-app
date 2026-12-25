@@ -1,5 +1,6 @@
 import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeKind } from '../../../shared/graph'
 import { isAsset, isCode, isStyle } from '../../graph/discover'
+import { detachFromSource } from '../../graph/detach'
 import { fileHeaderDoc } from '../../graph/docs'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
@@ -323,7 +324,7 @@ function simpleNode(
 
 function fileDoc(path: string, texts: Map<string, string>): string | null {
   const source = texts.get(path)
-  return source === undefined ? null : fileHeaderDoc(path, source)
+  return source === undefined ? null : detachFromSource(fileHeaderDoc(path, source))
 }
 
 function runtimeBadges(client: boolean): string[] {

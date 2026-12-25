@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { inventory, isCode, isStyle, probeReadable, readTextResult } from '../../graph/discover'
-import { collectSourceHashes } from '../../graph/sourceHash'
+import { createSourceHasher } from '../../graph/sourceHash'
 import type { LoadResult } from '../types'
 import { assemble } from './assemble'
 import { inspectNextProject } from './project'
@@ -68,7 +68,7 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
       ok: true,
       graph,
       unreadable: [...unreadable].sort(),
-      hashes: () => collectSourceHashes(graph, new Map(texts))
+      ...createSourceHasher(graph, texts)
     }
   } catch (error) {
     return {
