@@ -16,7 +16,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { canMergeLines, countChangedLines, mayHoldAddedLines, mergeLines } from './merge'
 import {
   canonicalPath,
@@ -166,24 +166,25 @@ function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
 }
 
-/** Lists the backups on the disk, for an Accept whose saved record cannot be read. */
-export function findBackups(backupRoot: string): AcceptBackup[] {
+/**
+ * Lists the backups on the disk, for an Accept whose saved record cannot be read. A backup can be a link to a folder,
+ * and the recursive option of readdir would go into it.
+ */
+export function findBackups(backupRoot: string, folder = ''): AcceptBackup[] {
   let entries
   try {
-    entries = readdirSync(backupRoot, { recursive: true, withFileTypes: true })
+    entries = readdirSync(join(backupRoot, folder), { withFileTypes: true })
   } catch (error) {
     if (isMissing(error)) {
       return []
     }
     throw error
   }
-  return entries
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => {
-      const file = relative(backupRoot, join(entry.parentPath, entry.name)).split(sep).join('/')
-      // The first folder is the number of the set.
-      return { path: file.slice(file.indexOf('/') + 1), file }
-    })
+  return entries.flatMap((entry) => {
+    const file = folder ? `${folder}/${entry.name}` : entry.name
+    // The first folder is the number of the set.
+    return entry.isDirectory() ? findBackups(backupRoot, file) : [{ path: file.slice(file.indexOf('/') + 1), file }]
+  })
 }
 
 function isSafePath(path: unknown): path is string {

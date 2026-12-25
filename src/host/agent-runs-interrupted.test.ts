@@ -835,6 +835,19 @@ describe('an interrupted accept', () => {
     expect(createAgentRunHost({ runsDir: damaged.runsDir }).list()[0]?.warning).not.toContain('Restart')
   })
 
+  it.runIf(canCreateSymlink())('names a backup that is a link to a folder, but not the files in that folder', () => {
+    const project = newProject({ 'a.txt': 'a\n' })
+    const outside = newProject({ 'mine.txt': 'mine\n' })
+    symlinkSync(outside, join(project, 'data'))
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'data'), 'agent\n')
+    stopRun(run)
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true })
+    writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toMatchObject([{ settled: 'accepted', backups: ['data'] }])
+  })
+
   it('discards a run at once when its saved Accept cannot be read and there are no backups', () => {
     const run = prepare()
     writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
