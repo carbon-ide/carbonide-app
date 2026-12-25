@@ -2085,6 +2085,12 @@ describe('agent run isolation', () => {
 })
 
 describe('a live session in the folder of a run', () => {
+  let onCancel: (() => void) | undefined
+
+  afterEach(() => {
+    onCancel = undefined
+  })
+
   /** After a cancel, this agent still writes one file before it ends. A stuck one never ends. */
   function lateWriter(stuck = false): AgentAdapter {
     return {
@@ -2095,6 +2101,7 @@ describe('a live session in the folder of a run', () => {
         answerPermission: () => undefined,
         answerQuestion: () => undefined,
         cancel: () => {
+          onCancel?.()
           if (stuck) {
             return
           }
@@ -2107,14 +2114,14 @@ describe('a live session in the folder of a run', () => {
     }
   }
 
-  async function startLiveRun(stuck = false, git = false) {
+  async function startLiveRun(stuck = false, git = false, watch: typeof watchProject = silentWatch) {
     const root = writeNextApp('live')
     if (git) {
       commitAll(root)
     }
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
     const host = createHostRuntime({
-      watch: silentWatch,
+      watch,
       runsDir,
       adapters: [lateWriter(stuck)],
       sessionEndTimeoutMs: stuck ? 30 : 5000
@@ -2181,6 +2188,63 @@ describe('a live session in the folder of a run', () => {
     expect(answer?.type).toBe(kind === 'close' ? 'project.closed' : 'project.opened')
     expect(ended()).toBe(1)
     expect(readFileSync(join(cwd, 'late.txt'), 'utf8')).toBe('late\n')
+  })
+
+  it.each(['close', 'switch'])('does not keep the user in the project on a %s when it never ends', async (kind) => {
+    const { runId, respond, work } = await startLiveRun(true)
+    await work('session')
+    const answer = await respond(
+      kind === 'close'
+        ? { id: 'leave', type: 'project.close' }
+        : { id: 'leave', type: 'project.open', path: writeNextApp('next') }
+    )
+    expect(answer?.type).toBe(kind === 'close' ? 'project.closed' : 'project.opened')
+    if (kind === 'close') {
+      // The run itself stays protected while the agent can still write.
+      expect(await respond({ id: 'discard', type: 'agent-run.discard', runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        error: expect.stringContaining('did not stop in time')
+      })
+    }
+  })
+
+  it.each([
+    { label: 'watcher fails', error: 'The project could not be watched.' },
+    { label: 'link is changed', error: 'The project path changed while it was opening.' }
+  ])('goes back to the previous project when the new $label while it ends', async ({ label, error }) => {
+    const next = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')
+    symlinkSync(writeNextApp('next'), next)
+    let failWatch: (() => void) | undefined
+    const { root, respond, work, ended } = await startLiveRun(false, false, (path, _onChange, _debounceMs, onError) => {
+      let failed = false
+      if (path === next) {
+        failWatch = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+      }
+      return { ...silentWatch(), failed: () => failed }
+    })
+    await work('session')
+    let cancelled = 0
+    // The host cancels the session once the new project is open, and then waits for it to end.
+    onCancel = () => {
+      cancelled += 1
+      if (label === 'watcher fails') {
+        failWatch?.()
+      } else {
+        unlinkSync(next)
+        symlinkSync(writeNextApp('other'), next)
+      }
+    }
+    expect(await respond({ id: 'switch', type: 'project.open', path: next })).toEqual({
+      id: 'switch',
+      type: 'project.rejected',
+      error
+    })
+    expect(cancelled).toBe(1)
+    expect(ended()).toBe(1)
+    expect(await respond({ id: 'project', type: 'project.get' })).toMatchObject({ root })
   })
 
   it('keeps everything as it is when the session does not end', async () => {

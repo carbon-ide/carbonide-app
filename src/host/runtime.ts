@@ -186,7 +186,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     return 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
   }
 
-  /** Ends the sessions in a project and in its runs. Later sessions belong to whoever started them. */
+  /**
+   * Cancels the sessions in a project and in its runs, and gives them `timeoutMs` to end. Later sessions belong to
+   * whoever started them. An agent that does not end must not keep the user in the project, so this does not fail.
+   * Stop, Accept and Discard check again, and refuse while a session still works in the run's folder.
+   */
   async function endProjectSessions(root: string, timeoutMs = sessionEndTimeoutMs): Promise<void> {
     await sessions.stopSessionsIn([root, ...agentRuns.foldersOf(root)], {
       timeoutMs,
@@ -743,42 +747,34 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       watcher = nextWatcher
       const opened = await publishUntilOwned(request.path, nextWatcher)
       const lateCommit =
-        opened === 'owned' &&
-        (typeof request.deadline === 'number'
+        typeof request.deadline === 'number'
           ? Date.now() > request.deadline
-          : Date.now() - receivedAt > openCommitDeadlineMs)
-      if (opened === 'owned' && !lateCommit && pathChanged()) {
+          : Date.now() - receivedAt > openCommitDeadlineMs
+      const lostProject = (): string | null =>
+        !watchStillOwns(request.path, nextWatcher)
+          ? 'The project could not be watched.'
+          : pathChanged()
+            ? 'The project path changed while it was opening.'
+            : null
+      let problem =
+        opened === 'timeout' || (opened === 'owned' && lateCommit)
+          ? 'The project could not be opened in time.'
+          : lostProject()
+      if (!problem) {
+        await releasePrevious()
+        // The watcher can fail, and a link can be changed, while the sessions of the previous project end.
+        problem = lostProject()
+      }
+      if (problem) {
         if (watcher === nextWatcher) {
           await closeWatcher()
         }
         await restoreWatch(previousRoot)
         await releasePrevious()
         stopAttemptedRuns()
-        send({
-          id: request.id,
-          type: 'project.rejected',
-          error: 'The project path changed while it was opening.'
-        })
+        send({ id: request.id, type: 'project.rejected', error: problem })
         return
       }
-      if (opened !== 'owned' || lateCommit) {
-        if (watcher === nextWatcher) {
-          await closeWatcher()
-        }
-        await restoreWatch(previousRoot)
-        await releasePrevious()
-        sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
-        send({
-          id: request.id,
-          type: 'project.rejected',
-          error:
-            opened === 'timeout' || lateCommit
-              ? 'The project could not be opened in time.'
-              : 'The project could not be watched.'
-        })
-        return
-      }
-      await releasePrevious()
       send({ id: request.id, type: 'project.opened', root: request.path })
     } finally {
       pendingOpenRoot = null
