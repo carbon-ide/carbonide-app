@@ -481,6 +481,28 @@ describe('moving briefs', () => {
     })
   }
 
+  it('moves the stale brief of a file that is not code when it was renamed while closed', async () => {
+    const [about, company] = ['content/about.mdx', 'content/company.mdx']
+    for (const committed of [true, false]) {
+      const root = makeProject({
+        [about]: '# About\n',
+        'app/about/page.tsx': 'import About from "../../content/about.mdx"\nexport default function Page() { return About }\n'
+      })
+      writeBriefs(root, about, { brief: { line: 'Who we are' } })
+      commitAll(root)
+      put(root, about, '# About us\r\n')
+      commitAll(root)
+      renameSync(join(root, about), join(root, company))
+      put(root, 'app/about/page.tsx', read(root, 'app/about/page.tsx').replace('about.mdx', 'company.mdx'))
+      if (committed) {
+        commitAll(root)
+      }
+      const index = await open(root)
+      expect(index.snapshot()?.briefs[`content:${company}`]).toEqual({ status: 'stale', line: 'Who we are' })
+      expect(existsSync(join(root, briefFile(about)))).toBe(false)
+    }
+  })
+
   for (const committed of [true, false]) {
     it(`looks past a later change of the file, ${committed ? '' : 'not '}committed`, async () => {
       const [greet = '', bye = ''] = GREET.split('\n\n')

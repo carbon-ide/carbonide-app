@@ -541,9 +541,6 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (last && (symbol === null || last.hashes?.symbols.has(symbol))) {
       return last
     }
-    if (!isCode(path)) {
-      return null
-    }
     // The code went away while the project was closed.
     const past = await newestWith(path, symbol)
     return past && versionIn(path, past.content)
