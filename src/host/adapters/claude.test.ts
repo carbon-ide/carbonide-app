@@ -521,6 +521,14 @@ describe('createClaudeAdapter', () => {
     await expect(start({ plan: true, permissionMode: 'full-access' })).rejects.toThrow('to plan first')
   })
 
+  it('lets the automatic check approve commands while planning only in auto mode', async () => {
+    const { calls, start } = setup({ script: (turn) => turn.result() })
+    await start({ plan: true, permissionMode: 'supervised' })
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false })
+    await start({ plan: true, permissionMode: 'auto' })
+    expect(calls.at(-1)).not.toHaveProperty('settings')
+  })
+
   it('sends attachments and keeps the session open for a steered message', async () => {
     const { host, turns, events, waitFor, start } = setup({
       script: async (turn) => {

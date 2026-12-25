@@ -392,6 +392,8 @@ export function createClaudeAdapter(
         settingSources: context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
         permissionMode: openingMode,
+        // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
+        ...(context.permissionMode === 'auto' ? {} : { settings: { useAutoModeDuringPlan: false } }),
         ...(targetMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool,
         askWhenAutoModeCannotCheck: true,
