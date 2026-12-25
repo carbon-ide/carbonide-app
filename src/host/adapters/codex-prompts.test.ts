@@ -62,6 +62,17 @@ describe('createCodexPrompts', () => {
     expect(responses).toEqual([{ action: 'decline', content: null, _meta: null }])
   })
 
+  it.each([
+    ['integer', '2.5', { action: 'decline', content: null, _meta: null }],
+    ['number', '0.5', { action: 'accept', content: { count: 0.5 }, _meta: null }]
+  ])('takes a fraction only in a number field: %s, %s', (type, value, expected) => {
+    const { responses, prompts, answer } = setup()
+    const requestedSchema = { properties: { count: { type } } }
+    prompts.receive(1, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
+    answer(value)
+    expect(responses).toEqual([expected])
+  })
+
   describe.each(['integer', 'number'])('with a large whole number in a field of type %s', (type) => {
     const submit = (value: string): unknown[] => {
       const { responses, prompts, answer } = setup()
