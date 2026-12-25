@@ -9,6 +9,17 @@ const GIT_TIMEOUT_MS = 30000
 const PATHS_PER_COMMAND = 100
 const BLOBS_PER_READ = 100
 
+/** These would point git at another repository than the folder it runs in. Git sets some of them for hooks. */
+export const REPOSITORY_VARIABLES = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_PREFIX',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES'
+]
+
 /** A version of a file by the hash its briefs have. The path is where the briefs say it is. */
 export type FileVersion = { id: string; path: string }
 
@@ -60,8 +71,7 @@ function startGit(
     return null
   }
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }
-  // These would point git at another repository than the opened project.
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) {
+  for (const name of REPOSITORY_VARIABLES) {
     delete env[name]
   }
   // Both settings can make git run a program, and the opened project has its own git config.

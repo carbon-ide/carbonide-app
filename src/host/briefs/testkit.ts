@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { BRIEFS_DIR, briefPath, fileInputHash, serializeBriefDoc, applyDrafts, type BriefDrafts } from './format'
+import { REPOSITORY_VARIABLES } from './git'
 
 export const GREET = 'export function greet() {\n  return "hi"\n}\n\nexport function bye() {\n  return "bye"\n}\n'
 
@@ -25,6 +26,9 @@ export function put(root: string, path: string, text: string): void {
 
 export function git(root: string, ...args: string[]): string {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  for (const name of REPOSITORY_VARIABLES) {
+    delete env[name]
+  }
   return execFileSync(
     'git',
     ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.editor=true', ...args],

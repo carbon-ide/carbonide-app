@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createGitHistory, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
@@ -15,6 +15,25 @@ describe('finding git', () => {
     expect(resolveGit({ Path: tools }, 'win32')).toBe(join(tools, 'git.exe'))
     expect(resolveGit({ PATH: '.;;bin' }, 'win32')).toBeNull()
     expect(resolveGit({}, 'linux')).toBe('git')
+  })
+})
+
+describe('choosing the repository', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('uses the folder it runs in, whatever repository the environment names', async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'carbonide-elsewhere-'))
+    for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) {
+      vi.stubEnv(name, join(elsewhere, name))
+    }
+    const root = makeProject()
+    commitAll(root)
+    const id = git(root, 'rev-parse', `HEAD:${GREET_PATH}`).trim()
+    const version = { id, path: GREET_PATH }
+    expect(await createGitHistory(root).committed([version])).toEqual({ found: new Set([id]), unknown: new Set() })
+    expect(readdirSync(elsewhere)).toEqual([])
   })
 })
 
