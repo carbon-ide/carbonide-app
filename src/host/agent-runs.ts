@@ -76,6 +76,8 @@ export type AgentRunHost = {
   relation: (runId: string, openRoot: string) => AgentRunRelation | null
   /** The folder the run's agent works in, including the rest of a monorepo. */
   folder: (runId: string) => string | null
+  /** The folders of all runs that belong to a project. */
+  foldersOf: (projectRoot: string) => string[]
   /** Returns the run when it stays listed, so its backups can be shown. */
   accept: (runId: string, openRoot: string | null) => AgentRunAcceptResult
   discard: (runId: string) => { ok: true; run: null } | { ok: false; error: string }
@@ -1804,6 +1806,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       const record = runs.get(runId)
       return record ? (record.worktreeRoot ?? record.cwd) : null
     },
+    foldersOf: (projectRoot) =>
+      [...runs.values()]
+        .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
+        .map((record) => record.worktreeRoot ?? record.cwd),
     accept: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {

@@ -44,7 +44,11 @@ export type SessionHost = {
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
   close: () => void
-  stopSessionsIn: (root: string) => void
+  /**
+   * Cancels every session that works in one of the folders and waits for it to end. Returns false if one is
+   * still running after `timeoutMs`. Sessions from `startedBefore` on are left alone.
+   */
+  stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
@@ -120,8 +124,41 @@ export function createSessionHost(
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
   const listeners = new Set<(event: AdapterEvent) => void>()
+  /** Called after a session is added or has ended. */
+  const watchers = new Set<() => void>()
   let started = 0
   let nextRunId = 1
+
+  function sessionsChanged(): void {
+    for (const watcher of [...watchers]) {
+      watcher()
+    }
+  }
+
+  function stopSessionsIn(
+    roots: string[],
+    { timeoutMs, startedBefore = Infinity }: { timeoutMs: number; startedBefore?: number }
+  ): Promise<boolean> {
+    const matches = (live: LiveSession): boolean =>
+      live.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, live.canonicalCwd))
+    return new Promise((resolve) => {
+      const finish = (ended: boolean): void => {
+        clearTimeout(timer)
+        watchers.delete(check)
+        resolve(ended)
+      }
+      const check = (): void => {
+        // A session that starts while this waits is cancelled too.
+        stopLiveSessions(sessions, (live) => !live.cancelRequested && matches(live))
+        if (![...sessions.values()].some(matches)) {
+          finish(true)
+        }
+      }
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      watchers.add(check)
+      check()
+    })
+  }
 
   function publish(event: AdapterEvent): void {
     for (const listener of listeners) {
@@ -213,6 +250,7 @@ export function createSessionHost(
     }
     sessions.set(sessionId, live)
     records.set(sessionId, { ...record, canonicalCwd })
+    sessionsChanged()
 
     const emitRun = (event: AdapterEvent): void => {
       const current = sessions.get(event.sessionId)
@@ -227,6 +265,7 @@ export function createSessionHost(
       }
       if (event.type === 'session.ended') {
         sessions.delete(event.sessionId)
+        sessionsChanged()
       }
       publish(event)
     }
@@ -261,6 +300,7 @@ export function createSessionHost(
       const current = sessions.get(sessionId)
       if (current && current.runId === runId) {
         sessions.delete(sessionId)
+        sessionsChanged()
         publish({
           type: 'session.ended',
           sessionId,
@@ -368,9 +408,7 @@ export function createSessionHost(
     close: () => {
       stopLiveSessions(sessions, () => true)
     },
-    stopSessionsIn: (root) => {
-      stopLiveSessions(sessions, (live) => cwdBelongsTo(root, live.canonicalCwd))
-    },
+    stopSessionsIn,
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

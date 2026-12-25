@@ -1,10 +1,22 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
-import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostResponse } from '../shared/ipc'
+import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import { createFakeAdapter } from './adapters/fake'
+import type { AgentAdapter } from './adapters/types'
 import { loadCompiledProject } from './compilers'
 import { createHostRuntime, type HostPort } from './runtime'
 import { watchProject } from './watch'
@@ -1863,6 +1875,7 @@ describe('agent run isolation', () => {
     expect(recorder.responses).toContainEqual({
       id: 'accept-run',
       type: 'agent-run.accepted',
+      run: null,
       changed: ['app/page.tsx']
     })
     expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('two')
@@ -1890,11 +1903,16 @@ describe('agent run isolation', () => {
             changed: [],
             changes: [],
             canonicalRoot: root,
-            settled: null
+            settled: null,
+            backups: [],
+            projectMissing: false
           }
         }),
         stop: () => ({ ok: false, error: 'unused' }),
         list: () => [],
+        relation: () => 'own',
+        folder: () => null,
+        foldersOf: () => [],
         accept: () => {
           throw new Error('The isolated edits could not be applied.')
         },
@@ -2060,6 +2078,131 @@ describe('agent run isolation', () => {
     await host.handleRequest({ id: 'open-owner', type: 'project.open', path: first })
     await host.handleRequest({ id: 'discard-owner', type: 'agent-run.discard', runId })
     expect(recorder.responses).toContainEqual({ id: 'discard-owner', type: 'agent-run.discarded' })
+  })
+})
+
+describe('a live session in the folder of a run', () => {
+  /** After a cancel, this agent still writes one file before it ends. A stuck one never ends. */
+  function lateWriter(stuck = false): AgentAdapter {
+    return {
+      ...createFakeAdapter(),
+      start: async (context) => ({
+        sessionId: context.sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        cancel: () => {
+          if (stuck) {
+            return
+          }
+          setTimeout(() => {
+            writeFileSync(join(context.cwd, 'late.txt'), 'late\n')
+            context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+          }, 50)
+        }
+      })
+    }
+  }
+
+  async function startLiveRun(stuck = false) {
+    const root = writeNextApp('live')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({
+      watch: silentWatch,
+      runsDir,
+      adapters: [lateWriter(stuck)],
+      sessionEndTimeoutMs: stuck ? 30 : 5000
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const respond = async (request: HostRequest): Promise<HostResponse | undefined> => {
+      await host.handleRequest(request)
+      return recorder.responses.find((response) => response.id === request.id)
+    }
+    await respond({ id: 'open', type: 'project.open', path: root })
+    const started = await respond({ id: 'start', type: 'agent-run.start' })
+    if (started?.type !== 'agent-run.started') {
+      throw new Error('The run did not start.')
+    }
+    const { id: runId, cwd } = started.run
+    const work = (id: string) =>
+      respond({ id, type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
+    const ended = (): number => recorder.adapterEvents.filter((event) => event.type === 'session.ended').length
+    return { root, runId, cwd, respond, work, ended }
+  }
+
+  it('ends before Stop reviews the edits', async () => {
+    const { runId, respond, work, ended } = await startLiveRun()
+    await work('session')
+    const stopped = await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    expect(ended()).toBe(1)
+    expect(stopped).toMatchObject({ type: 'agent-run.updated', run: { changed: ['late.txt'] } })
+  })
+
+  it('ends before Accept compares and applies the edits', async () => {
+    const { root, cwd, runId, respond, work, ended } = await startLiveRun()
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    await work('session')
+    const refused = await respond({ id: 'accept', type: 'agent-run.accept', runId })
+    expect(ended()).toBe(1)
+    expect(refused).toMatchObject({ type: 'agent-run.rejected', error: expect.stringContaining('changed after') })
+    expect(existsSync(join(root, 'reviewed.txt'))).toBe(false)
+    const accepted = await respond({ id: 'accept-again', type: 'agent-run.accept', runId })
+    expect(accepted).toMatchObject({ type: 'agent-run.accepted', changed: ['late.txt', 'reviewed.txt'] })
+  })
+
+  it('ends before Discard removes the folder', async () => {
+    const { cwd, runId, respond, work, ended } = await startLiveRun()
+    await work('session')
+    expect(await respond({ id: 'discard', type: 'agent-run.discard', runId })).toMatchObject({
+      type: 'agent-run.discarded'
+    })
+    expect(ended()).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(existsSync(cwd)).toBe(false)
+  })
+
+  it.each(['close', 'switch'])('ends before a project %s is answered', async (kind) => {
+    const { cwd, respond, work, ended } = await startLiveRun()
+    await work('session')
+    const answer = await respond(
+      kind === 'close'
+        ? { id: 'leave', type: 'project.close' }
+        : { id: 'leave', type: 'project.open', path: writeNextApp('next') }
+    )
+    expect(answer?.type).toBe(kind === 'close' ? 'project.closed' : 'project.opened')
+    expect(ended()).toBe(1)
+    expect(readFileSync(join(cwd, 'late.txt'), 'utf8')).toBe('late\n')
+  })
+
+  it('keeps everything as it is when the session does not end', async () => {
+    const { root, cwd, runId, respond, work } = await startLiveRun(true)
+    writeFileSync(join(cwd, 'new.txt'), 'new\n')
+    await work('session')
+    for (const type of ['agent-run.stop', 'agent-run.accept', 'agent-run.discard'] as const) {
+      expect(await respond({ id: type, type, runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        error: expect.stringContaining('did not stop in time')
+      })
+    }
+    expect(readFileSync(join(cwd, 'new.txt'), 'utf8')).toBe('new\n')
+    expect(existsSync(join(root, 'new.txt'))).toBe(false)
+  })
+
+  it('stops and discards a run whose project folder is gone while another project is open', async () => {
+    const { root, cwd, runId, respond } = await startLiveRun()
+    await respond({ id: 'switch', type: 'project.open', path: writeNextApp('next') })
+    rmSync(root, { recursive: true })
+    expect(await respond({ id: 'stop', type: 'agent-run.stop', runId })).toMatchObject({
+      type: 'agent-run.updated',
+      run: { projectMissing: true }
+    })
+    expect(await respond({ id: 'discard', type: 'agent-run.discard', runId })).toMatchObject({
+      type: 'agent-run.discarded'
+    })
+    expect(existsSync(cwd)).toBe(false)
   })
 })
 
