@@ -156,6 +156,7 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
   try {
     const deletions = changed.filter((path) => !run.reviewed[path]).sort((left, right) => right.length - left.length)
     const deleted = new Set(deletions)
+    checkSpellings(run.root, changed.filter((path) => !deleted.has(path)))
     const files: PlannedFile[] = []
     for (const path of [...deletions, ...changed.filter((entry) => !deleted.has(entry))]) {
       const agent = run.reviewed[path] ?? null
@@ -188,6 +189,38 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
     rmSync(agentRoot, { recursive: true, force: true })
     throw error
   }
+}
+
+/** The runs disk can keep names apart that are one name on the project disk. Those files cannot both be written. */
+function checkSpellings(root: string, paths: string[]): void {
+  const spellings = new Map(paths.map((path) => [path.toLowerCase(), path]))
+  for (const path of paths) {
+    const parts = path.toLowerCase().split('/')
+    // A file can also have the name of a folder that another file needs.
+    for (let length = 1; length <= parts.length; length += 1) {
+      const other = spellings.get(parts.slice(0, length).join('/'))
+      if (other !== undefined && other !== path && ignoresCase(root, dirname(other))) {
+        throw new Error(`Could not apply ${path}: this disk cannot keep it next to ${other}.`)
+      }
+    }
+  }
+}
+
+/** Looks for an existing entry under another spelling, so nothing has to be written to the project to find out. */
+function ignoresCase(root: string, folder: string): boolean {
+  let names: string[] = []
+  try {
+    names = readdirSync(join(root, folder))
+  } catch {
+    // The folder does not exist yet. It will behave like the one it is created in.
+  }
+  for (const name of names) {
+    const other = name === name.toLowerCase() ? name.toUpperCase() : name.toLowerCase()
+    if (other !== name && !names.includes(other)) {
+      return pathPresent(join(root, folder, other))
+    }
+  }
+  return folder !== '.' && ignoresCase(root, dirname(folder))
 }
 
 /** Applies the plan. It can be called again after any interruption, and files that were already applied stay as they are. */

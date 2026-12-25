@@ -191,6 +191,40 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
   // The isolated copy can hold a second spelling only when its own disk tells case apart, as with WSL and a Windows drive.
   const runsKeepBothSpellings = realpathSync(tmpdir()) !== base
 
+  it.runIf(runsKeepBothSpellings).each([
+    { label: 'two new files', files: ['Button.tsx', 'button.tsx'], renamed: 'other.tsx' },
+    { label: 'two new files in new folders', files: ['New/Button.tsx', 'new/button.tsx'], renamed: 'new/other.tsx' },
+    { label: 'a file and a folder', files: ['Button', 'button/index.tsx'], renamed: 'other/index.tsx' }
+  ])('changes nothing when $label differ only in case', ({ files: [first = '', second = ''], renamed }) => {
+    const root = newRoot()
+    const project = newProject(root, {})
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    roots.push(runsDir)
+    const { host, id, cwd } = startRun(project, runsDir)
+    const write = (path: string): void => {
+      mkdirSync(join(cwd, path, '..'), { recursive: true })
+      writeFileSync(join(cwd, path), `${path}\n`)
+    }
+    for (const path of [first, second, 'lib/api.ts']) {
+      write(path)
+    }
+    const before = readdirSync(project)
+    expect(host.stop(id).ok).toBe(true)
+    const refused = host.accept(id, project)
+    expect(refused.ok ? '' : refused.error).toContain('this disk cannot keep it next to')
+    expect(refused.ok ? '' : refused.error).toContain('The open project is unchanged.')
+    expect(readdirSync(project)).toEqual(before)
+
+    // Nothing was planned yet, so a rename in the isolated copy solves it.
+    rmSync(join(cwd, second))
+    write(renamed)
+    expect(host.stop(id).ok).toBe(true)
+    expect(host.accept(id, project)).toMatchObject({ ok: true, run: null })
+    for (const path of [first, renamed, 'lib/api.ts']) {
+      expect(readFileSync(join(project, path), 'utf8')).toBe(`${path}\n`)
+    }
+  }, 30_000)
+
   it.runIf(runsKeepBothSpellings)('does not write into tool folders through another spelling', () => {
     const root = newRoot()
     const project = newProject(root, { 'a.txt': 'start\n' })
