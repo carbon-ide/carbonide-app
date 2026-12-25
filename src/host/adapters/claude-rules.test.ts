@@ -79,7 +79,7 @@ describe('projectRestrictions', () => {
 
   it('does not let an exception in the local settings cancel a shared rule', () => {
     const cwd = folder()
-    const local = ['Read(*.key)', 'Read(!sample.env)', 'Bash(! true)']
+    const local = ['Read(*.key)', 'Read(!sample.env)', 'Read(./!sample.env)', 'Bash(! true)']
     writeRules(cwd, 'settings.local.json', { deny: local, ask: local })
     expect(projectRestrictions(cwd).rules).toEqual({ deny: local, ask: local })
 

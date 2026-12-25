@@ -14,8 +14,8 @@ const LOCAL_SETTINGS = '.claude/settings.local.json'
 const SETTINGS_FILES = ['.claude/settings.json', LOCAL_SETTINGS] as const
 /** A file rule whose path starts at the folder of the settings that define it. Two slashes mean the filesystem root. */
 const ANCHORED_RULE = /^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(\/(?!\/)/
-/** A file rule that takes paths out of the rules listed before it, such as `Read(!sample.env)`. */
-const EXCEPTION_RULE = /^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(\s*!/
+/** A file rule that takes paths out of the rules listed before it, such as `Read(!sample.env)` or `Read(./!sample.env)`. */
+const EXCEPTION_RULE = /^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(\s*(?:\.\/)?!/
 
 /** The folder as an absolute rule path: `/home/me/app` becomes `//home/me/app`, and `C:\app` becomes `//c/app`. */
 export function rulePath(cwd: string, platform: NodeJS.Platform = process.platform): string {
