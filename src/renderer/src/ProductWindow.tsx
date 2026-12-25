@@ -563,7 +563,9 @@ export function ProductWindow(): ReactElement {
                           ? 'This run is finished. Remove the isolated copy.'
                           : run.status === 'running'
                             ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
-                            : 'Review the isolated edits, then accept or discard.'}
+                            : run.acceptUnreadable
+                              ? 'This run cannot be accepted. The isolated edits stay here until you discard it.'
+                              : 'Review the isolated edits, then accept or discard.'}
                     </p>
                     {run.changes.length > 0 ? (
                       <ul className="product-shell__run-files">
@@ -584,7 +586,7 @@ export function ProductWindow(): ReactElement {
                         >
                           Stop
                         </Button>
-                      ) : (
+                      ) : run.acceptUnreadable ? null : (
                         <Button
                           kind="primary"
                           size="small"

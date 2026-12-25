@@ -53,6 +53,8 @@ export type AgentRunSnapshot = {
   backups: string[]
   /** The project folder is gone, so the run can only be discarded until it is back. */
   projectMissing: boolean
+  /** An Accept was started, but its saved state cannot be read. The run can only be discarded. */
+  acceptUnreadable?: boolean
 }
 
 export type AgentRunList = {
@@ -105,7 +107,8 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     typeof run.copyLeft === 'boolean' &&
     Array.isArray(run.backups) &&
     run.backups.every((path) => typeof path === 'string') &&
-    typeof run.projectMissing === 'boolean'
+    typeof run.projectMissing === 'boolean' &&
+    (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean')
   )
 }
 

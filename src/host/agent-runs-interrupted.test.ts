@@ -704,6 +704,57 @@ describe('an interrupted accept', () => {
     expect(readTree(run.project)).toEqual({ ...FINISHED, [`app/${foreign}`]: 'another run\n' })
   })
 
+  describe.each<[string, (path: string) => void]>([
+    ['damaged', (path) => writeFileSync(path, '{"files": [')],
+    ['not valid', (path) => writeFileSync(path, '{"files": [], "backups": [{ "path": "../a", "file": "../a" }]}')],
+    // Reading a folder fails with an error other than a missing file.
+    ['unreadable', (path) => (rmSync(path), mkdirSync(path))]
+  ])('when the saved Accept is %s', (_label, damage) => {
+    it('does not accept the run, and asks before its backups are deleted', () => {
+      const run = prepare()
+      failAt(run, 'app/same.txt')
+      damage(join(run.runsDir, run.id, 'accept.json'))
+      const project = readTree(run.project)
+      const backups = backupsOf(run)
+      expect(backups).toHaveLength(2)
+
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      expect(host.list()).toMatchObject([
+        { settled: null, acceptUnreadable: true, backups: ['app/same.txt', 'gone.txt'] }
+      ])
+      expect(host.list()[0]?.warning).toContain('Accept for this run cannot be read')
+      const accepted = host.accept(run.id, run.project)
+      expect(accepted.ok ? '' : accepted.error).toContain('Accept for this run cannot be read')
+      expect(readTree(run.project)).toEqual(project)
+
+      const asked = host.discard(run.id)
+      expect(asked.ok ? '' : asked.error).toContain('app/same.txt, gone.txt')
+      expect(asked.ok ? '' : asked.error).toContain('Discard again to delete them')
+      expect(backupsOf(run)).toEqual(backups)
+      expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(backupsOf(run)).toEqual([])
+      expect(readTree(run.project)).toEqual(project)
+    })
+
+    it('keeps an accepted run listed with its backups', () => {
+      const run = prepare()
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+      damage(join(run.runsDir, run.id, 'accept.json'))
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      expect(host.list()).toMatchObject([{ settled: 'accepted', backups: ['app/same.txt', 'gone.txt', 'logo.png'] }])
+      expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(backupsOf(run).sort()).toEqual(REPLACED)
+    })
+  })
+
+  it('discards a run at once when its saved Accept cannot be read and there are no backups', () => {
+    const run = prepare()
+    writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toMatchObject([{ acceptUnreadable: true, backups: [] }])
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+  })
+
   it('names a run whose record cannot be read, but not the rest of a finished one', () => {
     const run = prepare()
     expect(createAgentRunHost({ runsDir: run.runsDir }).unreadable()).toEqual([])

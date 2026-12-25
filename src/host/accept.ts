@@ -16,7 +16,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { canMergeLines, countChangedLines, mayHoldAddedLines, mergeLines } from './merge'
 import {
   canonicalPath,
@@ -119,7 +119,8 @@ function agentCopyRoot(runDir: string): string {
   return join(runDir, 'accept-agent')
 }
 
-export function readAcceptState(runDir: string): AcceptState | null {
+/** Returns null when the run has no Accept, and 'unreadable' when it has one that cannot be read or is not valid. */
+export function readAcceptState(runDir: string): AcceptState | 'unreadable' | null {
   try {
     const raw = JSON.parse(readFileSync(join(runDir, ACCEPT_STATE_NAME), 'utf8')) as Partial<AcceptState>
     const isHash = (value: unknown): boolean => value === null || typeof value === 'string'
@@ -131,7 +132,7 @@ export function readAcceptState(runDir: string): AcceptState | null {
       Array.isArray(raw.backups) &&
       raw.backups.every((backup) => isSafePath(backup.path) && isSafePath(backup.file))
     if (!valid) {
-      return null
+      return 'unreadable'
     }
     return {
       files: (raw.files as PlannedFile[]).map((file) => ({
@@ -144,9 +145,33 @@ export function readAcceptState(runDir: string): AcceptState | null {
       left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
       problem: typeof raw.problem === 'string' ? raw.problem : null
     }
-  } catch {
-    return null
+  } catch (error) {
+    return isMissing(error) ? null : 'unreadable'
   }
+}
+
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+}
+
+/** Lists the backups on the disk, for an Accept whose saved record cannot be read. */
+export function findBackups(backupRoot: string): AcceptBackup[] {
+  let entries
+  try {
+    entries = readdirSync(backupRoot, { recursive: true, withFileTypes: true })
+  } catch (error) {
+    if (isMissing(error)) {
+      return []
+    }
+    throw error
+  }
+  return entries
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => {
+      const file = relative(backupRoot, join(entry.parentPath, entry.name)).split(sep).join('/')
+      // The first folder is the number of the set.
+      return { path: file.slice(file.indexOf('/') + 1), file }
+    })
 }
 
 function isSafePath(path: unknown): path is string {

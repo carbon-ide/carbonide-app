@@ -30,6 +30,7 @@ import {
 } from '../shared/agent-runs'
 import {
   ACCEPT_STATE_NAME,
+  findBackups,
   finishAccept,
   planAccept,
   readAcceptState,
@@ -118,6 +119,8 @@ type RunRecord = {
   /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
   applying: boolean
   accept: AcceptState | null
+  /** The saved Accept cannot be read, so `accept` has only the backups that were found on the disk. */
+  acceptUnreadable: boolean
 }
 
 type TreeWalk = {
@@ -127,6 +130,8 @@ type TreeWalk = {
 
 const META_NAME = 'run.json'
 const BACKUPS_NAME = 'backups'
+const ACCEPT_UNREADABLE =
+  'The saved state of the Accept for this run cannot be read, so the open project can have some of the edits already. Check the project, then discard the run.'
 const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
 const SKIPPED_PATHS_PREFIX = 'These paths were left out of the isolated copy:'
@@ -1344,7 +1349,8 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
         ? raw.keptDeletedPaths
         : null,
       applying: raw.applying === true,
-      accept: null
+      accept: null,
+      acceptUnreadable: false
     }
   } catch {
     return null
@@ -1425,6 +1431,8 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     warning = `The edits were applied.${copyText}`
   } else if (record.settled === 'discarded') {
     warning = `This run was discarded.${copyText}`
+  } else if (record.acceptUnreadable) {
+    warning = mergeWarning(warning, ACCEPT_UNREADABLE)
   } else if (isAccepting(record)) {
     warning = mergeWarning(
       warning,
@@ -1463,7 +1471,8 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     settled: record.settled,
     copyLeft,
     backups: [...new Set(backups.map((backup) => backup.path))].sort(),
-    projectMissing
+    projectMissing,
+    ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {})
   }
 }
 
@@ -1524,7 +1533,19 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           continue
         }
       }
-      record.accept = readAcceptState(runDirFor(runsDir, record))
+      const saved = readAcceptState(runDirFor(runsDir, record))
+      if (saved === 'unreadable') {
+        record.acceptUnreadable = true
+        try {
+          record.accept = { files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null }
+        } catch {
+          // Discard could not name the backups before it deletes them, so the run is not offered.
+          unreadable?.push(name)
+          continue
+        }
+      } else {
+        record.accept = saved
+      }
       if (!record.settled && isAccepting(record) && finishAccept(acceptRun(record), record.accept, false).ok) {
         // When this cannot be saved, the run stays listed as an Accept that is not finished.
         markAccepted(record, record.accept)
@@ -1589,7 +1610,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   function persist(record: RunRecord): void {
     // The Accept has its own small record, which changes much more often.
-    const { accept: _accept, ...saved } = record
+    const { accept: _accept, acceptUnreadable: _unreadable, ...saved } = record
     writeJson(join(runDirFor(runsDir, record), META_NAME), saved)
   }
 
@@ -1802,7 +1823,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         trackedIgnoredAtStart: [],
         keptDeletedPaths: null,
         applying: false,
-        accept: null
+        accept: null,
+        acceptUnreadable: false
       }
 
       try {
@@ -1947,6 +1969,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       if (record.settled === 'discarded') {
         return { ok: false, error: 'This run was discarded. Remove the isolated copy before starting another accept.' }
+      }
+      if (record.acceptUnreadable) {
+        return { ok: false, error: ACCEPT_UNREADABLE }
       }
       const blocked = checkProject(record, openRoot)
       if (blocked) {

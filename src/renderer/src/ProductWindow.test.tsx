@@ -1285,6 +1285,15 @@ describe('ProductWindow', () => {
       expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
     })
 
+    it('offers only Discard when the saved state of an accept cannot be read', async () => {
+      const unreadable = { ...run, acceptUnreadable: true }
+      await showRuns([unreadable])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent('This run cannot be accepted')
+      expect(review).not.toHaveTextContent('then accept or discard')
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Discard'])
+    })
+
     it('shows the kind of each change and drops an accept error once the run is finished', async () => {
       const publish = await showRuns([run])
       const error = 'The edits could not all be applied: The disk is full.'
