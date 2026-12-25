@@ -54,11 +54,11 @@ import {
   pathPresent,
   removeEmptyParents,
   removeFileOrLink,
+  RUN_SKIP_DIRS,
   writeJson,
   type FolderIdentity
 } from './run-files'
 
-const RUN_SKIP_DIRS = new Set(['node_modules', '.git', '.next', '.carbonide', '.turbo', '.vercel'])
 /** Tools can write thousands of files here, so warnings name only the folder. */
 const GENERATED_DIRS = new Set(['node_modules', '.git', '.next'])
 

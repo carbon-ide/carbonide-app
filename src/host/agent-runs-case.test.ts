@@ -187,4 +187,34 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
     expect(readFileSync(join(project, 'button.tsx'), 'utf8')).toBe('ONE\ntwo\nTHREE\n')
     expect(spellings(project, 'button.tsx')).toEqual(['button.tsx'])
   }, 30_000)
+
+  // The isolated copy can hold a second spelling only when its own disk tells case apart, as with WSL and a Windows drive.
+  const runsKeepBothSpellings = realpathSync(tmpdir()) !== base
+
+  it.runIf(runsKeepBothSpellings)('does not write into tool folders through another spelling', () => {
+    const root = newRoot()
+    const project = newProject(root, { 'a.txt': 'start\n' })
+    mkdirSync(join(project, 'node_modules'))
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+    roots.push(runsDir)
+    // Short names such as GIT~1 exist on some Windows disks only.
+    const shortName = existsSync(join(project, 'GIT~1')) ? ['GIT~1/hooks/planted'] : []
+    const { host, id, cwd } = startRun(project, runsDir)
+    writeFileSync(join(cwd, 'a.txt'), 'agent\n')
+    for (const planted of ['.GIT/hooks/planted', '.Git/config', 'Node_Modules/planted.js', ...shortName]) {
+      const folder = planted.split('/')[0] ?? ''
+      mkdirSync(join(cwd, planted, '..'), { recursive: true })
+      writeFileSync(join(cwd, planted), 'planted\n')
+      expect(host.stop(id).ok).toBe(true)
+      const accepted = host.accept(id, project)
+      expect(accepted.ok ? '' : accepted.error, planted).toContain('folder of the open project')
+      rmSync(join(cwd, folder), { recursive: true })
+    }
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('start\n')
+    expect(readFileSync(join(project, '.git/config'), 'utf8')).not.toContain('planted')
+    expect(existsSync(join(project, '.git/hooks/planted'))).toBe(false)
+    expect(readdirSync(join(project, 'node_modules'))).toEqual([])
+    expect(host.stop(id).ok).toBe(true)
+    expect(host.accept(id, project)).toMatchObject({ ok: true, run: null })
+  }, 30_000)
 })

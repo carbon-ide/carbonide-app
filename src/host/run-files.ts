@@ -20,6 +20,9 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
+/** Folders that belong to tools. Runs never review them, and Accept never writes into them. */
+export const RUN_SKIP_DIRS = new Set(['node_modules', '.git', '.next', '.carbonide', '.turbo', '.vercel'])
+
 export type FolderIdentity = {
   ino: string
   birthtime: string | null

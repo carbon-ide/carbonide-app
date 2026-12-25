@@ -313,6 +313,16 @@ describe('accept', () => {
     expect(readTree(project)).toEqual({ 'package.json': '{}\n', lib: 'a file\n' })
   })
 
+  // A disk that ignores case would find the project's own .git here, and one that does not could be moved to one that does.
+  it('refuses another spelling of .git on every disk', () => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'lib/.GIT/config': 'planted\n' })
+    stopRun(run)
+    expect(refused(run, project)).toContain('.git folder of the open project')
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': START })
+  })
+
   it('keeps a backup-only run listed until it is dismissed, also after a restart', () => {
     const project = newProject({ 'a.txt': START })
     const run = startRun(project)

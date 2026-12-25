@@ -25,12 +25,14 @@ import {
   ensureParent,
   exactEntry,
   flushFile,
+  folderIdentity,
   hashContent,
   hashFile,
   isSameFolder,
   pathPresent,
   removeEmptyParents,
   removeFileOrLink,
+  RUN_SKIP_DIRS,
   writeJson,
   type FolderIdentity
 } from './run-files'
@@ -444,15 +446,34 @@ function readProjectFile(run: AcceptRun, file: PlannedFile, plannedDeletions?: S
   return { path: found.path, kind: 'file', signature }
 }
 
+/**
+ * The review leaves out tool folders by their exact name, but the project disk can find one under another name, here as
+ * the entry `found`. Windows also has short names such as GIT~1, which only the identity of the folder gives away.
+ */
+function toolFolderBehind(folder: string, found: string): string | undefined {
+  return [...RUN_SKIP_DIRS].find(
+    (tool) => found === tool || isSameFolder(join(folder, found), folderIdentity(join(folder, tool)))
+  )
+}
+
 /** Finds a path without ever following a link, and throws when a folder on the way is one. */
 function locate(root: string, relativePath: string): Omit<ProjectFile, 'signature'> & { blockedBy: string | null } {
   const parts = relativePath.split('/').filter(Boolean)
   const resolved: string[] = []
+  const toolFolderError = (tool: string): Error =>
+    new Error(`Could not apply ${relativePath}: it would change the ${tool} folder of the open project.`)
+  // Git hooks and config run commands, so no spelling is written, not even on a disk that has no such folder yet.
+  if (parts.some((part) => part.toLowerCase() === '.git')) {
+    throw toolFolderError('.git')
+  }
   for (const [index, part] of parts.entries()) {
     const folder = join(root, ...resolved)
-    const name =
-      exactEntry(folder, part) ??
-      (pathPresent(join(folder, part)) ? (caseInsensitiveMatch(folder, part) ?? part) : null)
+    const exact = exactEntry(folder, part)
+    const name = exact ?? (pathPresent(join(folder, part)) ? (caseInsensitiveMatch(folder, part) ?? part) : null)
+    const tool = exact === null && name !== null ? toolFolderBehind(folder, name) : undefined
+    if (tool) {
+      throw toolFolderError(tool)
+    }
     const stat = name === null ? undefined : lstatSync(join(folder, name), { throwIfNoEntry: false })
     if (name === null || !stat) {
       return { path: [...resolved, ...parts.slice(index)].join('/'), kind: 'absent', blockedBy: null }
