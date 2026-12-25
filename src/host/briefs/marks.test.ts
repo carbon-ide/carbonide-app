@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BriefStatus } from '../../shared/briefs'
 import { createBriefMarks, type BriefMarks, type GitState, type MarkPlace } from './marks'
 
 const QUIET = 30000
 const GIT: GitState = { settled: true, head: 'one' }
 
-function place(key: string, status: BriefStatus, version = ''): MarkPlace {
+function place(key: string, status: MarkPlace['status'], version = ''): MarkPlace {
   return { key, status, path: key.startsWith('feat:') ? null : key, version }
 }
 
@@ -64,6 +63,25 @@ describe('createBriefMarks', () => {
     expect(marked([place('a.ts', 'missing')])).toEqual([])
     wait(QUIET)
     expect(marked([place('a.ts', 'missing')])).toEqual(['a.ts'])
+  })
+
+  it('never marks an unknown brief, and goes on from what was known before', () => {
+    const unknown = [place('had.ts', 'unknown'), place('never.ts', 'unknown')]
+    const missing = [place('had.ts', 'missing'), place('never.ts', 'missing')]
+    marked([place('had.ts', 'current'), place('never.ts', 'missing')])
+    marked(unknown)
+    wait(QUIET * 2)
+    expect(marks.update(unknown, GIT)).toEqual({ marked: new Set(), wait: null })
+    expect(marked(missing)).toEqual([])
+    wait(QUIET)
+    expect(marked(missing)).toEqual(['had.ts'])
+  })
+
+  it('does not mark a missing brief because its brief file was unreadable when the project opened', () => {
+    marked([place('a.ts', 'unknown')])
+    marked([place('a.ts', 'missing')])
+    wait(QUIET * 2)
+    expect(marked([place('a.ts', 'missing')])).toEqual([])
   })
 
   it('marks missing and stale briefs after git moved HEAD, not current ones', () => {

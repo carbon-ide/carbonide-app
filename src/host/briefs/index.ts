@@ -381,20 +381,32 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       if (!path) {
         continue
       }
-      const brief = getBrief(storedDoc(stored, { kind: 'file', path }), node.symbol)
+      const target: BriefTarget = { kind: 'file', path }
+      const brief = getBrief(storedDoc(stored, target), node.symbol)
       const source: Source = brief ? readSource(path) : { status: 'missing' }
       const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () => {
         const old = brief && committed.get(versionKey(path, brief.inputHash))
         return !!old && source.status === 'ok' && sameCode(old, hashesOf(path, source.id, source.text), node.symbol)
       })
       briefs.push([node.id, { status, line: brief?.line ?? null }])
-      places.set(node.id, { key: placeKey(path, node.symbol), status, path, version: '' })
+      places.set(node.id, {
+        key: placeKey(path, node.symbol),
+        status: !brief && isBlocked(stored, target) ? 'unknown' : status,
+        path,
+        version: ''
+      })
     }
     for (const [id, inputHash] of index.groups) {
-      const brief = getBrief(storedDoc(stored, { kind: 'group', id }), null)
+      const target: BriefTarget = { kind: 'group', id }
+      const brief = getBrief(storedDoc(stored, target), null)
       const status = briefStatus(brief, inputHash)
       briefs.push([id, { status, line: brief?.line ?? null }])
-      places.set(id, { key: id, status, path: null, version: inputHash })
+      places.set(id, {
+        key: id,
+        status: !brief && isBlocked(stored, target) ? 'unknown' : status,
+        path: null,
+        version: inputHash
+      })
     }
     briefs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     return { briefs: Object.fromEntries(briefs), places }

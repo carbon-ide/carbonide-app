@@ -55,7 +55,8 @@ afterEach(() => {
 async function open(
   root: string,
   cleanupDelayMs = 60000,
-  change: (graph: Graph) => Graph = (graph) => graph
+  change: (graph: Graph) => Graph = (graph) => graph,
+  markDelayMs?: number
 ): Promise<Opened> {
   let shown: { graph: Graph; unreadable: string[] } | null = null
   const updates: BriefSnapshot[] = []
@@ -66,6 +67,7 @@ async function open(
     publish: (snapshot) => updates.push(snapshot),
     onGitMoved: () => void index.refresh(),
     cleanupDelayMs,
+    markDelayMs,
     gitPollMs: 20
   })
   indexes.push(index)
@@ -307,6 +309,29 @@ describe('marking briefs', () => {
     expect(saved).toEqual({ ok: true, kept: ['greet'] })
     expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words' })
     expect(index.status(FILE)).toBe('current')
+  })
+
+  it('does not mark briefs as missing while their brief file is left alone', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 60000, undefined, 50)
+    const group = 'feat:shared:lib'
+    await index.save({ target: { kind: 'group', id: group }, drafts: { brief: { line: 'Shared' } } })
+    const groupFile = '.carbon/briefs/groups/feat/shared/lib.json'
+    const tooLong = 'x'.repeat(61)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', tooLong))
+    put(root, groupFile, read(root, groupFile).replace('Shared', tooLong))
+    index.sourcesChanged([GREET_PATH])
+    await index.refresh()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await index.refresh()
+    expect(index.snapshot()?.notices).toHaveLength(2)
+    expect(index.snapshot()?.marks).toEqual([])
+
+    rmSync(join(root, briefFile(GREET_PATH)))
+    rmSync(join(root, groupFile))
+    await index.refresh()
+    await waitFor(() => [FILE, HI, BYE, group].every((id) => index.snapshot()?.marks.includes(id)))
   })
 
   it('says when git ignores the briefs', async () => {

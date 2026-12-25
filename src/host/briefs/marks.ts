@@ -3,7 +3,8 @@ import type { BriefStatus } from '../../shared/briefs'
 /** One place that can have a brief. Nodes that share a brief share its place, and so its mark. */
 export type MarkPlace = {
   key: string
-  status: BriefStatus
+  /** `unknown` when the brief file was left alone, so nobody can tell whether there is a brief. */
+  status: BriefStatus | 'unknown'
   /** The file that has to stay unchanged. A group has none. */
   path: string | null
   /** Changes when the place itself changes in a way no single file shows, such as the members of a group. */
@@ -33,6 +34,9 @@ type Seen = Pick<MarkPlace, 'status' | 'version'> & { changedAt: number | null; 
  * A brief that was missing all along is not marked. Something has to happen first: its file changes,
  * the brief goes away, or git finishes an update. A mark that is already there stays until its own
  * code changes, so a commit does not make every mark blink.
+ *
+ * A place whose brief is unknown is never marked. What was known about it before is kept until its
+ * brief file can be read again.
  */
 export function createBriefMarks(quietMs: number): BriefMarks {
   const openedAt = Date.now()
@@ -73,9 +77,13 @@ export function createBriefMarks(quietMs: number): BriefMarks {
       let wait: number | null = null
       for (const { key, status, path, version } of places) {
         const before = seen?.get(key)
-        const isChange =
-          seen !== null &&
-          (!before || before.version !== version || (before.status !== status && status !== 'current'))
+        if (status === 'unknown') {
+          next.set(key, before ?? { status, version, changedAt: seen === null ? null : now, marked: false })
+          continue
+        }
+        const isNewStatus =
+          before !== undefined && before.status !== 'unknown' && before.status !== status && status !== 'current'
+        const isChange = seen !== null && (!before || before.version !== version || isNewStatus)
         const changedAt = isChange ? now : (before?.changedAt ?? null)
         const lastChange = newest(changedAt, path === null ? null : (fileChanges.get(path) ?? null))
         let mark = false
