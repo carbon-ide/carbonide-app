@@ -36,6 +36,11 @@ const AGENT_STATUS: Record<string, SubagentStatus> = {
   shutdown: 'stopped'
 }
 
+const ACTIVITY_STATUS: Record<string, SubagentStatus> = {
+  completed: 'completed',
+  interrupted: 'stopped'
+}
+
 export function changedPaths(item: CodexItem | undefined): string[] {
   return (item?.changes ?? []).flatMap((change) => (change.path ? [change.path] : []))
 }
@@ -48,7 +53,7 @@ function subagentEvents(sessionId: string, item: CodexItem): AdapterEvent[] {
             type: 'subagent',
             sessionId,
             agentId: item.agentThreadId,
-            status: item.kind === 'interrupted' ? 'stopped' : 'running',
+            status: ACTIVITY_STATUS[item.kind ?? ''] ?? 'running',
             detail: null
           }
         ]
