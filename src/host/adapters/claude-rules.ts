@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, realpathSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { readBoundedFile } from './instructions'
 
 export type RestrictingRules = { deny?: string[]; ask?: string[] }
@@ -10,7 +10,8 @@ export type ProjectRestrictions = {
   unusable: string[]
 }
 
-const SETTINGS_FILES = ['.claude/settings.json', '.claude/settings.local.json'] as const
+const LOCAL_SETTINGS = '.claude/settings.local.json'
+const SETTINGS_FILES = ['.claude/settings.json', LOCAL_SETTINGS] as const
 /** A file rule whose path starts at the folder of the settings that define it. Two slashes mean the filesystem root. */
 const ANCHORED_RULE = /^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(\/(?!\/)/
 
@@ -33,6 +34,39 @@ function checkoutRoot(cwd: string): string | null {
       return null
     }
   }
+}
+
+/** The root of the main checkout when `root` is a linked git worktree, and `root` itself otherwise. */
+function mainCheckoutRoot(root: string): string {
+  try {
+    const gitDir = /^gitdir: (.+)/.exec(readFileSync(join(root, '.git'), 'utf8'))?.[1]?.trim()
+    if (!gitDir) {
+      return root
+    }
+    const worktreeDir = resolve(root, gitDir)
+    const commonDir = resolve(worktreeDir, readFileSync(join(worktreeDir, 'commondir'), 'utf8').trim())
+    // A bare repository has no main checkout.
+    return basename(commonDir) === '.git' ? realpathSync(dirname(commonDir)) : root
+  } catch {
+    // `.git` is a folder in the main checkout, and a submodule has no `commondir`.
+    return root
+  }
+}
+
+/**
+ * The project's settings files, each with the folder its links may not leave. Claude keeps the local file at the root of
+ * the main checkout, except on Windows, and still reads one next to the shared file.
+ */
+function settingsFiles(folder: string, platform: NodeJS.Platform): Array<{ root: string; path: string }> {
+  const root = checkoutRoot(folder)
+  const files = SETTINGS_FILES.map((file) => ({ root: root ?? folder, path: join(folder, file) }))
+  if (root && platform !== 'win32') {
+    const main = mainCheckoutRoot(root)
+    if (main !== folder) {
+      files.push({ root: main, path: join(main, LOCAL_SETTINGS) })
+    }
+  }
+  return files
 }
 
 function isMissing(path: string): boolean {
@@ -63,15 +97,16 @@ function readPermissions(root: string, path: string): Record<string, unknown> | 
  * The project's `deny` and `ask` rules. They can only restrict Claude, so they apply before the project is trusted.
  * Nothing else in these files is returned, because the rest can grant access or run commands.
  */
-export function projectRestrictions(cwd: string): ProjectRestrictions {
+export function projectRestrictions(
+  cwd: string,
+  platform: NodeJS.Platform = process.platform
+): ProjectRestrictions {
   const folder = realpathSync(cwd)
-  const root = checkoutRoot(folder) ?? folder
-  const files = SETTINGS_FILES.map((file) => join(folder, file))
   const unusable: string[] = []
-  const sources = files.map((file) => {
-    const permissions = readPermissions(root, file)
+  const sources = settingsFiles(folder, platform).map(({ root, path }) => {
+    const permissions = readPermissions(root, path)
     if (!permissions) {
-      unusable.push(file)
+      unusable.push(path)
     }
     return permissions ?? {}
   })

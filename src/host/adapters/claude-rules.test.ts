@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -49,6 +50,31 @@ describe('projectRestrictions', () => {
       rules: {},
       unusable: [join(outside, '.claude/settings.json')]
     })
+  })
+
+  it('reads the local settings of the main checkout from a git worktree and its subfolders', () => {
+    const main = folder()
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-C', main, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+        stdio: 'ignore'
+      })
+    }
+    git('init')
+    git('commit', '--allow-empty', '-m', 'Start')
+    const tree = join(folder(), 'run')
+    git('worktree', 'add', tree)
+    writeRules(main, 'settings.json', { deny: ['Bash(only the main checkout)'] })
+    writeRules(main, 'settings.local.json', { deny: ['Bash(git push *)', 'Read(/secrets/**)'] })
+    const app = join(tree, 'apps/web')
+    mkdirSync(app, { recursive: true })
+
+    for (const cwd of [tree, app]) {
+      // The rule's path still starts at the session's folder, as it does when Claude reads the file.
+      const deny = ['Bash(git push *)', `Read(${rulePath(cwd, 'linux')}/secrets/**)`]
+      expect(projectRestrictions(cwd, 'linux')).toEqual({ rules: { deny }, unusable: [] })
+    }
+    // Claude leaves the local file next to the shared one on Windows.
+    expect(projectRestrictions(tree, 'win32')).toEqual({ rules: {}, unusable: [] })
   })
 
   it('does not report settings files that are missing or empty', () => {
