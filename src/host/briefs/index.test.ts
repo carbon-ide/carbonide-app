@@ -360,6 +360,19 @@ describe('moving briefs', () => {
     }
   })
 
+  it('moves a brief again after its file changed extension before the first commit', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root)
+    renameSync(join(root, GREET_PATH), join(root, 'lib/greet.tsx'))
+    await index.reload()
+    expect(index.status('fn:lib/greet.tsx::greet:0')).toBe('current')
+
+    put(root, 'lib/greet.tsx', GREET.replace('greet', 'welcome'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/greet.tsx::welcome:0']).toEqual({ status: 'current', line: 'Says hi' })
+  })
+
   it('releases the text of briefed files, and still moves their briefs before the first commit', async () => {
     const files = 40
     const padding = 500_000

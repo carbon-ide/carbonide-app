@@ -87,10 +87,11 @@ type ReadSource = (path: string) => Source
 
 type LostBrief = { target: BriefTarget; symbol: string | null; brief: Brief }
 
-type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: string }
-
 /** The hashes are left out for files that are not code. */
 type Version = { id: string; hashes: SourceFileHashes | undefined }
+
+/** `to` is the version of the file at `path` that the brief moves to. */
+type Move = { from: LostBrief; path: string; symbol: string | null; to: Version }
 
 /** A file and its places that have no brief yet. `blocked` says that its brief file was left alone. */
 type OpenFile = Version & { path: string; free: ReadonlySet<string | null>; blocked: boolean }
@@ -284,9 +285,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
         const gone = new Set(findLost(stored, graph, readAgain).map(lostKey))
         const stillLost = lost.filter((item) => gone.has(lostKey(item)))
-        const ready = moves.filter(({ from, path, inputHash }) => {
+        const ready = moves.filter(({ from, path, to }) => {
           const place = readAgain(path)
-          if (place.status === 'ok' && place.id === inputHash) {
+          if (place.status === 'ok' && place.id === to.id) {
             return gone.has(lostKey(from))
           }
           undecided.add(from)
@@ -556,7 +557,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       )
       const matches = places
         .filter(({ file }) => !file.blocked)
-        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, inputHash: file.id }))
+        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, to: file }))
       if (matches.length === 1) {
         moves.push(...matches)
       } else if (matches.length === 0 && places.length > 0) {
@@ -575,10 +576,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const placed: LostBrief[] = []
       const result = updateBriefDoc(root, { kind: 'file', path }, (current) => {
         const doc = copyDoc(current)
-        for (const { from, symbol, inputHash } of group) {
+        for (const { from, symbol, to } of group) {
           if (!getBrief(doc, symbol)) {
-            setBrief(doc, symbol, { ...from.brief, inputHash })
+            setBrief(doc, symbol, { ...from.brief, inputHash: to.id })
             placed.push(from)
+            if (to.hashes) {
+              // The code can change again before the next pass sees this version.
+              seen.set(versionKey(path, to.id), to.hashes)
+            }
           }
         }
         return doc
