@@ -122,6 +122,10 @@ export function updateBriefDoc(
   if (read.doc ? serializeBriefDoc(read.doc) === text : isEmptyDoc(next)) {
     return { ok: true, changed: false }
   }
+  // A larger file would be written but never read again.
+  if (Buffer.byteLength(text) > MAX_BRIEF_BYTES) {
+    return { ok: false, error: `${BRIEFS_DIR}/${path} would be too large.` }
+  }
   const full = join(root, BRIEFS_DIR, path)
   try {
     if (isEmptyDoc(next)) {

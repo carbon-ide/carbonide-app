@@ -137,6 +137,17 @@ describe('saving briefs', () => {
     expect(existsSync(join(root, '.carbon'))).toBe(false)
   })
 
+  it('refuses briefs that would make the file too large to read again', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const before = read(root, briefFile(GREET_PATH))
+    const index = await open(root)
+    const symbols = Object.fromEntries(Array.from({ length: 6000 }, (_, count) => [`name${count}`, { line: 'One' }]))
+    const saved = await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: { symbols } })
+    expect(saved).toEqual({ ok: false, error: `${briefFile(GREET_PATH)} would be too large.` })
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+  })
+
   it('refuses symlinked folders and files', async () => {
     const root = makeProject()
     const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
