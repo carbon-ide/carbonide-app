@@ -1623,7 +1623,12 @@ exit 1
   )
   chmodSync(join(bin, 'sleep'), 0o755)
   chmodSync(join(bin, 'gh'), 0o755)
-  const result = spawnSync('bash', ['-c', workflowStepScript(stepName)], {
+  // The workflow keeps its files at fixed /tmp paths. Each GitHub job has its
+  // own machine, but test runs on one machine would overwrite each other.
+  const stepTmp = join(dir, 'tmp')
+  mkdirSync(stepTmp)
+  const stepScript = workflowStepScript(stepName).replaceAll('/tmp/', () => `${stepTmp}/`)
+  const result = spawnSync('bash', ['-c', stepScript], {
     encoding: 'utf8',
     cwd: options.cwd ?? repoRoot,
     env: {

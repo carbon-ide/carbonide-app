@@ -222,9 +222,9 @@ export type HostResponse =
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.rejected'; error: string }
-  | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[] }
+  | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[]; unreadable: string[] | null }
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
-  | { id: string; type: 'agent-run.accepted'; changed: string[] }
+  | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }

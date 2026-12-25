@@ -990,7 +990,7 @@ describe('createClaudeAdapter', () => {
     const { host, start } = setup({}, { loadSdk: () => held.then(() => fake.sdk) })
     const cwd = worktree()
     const starting = start({ cwd })
-    host.stopSessionsIn(cwd)
+    void host.stopSessionsIn([cwd], { timeoutMs: 1000 })
     release()
     await expect(starting).rejects.toThrow('cancelled before it started')
     expect(fake.turns).toHaveLength(0)

@@ -960,10 +960,13 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/plain',
           canonicalRoot: '/tmp/plain',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-1/workspace',
           isolation: 'copy',
           warning:
-            'This folder is not a git repository. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.',
+            'This folder is not a git repository. Carbonide copied the files the agent may edit.',
           status: 'review',
           changed: ['app/page.tsx'],
           changes: [{ path: 'app/page.tsx', kind: 'edited' }]
@@ -976,7 +979,7 @@ describe('ProductWindow', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('not a git repository')
     expect(screen.getByText('/tmp/plain')).toBeInTheDocument()
     expect(screen.getByText('Isolated copy: /tmp/carbonide-runs/run-1/workspace')).toBeInTheDocument()
-    expect(screen.getByText('app/page.tsx')).toBeInTheDocument()
+    expect(screen.getByText('edited app/page.tsx')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
@@ -992,6 +995,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
           isolation: 'worktree',
           warning: null,
@@ -1004,6 +1010,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/other',
           canonicalRoot: '/tmp/other',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-other/workspace',
           isolation: 'worktree',
           warning: null,
@@ -1040,6 +1049,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
           isolation: 'worktree',
           warning: null,
@@ -1063,6 +1075,9 @@ describe('ProductWindow', () => {
             projectRoot: '/tmp/mini-next',
             canonicalRoot: '/tmp/mini-next',
             settled: null,
+            copyLeft: false,
+            backups: [],
+            projectMissing: false,
             cwd: '/tmp/carbonide-runs/run-running/workspace',
             isolation: 'worktree',
             warning: null,
@@ -1098,6 +1113,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/plain',
           canonicalRoot: '/tmp/plain',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-1/workspace',
           isolation: 'copy',
           warning: null,
@@ -1143,6 +1161,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
           isolation: 'worktree',
           warning: null,
@@ -1173,6 +1194,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-a/tree',
           isolation: 'worktree',
           warning: null,
@@ -1185,6 +1209,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-b/tree',
           isolation: 'worktree',
           warning: null,
@@ -1227,6 +1254,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/linked-app',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-link/tree',
           isolation: 'worktree',
           warning: null,
@@ -1251,6 +1281,9 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: 'discarded',
+          copyLeft: true,
+          backups: [],
+          projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-settled/tree',
           isolation: 'worktree',
           warning: 'This run was discarded. The isolated copy still needs to be removed.',
@@ -1270,5 +1303,92 @@ describe('ProductWindow', () => {
     expect(review).not.toHaveTextContent('Discard')
     await user.click(screen.getByRole('button', { name: 'Remove copy' }))
     expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled')
+  })
+
+  describe('after an accept', () => {
+    const run = {
+      id: 'run-1',
+      projectRoot: '/tmp/mini-next',
+      canonicalRoot: '/tmp/mini-next',
+      settled: null as 'accepted' | null,
+      copyLeft: false,
+      backups: [] as string[],
+      projectMissing: false,
+      cwd: '/tmp/carbonide-runs/run-1/tree',
+      isolation: 'worktree' as const,
+      warning: null as string | null,
+      status: 'review' as const,
+      changed: ['a.txt', 'b.txt', 'c.txt'],
+      changes: [
+        { path: 'a.txt', kind: 'added' as const },
+        { path: 'b.txt', kind: 'edited' as const },
+        { path: 'c.txt', kind: 'deleted' as const }
+      ]
+    }
+
+    async function showRuns(runs: Array<typeof run>): Promise<(next: Array<typeof run>) => void> {
+      stubApi()
+      let publish: ((list: { runs: Array<typeof run> }) => void) | undefined
+      window.carbonide.agentRun.onUpdated = vi.fn().mockImplementation((listener) => {
+        publish = listener
+        return () => undefined
+      })
+      window.carbonide.agentRun.list = vi.fn().mockResolvedValue({ runs })
+      render(<ProductWindow />)
+      await userEvent.click(screen.getByRole('button', { name: 'Open project' }))
+      return (next) => act(() => publish?.({ runs: next }))
+    }
+
+    it('names the backups until the user dismisses them', async () => {
+      const warning = 'The edits were applied. The agent’s version replaced other changes in a.txt.'
+      await showRuns([{ ...run, settled: 'accepted', backups: ['a.txt'], warning, changed: [], changes: [] }])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(warning)
+      expect(review).toHaveTextContent('keeps the backups')
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
+      await userEvent.click(within(review).getByRole('button', { name: 'Dismiss' }))
+      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+    })
+
+    it('says that dismissing also removes an isolated copy that is still there', async () => {
+      await showRuns([{ ...run, settled: 'accepted', copyLeft: true, backups: ['a.txt'], changed: [], changes: [] }])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(run.cwd)
+      expect(review).toHaveTextContent('removes the isolated copy and keeps the backups')
+      expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+    })
+
+    it('offers only Discard when the saved state of an accept cannot be read', async () => {
+      const unreadable = { ...run, acceptUnreadable: true }
+      await showRuns([unreadable])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent('This run cannot be accepted')
+      expect(review).not.toHaveTextContent('then accept or discard')
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Discard'])
+    })
+
+    it('shows the kind of each change and drops an accept error once the run is finished', async () => {
+      const publish = await showRuns([run])
+      const error = 'The edits could not all be applied: The disk is full.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(within(review).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+        'added a.txt',
+        'edited b.txt',
+        'deleted c.txt'
+      ])
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      publish([run])
+      expect(screen.getByText(error)).toBeInTheDocument()
+      publish([])
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('lists a run whose project folder is gone, so it can be discarded', async () => {
+      await showRuns([{ ...run, projectRoot: '/tmp/gone', canonicalRoot: '/tmp/gone', projectMissing: true }])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(within(review).getByRole('button', { name: 'Discard' })).toBeInTheDocument()
+    })
   })
 })

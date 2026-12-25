@@ -1,0 +1,296 @@
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+
+/** Folders that belong to tools. Runs never review them, and Accept never writes into them. */
+export const RUN_SKIP_DIRS = new Set(['node_modules', '.git', '.next', '.carbonide', '.turbo', '.vercel'])
+
+export type FolderIdentity = {
+  ino: string
+  birthtime: string | null
+}
+
+export function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    const parent = dirname(path)
+    if (parent !== path) {
+      return join(canonicalPath(parent), basename(path))
+    }
+    return resolve(path)
+  }
+}
+
+export function isInside(parent: string, child: string): boolean {
+  const from = canonicalPath(parent)
+  const to = canonicalPath(child)
+  const contained = relative(from, to)
+  return contained === '' || (contained !== '..' && !contained.startsWith(`..${sep}`) && !isAbsolute(contained))
+}
+
+// The device number is left out because it can change when the computer restarts or a drive is mounted again.
+export function folderIdentity(path: string): FolderIdentity | null {
+  try {
+    const stat = lstatSync(path, { bigint: true })
+    if (!stat.isDirectory()) {
+      return null
+    }
+    // Disks without a creation time report zero or the last change time, which does not identify the folder.
+    const hasBirthtime = stat.birthtimeNs > 0n && stat.birthtimeNs !== stat.ctimeNs
+    return { ino: String(stat.ino), birthtime: hasBirthtime ? String(stat.birthtimeNs) : null }
+  } catch {
+    return null
+  }
+}
+
+export function isSameFolder(path: string, saved: FolderIdentity | null): boolean {
+  if (!saved) {
+    return false
+  }
+  try {
+    const stat = lstatSync(path, { bigint: true })
+    return (
+      stat.isDirectory() &&
+      String(stat.ino) === saved.ino &&
+      (saved.birthtime === null || String(stat.birthtimeNs) === saved.birthtime)
+    )
+  } catch {
+    return false
+  }
+}
+
+/** True when two names lead to one file or folder. Windows file numbers are too large for a plain number. */
+export function sameDirectoryEntry(left: string, right: string): boolean {
+  try {
+    const leftStat = lstatSync(left, { bigint: true })
+    const rightStat = lstatSync(right, { bigint: true })
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino
+  } catch {
+    return false
+  }
+}
+
+export function isFolderIdentity(value: unknown): value is FolderIdentity {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const identity = value as Partial<FolderIdentity>
+  return typeof identity.ino === 'string' && (identity.birthtime === null || typeof identity.birthtime === 'string')
+}
+
+export function hashContent(content: Buffer, mode: number): string {
+  return createHash('sha256').update(`mode:${mode & 0o777}\n`).update(content).digest('hex')
+}
+
+/** Hashes a file with its own mode, with another mode, or with `null` for its content alone. */
+export function hashFile(path: string, mode?: number | null): string | null {
+  let fd: number | undefined
+  try {
+    const hash = createHash('sha256')
+    if (mode !== null) {
+      hash.update(`mode:${(mode ?? lstatSync(path).mode) & 0o777}\n`)
+    }
+    fd = openSync(path, 'r')
+    const buffer = Buffer.alloc(64 * 1024)
+    let bytes = 0
+    do {
+      bytes = readSync(fd, buffer, 0, buffer.length, null)
+      if (bytes > 0) {
+        hash.update(buffer.subarray(0, bytes))
+      }
+    } while (bytes > 0)
+    return hash.digest('hex')
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
+  }
+}
+
+export function pathPresent(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function directoryEntries(dir: string, listings?: Map<string, string[]>): string[] {
+  const cached = listings?.get(dir)
+  if (cached) {
+    return cached
+  }
+  const entries = readdirSync(dir)
+  listings?.set(dir, entries)
+  return entries
+}
+
+export function exactEntry(dir: string, name: string, listings?: Map<string, string[]>): string | null {
+  try {
+    return directoryEntries(dir, listings).find((entry) => entry === name) ?? null
+  } catch {
+    return null
+  }
+}
+
+export function caseInsensitiveMatch(dir: string, name: string, listings?: Map<string, string[]>): string | null {
+  try {
+    const lower = name.toLowerCase()
+    return directoryEntries(dir, listings).find((entry) => entry.toLowerCase() === lower) ?? null
+  } catch {
+    return null
+  }
+}
+
+export function pathExistsExact(root: string, relativePath: string): boolean {
+  const parts = relativePath.split('/').filter(Boolean)
+  let current = root
+  for (const part of parts) {
+    const match = exactEntry(current, part)
+    if (!match) {
+      return false
+    }
+    current = join(current, match)
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        return false
+      }
+    } catch {
+      return false
+    }
+  }
+  return existsSync(current)
+}
+
+// Some Node versions make a non-recursive rmSync follow a link to a folder and throw. unlinkSync never follows it.
+export function removeFileOrLink(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
+  }
+}
+
+export function removeEmptyParents(root: string, relativePath: string): void {
+  let current = dirname(join(root, relativePath))
+  const resolvedRoot = resolve(root)
+  while (resolve(current).startsWith(`${resolvedRoot}${sep}`)) {
+    try {
+      rmdirSync(current)
+    } catch (error) {
+      // An interruption can leave the outer folders of a path whose inner folders are already gone.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return
+      }
+    }
+    current = dirname(current)
+  }
+}
+
+export function ensureParent(path: string): void {
+  mkdirSync(dirname(path), { recursive: true })
+}
+
+export function copyFile(from: string, to: string): void {
+  ensureParent(to)
+  try {
+    if (lstatSync(to).isSymbolicLink() || lstatSync(to).isDirectory()) {
+      rmSync(to, { recursive: true, force: true })
+    }
+  } catch {
+    // The destination may not exist yet.
+  }
+  const temp = join(dirname(to), `.carbonide-copy-${randomUUID()}`)
+  try {
+    // Disks that can share blocks make the copy without using more space.
+    copyFileSync(from, temp, constants.COPYFILE_FICLONE)
+    try {
+      chmodSync(temp, lstatSync(from).mode)
+    } catch {
+      // Keep the copied bytes even if the mode cannot be restored.
+    }
+    renameSync(temp, to)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/** Makes sure the content is on the disk, so a power cut cannot leave an empty file behind a finished rename. */
+export function flushFile(path: string): void {
+  let fd: number
+  try {
+    fd = openSync(path, process.platform === 'win32' ? 'r+' : 'r')
+  } catch {
+    // A read-only file on Windows cannot be opened for this.
+    return
+  }
+  try {
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Makes sure the names in a folder are on the disk. A flushed file can still lose its new name in a power cut. */
+export function flushFolder(path: string): void {
+  let fd: number
+  try {
+    fd = openSync(path, 'r')
+  } catch {
+    // Windows cannot open a folder for this.
+    return
+  }
+  try {
+    fsyncSync(fd)
+  } catch (error) {
+    // Some disks do not support this for folders. A disk that failed to write is another matter.
+    if (['EIO', 'ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw error
+    }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** Throws only when nothing was saved, so the earlier file is still there. */
+export function writeJson(path: string, value: unknown): void {
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`)
+    flushFile(temp)
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+  try {
+    flushFolder(dirname(path))
+  } catch {
+    // The new file is already in place.
+  }
+}

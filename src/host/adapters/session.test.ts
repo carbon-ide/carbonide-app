@@ -6,6 +6,7 @@ import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
 import { createFakeAdapter } from './fake'
 import { handleAdapterRequest } from './requests'
 import { createSessionHost, type SessionHost } from './session'
+import type { AgentAdapter } from './types'
 
 function worktree(): string {
   const cwd = mkdtempSync(join(tmpdir(), 'carbonide-adapter-'))
@@ -177,9 +178,10 @@ describe('createSessionHost', () => {
       ]
     })
     const events = collect(host)
+    const cwd = worktree()
     const started = await host.start({
       provider: 'fake',
-      cwd: worktree(),
+      cwd,
       prompt: 'Edit',
       permissionMode: 'supervised'
     })
@@ -189,7 +191,12 @@ describe('createSessionHost', () => {
     host.cancel(started.sessionId)
     await waitFor(events, (event) => event.type === 'session.ended')
 
+    const beforeRewind = host.nextRunId()
     const rewound = host.rewind(started.sessionId, 'checkpoint')
+    // A rewind writes files too, so a folder is not free until it is done.
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20 })).resolves.toBe(false)
+    await expect(host.stopSessionsIn([worktree()], { timeoutMs: 20 })).resolves.toBe(true)
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20, startedBefore: beforeRewind })).resolves.toBe(true)
     let closed = false
     const closing = host.close().then(() => {
       closed = true
@@ -639,7 +646,7 @@ describe('createSessionHost', () => {
       (event) => event.type === 'question' && event.sessionId === kept.sessionId
     )
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === stopped.sessionId)
-    host.stopSessionsIn(outgoing)
+    void host.stopSessionsIn([outgoing], { timeoutMs: 1000 })
     const ended = await waitFor(
       events,
       (event) => event.type === 'session.ended' && event.sessionId === stopped.sessionId
@@ -666,7 +673,7 @@ describe('createSessionHost', () => {
       return
     }
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
-    host.stopSessionsIn(project)
+    void host.stopSessionsIn([project], { timeoutMs: 1000 })
     const ended = await waitFor(
       events,
       (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
@@ -692,7 +699,7 @@ describe('createSessionHost', () => {
     }
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
     unlinkSync(alias)
-    host.stopSessionsIn(project)
+    void host.stopSessionsIn([project], { timeoutMs: 1000 })
     const ended = await waitFor(
       events,
       (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
@@ -718,11 +725,45 @@ describe('createSessionHost', () => {
       return
     }
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
-    host.stopSessionsIn(project)
+    void host.stopSessionsIn([project], { timeoutMs: 1000 })
     expect(events.some((event) => event.type === 'session.ended' && event.sessionId === started.sessionId)).toBe(
       false
     )
     expect(host.cancel(started.sessionId)).toEqual({ ok: true })
+  })
+
+  it('waits for every session in a folder to end, also one that starts meanwhile', async () => {
+    const ends: Array<() => void> = []
+    const slow: AgentAdapter = {
+      ...createFakeAdapter(),
+      start: async (context) => ({
+        sessionId: context.sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        cancel: () => {
+          ends.push(() => context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' }))
+        }
+      })
+    }
+    const host = createSessionHost({ adapters: [slow] })
+    const cwd = worktree()
+    const start = () => host.start({ provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
+    await start()
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20 })).resolves.toBe(false)
+
+    let ended: boolean | null = null
+    const stopping = host.stopSessionsIn([cwd], { timeoutMs: 2000 }).then((result) => {
+      ended = result
+    })
+    await start()
+    expect(ends).toHaveLength(2)
+    ends[0]?.()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(ended).toBeNull()
+    ends[1]?.()
+    await stopping
+    expect(ended).toBe(true)
   })
 
   it('keeps host-wide cancellation separate from a project-scoped stop', async () => {
@@ -748,7 +789,7 @@ describe('createSessionHost', () => {
     }
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === kept.sessionId)
     await waitFor(events, (event) => event.type === 'question' && event.sessionId === other.sessionId)
-    host.stopSessionsIn(first)
+    void host.stopSessionsIn([first], { timeoutMs: 1000 })
     await waitFor(events, (event) => event.type === 'session.ended' && event.sessionId === kept.sessionId)
     expect(events.some((event) => event.type === 'session.ended' && event.sessionId === other.sessionId)).toBe(
       false

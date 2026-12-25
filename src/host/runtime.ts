@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
 import {
   HOST_MESSAGE,
   isAdapterHostRequest,
@@ -19,6 +18,7 @@ import { createCursorAdapter } from './adapters/cursor'
 import { createFakeAdapter } from './adapters/fake'
 import { handleAdapterRequest } from './adapters/requests'
 import { createSessionHost } from './adapters/session'
+import type { AgentAdapter } from './adapters/types'
 import {
   detectProject,
   loadCompiledProject,
@@ -62,6 +62,8 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
+  sessionEndTimeoutMs?: number
+  adapters?: AgentAdapter[]
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -70,6 +72,7 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
+const SESSION_END_TIMEOUT_MS = 10000
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 
@@ -96,6 +99,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
   const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir })
   const openCommitDeadlineMs = options.openCommitDeadlineMs ?? OPEN_COMMIT_DEADLINE_MS
+  const sessionEndTimeoutMs = options.sessionEndTimeoutMs ?? SESSION_END_TIMEOUT_MS
 
   let count = 0
   let currentRoot: string | null = null
@@ -126,7 +130,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const hostId = randomUUID()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
   const sessions = createSessionHost({
-    adapters: [
+    adapters: options.adapters ?? [
       harnessChildPath
         ? createChildAdapter({
             provider: 'fake',
@@ -162,21 +166,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     port?.postMessage(message)
   }
 
-  function canonicalOpenRoot(): string | null {
-    if (!currentRoot) {
-      return null
-    }
-    try {
-      return realpathSync(currentRoot)
-    } catch {
-      return currentRoot
-    }
-  }
-
   function runsForOpenProject(): AgentRunList['runs'] {
-    const openCanonical = canonicalOpenRoot()
     return agentRuns.list().map((run) => {
-      if (currentRoot && openCanonical && run.canonicalRoot === openCanonical) {
+      const relation = currentRoot ? agentRuns.relation(run.id, currentRoot) : null
+      if (currentRoot && (relation === 'own' || relation === 'moved')) {
         return { ...run, projectRoot: currentRoot }
       }
       // A link can be pointed at another project after the run started. Its old path no longer names this run's project.
@@ -188,12 +181,30 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   // With no project open the window lists every run, so any of them can be stopped or discarded.
+  // A run whose project folder is gone can be stopped or discarded from any project.
   function runBelongsToOtherProject(runId: string): boolean {
-    if (!currentRoot) {
-      return false
+    return currentRoot !== null && agentRuns.relation(runId, currentRoot) === 'other'
+  }
+
+  /** An agent that is still writing would change the files that Stop, Accept or Discard work with. */
+  async function endRunSessions(runId: string): Promise<string | null> {
+    const folder = agentRuns.folder(runId)
+    if (!folder || (await sessions.stopSessionsIn([folder], { timeoutMs: sessionEndTimeoutMs }))) {
+      return null
     }
-    const run = agentRuns.list().find((entry) => entry.id === runId)
-    return run !== undefined && run.canonicalRoot !== canonicalOpenRoot()
+    return 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+  }
+
+  /**
+   * Cancels the sessions in a project and in its runs, and gives them `timeoutMs` to end. Later sessions belong to
+   * whoever started them. An agent that does not end must not keep the user in the project, so this does not fail.
+   * Stop, Accept and Discard check again, and refuse while a session still works in the run's folder.
+   */
+  async function endProjectSessions(root: string, timeoutMs = sessionEndTimeoutMs): Promise<void> {
+    await sessions.stopSessionsIn([root, ...agentRuns.foldersOf(root)], {
+      timeoutMs,
+      startedBefore: sessions.nextRunId()
+    })
   }
 
   function publishRuns(): AgentRunList {
@@ -413,8 +424,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (!deferredWatchFault) {
       return
     }
-    sessions.stopSessionsIn(deferredWatchFault)
+    const ending = endProjectSessions(deferredWatchFault)
     await closeWatcher()
+    await ending
   }
 
   function trackWatchFailure(nextWatcher: ProjectWatcher): void {
@@ -505,17 +517,21 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'project.close') {
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
-      if (releasedRoot) {
-        sessions.stopSessionsIn(releasedRoot)
-      }
+      const ending = releasedRoot ? endProjectSessions(releasedRoot) : null
       await closeWatcher()
+      await ending
       send({ id: request.id, type: 'project.closed' })
       return
     }
 
     if (request.type === 'agent-run.list') {
       try {
-        send({ id: request.id, type: 'agent-run.state', runs: runsForOpenProject() })
+        send({
+          id: request.id,
+          type: 'agent-run.state',
+          runs: runsForOpenProject(),
+          unreadable: agentRuns.unreadable()
+        })
       } catch (error) {
         send({
           id: request.id,
@@ -563,7 +579,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           })
           return
         }
-        const stopped = agentRuns.stop(request.runId)
+        const busy = await endRunSessions(request.runId)
+        if (busy) {
+          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          return
+        }
+        const stopped = agentRuns.stop(request.runId, currentRoot)
         if (!stopped.ok) {
           send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
           return
@@ -582,6 +603,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'agent-run.accept') {
       try {
+        // Accept itself explains why it refuses a run of another project. That run's agent keeps working.
+        const busy =
+          currentRoot && !runBelongsToOtherProject(request.runId) ? await endRunSessions(request.runId) : null
+        if (busy) {
+          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          return
+        }
         const accepted = agentRuns.accept(request.runId, currentRoot)
         if (!accepted.ok) {
           publishRuns()
@@ -589,7 +617,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           return
         }
         publishRuns()
-        send({ id: request.id, type: 'agent-run.accepted', changed: accepted.changed })
+        send({ id: request.id, type: 'agent-run.accepted', run: accepted.run, changed: accepted.changed })
       } catch (error) {
         send({
           id: request.id,
@@ -608,6 +636,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             type: 'agent-run.rejected',
             error: 'Open the project that this run belongs to before discarding it.'
           })
+          return
+        }
+        const busy = await endRunSessions(request.runId)
+        if (busy) {
+          send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
         const discarded = agentRuns.discard(request.runId)
@@ -718,13 +751,18 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
       const previousRoot = currentRoot
       const previousCanonical = canonicalCurrentRoot
+      const releasePrevious = async (): Promise<void> => {
+        if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
+          // The caller stops waiting for its answer at the deadline.
+          const left = (request.deadline ?? receivedAt + openCommitDeadlineMs) - Date.now()
+          await endProjectSessions(previousCanonical, Math.max(0, Math.min(sessionEndTimeoutMs, left - 500)))
+        }
+      }
       await closeWatcher()
       if (nextWatcher.failed()) {
         await nextWatcher.close()
         await restoreWatch(previousRoot)
-        if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
-          sessions.stopSessionsIn(previousCanonical)
-        }
+        await releasePrevious()
         sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
         send({
           id: request.id,
@@ -738,47 +776,33 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       watcher = nextWatcher
       const opened = await publishUntilOwned(request.path, nextWatcher)
       const lateCommit =
-        opened === 'owned' &&
-        (typeof request.deadline === 'number'
+        typeof request.deadline === 'number'
           ? Date.now() > request.deadline
-          : Date.now() - receivedAt > openCommitDeadlineMs)
-      if (opened === 'owned' && !lateCommit && pathChanged()) {
+          : Date.now() - receivedAt > openCommitDeadlineMs
+      const lostProject = (): string | null =>
+        !watchStillOwns(request.path, nextWatcher)
+          ? 'The project could not be watched.'
+          : pathChanged()
+            ? 'The project path changed while it was opening.'
+            : null
+      let problem =
+        opened === 'timeout' || (opened === 'owned' && lateCommit)
+          ? 'The project could not be opened in time.'
+          : lostProject()
+      if (!problem) {
+        await releasePrevious()
+        // The watcher can fail, and a link can be changed, while the sessions of the previous project end.
+        problem = lostProject()
+      }
+      if (problem) {
         if (watcher === nextWatcher) {
           await closeWatcher()
         }
         await restoreWatch(previousRoot)
-        if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
-          sessions.stopSessionsIn(previousCanonical)
-        }
+        await releasePrevious()
         stopAttemptedRuns()
-        send({
-          id: request.id,
-          type: 'project.rejected',
-          error: 'The project path changed while it was opening.'
-        })
+        send({ id: request.id, type: 'project.rejected', error: problem })
         return
-      }
-      if (opened !== 'owned' || lateCommit) {
-        if (watcher === nextWatcher) {
-          await closeWatcher()
-        }
-        await restoreWatch(previousRoot)
-        if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
-          sessions.stopSessionsIn(previousCanonical)
-        }
-        sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
-        send({
-          id: request.id,
-          type: 'project.rejected',
-          error:
-            opened === 'timeout' || lateCommit
-              ? 'The project could not be opened in time.'
-              : 'The project could not be watched.'
-        })
-        return
-      }
-      if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
-        sessions.stopSessionsIn(previousCanonical)
       }
       send({ id: request.id, type: 'project.opened', root: request.path })
     } finally {
@@ -804,7 +828,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             return
           }
           if (failedRoot) {
-            sessions.stopSessionsIn(failedRoot)
+            void endProjectSessions(failedRoot)
           }
           void closeWatcher()
         }

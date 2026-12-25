@@ -15,6 +15,11 @@ export const HARNESS_CHILD_MESSAGE = {
   question: 'carbonide.harness.question'
 } as const
 
+const OUTPUT_GRACE_MS = 1000
+/** How long a harness may take to end by itself after a cancel, and then after SIGTERM. */
+const CANCEL_GRACE_MS = 4000
+const KILL_GRACE_MS = 2000
+
 export type HarnessChildHandle = {
   pid: number | undefined
   send: (message: unknown) => void
@@ -92,6 +97,10 @@ export function attachHarnessChild(child: ChildProcess): HarnessChildHandle {
   child.on('close', (code) => {
     finish(code)
   })
+  child.on('exit', (code) => {
+    // Another process can hold the output open after the harness itself is gone.
+    setTimeout(() => finish(code), OUTPUT_GRACE_MS)
+  })
 
   return {
     pid: child.pid,
@@ -100,6 +109,11 @@ export function attachHarnessChild(child: ChildProcess): HarnessChildHandle {
     },
     kill: () => {
       child.kill('SIGTERM')
+      setTimeout(() => {
+        if (!finished) {
+          child.kill('SIGKILL')
+        }
+      }, KILL_GRACE_MS).unref()
     },
     onEvent: (listener) => {
       eventListeners.add(listener)
@@ -151,26 +165,32 @@ export function createChildAdapter(options: {
       spawn: options.spawn
     })
 
-    let ended = false
+    // The process can still write files after it reports the end, so the session ends when the process is gone.
+    let ended: AdapterEvent | null = null
+    let cancelled = false
     child.onEvent((event) => {
+      if (ended) {
+        return
+      }
       if (event.type === 'session.ended') {
-        ended = true
+        ended = event
+        child.kill()
+        return
       }
       context.emit(event)
-      if (event.type === 'session.ended') {
-        child.kill()
-      }
     })
     child.onExit(() => {
-      if (!ended) {
-        ended = true
-        context.emit({
-          type: 'session.ended',
-          sessionId: context.sessionId,
-          reason: 'error',
-          error: 'The harness child exited before the session finished.'
-        })
-      }
+      context.emit(
+        ended ??
+          (cancelled
+            ? { type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' }
+            : {
+                type: 'session.ended',
+                sessionId: context.sessionId,
+                reason: 'error',
+                error: 'The harness child exited before the session finished.'
+              })
+      )
     })
 
     child.send({
@@ -193,7 +213,13 @@ export function createChildAdapter(options: {
         child.send({ type: HARNESS_CHILD_MESSAGE.question, requestId, answer })
       },
       cancel: () => {
+        if (cancelled) {
+          return
+        }
+        cancelled = true
         child.send({ type: HARNESS_CHILD_MESSAGE.cancel, sessionId: context.sessionId })
+        const timer = setTimeout(() => child.kill(), CANCEL_GRACE_MS)
+        child.onExit(() => clearTimeout(timer))
       }
     }
   }
