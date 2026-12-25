@@ -258,7 +258,7 @@ describe('createCodexAdapter capabilities', () => {
       ],
       mcpServers: [
         { name: 'docs', command: 'docs-mcp', env: { TOKEN: 'x' } },
-        { name: 'web', url: 'https://example.com/mcp' }
+        { name: 'web', command: undefined, url: 'https://example.com/mcp' }
       ]
     })
     await expect(codex.waitFor('plan')).resolves.toMatchObject({

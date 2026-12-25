@@ -70,8 +70,8 @@ export type AdapterAttachment = {
 }
 
 export type AdapterMcpServer =
-  | { name: string; command: string; args?: string[]; env?: Record<string, string> }
-  | { name: string; url: string; headers?: Record<string, string> }
+  | { name: string; command: string; url?: undefined; args?: string[]; env?: Record<string, string> }
+  | { name: string; command?: undefined; url: string; headers?: Record<string, string> }
 
 export type AdapterTurnOptions = {
   model?: string

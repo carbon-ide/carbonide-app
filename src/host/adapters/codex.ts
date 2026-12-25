@@ -194,7 +194,7 @@ function sessionConfig(servers: AdapterMcpServer[] | undefined): Record<string, 
     mcp_servers: Object.fromEntries(
       servers.map((server) => [
         server.name,
-        'command' in server
+        server.command !== undefined
           ? { command: server.command, args: server.args ?? [], env: server.env ?? {} }
           : { url: server.url, http_headers: server.headers ?? {} }
       ])
