@@ -72,7 +72,8 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
-const SESSION_END_TIMEOUT_MS = 10000
+/** Longer than an agent that ignores the interrupt, its closed input and SIGTERM can take: up to 10 seconds. */
+const SESSION_END_TIMEOUT_MS = 15000
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 

@@ -6,13 +6,16 @@
 //   'late': keeps running, and applies the rollback shortly after its input closes.
 //   'stubborn': keeps running and ignores SIGTERM. It never applies the rollback.
 //   'orphan': leaves a child that holds the output open until the file FAKE_CODEX_LOG.release exists.
+// FAKE_CODEX_EXIT decides what happens once the input closes. The process
+//   'slow': exits a moment later.
+//   'never': keeps running, and ignores SIGTERM too.
 // FAKE_CODEX_ASK_ON_INTERRUPT asks for an approval after an interrupt, and ends the turn once it has a reply.
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG, FAKE_CODEX_REJECT } = process.env
-const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT } = process.env
+const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT, FAKE_CODEX_EXIT } = process.env
 const HISTORY = `${FAKE_CODEX_LOG}.turns`
 const LOST = `${FAKE_CODEX_LOG}.lost`
 const THREAD = 'thread-1'
@@ -47,6 +50,11 @@ const history = () => (existsSync(HISTORY) ? JSON.parse(readFileSync(HISTORY, 'u
 const saveHistory = (ids) => FAKE_CODEX_LOG && writeFileSync(HISTORY, JSON.stringify(ids))
 
 let onInputEnd = () => process.exit(0)
+if (FAKE_CODEX_EXIT === 'slow') onInputEnd = () => setTimeout(() => process.exit(0), 300)
+if (FAKE_CODEX_EXIT === 'never') {
+  process.on('SIGTERM', () => {})
+  onInputEnd = () => setTimeout(() => process.exit(0), 30_000)
+}
 
 // Gives up after 30 seconds, so a failed test leaves no process behind.
 const HOLD_OUTPUT = `
@@ -306,7 +314,7 @@ function receive(message) {
   if (result !== NO_REPLY) send({ id: message.id, result })
 }
 
-log({ cwd: process.cwd() })
+log({ cwd: process.cwd(), pid: process.pid })
 let buffer = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {

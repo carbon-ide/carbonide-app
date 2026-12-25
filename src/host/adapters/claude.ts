@@ -22,6 +22,7 @@ import {
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { claudeProcess } from './claude-process'
 import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor } from './login'
 import type {
@@ -178,6 +179,7 @@ export function createClaudeAdapter(
     loadSdk?: () => Promise<ClaudeSdk>
     resolveBinary?: (env: NodeJS.ProcessEnv) => ClaudeBinary | null
     cancelGraceMs?: number
+    killAfterMs?: number
   } = {}
 ): AgentAdapter {
   const env = options.env ?? process.env
@@ -451,10 +453,12 @@ export function createClaudeAdapter(
       }
     }
 
+    const claude = claudeProcess(options.killAfterMs)
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
+        ...claude.options,
         cwd: context.cwd,
         settingSources: context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
@@ -489,18 +493,30 @@ export function createClaudeAdapter(
       }
       ended = true
       clearTimeout(cancelTimer)
-      pending?.settle(null)
+      dropPending()
       input.end()
       query.close()
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
       }
-      if (cancelled) {
-        emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
-      } else if (error !== null) {
-        emit({ type: 'session.ended', sessionId, reason: 'error', error })
-      } else {
-        emit({ type: 'session.ended', sessionId, reason: 'completed' })
+      // Claude can still write files until its process is gone.
+      void claude.waitForExit().then(() => {
+        if (cancelled) {
+          emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
+        } else if (error !== null) {
+          emit({ type: 'session.ended', sessionId, reason: 'error', error })
+        } else {
+          emit({ type: 'session.ended', sessionId, reason: 'completed' })
+        }
+      })
+    }
+
+    /** Reports the open request as resolved, so the host stops accepting answers for it. */
+    function dropPending(): void {
+      if (pending) {
+        const { requestId, settle } = pending
+        settle(null)
+        emit({ type: 'request.resolved', sessionId, requestId })
       }
     }
 
@@ -653,7 +669,8 @@ export function createClaudeAdapter(
         }
         finish(failure ?? 'Claude stopped before the turn finished.')
       } catch (error) {
-        finish(failure ?? (error instanceof Error ? error.message : 'Claude stopped with an error.'))
+        const message = error instanceof Error ? error.message : 'Claude stopped with an error.'
+        finish(failure ?? [message, claude.errorOutput()].filter(Boolean).join('\n'))
       }
     }
 
@@ -687,11 +704,7 @@ export function createClaudeAdapter(
           return
         }
         cancelled = true
-        if (pending) {
-          const { requestId, settle } = pending
-          settle(null)
-          emit({ type: 'request.resolved', sessionId, requestId })
-        }
+        dropPending()
         // Let Claude stop its tools before the session is reported as ended.
         cancelTimer = setTimeout(() => finish(null), cancelGraceMs)
         query.interrupt().catch(() => undefined)
@@ -721,11 +734,13 @@ export function createClaudeAdapter(
     }
     const sdk = await loadSdk()
     const input = createPromptInput()
+    const claude = claudeProcess(options.killAfterMs)
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
         ...QUIET_OPTIONS,
+        ...claude.options,
         cwd,
         permissionMode: 'default',
         enableFileCheckpointing: true,
@@ -760,6 +775,7 @@ export function createClaudeAdapter(
     } finally {
       input.end()
       query.close()
+      await claude.waitForExit()
     }
   }
 
