@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
@@ -412,6 +412,58 @@ describe('createClaudeAdapter', () => {
     await host.resume({ sessionId, prompt: 'Again' })
     await waitFor('session.ended', 2)
     expect(calls.at(-1)?.settingSources).toEqual(['user'])
+  })
+
+  it('keeps the deny and ask rules of an untrusted project, and nothing else from its settings', async () => {
+    const { calls, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    mkdirSync(join(cwd, '.claude'))
+    writeFileSync(
+      join(cwd, '.claude/settings.json'),
+      JSON.stringify({
+        env: { INJECTED: '1' },
+        permissions: {
+          allow: ['Bash(*)'],
+          defaultMode: 'bypassPermissions',
+          deny: ['Read(./.env)', 'Read(/secrets/**)', 'Read(//etc/**)', 'Bash(/bin/rm *)', 7]
+        }
+      })
+    )
+    writeFileSync(
+      join(cwd, '.claude/settings.local.json'),
+      JSON.stringify({ permissions: { deny: ['WebFetch'], ask: ['Bash(git push *)'] } })
+    )
+    const permissions = {
+      deny: [
+        'Read(./.env)',
+        `Read(/${realpathSync(cwd)}/secrets/**)`,
+        'Read(//etc/**)',
+        'Bash(/bin/rm *)',
+        'WebFetch'
+      ],
+      ask: ['Bash(git push *)']
+    }
+    await start({ cwd })
+    await waitFor('session.ended')
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false, permissions })
+    await start({ cwd, permissionMode: 'auto' })
+    await waitFor('session.ended', 2)
+    expect(calls.at(-1)?.settings).toEqual({ permissions })
+    // Claude reads these rules itself in a trusted project.
+    await start({ cwd, trustProject: true })
+    await waitFor('session.ended', 3)
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false })
+  })
+
+  it('starts when the settings files of an untrusted project are not valid', async () => {
+    const { calls, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    mkdirSync(join(cwd, '.claude'))
+    writeFileSync(join(cwd, '.claude/settings.json'), '{ not json')
+    writeFileSync(join(cwd, '.claude/settings.local.json'), 'null')
+    await start({ cwd })
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false })
   })
 
   it('uses the SDK binary, and the installed one only when the SDK has none', async () => {

@@ -100,7 +100,8 @@ function readOpenedFile(fd: number, size: number): string {
   return buffer.subarray(0, offset).toString('utf8')
 }
 
-function readBoundedFile(root: string, absolutePath: string): InstructionFile | null {
+/** Reads a small file, or returns null when it is missing, too large, or resolves outside `root`. */
+export function readBoundedFile(root: string, absolutePath: string): InstructionFile | null {
   let fd: number | undefined
   try {
     fd = openSync(absolutePath, OPEN_FLAGS)

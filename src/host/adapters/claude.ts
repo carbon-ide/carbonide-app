@@ -22,6 +22,7 @@ import {
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor } from './login'
 import type {
   AdapterRewindRequest,
@@ -268,6 +269,12 @@ export function createClaudeAdapter(
     const targetMode = CLAUDE_MODES[context.permissionMode]
     const openingMode = context.plan ? 'plan' : targetMode
     const append = extraInstructions(context.instructions, context.trustProject === true)
+    const restrictions = context.trustProject ? {} : projectRestrictions(context.cwd)
+    const settings: Exclude<Options['settings'], string | undefined> = {
+      // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
+      ...(context.permissionMode === 'auto' ? {} : { useAutoModeDuringPlan: false }),
+      ...(restrictions.deny || restrictions.ask ? { permissions: restrictions } : {})
+    }
     const input = createPromptInput()
     const unanswered = new Set<string>()
     const subagents = new Map<string, string>()
@@ -386,8 +393,7 @@ export function createClaudeAdapter(
         settingSources: context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
         permissionMode: openingMode,
-        // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
-        ...(context.permissionMode === 'auto' ? {} : { settings: { useAutoModeDuringPlan: false } }),
+        ...(Object.keys(settings).length > 0 ? { settings } : {}),
         ...(targetMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool,
         askWhenAutoModeCannotCheck: true,
