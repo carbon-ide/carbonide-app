@@ -1,4 +1,5 @@
 import { APP_NAME } from './shell'
+import { isBriefSnapshot, type BriefSnapshot } from './briefs'
 import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
@@ -17,7 +18,7 @@ import {
   isPermissionMode
 } from './adapters'
 
-export type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
+export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type {
   AdapterDescriptor,
   AdapterEvent,
@@ -44,6 +45,8 @@ export const IPC_CHANNELS = {
   graphGet: 'carbonide:graph:get',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
+  briefsGet: 'carbonide:briefs:get',
+  briefsUpdated: 'carbonide:briefs:updated',
   layoutGet: 'carbonide:layout:get',
   layoutSet: 'carbonide:layout:set',
   recentsGet: 'carbonide:recents:get',
@@ -119,6 +122,10 @@ export type CarbonideApi = {
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
   }
+  briefs: {
+    get: () => Promise<BriefSnapshot | null>
+    onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
+  }
   layout: {
     get: (root: string) => Promise<LayoutLoad>
     set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
@@ -144,6 +151,7 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
+  | { id: string; type: 'briefs.get' }
   | { id: string; type: 'adapter.list' }
   | {
       id: string
@@ -172,6 +180,7 @@ export type HostResponse =
   | { id: string; type: 'project.state'; root: string | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
+  | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -183,6 +192,7 @@ export type HostEvent =
   | { type: 'project.changed'; payload: ProjectChangedEvent }
   | { type: 'graph.updated'; payload: GraphSnapshot }
   | { type: 'graph.failed'; payload: GraphFailedEvent }
+  | { type: 'briefs.updated'; payload: BriefSnapshot }
   | { type: 'adapter.event'; payload: AdapterEvent }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
@@ -233,7 +243,7 @@ export function isGraphFailedEvent(value: unknown): value is GraphFailedEvent {
   return typeof event.root === 'string' && event.root.length > 0 && typeof event.error === 'string'
 }
 
-export { isGraphSnapshot, isLayoutPositions }
+export { isBriefSnapshot, isGraphSnapshot, isLayoutPositions }
 
 export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')

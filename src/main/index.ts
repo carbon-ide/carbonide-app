@@ -143,6 +143,9 @@ app.whenReady().then(() => {
   host.onGraphFailed((event) => {
     broadcastToWindows(IPC_CHANNELS.graphFailed, event)
   })
+  host.onBriefsUpdated((snapshot) => {
+    broadcastToWindows(IPC_CHANNELS.briefsUpdated, snapshot)
+  })
 
   registerIpc({
     userDataDir: app.getPath('userData'),
