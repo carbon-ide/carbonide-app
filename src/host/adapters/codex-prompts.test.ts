@@ -62,17 +62,31 @@ describe('createCodexPrompts', () => {
     expect(responses).toEqual([{ action: 'decline', content: null, _meta: null }])
   })
 
-  it('declines an integer that a number cannot hold exactly', () => {
-    const { responses, prompts, answer } = setup()
-    const requestedSchema = { properties: { count: { type: 'integer' } } }
-    prompts.receive(1, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
-    answer('9007199254740993')
-    prompts.receive(2, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
-    answer('9007199254740991')
-    expect(responses).toEqual([
-      { action: 'decline', content: null, _meta: null },
-      { action: 'accept', content: { count: 9007199254740991 }, _meta: null }
-    ])
+  describe.each(['integer', 'number'])('with a large whole number in a field of type %s', (type) => {
+    const submit = (value: string): unknown[] => {
+      const { responses, prompts, answer } = setup()
+      const requestedSchema = { properties: { count: { type } } }
+      prompts.receive(1, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
+      answer(value)
+      return responses
+    }
+
+    it.each(['9007199254740993', '-9007199254740993', '9007199254740993.0', '1152921504606846976'])(
+      'declines %s, which would be sent with other digits',
+      (value) => {
+        expect(submit(value)).toEqual([{ action: 'decline', content: null, _meta: null }])
+      }
+    )
+
+    it.each([
+      ['9007199254740991', 9007199254740991],
+      ['1000000000000000000', 1e18],
+      ['-1000000000000000000', -1e18],
+      ['1500000000000000000000', 1.5e21],
+      ['1e21', 1e21]
+    ])('accepts %s, which is sent unchanged', (value, count) => {
+      expect(submit(value)).toEqual([{ action: 'accept', content: { count }, _meta: null }])
+    })
   })
 
   it.each([

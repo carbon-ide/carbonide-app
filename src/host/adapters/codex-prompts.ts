@@ -42,6 +42,27 @@ export type CodexPrompts = {
   clear: () => void
 }
 
+/** The digits of a decimal number without its sign, point, exponent, or outer zeros. */
+function significantDigits(text: string): string {
+  return text
+    .replace(/e.*$/i, '')
+    .replace('.', '')
+    .replace(/^[+-]?0*/, '')
+    .replace(/0+$/, '')
+}
+
+/**
+ * Whether a large whole number is sent with the digits the user typed. The JSON text is compared because it can
+ * differ even from a value that a number holds exactly: 2 ** 60 is written as 1152921504606847000.
+ */
+function keepsDigits(text: string, value: number): boolean {
+  return (
+    !Number.isInteger(value) ||
+    Number.isSafeInteger(value) ||
+    significantDigits(text) === significantDigits(JSON.stringify(value))
+  )
+}
+
 /** Returns undefined when the text is not a valid value for the field. */
 function fieldValue(field: FormField, answer: string): string | number | boolean | undefined {
   const text = answer.trim()
@@ -50,9 +71,8 @@ function fieldValue(field: FormField, answer: string): string | number | boolean
   }
   if (field.type === 'number' || field.type === 'integer') {
     const value = Number(text)
-    return text === '' || !Number.isFinite(value) || (field.type === 'integer' && !Number.isSafeInteger(value))
-      ? undefined
-      : value
+    const fits = field.type === 'integer' ? Number.isInteger(value) : Number.isFinite(value)
+    return text !== '' && fits && keepsDigits(text, value) ? value : undefined
   }
   if (field.enum) {
     // An option can have spaces around it, so the exact answer is tried before the trimmed one.
