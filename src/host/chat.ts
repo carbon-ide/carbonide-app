@@ -12,8 +12,8 @@ export type ChatHost = {
   answer: (request: ChatAnswerRequest) => ChatResult
   /** Handles an event of a chat's session. Returns false when no chat owns that session. */
   take: (event: AdapterEvent) => boolean
-  /** Forgets the chats of a project the user left. Whatever their sessions still send is dropped. */
-  release: (canonicalRoot: string) => void
+  /** Forgets the chats of every project but the open one. Whatever their sessions still send is dropped. */
+  releaseOthers: (openCanonicalRoot: string | null) => void
 }
 
 export type ChatHostOptions = {
@@ -289,9 +289,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       return true
     },
-    release: (root) => {
+    releaseOthers: (openRoot) => {
       for (const chat of [...chats.values()]) {
-        if (chat.canonicalRoot === root) {
+        if (chat.canonicalRoot !== openRoot) {
           chat.released = true
           chats.delete(chat.id)
         }

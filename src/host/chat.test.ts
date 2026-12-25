@@ -370,15 +370,16 @@ describe('leaving a project', () => {
         say(context, 'Late')
       }
     )
-    const { root, request, send, events, waitFor, chatEvents, adapterEvents } = await openChat([agent])
+    const { root, request, send, events, waitFor, chatEvents, adapterEvents } = await openChat([agent], {
+      sessionEndTimeoutMs: 20
+    })
     const other = initGitProject('other')
     await send('Work')
     await waitFor('text')
-    const switching = request({ type: 'project.open', path: other })
-    await until(() => finishCancel)
+    await expect(request({ type: 'project.open', path: other })).resolves.toMatchObject({ type: 'project.opened' })
     const before = chatEvents.length
     finishCancel?.()
-    await expect(switching).resolves.toMatchObject({ type: 'project.opened' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(events('text').map((event) => event.text)).toEqual(['Early'])
     expect(chatEvents).toHaveLength(before)
     expect(adapterEvents).toEqual([])
@@ -392,6 +393,46 @@ describe('leaving a project', () => {
     // Lets the second session end, so the host can stop.
     finishCancel = undefined
     void until(() => finishCancel).then((finish) => finish())
+  })
+})
+
+describe('an open that fails after the turn was cancelled', () => {
+  it('goes back to a chat that got the end of its turn and takes the next message', async () => {
+    const other = initGitProject('other')
+    let failOther: (() => void) | undefined
+    let finishCancel: (() => void) | undefined
+    const agent = scripted(
+      (context) => {
+        say(context, 'Hi')
+        return agent.turns.length === 1 ? forever() : undefined
+      },
+      () =>
+        new Promise<void>((resolve) => {
+          finishCancel = resolve
+        })
+    )
+    const { request, send, waitFor } = await openChat([agent], {
+      watch: (path, _onChange, _debounceMs, onError) => {
+        let failed = false
+        if (path === other) {
+          failOther = () => {
+            failed = true
+            onError?.(new Error('The watch failed.'))
+          }
+        }
+        return { ready: Promise.resolve(), failed: () => failed, close: async () => undefined }
+      }
+    })
+    await send('Work')
+    await waitFor('text')
+    const switching = request({ type: 'project.open', path: other })
+    await until(() => finishCancel)
+    failOther?.()
+    finishCancel?.()
+    await expect(switching).resolves.toMatchObject({ type: 'project.rejected' })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(send('Again')).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
   })
 })
 

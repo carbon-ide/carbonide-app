@@ -225,9 +225,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
    * Cancels the sessions in a project and in its runs, and gives them `timeoutMs` to end. Later sessions belong to
    * whoever started them. An agent that does not end must not keep the user in the project, so this does not fail.
    * Stop, Accept and Discard check again, and refuse while a session still works in the run's folder.
+   * The chats stay, because an open that fails goes back to this project and its rail needs the end of the turn.
    */
   async function endProjectSessions(root: string, timeoutMs = sessionEndTimeoutMs): Promise<void> {
-    chat.release(root)
     await sessions.stopSessionsIn([root, ...agentRuns.foldersOf(root)], {
       timeoutMs,
       startedBefore: sessions.nextRunId()
@@ -559,6 +559,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'project.close') {
+      chat.releaseOthers(null)
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
       const ending = releasedRoot ? endProjectSessions(releasedRoot) : null
       await closeWatcher()
@@ -847,6 +848,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         send({ id: request.id, type: 'project.rejected', error: problem })
         return
       }
+      chat.releaseOthers(canonicalCurrentRoot)
       send({ id: request.id, type: 'project.opened', root: request.path })
     } finally {
       pendingOpenRoot = null
