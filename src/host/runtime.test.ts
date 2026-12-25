@@ -80,6 +80,64 @@ function portWithFirstGraph(recorder: ReturnType<typeof createRecorder>, onFirst
   }
 }
 
+const LONGER_THAN_A_TURN_MS = 15
+const PART_WAY_FILES = 40
+
+function workFor(ms: number): void {
+  const end = performance.now() + ms
+  while (performance.now() < end) {
+    // Keeps the thread busy, like hashing does.
+  }
+}
+
+/** Opens an app and returns after its first file is hashed. `hashed` counts the files of each load. */
+async function openWhileHashing(): Promise<{
+  host: ReturnType<typeof createHostRuntime>
+  recorder: ReturnType<typeof createRecorder>
+  root: string
+  hashed: number[]
+}> {
+  const root = writeNextApp('one')
+  mkdirSync(join(root, 'lib'))
+  for (let idx = 1; idx < PART_WAY_FILES; idx += 1) {
+    writeFileSync(join(root, `lib/part${idx}.ts`), `export function part${idx}() { return ${idx} }\n`)
+  }
+  const hashed: number[] = []
+  let started: () => void = () => undefined
+  const firstFile = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const host = createHostRuntime({
+    load: async (path) => {
+      const loaded = await loadCompiledProject(path)
+      if (!loaded.ok) {
+        return loaded
+      }
+      const load = hashed.push(0) - 1
+      return {
+        ...loaded,
+        hashNext: () => {
+          const more = loaded.hashNext?.() ?? false
+          if (more) {
+            hashed[load] = (hashed[load] ?? 0) + 1
+            workFor(LONGER_THAN_A_TURN_MS)
+            started()
+          }
+          return more
+        }
+      }
+    },
+    watch: () => silentWatch()
+  })
+  hosts.push(host)
+  const recorder = createRecorder()
+  host.attachPort(recorder.port)
+  const opening = host.handleRequest({ id: 'open', type: 'project.open', path: root })
+  await firstFile
+  await opening
+  return { host, recorder, root, hashed }
+}
+
 function pageMarker(root: string): string {
   const text = readFileSync(join(root, 'app/page.tsx'), 'utf8')
   if (text.includes('three')) {
@@ -486,6 +544,82 @@ describe('host graph loads', () => {
     expect(recorder.snapshots).toHaveLength(1)
     expect(Object.keys(host.getSourceHashes()?.files ?? {})).toHaveLength(LARGE_APP_PARTS * 2 + 1)
   }, 20000)
+
+  it('answers requests between the files it hashes', async () => {
+    const root = writeNextApp('one')
+    const recorder = createRecorder()
+    let hashed = 0
+    let hashedAtAnswer: number | undefined
+    const host = createHostRuntime({
+      load: async (path) => {
+        const loaded = await loadCompiledProject(path)
+        return {
+          ...loaded,
+          hashNext: () => {
+            if (hashed === 5) {
+              return false
+            }
+            hashed += 1
+            if (hashed === 1) {
+              setImmediate(() => recorder.post({ id: 'during', type: 'project.get' }))
+            }
+            workFor(LONGER_THAN_A_TURN_MS)
+            return true
+          }
+        }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    host.attachPort({
+      ...recorder.port,
+      postMessage: (message) => {
+        recorder.port.postMessage(message)
+        if (recorder.responses.at(-1)?.id === 'during') {
+          hashedAtAnswer ??= hashed
+        }
+      }
+    })
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => hashed === 5 && hashedAtAnswer !== undefined)
+    expect(hashedAtAnswer).toBeLessThan(5)
+  })
+
+  it('stops hashing a project that is closed part-way', async () => {
+    const { host, hashed } = await openWhileHashing()
+
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+    const atClose = hashed[0]
+    expect(atClose).toBeLessThan(PART_WAY_FILES)
+    expect(host.getSourceHashes()).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(hashed).toEqual([atClose])
+  })
+
+  it('stops hashing the old graph when a save replaces it part-way', async () => {
+    const { host, hashed, recorder, root } = await openWhileHashing()
+
+    const saved = 'export default function two() { return 2 }\n'
+    writeFileSync(join(root, 'app/page.tsx'), saved)
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.snapshots.length > 1)
+    const oldFiles = hashed[0]
+    expect(oldFiles).toBeLessThan(PART_WAY_FILES)
+    await waitFor(() => hashed[1] === PART_WAY_FILES)
+
+    expect(hashed).toEqual([oldFiles, PART_WAY_FILES])
+    expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', saved))
+  })
+
+  it('returns every hash when they are requested part-way', async () => {
+    const { host, root } = await openWhileHashing()
+    const loaded = await loadCompiledProject(root)
+
+    const hashes = host.getSourceHashes()
+    expect(Object.keys(hashes?.files ?? {})).toHaveLength(PART_WAY_FILES)
+    expect(hashes).toEqual(loaded.ok ? loaded.hashes?.() : null)
+  })
 
   it('hashes the source the graph was built from when a file is edited afterwards', async () => {
     const root = writeNextApp('one')
