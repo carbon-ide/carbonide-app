@@ -166,7 +166,7 @@ describe('createCursorAdapter', () => {
     expect(executed).toEqual(['npm test'])
     expect(events.filter((event) => event.type === 'text').map((event) => event.text)).toEqual(['Looking.', 'Done.'])
     expect(events.filter((event) => event.type === 'tool')).toEqual([
-      { type: 'tool', sessionId, name: 'shell', target: 'npm test' }
+      { type: 'tool', sessionId, callId: 'c1', name: 'shell', target: 'npm test' }
     ])
     expect(fake.created[0]?.local?.cwd).toBe(cwd)
     expect(fake.disposed).toHaveBeenCalledTimes(1)
@@ -343,6 +343,33 @@ describe('createCursorAdapter', () => {
     expect(events.filter((event) => event.type === 'subagent')).toEqual([
       { ...subagent, status: 'running' },
       { ...subagent, status: 'completed' }
+    ])
+  })
+
+  it('corrects a call when Cursor streams its arguments', async () => {
+    const fake = fakeSdk(async function* () {
+      yield call('c1', 'shell', 'running', {})
+      yield call('c1', 'shell', 'running', { command: 'npm' })
+      yield call('c1', 'shell', 'running', { command: 'npm test' })
+      yield call('c1', 'shell', 'completed', { command: 'npm test' })
+      yield call('t1', 'task', 'running', {})
+      yield call('t1', 'task', 'running', { description: 'Find callers' })
+      yield call('t1', 'task', 'completed', {})
+    })
+    const { events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await next('session.ended')
+    const tool = { type: 'tool', sessionId, callId: 'c1', name: 'shell' }
+    expect(events.filter((event) => event.type === 'tool')).toEqual([
+      { ...tool, target: null },
+      { ...tool, target: 'npm' },
+      { ...tool, target: 'npm test' }
+    ])
+    const subagent = { type: 'subagent', sessionId, subagentId: 't1' }
+    expect(events.filter((event) => event.type === 'subagent')).toEqual([
+      { ...subagent, status: 'running', description: 'Subagent' },
+      { ...subagent, status: 'running', description: 'Find callers' },
+      { ...subagent, status: 'completed', description: 'Find callers' }
     ])
   })
 

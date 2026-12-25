@@ -83,7 +83,14 @@ export type PermissionDecision = 'allow' | 'deny'
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
   | { type: 'text'; sessionId: string; text: string }
-  | { type: 'tool'; sessionId: string; name: string; target: string | null }
+  | {
+      type: 'tool'
+      sessionId: string
+      /** A later event with the same id replaces this one. Absent when the adapter reports a call once. */
+      callId?: string
+      name: string
+      target: string | null
+    }
   | {
       type: 'subagent'
       sessionId: string
@@ -270,7 +277,11 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     return typeof event.text === 'string'
   }
   if (event.type === 'tool') {
-    return typeof event.name === 'string' && (event.target === null || typeof event.target === 'string')
+    return (
+      (event.callId === undefined || (typeof event.callId === 'string' && event.callId.length > 0)) &&
+      typeof event.name === 'string' &&
+      (event.target === null || typeof event.target === 'string')
+    )
   }
   if (event.type === 'subagent') {
     return (

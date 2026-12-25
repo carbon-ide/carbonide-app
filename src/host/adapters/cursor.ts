@@ -218,7 +218,8 @@ function permissionOptions(
 
 function createMessageReader(context: AdapterSessionContext): (message: SDKMessage) => void {
   const sessionId = context.sessionId
-  const seen = new Map<string, SDKToolUseMessage['status']>()
+  // The SDK streams the arguments of a call, so its first messages can hold none or only a part.
+  const calls = new Map<string, { status: SDKToolUseMessage['status']; label: string | null }>()
 
   return (message) => {
     if (message.type === 'assistant') {
@@ -232,22 +233,20 @@ function createMessageReader(context: AdapterSessionContext): (message: SDKMessa
     if (message.type !== 'tool_call') {
       return
     }
-    const previous = seen.get(message.call_id)
-    seen.set(message.call_id, message.status)
-    if (message.name === 'task') {
-      if (previous !== message.status) {
-        context.emit({
-          type: 'subagent',
-          sessionId,
-          subagentId: message.call_id,
-          status: message.status,
-          description: stringField(message.args, ['description']) ?? 'Subagent'
-        })
+    const { call_id: callId, status, name } = message
+    const isSubagent = name === 'task'
+    const previous = calls.get(callId)
+    const label = stringField(message.args, isSubagent ? ['description'] : TARGET_KEYS) ?? previous?.label ?? null
+    calls.set(callId, { status, label })
+    const relabelled = !previous || previous.label !== label
+    if (isSubagent) {
+      if (relabelled || previous.status !== status) {
+        context.emit({ type: 'subagent', sessionId, subagentId: callId, status, description: label ?? 'Subagent' })
       }
       return
     }
-    if (previous === undefined) {
-      context.emit({ type: 'tool', sessionId, name: message.name, target: stringField(message.args, TARGET_KEYS) })
+    if (relabelled) {
+      context.emit({ type: 'tool', sessionId, callId, name, target: label })
     }
   }
 }
