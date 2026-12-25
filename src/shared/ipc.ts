@@ -8,10 +8,40 @@ import type {
   AgentRunStartResult
 } from './agent-runs'
 import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
+import type {
+  AdapterDescriptor,
+  AdapterEvent,
+  AdapterProvider,
+  AdapterResumeRequest,
+  AdapterStartRequest,
+  PermissionDecision
+} from './adapters'
+import {
+  isAdapterDescriptor,
+  isAdapterEvent,
+  isAdapterProvider,
+  isPermissionDecision,
+  isPermissionMode
+} from './adapters'
 
 export type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
+export type {
+  AdapterDescriptor,
+  AdapterEvent,
+  AdapterProvider,
+  AdapterResumeRequest,
+  AdapterStartRequest,
+  PermissionDecision
+}
+export {
+  isAdapterDescriptor,
+  isAdapterEvent,
+  isAdapterProvider,
+  isPermissionDecision,
+  isPermissionMode
+}
 
 export const IPC_CHANNELS = {
   hostHeartbeat: 'carbonide:host:heartbeat',
@@ -133,7 +163,7 @@ export const HOST_MESSAGE = {
 
 export type HostRequest =
   | { id: string; type: 'heartbeat' }
-  | { id: string; type: 'project.open'; path: string }
+  | { id: string; type: 'project.open'; path: string; deadline?: number }
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
@@ -142,6 +172,26 @@ export type HostRequest =
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
+  | { id: string; type: 'adapter.list' }
+  | {
+      id: string
+      type: 'adapter.start'
+      provider: AdapterProvider
+      cwd: string
+      prompt: string
+      permissionMode: AdapterStartRequest['permissionMode']
+      model?: string
+    }
+  | { id: string; type: 'adapter.resume'; sessionId: string; prompt: string }
+  | { id: string; type: 'adapter.cancel'; sessionId: string }
+  | {
+      id: string
+      type: 'adapter.permission'
+      sessionId: string
+      requestId: string
+      decision: PermissionDecision
+    }
+  | { id: string; type: 'adapter.question'; sessionId: string; requestId: string; answer: string }
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
@@ -156,6 +206,11 @@ export type HostResponse =
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
+  | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
+  | { id: string; type: 'adapter.started'; sessionId: string }
+  | { id: string; type: 'adapter.rejected'; error: string }
+  | { id: string; type: 'adapter.cancelled' }
+  | { id: string; type: 'adapter.answered' }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
@@ -163,6 +218,7 @@ export type HostEvent =
   | { type: 'graph.updated'; payload: GraphSnapshot }
   | { type: 'graph.failed'; payload: GraphFailedEvent }
   | { type: 'agent-run.updated'; payload: AgentRunList }
+  | { type: 'adapter.event'; payload: AdapterEvent }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
@@ -220,6 +276,55 @@ export function isAgentRunId(value: unknown): value is string {
 
 export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')
+}
+
+export function isAdapterHostRequest(value: unknown): value is Extract<
+  HostRequest,
+  { type: `adapter.${string}` }
+> {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as HostRequest
+  if (typeof request.id !== 'string' || request.id.length === 0) {
+    return false
+  }
+  if (request.type === 'adapter.list') {
+    return true
+  }
+  if (request.type === 'adapter.start') {
+    return (
+      isAdapterProvider(request.provider) &&
+      typeof request.cwd === 'string' &&
+      request.cwd.length > 0 &&
+      typeof request.prompt === 'string' &&
+      isPermissionMode(request.permissionMode) &&
+      (request.model === undefined || typeof request.model === 'string')
+    )
+  }
+  if (request.type === 'adapter.resume') {
+    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && typeof request.prompt === 'string'
+  }
+  if (request.type === 'adapter.cancel') {
+    return typeof request.sessionId === 'string' && request.sessionId.length > 0
+  }
+  if (request.type === 'adapter.permission') {
+    return (
+      typeof request.sessionId === 'string' &&
+      request.sessionId.length > 0 &&
+      typeof request.requestId === 'string' &&
+      request.requestId.length > 0 &&
+      isPermissionDecision(request.decision)
+    )
+  }
+  return (
+    request.type === 'adapter.question' &&
+    typeof request.sessionId === 'string' &&
+    request.sessionId.length > 0 &&
+    typeof request.requestId === 'string' &&
+    request.requestId.length > 0 &&
+    typeof request.answer === 'string'
+  )
 }
 
 export function rememberRecentProject(recents: string[], path: string): string[] {
