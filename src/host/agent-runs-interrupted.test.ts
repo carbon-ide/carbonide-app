@@ -286,7 +286,13 @@ describe('an interrupted accept', () => {
     writeFileSync(join(victim, 'file.txt'), 'mine\n')
     const planted = {
       files: [
-        { path: `../${victim.split('/').at(-1)}/file.txt`, agent: null, result: null, temp: '.carbonide-accept-x' }
+        {
+          path: `../${victim.split('/').at(-1)}/file.txt`,
+          agent: null,
+          result: null,
+          // A valid name, so only the path can be the reason to refuse the record.
+          temp: '.carbonide-accept-11111111-1111-4111-8111-111111111111'
+        }
       ],
       backups: [],
       left: [],
