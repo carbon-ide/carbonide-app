@@ -1635,6 +1635,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       // Nothing was applied to this folder yet, even if an unfinished Accept already changed the old one.
       for (const file of record.accept.files) {
         file.applied = null
+        file.writing = null
       }
       saveAcceptState(runDirFor(runsDir, record), record.accept)
     }

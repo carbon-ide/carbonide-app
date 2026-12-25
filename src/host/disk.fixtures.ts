@@ -70,7 +70,8 @@ export function watchDisk(actual: object): object {
           }
         }
       }
-      return original(...args)
+      // Only a power cut shows whether a flush reached the disk. Hundreds of real ones would only make the tests slow.
+      return operation === 'fsyncSync' ? undefined : original(...args)
     }
   }
   return watched

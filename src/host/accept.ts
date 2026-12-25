@@ -63,6 +63,11 @@ type PlannedFile = {
    * lines, so combining it with the starting file again could insert those lines twice.
    */
   applied: { before: string | null } | null
+  /**
+   * Set right before the project file is replaced or deleted, with the hash it has then. When it is still set after an
+   * interruption, the project file can have its result already.
+   */
+  writing: { before: string | null } | null
   /** The content the user was told about, when it was unclear if the agent's edit is still in it. */
   asked: { signature: string | null } | null
   /** Name of the temporary file next to the project file. Cleanup removes only this name. */
@@ -133,6 +138,7 @@ export function readAcceptState(runDir: string): AcceptState | null {
       files: (raw.files as PlannedFile[]).map((file) => ({
         ...file,
         applied: file.applied && isHash(file.applied.before) ? { before: file.applied.before } : null,
+        writing: file.writing && isHash(file.writing.before) ? { before: file.writing.before } : null,
         asked: file.asked && isHash(file.asked.signature) ? { signature: file.asked.signature } : null
       })),
       backups: (raw.backups as AcceptBackup[]).map((backup) => ({ ...backup, told: backup.told === true })),
@@ -177,6 +183,7 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
         agent,
         result: null,
         applied: null,
+        writing: null,
         asked: null,
         temp: `.carbonide-accept-${randomUUID()}`
       }
@@ -241,6 +248,7 @@ export function finishAccept(
 ): { ok: true } | { ok: false; error: string } {
   try {
     checkRoot(run)
+    clearUnwritten(run, state)
     removeTemps(run, state)
     const unclear = state.files.filter((file) => !applyFile(run, state, file, confirmed))
     if (unclear.length > 0) {
@@ -269,6 +277,18 @@ export function finishAccept(
   }
 }
 
+/** A temporary file that is still there was never moved over its project file. This is saved before it is removed. */
+function clearUnwritten(run: AcceptRun, state: AcceptState): void {
+  const unwritten = state.files.filter((file) => file.writing !== null && findTemp(run, file, file.path) !== null)
+  if (unwritten.length === 0) {
+    return
+  }
+  for (const file of unwritten) {
+    file.writing = null
+  }
+  saveAcceptState(run.runDir, state)
+}
+
 export function removeTemps(run: AcceptRun, state: AcceptState): void {
   if (!rootIsSame(run)) {
     return
@@ -278,15 +298,25 @@ export function removeTemps(run: AcceptRun, state: AcceptState): void {
   }
 }
 
-function removeTemp(run: AcceptRun, file: PlannedFile, nextTo: string): void {
+function findTemp(run: AcceptRun, file: PlannedFile, nextTo: string): string | null {
   const parent = dirname(nextTo)
   try {
     const temp = locate(run.root, parent === '.' ? file.temp : `${parent}/${file.temp}`)
-    if (temp.kind === 'file') {
-      removeFileOrLink(join(run.root, temp.path))
+    return temp.kind === 'file' ? join(run.root, temp.path) : null
+  } catch {
+    // Behind a link the file is no longer in the project.
+    return null
+  }
+}
+
+function removeTemp(run: AcceptRun, file: PlannedFile, nextTo: string): void {
+  const temp = findTemp(run, file, nextTo)
+  try {
+    if (temp !== null) {
+      removeFileOrLink(temp)
     }
   } catch {
-    // Behind a link the file is no longer in the project, and a file that cannot be removed is tried again later.
+    // A file that cannot be removed is tried again later.
   }
 }
 
@@ -320,9 +350,10 @@ function progressOf(run: AcceptRun, file: PlannedFile, current: ProjectFile, con
   if (current.signature === file.result) {
     return 'applied'
   }
+  const written = file.applied ?? file.writing
   if (
-    file.applied === null ||
-    current.signature === file.applied.before ||
+    written === null ||
+    current.signature === written.before ||
     current.signature === run.started[file.path]
   ) {
     return 'open'
@@ -387,6 +418,7 @@ function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile):
 
 function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, before: string | null): void {
   file.applied = { before }
+  file.writing = null
   file.asked = null
   try {
     saveAcceptState(run.runDir, state)
@@ -409,7 +441,8 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
         // An interruption can come between deleting the file and removing the folder it emptied.
         removeEmptyParents(run.root, current.path)
       }
-      file.applied ??= { before: current.signature }
+      file.applied ??= file.writing ?? { before: current.signature }
+      file.writing = null
       return true
     }
     const target = join(run.root, current.path)
@@ -425,8 +458,7 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
         file.applied = { before: current.signature }
         return true
       }
-      const backedUp = outcome.replaced ? backUp(run, state, file, current) : 'known'
-      if (backedUp === 'changed') {
+      if (outcome.replaced && !backUp(run, state, file, current)) {
         continue
       }
       if (outcome.source !== null) {
@@ -434,10 +466,9 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
         // Some disks ignore the mode, so the finished file is recognised by what the disk really kept.
         outcome.result = hashFile(temp)
       }
-      if (file.result !== outcome.result || backedUp === 'new') {
-        file.result = outcome.result
-        saveAcceptState(run.runDir, state)
-      }
+      file.result = outcome.result
+      file.writing = { before: current.signature }
+      saveAcceptState(run.runDir, state)
       checkRoot(run)
       // The project file is read again right before it is replaced.
       if (hasChanged()) {
@@ -461,6 +492,8 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
         throw error
       }
     } finally {
+      // Without an interruption it is known that the project file was not written, or `applied` is set by now.
+      file.writing = null
       removeTemp(run, file, current.path)
     }
   }
@@ -661,13 +694,8 @@ function writeTemp(temp: string, source: string | Buffer, mode: number): void {
   }
 }
 
-/** Copies the project file away. `known` means that the same content already has a recorded backup. */
-function backUp(
-  run: AcceptRun,
-  state: AcceptState,
-  file: PlannedFile,
-  current: ProjectFile
-): 'new' | 'known' | 'changed' {
+/** Copies the project file away, unless the same content has a recorded backup. Returns false when the file changed. */
+function backUp(run: AcceptRun, state: AcceptState, file: PlannedFile, current: ProjectFile): boolean {
   const source = join(run.root, current.path)
   const read = (path: string): string | null => {
     try {
@@ -700,7 +728,7 @@ function backUp(
         // Some disks ignore the mode of the copy, so the one of the project file is used.
         if (hashFile(copy, mode) !== current.signature) {
           rmSync(copy, { force: true })
-          return 'changed'
+          return false
         }
         flushFile(copy)
         ensureParent(dest)
@@ -708,7 +736,7 @@ function backUp(
       }
     }
     if (state.backups.some((backup) => backup.file === name)) {
-      return 'known'
+      return true
     }
     // The project file is replaced next, so the names of the backup and of its new folders must be on the disk too.
     const runsDir = dirname(dirname(run.backupRoot))
@@ -716,7 +744,7 @@ function backUp(
       flushFolder(folder)
     }
     state.backups.push({ path: file.path, file: name, told: false })
-    return 'new'
+    return true
   }
 }
 

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
@@ -132,6 +132,7 @@ describe('an interrupted accept', () => {
   it('combines what someone else saves before it is finished', () => {
     let edited = 0
     let keptLater = 0
+    let writtenOnly = 0
     for (let change = 0; change < 1000; change += 3) {
       const run = prepare()
       if (!crashAt(change, () => run.host.accept(run.id, run.project))) {
@@ -144,10 +145,17 @@ describe('an interrupted accept', () => {
       }
       edited += 1
       const statePath = join(run.runsDir, run.id, 'accept.json')
-      const planned: { path: string; applied: object | null }[] = existsSync(statePath)
+      const planned: { path: string; temp: string; applied: object | null; writing: object | null }[] = existsSync(
+        statePath
+      )
         ? JSON.parse(readFileSync(statePath, 'utf8')).files
         : []
-      const applied = (path: string): boolean => Boolean(planned.find((file) => file.path === path)?.applied)
+      // Without its temporary file, a file that was about to be written can be finished, so it is not replaced again.
+      const kept = planned.filter(
+        (file) => file.applied || (file.writing && !existsSync(join(run.project, dirname(file.path), file.temp)))
+      )
+      writtenOnly += kept.filter((file) => !file.applied).length
+      const applied = (path: string): boolean => kept.some((file) => file.path === path)
       const parts = join(run.project, 'app/parts.txt')
       writeFileSync(parts, readFileSync(parts, 'utf8').replace('six', 'later'))
       writeFileSync(join(run.project, 'app/same.txt'), text({ 2: 'later' }))
@@ -171,7 +179,61 @@ describe('an interrupted accept', () => {
     }
     expect(edited).toBeGreaterThan(15)
     expect(keptLater).toBeGreaterThan(10)
+    expect(writtenOnly).toBeGreaterThan(0)
   }, 60_000)
+
+  /** Stops the app right before or right after `path` in the project is replaced, before that is recorded. */
+  function stopAround(run: StartedRun, target: string, when: 'before' | 'after'): void {
+    let reached = false
+    let stopped = false
+    disk.before = (path, operation) => {
+      stopped ||= reached
+      reached ||= operation === 'renameSync' && path === target
+      stopped ||= reached && when === 'before'
+      if (stopped) {
+        throw new Error('The app stopped.')
+      }
+    }
+    run.host.accept(run.id, dirname(target))
+    disk.before = null
+    expect(stopped).toBe(true)
+  }
+
+  it.each([
+    { label: 'an edit next to the agent line', later: 'a\nuser\nagent\nb\n', result: 'a\nuser\nagent\nb\n', asks: false },
+    { label: 'a rewritten agent line', later: 'a\nrewritten\nb\n', result: 'a\nrewritten\nb\n', asks: true },
+    { label: 'a file that was put back', later: 'a\nb\n', result: 'a\nagent\nb\n', asks: false }
+  ])('does not replace $label when it stopped before the write was recorded', ({ later, result, asks }) => {
+    const project = newProject({ 'a.txt': 'a\nb\n' })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'a\nagent\nb\n')
+    stopRun(run)
+    stopAround(run, join(project, 'a.txt'), 'after')
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('a\nagent\nb\n')
+    writeFileSync(join(project, 'a.txt'), later)
+
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': result })
+    expect(host.list()).toHaveLength(asks ? 1 : 0)
+    if (asks) {
+      expect(host.list()[0]?.warning).toContain('still in a.txt')
+      expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+      expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(result)
+    }
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('combines a later edit without a question when it stopped right before the write', () => {
+    const project = newProject({ 'a.txt': 'a\nb\n' })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'a\nagent\nb\n')
+    stopRun(run)
+    stopAround(run, join(project, 'a.txt'), 'before')
+    writeFileSync(join(project, 'a.txt'), 'a\nuser\nb\n')
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([{ settled: 'accepted' }])
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'a\nagent\nb\n' })
+    expect(backupsOf(run)).toEqual(['a\nuser\nb\n'])
+  })
 
   const FUNCTION = (name: string): string => `function ${name}() {\n  return 1\n}\n`
   const CODE = `import x\n\n${FUNCTION('a')}\n${FUNCTION('b')}`
