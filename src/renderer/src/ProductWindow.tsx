@@ -72,7 +72,7 @@ export function ProductWindow(): ReactElement {
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
-  const [runError, setRunError] = useState<string | null>(null)
+  const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
@@ -300,6 +300,10 @@ export function ProductWindow(): ReactElement {
     void api.briefs.get().then(reportBriefNotices)
     const stopRuns = api.agentRun.onUpdated((list) => {
       setAgentRuns(list.runs)
+      // An error about a run goes away when that run is finished, also when the host finished it after a restart.
+      setRunError((current) =>
+        list.runs.some((run) => run.id === current?.runId && !run.settled) ? current : null
+      )
     })
 
     return () => {
@@ -391,6 +395,13 @@ export function ProductWindow(): ReactElement {
     },
     [api, pushLine, reportLayoutNotices]
   )
+
+  const runAction = (runId: string, action: 'stop' | 'accept' | 'discard'): void => {
+    setBusyRunIds((current) => (current.includes(runId) ? current : [...current, runId]))
+    void api?.agentRun[action](runId)
+      .then((result) => setRunError(result.ok ? null : { runId, text: result.error }))
+      .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
+  }
 
   const commands = useMemo(() => {
     const items: CommandItem[] = [
@@ -523,122 +534,77 @@ export function ProductWindow(): ReactElement {
             {agentRuns
               .filter(
                 (run) =>
-                  !projectRoot || run.projectRoot === projectRoot || run.canonicalRoot === projectRoot
+                  !projectRoot ||
+                  run.projectRoot === projectRoot ||
+                  run.canonicalRoot === projectRoot ||
+                  // Its folder cannot be opened, so the run must stay in reach from any project.
+                  run.projectMissing
               )
-              .map((run) => (
-              <section key={run.id} className="product-shell__run" aria-label="Agent run review">
-                {run.warning ? (
-                  <p className="product-shell__run-warning" role="alert">
-                    {run.warning}
-                  </p>
-                ) : null}
-                <p className="product-shell__run-project">{run.projectRoot}</p>
-                <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>
-                <p className="product-shell__run-copy">
-                  {run.settled
-                    ? 'This run is finished. Remove the isolated copy.'
-                    : run.status === 'running'
-                      ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
-                      : 'Review the isolated edits, then accept or discard.'}
-                </p>
-                {run.changed.length > 0 ? (
-                  <ul className="product-shell__run-files">
-                    {(run.changes.length > 0 ? run.changes : run.changed.map((path) => ({ path, kind: 'edited' as const }))).map(
-                      (change) => (
-                        <li key={change.path}>
-                          {change.kind === 'deleted' ? `deleted ${change.path}` : change.path}
-                        </li>
-                      )
+              .map((run) => {
+                const busy = busyRunIds.includes(run.id)
+                const keptForBackups = run.settled === 'accepted' && run.backups.length > 0
+                return (
+                  <section key={run.id} className="product-shell__run" aria-label="Agent run review">
+                    {run.warning ? (
+                      <p className="product-shell__run-warning" role="alert">
+                        {run.warning}
+                      </p>
+                    ) : null}
+                    <p className="product-shell__run-project">{run.projectRoot}</p>
+                    {keptForBackups ? null : (
+                      <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>
                     )}
-                  </ul>
-                ) : null}
-                <div className="product-shell__run-actions">
-                  {run.settled ? (
-                    <Button
-                      kind="danger"
-                      size="small"
-                      disabled={busyRunIds.includes(run.id)}
-                      onClick={() => {
-                        setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
-                        void api?.agentRun.discard(run.id).then((result) => {
-                          if (!result.ok) {
-                            setRunError(result.error)
-                            return
-                          }
-                          setRunError(null)
-                        }).finally(() => {
-                          setBusyRunIds((current) => current.filter((id) => id !== run.id))
-                        })
-                      }}
-                    >
-                      Remove copy
-                    </Button>
-                  ) : run.status === 'running' ? (
-                    <Button
-                      kind="secondary"
-                      size="small"
-                      disabled={busyRunIds.includes(run.id)}
-                      onClick={() => {
-                        setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
-                        void api?.agentRun.stop(run.id).then((result) => {
-                          if (!result.ok) {
-                            setRunError(result.error)
-                            return
-                          }
-                          setRunError(null)
-                        }).finally(() => {
-                          setBusyRunIds((current) => current.filter((id) => id !== run.id))
-                        })
-                      }}
-                    >
-                      Stop
-                    </Button>
-                  ) : (
-                  <Button
-                    kind="primary"
-                    size="small"
-                    disabled={busyRunIds.includes(run.id)}
-                    onClick={() => {
-                      setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
-                      void api?.agentRun.accept(run.id).then((result) => {
-                        if (!result.ok) {
-                          setRunError(result.error)
-                          return
-                        }
-                        setRunError(null)
-                      }).finally(() => {
-                        setBusyRunIds((current) => current.filter((id) => id !== run.id))
-                      })
-                    }}
-                  >
-                    Accept
-                  </Button>
-                  )}
-                  {run.settled ? null : (
-                  <Button
-                    kind="danger"
-                    size="small"
-                    disabled={busyRunIds.includes(run.id)}
-                    onClick={() => {
-                      setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
-                      void api?.agentRun.discard(run.id).then((result) => {
-                        if (!result.ok) {
-                          setRunError(result.error)
-                          return
-                        }
-                        setRunError(null)
-                      }).finally(() => {
-                        setBusyRunIds((current) => current.filter((id) => id !== run.id))
-                      })
-                    }}
-                  >
-                    Discard
-                  </Button>
-                  )}
-                </div>
-              </section>
-            ))}
-            {runError ? <p className="product-shell__error">{runError}</p> : null}
+                    <p className="product-shell__run-copy">
+                      {keptForBackups
+                        ? 'This run is finished. Dismissing this message keeps the backups.'
+                        : run.settled
+                          ? 'This run is finished. Remove the isolated copy.'
+                          : run.status === 'running'
+                            ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
+                            : 'Review the isolated edits, then accept or discard.'}
+                    </p>
+                    {run.changes.length > 0 ? (
+                      <ul className="product-shell__run-files">
+                        {run.changes.map((change) => (
+                          <li key={change.path}>
+                            {change.kind} {change.path}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div className="product-shell__run-actions">
+                      {run.settled ? null : run.status === 'running' ? (
+                        <Button
+                          kind="secondary"
+                          size="small"
+                          disabled={busy}
+                          onClick={() => runAction(run.id, 'stop')}
+                        >
+                          Stop
+                        </Button>
+                      ) : (
+                        <Button
+                          kind="primary"
+                          size="small"
+                          disabled={busy}
+                          onClick={() => runAction(run.id, 'accept')}
+                        >
+                          Accept
+                        </Button>
+                      )}
+                      <Button
+                        kind={keptForBackups ? 'secondary' : 'danger'}
+                        size="small"
+                        disabled={busy}
+                        onClick={() => runAction(run.id, 'discard')}
+                      >
+                        {keptForBackups ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
+                      </Button>
+                    </div>
+                  </section>
+                )
+              })}
+            {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
           <div className="product-shell__composer">Ask anything</div>
         </aside>
