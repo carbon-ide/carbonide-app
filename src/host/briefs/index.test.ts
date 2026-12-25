@@ -480,6 +480,27 @@ describe('moving briefs', () => {
     })
   }
 
+  it('moves a brief that is merged in after its code was renamed, but not to an older copy', async () => {
+    for (const copy of [false, true]) {
+      const root = makeProject(copy ? { 'lib/hello.ts': GREET } : {})
+      writeBriefs(root, 'app/page.tsx', { brief: { line: 'Home' } })
+      commitAll(root)
+      git(root, 'switch', '-q', '-c', 'teammate')
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      commitAll(root)
+      git(root, 'switch', '-q', 'main')
+      put(root, 'lib/hello.ts', GREET)
+      rmSync(join(root, GREET_PATH))
+      commitAll(root)
+      const index = await open(root)
+      git(root, 'merge', '-q', '--no-edit', 'teammate')
+      await index.reload()
+      expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(copy)
+      const moved = index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']
+      expect(moved).toEqual(copy ? { status: 'missing', line: null } : { status: 'current', line: 'Says hi' })
+    }
+  })
+
   it('follows code whose old place goes long after the new one appeared', async () => {
     const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60))
     // Written first, and the old file is deleted after more than the cleanup delay.

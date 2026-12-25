@@ -111,10 +111,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const lastSeen = new Map<string, { id: string; text: string }>()
   /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
-  /** The files of the project. Zero means their code was there when the project was opened. */
+  /** The files of a project with briefs. Zero means their code was there when watching started. */
   const files = new Map<string, KnownFile>()
-  /** Briefs that had already lost their code when the project was opened. */
-  let lostBeforeOpen: ReadonlySet<string> | null = null
+  let watching = false
+  /** Briefs that were seen together with their code. Only git can tell where the code of others went. */
+  let seenWithCode: ReadonlySet<string> = new Set()
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
   let conflicts = false
@@ -225,9 +226,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const now = Date.now()
     const lost = mayWrite ? findLost(stored, graph, readSource) : []
     if (mayWrite) {
-      await noteFiles(graph, readSource, lostBeforeOpen ? now : 0)
-      const before = lostBeforeOpen
-      lostBeforeOpen = new Set(lost.map(lostKey).filter((key) => !before || before.has(key)))
+      if (stored.docs.size > 0) {
+        await noteFiles(graph, readSource, watching ? now : 0)
+        watching = true
+      } else {
+        files.clear()
+        watching = false
+      }
     }
     let waiting: readonly LostBrief[] = lost
     if (lost.length > 0) {
@@ -249,6 +254,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     if (mayWrite) {
       rememberFiles(stored, waiting, readSource)
+      noteCode(stored, graph, readSource)
     }
 
     const briefs = markAll(shown.graph, stored, graph, readSource, committed)
@@ -453,12 +459,39 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
   }
 
+  /** A brief that goes away is forgotten, so one that git brings back later counts as not seen yet. */
+  function noteCode(stored: StoredBriefs, graph: GraphIndex, readSource: ReadSource): void {
+    const next = new Set<string>()
+    for (const { target, doc } of stored.docs.values()) {
+      if (target.kind !== 'file') {
+        continue
+      }
+      const { path } = target
+      const source = readSource(path)
+      const hasCode = (symbol: string | null): boolean =>
+        source.status === 'ok' &&
+        (symbol === null ||
+          !!graph.files.get(path)?.has(symbol) ||
+          hashesOf(path, source.id, source.text).symbols.has(symbol))
+      for (const symbol of [...(doc.brief ? [null] : []), ...doc.symbols.keys()]) {
+        const key = lostKey({ target, symbol })
+        if (seenWithCode.has(key) || hasCode(symbol)) {
+          next.add(key)
+        }
+      }
+    }
+    seenWithCode = next
+  }
+
   /**
    * Code that was there next to the old code is a copy, not the result of a rename. A file that is
    * written first and whose original is removed later still counts as moved for a while.
    */
   async function isNewPlace(from: LostBrief, place: Place, now: number): Promise<boolean> {
     const key = lostKey(from)
+    if (!seenWithCode.has(key)) {
+      return !(await wasThereBefore(from, place))
+    }
     const known = files.get(place.file.path)
     // Code that does not parse now can differ from what was noted.
     if (!known || (known.id !== place.file.id && !holdsCode(versionOf(place.file.path, known), place))) {
@@ -467,9 +500,6 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const since = place.symbols
       ? Math.max(...[...place.symbols.keys()].map((name) => known.symbols.get(name) ?? known.since))
       : known.since
-    if (since === 0 && lostBeforeOpen?.has(key)) {
-      return !(await wasThereBefore(from, place))
-    }
     return since >= (lostSince.get(key) ?? now) - MOVE_WINDOW_MS
   }
 
@@ -875,7 +905,7 @@ function isUnreadable(path: string, unreadable: readonly string[]): boolean {
   return unreadable.some((entry) => entry === '.' || entry === path || path.startsWith(`${entry}/`))
 }
 
-function lostKey(item: LostBrief): string {
+function lostKey(item: Pick<LostBrief, 'target' | 'symbol'>): string {
   return `${briefPath(item.target)}\0${item.symbol ?? ''}`
 }
 
