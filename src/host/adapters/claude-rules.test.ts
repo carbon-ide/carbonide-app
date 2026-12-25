@@ -77,6 +77,18 @@ describe('projectRestrictions', () => {
     expect(projectRestrictions(tree, 'win32')).toEqual({ rules: {}, unusable: [] })
   })
 
+  it('does not let an exception in the local settings cancel a shared rule', () => {
+    const cwd = folder()
+    const local = ['Read(*.key)', 'Read(!sample.env)', 'Bash(! true)']
+    writeRules(cwd, 'settings.local.json', { deny: local, ask: local })
+    expect(projectRestrictions(cwd).rules).toEqual({ deny: local, ask: local })
+
+    const shared = ['Read(*.env)', 'Read(!example.env)']
+    writeRules(cwd, 'settings.json', { deny: shared, ask: shared })
+    const joined = [...shared, 'Read(*.key)', 'Bash(! true)']
+    expect(projectRestrictions(cwd).rules).toEqual({ deny: joined, ask: joined })
+  })
+
   it('does not report settings files that are missing or empty', () => {
     const cwd = folder()
     expect(projectRestrictions(cwd)).toEqual({ rules: {}, unusable: [] })

@@ -14,6 +14,8 @@ const LOCAL_SETTINGS = '.claude/settings.local.json'
 const SETTINGS_FILES = ['.claude/settings.json', LOCAL_SETTINGS] as const
 /** A file rule whose path starts at the folder of the settings that define it. Two slashes mean the filesystem root. */
 const ANCHORED_RULE = /^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(\/(?!\/)/
+/** A file rule that takes paths out of the rules listed before it, such as `Read(!sample.env)`. */
+const EXCEPTION_RULE = /^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(\s*!/
 
 /** The folder as an absolute rule path: `/home/me/app` becomes `//home/me/app`, and `C:\app` becomes `//c/app`. */
 export function rulePath(cwd: string, platform: NodeJS.Platform = process.platform): string {
@@ -113,8 +115,12 @@ export function projectRestrictions(
   const rules: RestrictingRules = {}
   for (const kind of ['deny', 'ask'] as const) {
     const listed = sources
-      .flatMap((source) => (Array.isArray(source[kind]) ? (source[kind] as unknown[]) : []))
-      .filter((rule): rule is string => typeof rule === 'string')
+      .map((source) => (Array.isArray(source[kind]) ? (source[kind] as unknown[]) : []))
+      .map((list) => list.filter((rule): rule is string => typeof rule === 'string'))
+      .filter((list) => list.length > 0)
+      // Claude lets an exception reach only its own file's rules, but here all files are passed on as one source. Only
+      // the first list can keep its exceptions. Dropping the others can only restrict more.
+      .flatMap((list, index) => (index === 0 ? list : list.filter((rule) => !EXCEPTION_RULE.test(rule))))
       // These rules are passed on from outside the project's settings, where a single slash has another anchor.
       .map((rule) => rule.replace(ANCHORED_RULE, (_, tool: string) => `${tool}(${rulePath(folder)}/`))
     if (listed.length > 0) {
