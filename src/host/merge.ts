@@ -20,21 +20,19 @@ export function canMergeLines(content: Buffer): boolean {
 
 /**
  * Combines two edited versions of a text file. Changes to different lines are both kept, also when the lines are next
- * to each other. Where both changed the same lines the agent's lines are used, so there are never conflict markers.
- *
- * With `wholeBlocks`, neighbouring lines that someone else changed count as one change, so `replaced` is also true when
- * the agent changed only some of them.
+ * to each other. Neighbouring lines that one side changed form one block. Where blocks of both sides overlap, the agent's
+ * version of all their lines is used, because it is unknown which old line became which new one.
  */
-export function mergeLines(start: Buffer, agent: Buffer, current: Buffer, wholeBlocks = false): MergeResult {
+export function mergeLines(start: Buffer, agent: Buffer, current: Buffer): MergeResult {
   const texts = [start, agent, current].map((content) => content.toString('utf8')) as [string, string, string]
   const endings = texts.map(lineEnding) as [LineEnding, LineEnding, LineEnding]
   if (endings.includes('mixed') || !(endings.includes('lf') && endings.includes('crlf'))) {
-    const merged = mergeText(...texts, endings.includes('crlf') ? '\r\n' : '\n', wholeBlocks)
+    const merged = mergeText(...texts, endings.includes('crlf') ? '\r\n' : '\n')
     return { content: Buffer.from(merged.text), replaced: merged.replaced }
   }
   // An editor or git can convert every line ending. That must not count as a change to every line.
   const [startText, agentText, currentText] = texts.map((text) => text.replaceAll('\r\n', '\n')) as [string, string, string]
-  const merged = mergeText(startText, agentText, currentText, '\n', wholeBlocks)
+  const merged = mergeText(startText, agentText, currentText, '\n')
   const agentKeptEnding = endings[1] === endings[0] || endings[1] === 'none'
   const ending = agentKeptEnding && endings[2] !== 'none' ? endings[2] : endings[1]
   return {
@@ -56,13 +54,11 @@ function mergeText(
   startText: string,
   agentText: string,
   currentText: string,
-  newline: string,
-  wholeBlocks: boolean
+  newline: string
 ): { text: string; replaced: boolean } {
   const start = splitLines(startText)
   const agentChanges = findChanges(start, splitLines(agentText))
-  const currentBlocks = findChanges(start, splitLines(currentText))
-  const currentChanges = wholeBlocks ? currentBlocks : currentBlocks.flatMap(splitChange)
+  const currentChanges = findChanges(start, splitLines(currentText))
   const result: string[] = []
   let replaced = false
   let position = 0
@@ -173,21 +169,6 @@ function append(target: string[], lines: string[], from = 0, to = lines.length):
 
 function splitLines(text: string): string[] {
   return text.match(/[^\n]*\n|[^\n]+$/g) ?? []
-}
-
-/**
- * Neighbouring lines that were all changed form one change. With as many new lines as old ones they are taken line by
- * line, so the agent's change to one line does not undo the others. Otherwise it is unknown which line became which.
- */
-function splitChange(change: Change): Change[] {
-  if (change.end - change.start !== change.lines.length) {
-    return [change]
-  }
-  return change.lines.map((line, index) => ({
-    start: change.start + index,
-    end: change.start + index + 1,
-    lines: [line]
-  }))
 }
 
 function overlaps(left: Change, right: Change): boolean {

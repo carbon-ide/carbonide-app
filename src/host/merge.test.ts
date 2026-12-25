@@ -17,9 +17,9 @@ describe('mergeLines', () => {
     ['both inserted at the same place', 'a\nb\n', 'a\nagent\nb\n', 'a\nother\nb\n', 'a\nagent\nb\n', true],
     ['the agent deleted lines that someone else changed', 'a\nb\nc\nd\n', 'a\nd\n', 'a\nb\nC\nd\n', 'a\nd\n', true],
     ['someone else deleted lines the agent changed', 'a\nb\nc\nd\n', 'a\nb\nC\nd\n', 'a\nd\n', 'a\nb\nC\nd\n', true],
-    ['someone else also changed the next line', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nX\nC\nd\n', 'a\nB\nC\nd\n', true],
-    ['both made one change and someone else the next', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nB\nC\nd\n', 'a\nB\nC\nd\n', false],
-    ['someone else changed the lines around an insertion', 'a\nb\nc\nd\n', 'a\nb\nnew\nc\nd\n', 'a\nB\nC\nd\n', 'a\nB\nnew\nC\nd\n', false],
+    ['someone else also changed the next line', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nX\nC\nd\n', 'a\nB\nc\nd\n', true],
+    ['both made one change and someone else the next', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nB\nC\nd\n', 'a\nB\nc\nd\n', true],
+    ['someone else changed the lines around an insertion', 'a\nb\nc\nd\n', 'a\nb\nnew\nc\nd\n', 'a\nB\nC\nd\n', 'a\nb\nnew\nc\nd\n', true],
     ['someone else made one line out of two', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nX\nd\n', 'a\nB\nc\nd\n', true],
     ['one change covers two changes on the other side', 'a\nb\nc\nd\n', 'w\nx\ny\nz\n', 'A\nb\nc\nD\n', 'w\nx\ny\nz\n', true],
     ['a same-line change sits beside separate ones', '1\n2\n3\n4\n5\n', '1\nA\n3\n4\n5\n', '0\n1\nB\n3\n4\n6\n', '0\n1\nA\n3\n4\n6\n', true]
@@ -85,6 +85,22 @@ describe('mergeLines', () => {
   it('uses the agent version when two files have almost nothing in common', () => {
     const side = (name: string): string => Array.from({ length: 4000 }, (_, index) => `${name} ${index}\n`).join('')
     expect(merge(side('start'), side('agent'), side('other'))).toEqual({ text: side('agent'), replaced: true })
+  })
+
+  it('uses the whole agent block when the lines of the other block shifted', () => {
+    const start = "import { a } from './a'\nimport { b } from './b'\n\nrun()\n"
+    const agent = "import { a, a3 } from './a'\nimport { b } from './b'\n\nrun()\n"
+    const current = "import type { X } from './x'\nimport { a, a2 } from './a'\n\nrun()\n"
+    expect(merge(start, agent, current)).toEqual({ text: agent, replaced: true })
+  })
+
+  it('uses the whole agent block when the comparison gives up on a reordered list', () => {
+    const lines = Array.from({ length: 4000 }, (_, index) => `${index}\n`)
+    const agent = [...lines]
+    agent[10] = 'agent\n'
+    const { text, replaced } = merge(lines.join(''), agent.join(''), [...lines].reverse().join(''))
+    expect(text === agent.join('')).toBe(true)
+    expect(replaced).toBe(true)
   })
 
   // Every pair of edits is checked against the rules, not against another implementation of the merge.
