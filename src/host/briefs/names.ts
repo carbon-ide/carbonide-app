@@ -1,22 +1,22 @@
 /**
  * Checks symbol names for the agents' script, which has no parser. It finds declarations by their
- * text, so it catches typos, variables and callbacks, but not every nested function. Carbonide's
+ * text, so it catches typos and most variables, but not every nested or passed function. Carbonide's
  * own names come from `graph/symbols.ts`.
+ *
+ * The check is lenient on purpose and accepts a name when in doubt. A name accepted by mistake is
+ * harmless, because Carbonide removes a brief without code. A name refused by mistake blocks the
+ * whole draft.
  */
 
 const COMMENT = String.raw`/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n`
 /** Space and comments. Every part starts differently, so this cannot backtrack for long. */
 const GAP = String.raw`(?:\s|${COMMENT})*`
 const NAME = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*`
+const FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|\(|<|${NAME}${GAP}=>)`
 /** How deep the brackets of a type annotation may be nested. */
 const TYPE_DEPTH = 8
 /** The type of a variable, up to the `=` of its value. */
 const TYPE = String.raw`:(?:=>|[^=;/'"\x60(){}[\]<>]|${typeParts(TYPE_DEPTH)})*`
-/** What is between the parentheses of an arrow function. */
-const PARAMETERS = String.raw`(?:=>|=(?!>)|[^=/'"\x60(){}[\]<>]|${typeParts(TYPE_DEPTH)})*`
-/** The `=>` is required, because `(async () => {}) satisfies Type` and `(1 + 2)` get no card. */
-const ARROW = String.raw`\(${PARAMETERS}\)${GAP}(?:${TYPE})?=>`
-const FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|${ARROW}|<|${NAME}${GAP}=>)`
 
 /** Whether the source declares `greet`, `Button.render`, or for `greet#2` at least two of them. */
 export function declaresSymbol(source: string, symbol: string): boolean {
@@ -57,8 +57,7 @@ function typeParts(depth: number): string {
 function topLevelPatterns(name: string): string[] {
   const text = exactly(name)
   const patterns = [
-    // A function right after `(` or `,` is an argument, as in `memo(function Card() {})`.
-    String.raw`(?<![(,]\s*(?:\basync\s+)?)\bfunction\b${GAP}\*?${GAP}${text}`,
+    String.raw`\bfunction\b${GAP}\*?${GAP}${text}`,
     classPattern(name),
     String.raw`(?:\b(?:const|let|var)\b|,)${GAP}${text}${GAP}(?:${TYPE})?${FUNCTION_VALUE}`
   ]
