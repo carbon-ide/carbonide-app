@@ -856,6 +856,21 @@ describe('an interrupted accept', () => {
     expect(host.discard(run.id)).toEqual({ ok: true, run: null })
   })
 
+  it('does not offer a run whose backups cannot be listed, and keeps them', () => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
+    const backups = backupsOf(run)
+    expect(backups).toHaveLength(2)
+    failRead(join(run.runsDir, 'backups', run.id))
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    disk.resolve = null
+    expect(host.list()).toEqual([])
+    expect(host.unreadable()).toEqual([run.id])
+    expect(host.discard(run.id).ok).toBe(false)
+    expect(backupsOf(run)).toEqual(backups)
+  })
+
   it('names a run whose record cannot be read, but not the rest of a finished one', () => {
     const run = prepare()
     expect(createAgentRunHost({ runsDir: run.runsDir }).unreadable()).toEqual([])
