@@ -438,6 +438,84 @@ describe('git operations', () => {
     }
   }
 
+  for (const operation of ['squash merge', 'stash pop'] as const) {
+    it(`writes nothing while a ${operation} has conflicts, and settles when they are resolved`, async () => {
+      const root = conflicted()
+      if (operation === 'stash pop') {
+        put(root, GREET_PATH, CHANGED)
+        git(root, 'stash', 'push', '-q')
+        put(root, GREET_PATH, GREET.replace('"hi"', '"hey there"'))
+        commitAll(root)
+      }
+      const index = await open(root, 0)
+      const args = operation === 'stash pop' ? ['stash', 'pop'] : ['merge', '--squash', 'other']
+      expect(() => git(root, ...args)).toThrow()
+
+      put(root, GREET_PATH, 'export function greet() {\n  return "both"\n}\n')
+      const before = read(root, briefFile(GREET_PATH))
+      await index.reload()
+      await index.refresh()
+      expect(index.snapshot()?.settled).toBe(false)
+      const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+      expect((await index.save(request)).ok).toBe(false)
+      expect(read(root, briefFile(GREET_PATH))).toBe(before)
+
+      git(root, 'add', '-A')
+      await waitFor(() => index.snapshot()?.settled === true)
+      expect(read(root, briefFile(GREET_PATH))).not.toContain('Says bye')
+    })
+  }
+
+  it('sees conflicts outside a project that is a folder of the repository', async () => {
+    const root = conflicted()
+    put(root, 'packages/web/package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(root, 'packages/web/app/page.tsx', 'export default function Page() { return null }\n')
+    commitAll(root)
+    const index = await open(join(root, 'packages/web'), 0)
+    expect(index.snapshot()?.settled).toBe(true)
+    expect(() => git(root, 'merge', '--squash', 'other')).toThrow()
+    await index.refresh()
+    expect(index.snapshot()?.settled).toBe(false)
+  })
+
+  it('notices a cherry-pick in a repository with the reftable format', async (context) => {
+    const root = makeProject()
+    try {
+      git(root, 'init', '-q', '-b', 'main', '--ref-format=reftable')
+    } catch {
+      // Git before 2.45 does not know this format.
+      context.skip()
+    }
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'other')
+    put(root, GREET_PATH, CHANGED)
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hey"'))
+    commitAll(root)
+    const index = await open(root)
+    expect(() => git(root, 'cherry-pick', 'other')).toThrow()
+    // Resolved but not finished, so only the ref tells that the operation goes on.
+    git(root, 'add', '-A')
+    await index.refresh()
+    expect(index.snapshot()?.settled).toBe(false)
+    git(root, 'cherry-pick', '--skip')
+    await waitFor(() => index.snapshot()?.settled === true)
+  })
+
+  it('still sees an operation when git cannot run', async () => {
+    const root = conflicted()
+    expect(() => git(root, 'merge', 'other')).toThrow()
+    const path = process.env.PATH
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    try {
+      const index = await open(root)
+      expect(index.snapshot()?.settled).toBe(false)
+    } finally {
+      process.env.PATH = path
+    }
+  })
+
   it('marks new source as missing and matching briefs as current after a pull', async () => {
     const upstream = makeProject()
     commitAll(upstream)

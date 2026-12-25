@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
-import { join, win32 } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR } from './format'
 
@@ -87,12 +87,50 @@ async function readLine(root: string, args: readonly string[]): Promise<string |
 }
 
 /** The git directory of this checkout. A worktree has its own. Null when the project does not use git. */
-export function findGitDir(root: string): Promise<string | null> {
-  return readLine(root, ['rev-parse', '--absolute-git-dir'])
+export async function findGitDir(root: string): Promise<string | null> {
+  return (await readLine(root, ['rev-parse', '--absolute-git-dir'])) ?? findGitDirOnDisk(root)
+}
+
+/** Git may be missing or refuse to run. The project can still be in the middle of an operation. */
+function findGitDirOnDisk(root: string): string | null {
+  for (let folder = root; ; folder = dirname(folder)) {
+    const entry = join(folder, '.git')
+    try {
+      const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readFileSync(entry, 'utf8')) : null
+      const gitDir = link?.[1] ? resolvePath(folder, link[1].trim()) : entry
+      if (existsSync(join(gitDir, 'HEAD'))) {
+        return gitDir
+      }
+    } catch {
+      // No git directory here, so look in the folder above.
+    }
+    if (dirname(folder) === folder) {
+      return null
+    }
+  }
 }
 
 export function gitOperationInProgress(gitDir: string): boolean {
   return OPERATION_MARKERS.some((name) => existsSync(join(gitDir, name)))
+}
+
+/** Conflicts anywhere in the checkout. `merge --squash` and `stash pop` leave no other trace. */
+export async function gitHasConflicts(root: string): Promise<boolean> {
+  const { code, output } = await runGit(root, ['ls-files', '--unmerged', '-z', '--', ':/'])
+  return code === 0 && output.length > 0
+}
+
+/** The reftable format keeps these refs in its tables, so there is no file to look for. */
+export async function gitPickInProgress(root: string, gitDir: string): Promise<boolean> {
+  if (!existsSync(join(gitDir, 'reftable'))) {
+    return false
+  }
+  for (const name of ['CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+    if (await readLine(root, ['rev-parse', '--verify', '--quiet', name])) {
+      return true
+    }
+  }
+  return false
 }
 
 /** Git holds this lock while it updates the index and the files of a checkout. */
@@ -100,16 +138,22 @@ export function gitIndexLocked(gitDir: string): boolean {
   return existsSync(join(gitDir, 'index.lock'))
 }
 
-/** Changes when an operation starts or ends, and when HEAD moves for any reason. */
-export function gitSignature(gitDir: string): string {
-  let head = ''
-  try {
-    const stat = statSync(join(gitDir, 'logs', 'HEAD'))
-    head = `${stat.mtimeMs}:${stat.size}`
-  } catch {
-    // A repository without commits has no log yet.
-  }
-  return `${gitOperationInProgress(gitDir)}:${gitIndexLocked(gitDir)}:${head}`
+/**
+ * Changes when an operation starts or ends, and when HEAD moves for any reason. Conflicts are
+ * resolved in the index only, so the index counts while there are any.
+ */
+export function gitSignature(gitDir: string, conflicts: boolean): string {
+  const files = ['logs/HEAD', 'reftable/tables.list', ...(conflicts ? ['index'] : [])]
+  const stamps = files.map((name) => {
+    try {
+      const stat = statSync(join(gitDir, name))
+      return `${stat.mtimeMs}:${stat.size}`
+    } catch {
+      // A repository without commits has no log yet, and only one ref format has tables.
+      return ''
+    }
+  })
+  return [gitOperationInProgress(gitDir), gitIndexLocked(gitDir), ...stamps].join('|')
 }
 
 export async function gitIgnoresBriefs(root: string): Promise<boolean> {

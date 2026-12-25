@@ -24,9 +24,11 @@ import {
 import {
   createGitHistory,
   findGitDir,
+  gitHasConflicts,
   gitIgnoresBriefs,
   gitIndexLocked,
   gitOperationInProgress,
+  gitPickInProgress,
   gitSignature
 } from './git'
 import { readAllBriefs, updateBriefDoc, type StoredBriefs } from './store'
@@ -91,6 +93,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const lostSince = new Map<string, number>()
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
+  let conflicts = false
   let graphLoaded = true
   let latest: BriefSnapshot | null = null
   let latestText = ''
@@ -102,7 +105,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   let signature = ''
   let signatureMoved = false
   const pollTimer = setInterval(() => {
-    const next = gitDir ? gitSignature(gitDir) : ''
+    const next = gitDir ? gitSignature(gitDir, conflicts) : ''
     if (next !== signature) {
       signature = next
       signatureMoved = true
@@ -121,11 +124,18 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
     gitDir = await findGitDir(root)
-    signature = gitDir ? gitSignature(gitDir) : ''
+    signature = gitDir ? gitSignature(gitDir, conflicts) : ''
   }
 
-  function gitBusy(): boolean {
-    return gitDir !== null && (gitOperationInProgress(gitDir) || gitIndexLocked(gitDir))
+  async function gitBusy(): Promise<boolean> {
+    if (!gitDir) {
+      return false
+    }
+    const dir = gitDir
+    conflicts = await gitHasConflicts(root)
+    const picking = await gitPickInProgress(root, dir)
+    // The checks of files come last, so they are as fresh as they can be when the caller writes.
+    return conflicts || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)
   }
 
   /** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
@@ -184,11 +194,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
     const notices: string[] = []
     clearTimeout(cleanupTimer)
-    const lost = graphLoaded && !gitBusy() ? findLost(stored, graph, readSource) : []
+    const lost = graphLoaded && !(await gitBusy()) ? findLost(stored, graph, readSource) : []
     if (lost.length > 0) {
       const moves = await findMoves(lost, stored, graph, readSource, committed)
       // Git can start an operation at any time, so look again right before writing.
-      if (closed || gitBusy()) {
+      if ((await gitBusy()) || closed) {
         lostSince.clear()
       } else {
         const moved = applyMoves(moves, notices)
@@ -209,7 +219,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (ignored) {
       notices.push(`Git ignores ${CARBON_DIR}/ in this project, so teammates will not get its briefs.`)
     }
-    publish(briefs, !gitBusy(), notices.sort())
+    publish(briefs, !(await gitBusy()), notices.sort())
   }
 
   function publish(briefs: Record<string, NodeBrief>, settled: boolean, notices: string[]): void {
@@ -491,7 +501,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     await locateGit()
     await waitForIndexLock()
-    if (closed || gitBusy()) {
+    if ((await gitBusy()) || closed) {
       return { ok: false, error: 'Finish the git operation before saving briefs.' }
     }
     let inputHash: string | undefined
