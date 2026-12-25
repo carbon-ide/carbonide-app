@@ -128,7 +128,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /** The run of the earlier turns, or a new one when that run was accepted, discarded, or belongs elsewhere. */
-  function openRun(chat: Chat): { ok: true; id: string; cwd: string; reused: boolean } | { ok: false; error: string } {
+  function openRun(
+    chat: Chat,
+    openedRoot: string
+  ): { ok: true; id: string; cwd: string; reused: boolean } | { ok: false; error: string } {
     const previous = chat.session?.runId
     const relation = previous ? agentRuns.relation(previous, chat.root) : null
     if (previous && (relation === 'own' || relation === 'moved')) {
@@ -136,8 +139,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (reopened.ok) {
         return { ok: true, id: previous, cwd: reopened.run.cwd, reused: true }
       }
+      if (!reopened.finished) {
+        // The run still has the earlier edits, so the chat keeps it and the user can try again.
+        return failed(reopened.error)
+      }
     }
-    const started = agentRuns.start(chat.root)
+    const started = agentRuns.start(chat.root, openedRoot)
     return started.ok ? { ok: true, id: started.run.id, cwd: started.run.cwd, reused: false } : started
   }
 
@@ -147,10 +154,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (turn.cancelled) {
       return failed(STOPPED)
     }
-    if (chat.released || project()?.root !== chat.root) {
+    const open = project()
+    if (chat.released || open?.root !== chat.root) {
       return failed('Another project was opened before the turn started, so it was not sent.')
     }
-    const run = openRun(chat)
+    if (canonicalRoot(chat.root) !== open.canonicalRoot) {
+      return failed('The project path now leads to another folder, so the turn was not sent. Open the project again.')
+    }
+    const run = openRun(chat, open.canonicalRoot)
     if (!run.ok) {
       return run
     }
@@ -175,7 +186,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   async function reviewRun(runId: string, discardUnchanged = false): Promise<void> {
     await inProjectQueue(() => {
       const reviewed = agentRuns.stop(runId, project()?.root)
-      if (discardUnchanged && reviewed.ok && reviewed.run.changed.length === 0) {
+      if (discardUnchanged && reviewed.ok && agentRuns.unchanged(runId)) {
         agentRuns.discard(runId)
       }
       publishRuns()

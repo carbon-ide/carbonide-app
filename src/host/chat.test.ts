@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +21,8 @@ import {
 import { HOST_MESSAGE, type ChatEvent, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createFakeAdapter } from './adapters/fake'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
-import { git, initGitProject } from './agent-runs.fixtures'
+import { createAgentRunHost } from './agent-runs'
+import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { createHostRuntime, type HostRuntimeOptions } from './runtime'
 
 const CHAT = 'chat-1'
@@ -73,8 +83,7 @@ const say = (context: AdapterSessionContext, text: string): void =>
 
 const forever = (): Promise<void> => new Promise(() => undefined)
 
-async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = {}) {
-  const root = initGitProject('one')
+async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = {}, root = initGitProject('one')) {
   const host = createHostRuntime({
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
@@ -255,6 +264,57 @@ describe('a chat turn', () => {
     expect(await runs()).toEqual([])
     await send('Again')
     expect(events('session.ended')).toHaveLength(2)
+  })
+
+  it.each([
+    ['a sibling package', '../../packages/lib/index.ts'],
+    ['an ignored file', 'debug.log']
+  ])('keeps the run of a failed start that wrote to %s', async (_name, path) => {
+    const repo = mkdtempSync(join(tmpdir(), 'carbonide-chat-monorepo-'))
+    const web = join(repo, 'apps/web')
+    mkdirSync(join(repo, 'packages/lib'), { recursive: true })
+    writeFileSync(join(repo, 'packages/lib/index.ts'), 'export {}\n')
+    writeFileSync(join(repo, '.gitignore'), '*.log\n')
+    writeNextFiles(web, 'web')
+    commitAll(repo)
+    const broken: AgentAdapter = {
+      ...createFakeAdapter(),
+      start: async (context) => {
+        writeFileSync(join(context.cwd, path), 'export const edited = true\n')
+        throw new Error('The agent crashed.')
+      }
+    }
+    const { send, runs } = await openChat([broken], {}, web)
+    await send('Work')
+    const [run] = await runs()
+    expect(run).toMatchObject({ status: 'review', changed: [] })
+    expect(readFileSync(join(run?.cwd ?? '', path), 'utf8')).toContain('edited')
+  })
+
+  it('keeps its session when the run cannot be saved, so the message can be sent again', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const agentRuns = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')) })
+    const { send, events, waitFor, runs } = await openChat([agent], { agentRuns })
+    await send('First')
+    await waitFor('session.ended')
+    vi.spyOn(agentRuns, 'resume').mockReturnValueOnce({ ok: false, error: 'The disk is full.', finished: false })
+    await expect(send('Second')).resolves.toEqual({ ok: false, error: 'The disk is full.' })
+    await expect(send('Second')).resolves.toEqual({ ok: true })
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
+    expect(events('warning')).toEqual([])
+    expect(await runs()).toHaveLength(1)
+  })
+
+  it.skipIf(!canCreateSymlink())('is refused when the project path leads to another folder by then', async () => {
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(initGitProject('one'), link)
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { send, runs } = await openChat([agent], {}, link)
+    unlinkSync(link)
+    symlinkSync(initGitProject('two'), link)
+    await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
+    expect(agent.turns).toEqual([])
+    expect(await runs()).toEqual([])
   })
 })
 
