@@ -20,8 +20,9 @@ export async function bundleBriefsScript() {
       target: 'node18',
       minify: false,
       rollupOptions: {
-        // Without this, unused constants of imported files, such as `constants.O_RDONLY`, stay behind as bare statements.
-        treeshake: { propertyReadSideEffects: false },
+        // Importing the app's files does nothing by itself. Without this, their unused constants, such as
+        // `constants.O_RDONLY | constants.O_NONBLOCK`, stay behind as bare statements.
+        treeshake: { moduleSideEffects: false },
         output: {
           format: 'es',
           banner: '// Built by `npm run build:skills` from src/host/briefs/script.ts in carbonide-app. Do not edit.'
