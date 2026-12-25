@@ -655,6 +655,39 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
   })
 
+  it('names the files that keep the edits, and asks once before it deletes their originals', () => {
+    const run = prepareHalfApplied()
+    const originals = join(run.runsDir, run.id, 'start')
+    // The message of the failed Accept can be lost, so a restart asks again.
+    const host = createHostThatFailsAt(run, 'last.txt', 'renameSync')
+    const asked = host.discard(run.id)
+    const error = asked.ok ? '' : asked.error
+    expect(error).toContain('This run was not discarded yet')
+    expect(error).toContain(`already has the agent's edits in code.ts. Discard does not undo them`)
+    expect(error).toContain(originals)
+    expect(error).not.toContain('last.txt')
+    expect(readFileSync(join(originals, 'code.ts'), 'utf8')).toBe(CODE)
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  it('names those files in the message of the failed Accept too, and then discards at once', () => {
+    const run = { ...startRun(newProject({ 'a.txt': 'a\n', 'b.txt': 'b\n' })) }
+    const project = run.host.list()[0]?.canonicalRoot ?? ''
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    stopRun(run)
+    expect(failAt({ ...run, project }, 'b.txt')).toContain(`already has the agent's edits in a.txt.`)
+    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+  })
+
+  it('discards without a question when the user already put the files back', () => {
+    const run = prepareHalfApplied()
+    writeFileSync(join(run.project, 'code.ts'), CODE)
+    const host = createHostThatFailsAt(run, 'code.ts', 'renameSync')
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': CODE, 'last.txt': 'start\n' })
+  })
+
   it('discards at once when a message already said that every backup would be deleted', () => {
     const run = prepare()
     const error = failAt(run, 'app/same.txt')

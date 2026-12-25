@@ -526,6 +526,22 @@ export function filesLeft(run: AcceptRun, state: AcceptState): string[] {
   return state.files.filter((file) => !isDone(run, file)).map((file) => file.path)
 }
 
+/** The project files that an unfinished Accept changed, apart from those that are back at their starting version. */
+export function changedInProject(run: AcceptRun, state: AcceptState): string[] {
+  const isChanged = (file: PlannedFile): boolean => {
+    const written = file.applied ?? (findTemp(run, file, file.path) === null ? file.writing : null)
+    if (file.base === null && (written === null || written.before === file.result)) {
+      return false
+    }
+    try {
+      return !rootIsSame(run) || readProjectFile(run, file).signature !== (run.started[file.path] ?? null)
+    } catch {
+      return true
+    }
+  }
+  return state.files.filter(isChanged).map((file) => file.path)
+}
+
 /** A temporary file that is still there was never moved over its project file. This is saved before it is removed. */
 function clearUnwritten(run: AcceptRun, state: AcceptState): void {
   const unwritten = state.files.filter((file) => file.writing !== null && findTemp(run, file, file.path) !== null)

@@ -31,6 +31,7 @@ import {
 import {
   ACCEPT_PROGRESS_NAME,
   ACCEPT_STATE_NAME,
+  changedInProject,
   filesLeft,
   findBackups,
   finishAccept,
@@ -1500,8 +1501,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   const runs = new Map<string, RunRecord>()
   /** The new project folder the user was last asked about, by run. */
   const askedFolders = new Map<string, FolderIdentity & { path: string }>()
-  /** The backups a message has named. It is not saved, because the host can exit before that message arrives. */
+  /** What a message said about Discard. It is not saved, because the host can exit before that message arrives. */
   const toldBackups = new Set<string>()
+  const toldChanges = new Set<string>()
   /** Finished runs whose isolated copy could not be removed completely. */
   const copiesLeft = new Set<string>()
 
@@ -1839,17 +1841,35 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return ` ${backupsText(untold, backupRootFor(record))} Discard deletes these backups too.`
   }
 
+  /** Names the project files that keep the agent's edits after a Discard, once, because it deletes their originals. */
+  function tellChanges(record: RunRecord): string {
+    const key = (path: string): string => `${record.id}/${path}`
+    const changed = record.accept ? changedInProject(acceptRun(record), record.accept) : []
+    const untold = changed.filter((path) => !toldChanges.has(key(path))).sort()
+    if (untold.length === 0) {
+      return ''
+    }
+    for (const path of untold) {
+      toldChanges.add(key(path))
+    }
+    return ` The open project already has the agent's edits in ${untold.join(', ')}. Discard does not undo them, and deletes the original files in ${startCopyRoot(runDirFor(runsDir, record))}.`
+  }
+
+  function tellDiscard(record: RunRecord): string {
+    return `${tellChanges(record)}${tellBackups(record)}`
+  }
+
   function completeAccept(record: RunRecord, state: AcceptState): AgentRunAcceptResult {
     const finished = finishAccept(acceptRun(record), state, true)
     if (!finished.ok) {
       return {
         ok: false,
-        error: `The edits could not all be applied: ${finished.error} ${unfinishedText(state)}${tellBackups(record)}`
+        error: `The edits could not all be applied: ${finished.error} ${unfinishedText(state)}${tellDiscard(record)}`
       }
     }
     const failed = markAccepted(record, state)
     if (failed !== null) {
-      return { ok: false, error: `${failed} ${unfinishedText(state)}${tellBackups(record)}` }
+      return { ok: false, error: `${failed} ${unfinishedText(state)}${tellDiscard(record)}` }
     }
     try {
       removeSettled(record)
@@ -2093,9 +2113,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!isInside(runDirFor(runsDir, record), record.cwd)) {
         return { ok: false, error: 'That agent run record is not valid.' }
       }
-      // A run that is already discarded has no backups left to ask about.
+      // A run that is already discarded has nothing left to ask about.
       if (record.settled === null) {
-        const untold = tellBackups(record)
+        const untold = tellDiscard(record)
         if (untold) {
           return { ok: false, error: `This run was not discarded yet.${untold} Discard again to delete them.` }
         }
