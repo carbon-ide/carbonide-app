@@ -621,6 +621,28 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run).sort()).toEqual(REPLACED)
   })
 
+  it.each(['Accept', 'launch'])('applies nothing on the next %s when the project was replaced after every file was applied', (next) => {
+    const run = prepareHalfApplied()
+    failRecord(run)
+    expect(run.host.accept(run.id, run.project).ok).toBe(false)
+    disk.before = null
+    renameSync(run.project, `${run.project}-old`)
+    const replaced = { 'code.ts': CODE.replace('import x', 'import other'), 'last.txt': 'start\n' }
+    writeFiles(run.project, replaced)
+
+    const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+    if (next === 'launch') {
+      expect(host.list()).toMatchObject([{ settled: null }])
+      expect(host.list()[0]?.warning).toContain('is no longer the folder')
+    }
+    const asked = host.accept(run.id, run.project)
+    expect(asked.ok ? '' : asked.error).toContain('Choose Accept again')
+    expect(existsSync(run.cwd)).toBe(true)
+    expect(readTree(run.project)).toEqual(replaced)
+    expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({ 'code.ts': WITH_ADDED.replace('import x', 'import other'), 'last.txt': 'agent\n' })
+  })
+
   it('keeps the run and its backups when it cannot be saved as discarded', () => {
     const run = prepare()
     failAt(run, 'app/same.txt')

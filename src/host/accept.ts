@@ -369,7 +369,7 @@ export function finishAccept(
   state: AcceptState,
   confirmed: boolean
 ): { ok: true } | { ok: false; error: string } {
-  if (state.finished) {
+  if (state.finished && rootIsSame(run)) {
     // The user can have changed the project since then, and that must stay.
     return { ok: true }
   }
