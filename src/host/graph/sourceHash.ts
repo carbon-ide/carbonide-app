@@ -6,6 +6,10 @@ import { overloadNameKey, parseFile } from './parse'
 import { listBriefSymbols } from './symbols'
 import type { Graph } from '../../shared/graph'
 
+/** Longest text that is hashed in the background. A file is hashed in one go, and a few MB would block for seconds. */
+export const HASH_TEXT_LIMIT = 1024 * 1024
+
+/** A file whose text is longer than `HASH_TEXT_LIMIT` is left out, together with its symbols. */
 export type SourceHashes = {
   files: Record<string, string>
   symbols: Record<string, string>
@@ -95,7 +99,9 @@ export function createSourceHasher(
   const files: Record<string, string> = {}
   const symbols: Record<string, string> = {}
   // Files are taken from the end, so the first path comes last.
-  const pending = [...texts].sort(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
+  const pending = texts
+    .filter(([, source]) => source.length <= HASH_TEXT_LIMIT)
+    .sort(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
   let nodesByFile: Map<string, Graph['nodes']> | null = null
   let result: SourceHashes | null = null
 
