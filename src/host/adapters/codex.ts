@@ -21,6 +21,7 @@ import {
 } from './codex-connection'
 import { createCodexPrompts } from './codex-prompts'
 import { itemEvents, planSteps, usageWindows, type CodexItem, type CodexRateLimits } from './codex-events'
+import { isSkillPointer } from './instructions'
 import type {
   AdapterControlContext,
   AdapterProbe,
@@ -499,6 +500,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       context.signal?.throwIfAborted()
       // These throw for anything Codex cannot take, so they run before the process starts.
       const input = userInput(context.prompt, context.attachments)
+      const skills = context.instructions.filter(isSkillPointer)
+      if (!stored && skills.length > 0) {
+        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this for later turns.
+        const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
+        input.push({ type: 'text', text, text_elements: [] })
+      }
       const config = sessionConfig(context.mcpServers)
       connection =await connectCodex(
         launch,

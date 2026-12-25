@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -109,6 +109,24 @@ describe('createCodexAdapter sessions', () => {
     await expect(codex.waitFor('instructions')).resolves.toMatchObject({
       files: [join(codex.cwd, 'AGENTS.md')]
     })
+  })
+
+  it('names the project skills in the first message of a thread only', async () => {
+    const codex = setup()
+    mkdirSync(join(codex.cwd, '.carbon/skills/update'), { recursive: true })
+    writeFileSync(
+      join(codex.cwd, '.carbon/skills/update/SKILL.md'),
+      '---\nname: update\ndescription: Update briefs.\n---\n'
+    )
+    const sessionId = await codex.start('Say hello')
+    await codex.waitFor('session.ended')
+    expect(codex.params('turn/start')?.input).toEqual([
+      expect.objectContaining({ text: 'Say hello' }),
+      expect.objectContaining({ text: expect.stringContaining('.carbon/skills/update/SKILL.md') })
+    ])
+    await codex.host.resume({ sessionId, prompt: 'Again' })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.params('turn/start', 1)?.input).toHaveLength(1)
   })
 
   it('waits for each approval and sends back only what the user chose', async () => {
