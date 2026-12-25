@@ -298,6 +298,32 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.params('turn/start', 1)).toMatchObject({ collaborationMode: { mode: 'default' } })
   })
 
+  it('refuses MCP headers over http to another computer and says why', async () => {
+    const codex = setup()
+    const headers = { Authorization: 'Bearer x' }
+    for (const url of [
+      'http://192.168.1.20:3000/mcp',
+      'http://localhost.example.com/mcp',
+      'http://localhost@example.com/mcp'
+    ]) {
+      await expect(codex.start('Go', { mcpServers: [{ name: 'team', url, headers }] })).rejects.toThrow(
+        'The MCP server "team" sends headers, so its URL must use https.'
+      )
+    }
+    expect(codex.sent()).toEqual([])
+
+    await codex.start('Go', {
+      mcpServers: [
+        { name: 'secure', url: 'https://example.com/mcp', headers },
+        { name: 'local', url: 'http://localhost:3000/mcp', headers },
+        { name: 'ipv4', url: 'http://127.0.0.1:3000/mcp', headers },
+        { name: 'ipv6', url: 'http://[::1]:3000/mcp', headers },
+        { name: 'open', url: 'http://example.com/mcp' }
+      ]
+    })
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+  })
+
   it('steers the running turn', async () => {
     const codex = setup()
     const sessionId = await codex.start('hold')

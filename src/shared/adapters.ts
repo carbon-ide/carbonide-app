@@ -239,8 +239,11 @@ function isLoopbackUrl(value: string): boolean {
 }
 
 /** Headers often carry credentials, so they may only leave this computer over https. */
-function headersStayPrivate(url: string, headers: Record<string, string>): boolean {
-  return Object.keys(headers).length === 0 || /^https:/i.test(url) || isLoopbackUrl(url)
+export function mcpHeadersStayPrivate(server: AdapterMcpServer): boolean {
+  if (server.url === undefined || Object.keys(server.headers ?? {}).length === 0) {
+    return true
+  }
+  return /^https:/i.test(server.url) || isLoopbackUrl(server.url)
 }
 
 export function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
@@ -262,8 +265,7 @@ export function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
   return (
     typeof server.url === 'string' &&
     /^https?:\/\//i.test(server.url) &&
-    (server.headers === undefined ||
-      (isStringRecord(server.headers) && headersStayPrivate(server.url, server.headers)))
+    (server.headers === undefined || isStringRecord(server.headers))
   )
 }
 

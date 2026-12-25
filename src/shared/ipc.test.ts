@@ -95,8 +95,8 @@ describe('isAdapterHostRequest', () => {
     expect(isAdapterHostRequest({ ...control, control: { type: 'rewind', turns: 0 } })).toBe(false)
   })
 
-  it('accepts MCP headers over http only for this computer', () => {
-    const accepts = (url: string, headers?: Record<string, string>): boolean =>
+  it('lets the host answer a request whose MCP headers need https', () => {
+    const accepts = (headers: unknown): boolean =>
       isAdapterHostRequest({
         id: '1',
         type: 'adapter.start',
@@ -104,17 +104,10 @@ describe('isAdapterHostRequest', () => {
         cwd: '/tmp/run',
         prompt: 'Go',
         permissionMode: 'supervised',
-        mcpServers: [{ name: 'web', url, headers }]
+        mcpServers: [{ name: 'web', url: 'http://example.com/mcp', headers }]
       })
-    const headers = { Authorization: 'Bearer x' }
-    expect(accepts('https://example.com/mcp', headers)).toBe(true)
-    expect(accepts('http://localhost:3000/mcp', headers)).toBe(true)
-    expect(accepts('http://127.0.0.1:3000/mcp', headers)).toBe(true)
-    expect(accepts('http://[::1]:3000/mcp', headers)).toBe(true)
-    expect(accepts('http://example.com/mcp')).toBe(true)
-    expect(accepts('http://example.com/mcp', headers)).toBe(false)
-    expect(accepts('http://localhost.example.com/mcp', headers)).toBe(false)
-    expect(accepts('http://localhost@example.com/mcp', headers)).toBe(false)
+    expect(accepts({ Authorization: 'Bearer x' })).toBe(true)
+    expect(accepts({ Authorization: 1 })).toBe(false)
   })
 
   it('rejects adapter requests that name a vendor protocol or omit the worktree', () => {

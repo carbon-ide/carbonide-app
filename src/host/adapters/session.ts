@@ -9,6 +9,7 @@ import {
   isPermissionDecision,
   isPermissionMode,
   isVendorProvider,
+  mcpHeadersStayPrivate,
   type AdapterAttachment,
   type AdapterCapabilities,
   type AdapterControl,
@@ -142,6 +143,10 @@ function unsupportedOption(
   }
   if (mcpServers?.length && !capabilities.mcpServers) {
     return 'This adapter cannot take MCP servers.'
+  }
+  const exposed = mcpServers?.find((server) => !mcpHeadersStayPrivate(server))
+  if (exposed) {
+    return `The MCP server "${exposed.name}" sends headers, so its URL must use https.`
   }
   return null
 }
