@@ -24,13 +24,26 @@ if (!singleInstance) {
   app.quit()
 }
 
-app.on('second-instance', () => {
-  void app.whenReady().then(() => {
-    reopenWindowOnSecondInstance({
-      getWindow: () => mainWindow,
-      createWindow
-    })
+let quitting = false
+let relaunching = false
+
+function reopenWindow(): void {
+  reopenWindowOnSecondInstance({
+    getWindow: () => mainWindow,
+    createWindow,
+    isQuitting: () => quitting,
+    relaunch: () => {
+      // Electron starts one new process for each call, once this one exits.
+      if (!relaunching) {
+        relaunching = true
+        app.relaunch()
+      }
+    }
   })
+}
+
+app.on('second-instance', () => {
+  void app.whenReady().then(reopenWindow)
 })
 
 const host = createHostRuntime({
@@ -180,7 +193,7 @@ app.whenReady().then(() => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
+      reopenWindow()
     }
   })
 })
@@ -194,6 +207,7 @@ app.on('window-all-closed', () => {
 let hostStopped = false
 
 app.on('before-quit', (event) => {
+  quitting = true
   if (hostStopped) {
     return
   }
