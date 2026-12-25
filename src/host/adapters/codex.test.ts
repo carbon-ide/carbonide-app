@@ -358,6 +358,25 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.params('thread/goal/clear')).toEqual({ threadId: 'thread-1' })
   })
 
+  it('separates a rewind Codex rejected from one it never confirmed', async () => {
+    const rejected = setup({ FAKE_CODEX_REJECT: 'thread/rollback' })
+    const lost = setup({ FAKE_CODEX_HANG: 'thread/rollback' })
+    const [rejectedId, lostId] = await Promise.all([rejected.start('Go'), lost.start('Go')])
+    await Promise.all([rejected.waitFor('session.ended'), lost.waitFor('session.ended')])
+
+    await expect(rejected.host.control(rejectedId, { type: 'rewind', turns: 1 })).resolves.toEqual({
+      ok: false,
+      error: 'Rejected'
+    })
+    const unconfirmed = lost.host.control(lostId, { type: 'rewind', turns: 1 })
+    await lost.until(() => lost.params('thread/rollback'))
+    lost.host.cancel(lostId)
+    await expect(unconfirmed).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('may have already happened')
+    })
+  })
+
   it('reports subagents without mixing in their text or ending with their turn', async () => {
     const codex = setup()
     await codex.start('subagent')

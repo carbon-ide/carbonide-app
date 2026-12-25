@@ -610,7 +610,17 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     try {
       await connection.request('thread/resume', { threadId, cwd: context.cwd, sandbox: 'read-only' })
       if (action.type === 'rewind') {
-        await connection.request('thread/rollback', { threadId, numTurns: action.turns })
+        try {
+          await connection.request('thread/rollback', { threadId, numTurns: action.turns })
+        } catch (error) {
+          if (error instanceof CodexRpcError) {
+            throw error
+          }
+          // The count is relative, so repeating a rewind that did happen would drop more turns.
+          throw new Error(
+            'Codex did not confirm the rewind, so it may have already happened. Check the conversation before you rewind again.'
+          )
+        }
         return
       }
       if (action.type === 'goal') {
