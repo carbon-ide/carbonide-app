@@ -277,15 +277,20 @@ export function flushFolder(path: string): void {
   }
 }
 
+/** Throws only when nothing was saved, so the earlier file is still there. */
 export function writeJson(path: string, value: unknown): void {
   const temp = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`)
     flushFile(temp)
     renameSync(temp, path)
-    flushFolder(dirname(path))
   } catch (error) {
     rmSync(temp, { force: true })
     throw error
+  }
+  try {
+    flushFolder(dirname(path))
+  } catch {
+    // The new file is already in place.
   }
 }

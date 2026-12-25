@@ -438,6 +438,34 @@ describe('an accepted run whose isolated copy cannot be removed', () => {
   })
 })
 
+// Windows cannot open a folder to flush it.
+it.skipIf(process.platform === 'win32')('accepts, and keeps the run listed, when the folder of a saved record cannot be flushed', () => {
+  const project = newProject({ 'a.txt': START })
+  const run = startRun(project)
+  writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+  writeFileSync(join(project, 'a.txt'), 'other\n')
+  stopRun(run)
+  let saved = ''
+  const failed = new Set<string>()
+  disk.before = (path, operation) => {
+    // The flush right after the rename of a record is the one of its folder.
+    if (operation === 'fsyncSync' && saved) {
+      failed.add(saved)
+      saved = ''
+      throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
+    }
+    saved = operation === 'renameSync' && path.endsWith('.json') ? path : ''
+  }
+  accept(run, project)
+  disk.before = null
+  expect([...failed].sort()).toEqual(['accept.json', 'run.json'].map((name) => join(run.runsDir, run.id, name)))
+  expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
+  expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([
+    { id: run.id, settled: 'accepted', backups: ['a.txt'] }
+  ])
+  expect(backupsOf(run)).toEqual(['other\n'])
+})
+
 describe('a file that changes while accept runs', () => {
   it.each([
     ['different lines', 'one\ntwo\nthree\nfour\nsaved\n', 'agent\ntwo\nthree\nfour\nsaved\n', []],
