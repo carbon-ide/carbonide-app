@@ -25,9 +25,12 @@ export type BriefDoc = {
 
 export type BriefTarget = { kind: 'file'; path: string } | { kind: 'group'; id: string }
 
+/** A new line, or a confirmation that the saved line still fits the code. */
+export type BriefDraft = { line: string } | { confirm: true }
+
 export type BriefDrafts = {
-  brief?: { line: string }
-  symbols?: Record<string, { line: string }>
+  brief?: BriefDraft
+  symbols?: Record<string, BriefDraft>
 }
 
 export type ParsedBriefDoc =
@@ -36,7 +39,8 @@ export type ParsedBriefDoc =
 
 export type AppliedDrafts =
   | { ok: true; doc: BriefDoc; kept: string[] }
-  | { ok: false; error: string }
+  /** One sentence for each entry that is wrong. */
+  | { ok: false; errors: string[] }
 
 // Hashes
 
@@ -85,21 +89,28 @@ export function briefStatus(
   return brief.inputHash === inputHash || codeUnchanged() ? 'current' : 'stale'
 }
 
-/** Adds an agent's drafts to a file's briefs. A line a person wrote is kept and named in `kept`. */
+/**
+ * Adds an agent's drafts to a file's briefs. A line a person wrote is kept and named in `kept`.
+ * Confirming a brief only updates its `inputHash`, so a person's line stays theirs.
+ */
 export function applyDrafts(
   current: BriefDoc | null,
   target: BriefTarget,
   inputHash: string,
-  drafts: BriefDrafts
+  drafts: BriefDrafts,
+  hasSymbol: (symbol: string) => boolean = () => true
 ): AppliedDrafts {
   if (!isInputHash(inputHash)) {
-    return { ok: false, error: 'The brief needs the hash of the code it was written for.' }
+    return { ok: false, errors: ['The brief needs the hash of the code it was written for.'] }
   }
   if (!isRecord(drafts) || !onlyKeys(drafts, ['brief', 'symbols'])) {
-    return { ok: false, error: 'The drafts must hold only a brief and symbols.' }
+    return { ok: false, errors: ['The drafts must hold only a brief and symbols.'] }
   }
-  if (drafts.symbols !== undefined && (!isRecord(drafts.symbols) || target.kind === 'group')) {
-    return { ok: false, error: 'Only a source file can have symbol briefs.' }
+  if (drafts.symbols !== undefined && target.kind === 'group') {
+    return { ok: false, errors: ['Only a source file can have symbol briefs.'] }
+  }
+  if (drafts.symbols !== undefined && !isRecord(drafts.symbols)) {
+    return { ok: false, errors: ['The symbols must be an object with one entry for each name.'] }
   }
   const entries: Array<[string | null, unknown]> = Object.entries(drafts.symbols ?? {})
   if (drafts.brief !== undefined) {
@@ -107,28 +118,52 @@ export function applyDrafts(
   }
   const doc = copyDoc(current)
   const kept: string[] = []
+  const errors: string[] = []
   for (const [symbol, draft] of entries) {
     const name = symbol ?? targetName(target)
     if (symbol === '') {
-      return { ok: false, error: 'A symbol brief needs a symbol name.' }
-    }
-    if (!isRecord(draft) || !onlyKeys(draft, ['line'])) {
-      return { ok: false, error: `The draft for ${name} must hold only a line.` }
-    }
-    const line = typeof draft.line === 'string' ? draft.line.trim() : draft.line
-    const problem = briefLineProblem(line)
-    if (problem) {
-      return { ok: false, error: `The draft for ${name} ${problem}` }
-    }
-    const existing = getBrief(doc, symbol)
-    if (existing && isHumanBrief(existing)) {
-      kept.push(name)
+      errors.push('A symbol brief needs a symbol name.')
       continue
     }
-    const text = line as string
-    setBrief(doc, symbol, { line: text, inputHash, aiTextHash: briefTextHash(text) })
+    if (symbol !== null && !hasSymbol(symbol)) {
+      errors.push(`The draft for ${name} does not name a top-level function, a class or a method in the file.`)
+      continue
+    }
+    const existing = getBrief(doc, symbol)
+    const checked = checkDraft(draft, existing)
+    if (typeof checked === 'string') {
+      errors.push(`The draft for ${name} ${checked}.`)
+    } else if (checked.line === null) {
+      setBrief(doc, symbol, { ...checked.existing, inputHash })
+    } else if (existing && isHumanBrief(existing)) {
+      kept.push(name)
+    } else {
+      setBrief(doc, symbol, { line: checked.line, inputHash, aiTextHash: briefTextHash(checked.line) })
+    }
   }
-  return { ok: true, doc, kept }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, doc, kept }
+}
+
+/** The new line, the brief to confirm, or what is wrong with the draft. */
+function checkDraft(
+  draft: unknown,
+  existing: Brief | null
+): { line: string } | { line: null; existing: Brief } | string {
+  if (!isRecord(draft)) {
+    return 'must hold a line or "confirm": true'
+  }
+  const unknown = Object.keys(draft).filter((key) => key !== 'line' && key !== 'confirm')
+  if (unknown.length > 0) {
+    return `has fields that briefs do not use: ${unknown.join(', ')}`
+  }
+  if (!('confirm' in draft)) {
+    const line = typeof draft.line === 'string' ? draft.line.trim() : ''
+    return briefLineProblem(line) ?? { line }
+  }
+  if (draft.confirm !== true || 'line' in draft) {
+    return 'must hold either a line or "confirm": true'
+  }
+  return existing ? { line: null, existing } : 'confirms a brief that does not exist, so it needs a line'
 }
 
 // Documents

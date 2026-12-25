@@ -29,16 +29,14 @@ import {
   type BriefTarget
 } from './format'
 import {
+  checkGitBusy,
   createGitHistory,
   findGitDir,
-  gitHasConflicts,
   gitHead,
   gitHeadStamp,
   gitIgnoresBriefs,
-  gitIndexLocked,
-  gitOperationInProgress,
-  gitPickInProgress,
   gitSignature,
+  waitForIndexLock,
   type FileVersion
 } from './git'
 import { createBriefMarks, type MarkPlace } from './marks'
@@ -48,8 +46,6 @@ const CLEANUP_DELAY_MS = 30000
 const MARK_DELAY_MS = 30000
 const GIT_POLL_MS = 1000
 const GIT_RETRY_MS = 30000
-const LOCK_WAIT_MS = 50
-const LOCK_WAITS = 6
 const FILES_PER_TURN = 25
 const MAX_CACHED_VERSIONS = 5000
 
@@ -179,27 +175,17 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (!gitDir) {
       return 'idle'
     }
-    const dir = gitDir
-    const found = await gitHasConflicts(root)
-    conflicts = found
-    const picking = await gitPickInProgress(root, dir)
-    // The checks of files come last, so they are as fresh as they can be when the caller writes.
-    if (found || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)) {
+    const state = await checkGitBusy(root, gitDir)
+    conflicts = state.conflicts
+    if (state.updating) {
       return 'updating'
     }
-    return found === null ? 'unknown' : 'idle'
+    return state.busy ? 'unknown' : 'idle'
   }
 
   /** Whether writing has to wait. That is also so when git cannot tell. */
   async function gitBusy(): Promise<boolean> {
     return (await gitActivity()) !== 'idle'
-  }
-
-  /** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
-  async function waitForIndexLock(): Promise<void> {
-    for (let turn = 0; turn < LOCK_WAITS && gitDir && gitIndexLocked(gitDir); turn += 1) {
-      await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
-    }
   }
 
   function hashesOf(path: string, id: string, text: string): SourceFileHashes {
@@ -278,7 +264,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
     await locateGit()
-    await waitForIndexLock()
+    if (gitDir) {
+      await waitForIndexLock(gitDir)
+    }
     const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
     const graph = indexGraph(shown.graph, shown.unreadable)
     const readSource = sourceReader(root)
@@ -752,7 +740,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return { ok: false, error: 'That path cannot have briefs.' }
     }
     await locateGit()
-    await waitForIndexLock()
+    if (gitDir) {
+      await waitForIndexLock(gitDir)
+    }
     if ((await gitBusy()) || closed) {
       return {
         ok: false,
@@ -782,7 +772,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return result
     }
     if (!applied?.ok) {
-      return { ok: false, error: applied?.error ?? 'The briefs could not be saved.' }
+      return { ok: false, error: applied?.errors.join(' ') ?? 'The briefs could not be saved.' }
     }
     await refresh()
     return { ok: true, kept: applied.kept }

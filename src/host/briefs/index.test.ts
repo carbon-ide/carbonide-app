@@ -417,6 +417,20 @@ describe('moving briefs', () => {
     }
   })
 
+  it('moves the briefs of functions, but not of the file, when the old file only re-exports them', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const index = await open(root)
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    put(root, GREET_PATH, "export * from './hello'\n")
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::bye:0']).toEqual({ status: 'current', line: 'Says bye' })
+    expect(index.status('file:lib/hello.ts')).toBe('missing')
+    expect(index.status(FILE)).toBe('stale')
+  })
+
   it('moves a brief again after its file changed extension before the first commit', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
