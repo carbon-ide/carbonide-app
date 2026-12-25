@@ -443,7 +443,7 @@ function declaresSymbol(source, symbol) {
 	const dot = base.indexOf(".");
 	if (dot === -1) return isName(base) && count(source, topLevelPatterns(base)) >= needed;
 	const [className, member] = [base.slice(0, dot), base.slice(dot + 1)];
-	return isName(className) && member !== "" && member !== "constructor" && count(source, [classPattern(className)]) > 0 && count(source, [String.raw`(?<![\p{ID_Continue}$.#])(?<!\b[gs]et[^\S\n]+)${escape(member)}${GAP}\??${GAP}[<(]`]) >= needed;
+	return isName(className) && member !== "" && member !== "constructor" && !/^[\p{ID_Continue}$#]+\s/u.test(member) && count(source, [classPattern(className)]) > 0 && count(source, [String.raw`(?<![\p{ID_Continue}$.#])(?<!\b[gs]et[^\S\n]+)${escape(member)}${GAP}\??${GAP}[<(]`]) >= needed;
 }
 /**
 * Comments, strings, templates and brackets of any kind. `\x60` is a backtick. Brackets may hold an

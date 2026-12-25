@@ -59,7 +59,7 @@ describe('symbol names in the script', () => {
     const wrong = ['gree', 'greet#1', 'wave#2', 'limit', 'Memo', 'Card.render', 'Button.', '']
     wrong.push('Button.onClick', 'Button.constructor', 'Button.render#4')
     wrong.push('Button.total', 'Button.size', "Button.'full name'", 'Card', 'count', 'left', 'right')
-    wrong.push('home', 'boxed')
+    wrong.push('home', 'boxed', 'Button.get total', 'Button.set size', 'Button.static render')
     expect(wrong.filter((name) => declaresSymbol(SOURCE, name))).toEqual([])
   })
 

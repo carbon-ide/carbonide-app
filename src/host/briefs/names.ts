@@ -29,6 +29,8 @@ export function declaresSymbol(source: string, symbol: string): boolean {
     member !== '' &&
     // Carbonide shows no card for a constructor.
     member !== 'constructor' &&
+    // A name has no keyword in front, as in `get total`. Quoted and computed names may hold spaces.
+    !/^[\p{ID_Continue}$#]+\s/u.test(member) &&
     count(source, [classPattern(className)]) > 0 &&
     // It shows none for a getter or setter either. `get` must be on the same line, because a comment can end with it.
     count(source, [
