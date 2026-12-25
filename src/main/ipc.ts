@@ -11,6 +11,7 @@ import {
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
+  type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
@@ -98,9 +99,9 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.projectGet, async () => {
     try {
-      return { root: await context.host.getProject() }
+      return { root: await context.host.getProject() } satisfies ProjectSnapshot
     } catch {
-      return { root: null }
+      return { root: null, unknown: true } satisfies ProjectSnapshot
     }
   })
 

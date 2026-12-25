@@ -241,6 +241,28 @@ describe('ProductWindow', () => {
     )
   })
 
+  it('keeps the chat and its turn while the host cannot say what is open', async () => {
+    const { emitHeartbeat } = stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+
+    const unanswered = vi.fn().mockResolvedValue({ root: null, unknown: true })
+    window.carbonide.project.get = unanswered
+    await act(async () => emitHeartbeat(3))
+    expect(unanswered).toHaveBeenCalled()
+    expect(window.carbonide.chat.stop).not.toHaveBeenCalled()
+    expect(screen.getByText('Explain the Pages node')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+    await act(async () => emitHeartbeat(4))
+    expect(window.carbonide.chat.stop).toHaveBeenCalledOnce()
+    expect(screen.getByText('No graph yet')).toBeInTheDocument()
+  })
+
   it('names each brief notice once and leaves the map alone', async () => {
     stubApi()
     const ignored = 'Git ignores .carbon/ in this project, so teammates will not get its briefs.'

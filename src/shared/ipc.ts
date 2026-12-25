@@ -95,6 +95,8 @@ export type HeartbeatPayload = {
 
 export type ProjectSnapshot = {
   root: string | null
+  /** The host did not answer, for example while it opens a project, so `root` does not say what is open. */
+  unknown?: true
 }
 
 export type ProjectOpenResult =

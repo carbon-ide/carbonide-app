@@ -149,6 +149,22 @@ describe('layoutRootAllowed', () => {
   })
 })
 
+describe('project IPC', () => {
+  it('tells a host that did not answer apart from one with no open project', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-project-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    handlers.clear()
+    registerIpc(context)
+    const projectGet = handlers.get(IPC_CHANNELS.projectGet)
+
+    await expect(projectGet?.({})).resolves.toEqual({ root: null })
+    context.host.getProject = async () => {
+      throw new Error('Host request timed out')
+    }
+    await expect(projectGet?.({})).resolves.toEqual({ root: null, unknown: true })
+  })
+})
+
 describe('layout IPC', () => {
   it('rejects layout reads and saves for a path that is not open or recent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-ipc-'))

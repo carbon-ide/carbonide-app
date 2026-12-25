@@ -223,6 +223,10 @@ export function ProductWindow(): ReactElement {
       return
     }
     const snapshot = await api.project.get()
+    if (snapshot.unknown) {
+      // The project can still be open, and clearing it would stop its chat turn. The next heartbeat asks again.
+      return
+    }
     setProjectRoot(snapshot.root)
     setRecents(await api.project.recents())
     if (!snapshot.root) {
