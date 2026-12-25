@@ -196,12 +196,16 @@ export function gitHeadStamp(gitDir: string): string {
   // `core.logAllRefUpdates` can turn the log off, so HEAD and the branch it names count as well.
   const head = readText(join(gitDir, 'HEAD'))
   const branch = /^ref: (refs\/.+)/.exec(head)?.[1]?.trim()
-  // The branches of a worktree are in the main git directory.
+  // The branches of a worktree are in the main git directory, in both ref formats.
   const commonDir = resolvePath(gitDir, readText(join(gitDir, 'commondir')).trim())
+  const tables = 'reftable/tables.list'
+  // These are small and their size stays the same, and two commits can share a timestamp, so the text counts.
   return [
-    fileStamps(gitDir, ['logs/HEAD', 'reftable/tables.list']),
+    fileStamps(gitDir, ['logs/HEAD']),
     head.trim(),
-    branch ? fileStamps(commonDir, [branch]) : ''
+    readText(join(gitDir, tables)),
+    readText(join(commonDir, tables)),
+    branch ? readText(join(commonDir, branch)) : ''
   ].join('|')
 }
 
@@ -219,7 +223,7 @@ function fileStamps(gitDir: string, names: readonly string[]): string {
       const stat = statSync(join(gitDir, name))
       return `${stat.mtimeMs}:${stat.size}`
     } catch {
-      // The log can be missing, a branch can be packed, and only one ref format has tables.
+      // The log can be missing, and so can the index.
       return ''
     }
   })

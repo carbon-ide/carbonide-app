@@ -1082,9 +1082,21 @@ describe('git operations', () => {
     })
   }
 
-  for (const place of ['repository', 'worktree'] as const) {
-    it(`sees HEAD move in a ${place} without a reflog`, () => {
+  for (const [place, format] of [
+    ['repository', 'files'],
+    ['worktree', 'files'],
+    ['worktree', 'reftable']
+  ] as const) {
+    it(`sees HEAD move in a ${place} without a reflog, with ${format} refs`, (context) => {
       const main = makeProject()
+      if (format === 'reftable') {
+        try {
+          git(main, 'init', '-q', '-b', 'main', '--ref-format=reftable')
+        } catch {
+          // Git before 2.45 does not know this format.
+          context.skip()
+        }
+      }
       commitAll(main)
       git(main, 'config', 'core.logAllRefUpdates', 'false')
       let root = main

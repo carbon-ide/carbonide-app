@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createGitHistory, resolveGit } from './git'
+import { createGitHistory, gitHeadStamp, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -15,6 +15,23 @@ describe('finding git', () => {
     expect(resolveGit({ Path: tools }, 'win32')).toBe(join(tools, 'git.exe'))
     expect(resolveGit({ PATH: '.;;bin' }, 'win32')).toBeNull()
     expect(resolveGit({}, 'linux')).toBe('git')
+  })
+})
+
+describe('noticing that HEAD moved', () => {
+  it('looks at the tables of a worktree and at those of the main git directory', () => {
+    // Written by hand, because git before 2.45 does not know the reftable format.
+    const main = mkdtempSync(join(tmpdir(), 'carbonide-reftable-'))
+    const gitDir = join(main, 'worktrees/tree')
+    put(gitDir, 'HEAD', 'ref: refs/heads/.invalid\n')
+    put(gitDir, 'commondir', '../..\n')
+    put(gitDir, 'reftable/tables.list', '0x01-0x01-aaaaaaaa.ref\n')
+    put(main, 'reftable/tables.list', '0x01-0x01-aaaaaaaa.ref\n')
+    const first = gitHeadStamp(gitDir)
+    put(main, 'reftable/tables.list', '0x01-0x02-bbbbbbbb.ref\n')
+    const second = gitHeadStamp(gitDir)
+    put(gitDir, 'reftable/tables.list', '0x01-0x02-cccccccc.ref\n')
+    expect(new Set([first, second, gitHeadStamp(gitDir)]).size).toBe(3)
   })
 })
 
