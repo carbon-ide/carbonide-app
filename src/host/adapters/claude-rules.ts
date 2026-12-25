@@ -9,9 +9,9 @@ const SETTINGS_FILES = ['.claude/settings.json', '.claude/settings.local.json'] 
 const ANCHORED_RULE = /^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(\/(?!\/)/
 
 /** The folder as an absolute rule path: `/home/me/app` becomes `//home/me/app`, and `C:\app` becomes `//c/app`. */
-function rulePath(cwd: string): string {
+export function rulePath(cwd: string, platform: NodeJS.Platform = process.platform): string {
   const posix =
-    process.platform === 'win32'
+    platform === 'win32'
       ? cwd.replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`).replace(/\\/g, '/')
       : cwd
   return `/${posix.replace(/[\\*?[\]]/g, '\\$&')}`

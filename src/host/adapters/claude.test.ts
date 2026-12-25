@@ -5,6 +5,7 @@ import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/c
 import { describe, expect, it, vi } from 'vitest'
 import { isAdapterEvent, type AdapterEvent } from '../../shared/adapters'
 import { createClaudeAdapter, type ClaudeSdk } from './claude'
+import { rulePath } from './claude-rules'
 import { createSessionHost } from './session'
 import type { CommandRunner } from './types'
 
@@ -440,7 +441,7 @@ describe('createClaudeAdapter', () => {
     const permissions = {
       deny: [
         'Read(./.env)',
-        `Read(/${realpathSync(cwd)}/secrets/**)`,
+        `Read(${rulePath(realpathSync(cwd))}/secrets/**)`,
         'Read(//etc/**)',
         'Bash(/bin/rm *)',
         'WebFetch'
