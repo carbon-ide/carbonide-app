@@ -296,11 +296,31 @@ export function createClaudeAdapter(
       throw new Error('Choose a permission mode other than full access to plan first.')
     }
     const checkpointId = randomUUID()
-    const first = await userMessage(context.prompt, context.attachments ?? [], checkpointId)
-    if ((await login()).state === 'missing') {
-      throw new Error(VENDOR_LOGIN_HINTS.claude)
+    let first: SDKUserMessage
+    let sdk: ClaudeSdk
+    // The host can cancel only a session that has a handle, so until then the signal stops the start.
+    try {
+      context.signal?.throwIfAborted()
+      first = await userMessage(context.prompt, context.attachments ?? [], checkpointId)
+      context.signal?.throwIfAborted()
+      if ((await login()).state === 'missing') {
+        throw new Error(VENDOR_LOGIN_HINTS.claude)
+      }
+      sdk = await loadSdk()
+      context.signal?.throwIfAborted()
+    } catch (error) {
+      if (!context.signal?.aborted) {
+        throw error
+      }
+      emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
+      return {
+        sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        cancel: () => undefined
+      }
     }
-    const sdk = await loadSdk()
 
     const targetMode = CLAUDE_MODES[context.permissionMode]
     const openingMode = context.plan ? 'plan' : targetMode

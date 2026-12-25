@@ -902,6 +902,28 @@ describe('createClaudeAdapter', () => {
     await waitFor('session.ended', 2)
   })
 
+  it('does not send the prompt of a session cancelled during the login check', async () => {
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const run = vi.fn<CommandRunner>(async (...args) => {
+      await held
+      return signedIn(...args)
+    })
+    const { host, calls, turns, events, waitFor, start } = setup({}, { run })
+    const starting = start({ permissionMode: 'full-access' })
+    const { sessionId } = await waitFor('session.started')
+    await vi.waitFor(() => expect(run).toHaveBeenCalled())
+    const opened = calls.length
+    host.cancel(sessionId)
+    release()
+    await starting
+    expect(events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+    expect(calls).toHaveLength(opened)
+    expect(turns).toHaveLength(0)
+  })
+
   it('does not start a session cancelled while Claude reports its capabilities', async () => {
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => {
