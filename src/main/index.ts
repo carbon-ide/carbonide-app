@@ -161,6 +161,9 @@ app.whenReady().then(() => {
   host.onGraphFailed((event) => {
     broadcastToWindows(IPC_CHANNELS.graphFailed, event)
   })
+  host.onBriefsUpdated((snapshot) => {
+    broadcastToWindows(IPC_CHANNELS.briefsUpdated, snapshot)
+  })
   host.onAgentRunsUpdated((list) => {
     broadcastToWindows(IPC_CHANNELS.agentRunUpdated, list)
   })

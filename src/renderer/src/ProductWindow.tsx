@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type {
+  BriefSnapshot,
   AgentRunSnapshot,
   CarbonideSettings,
   GraphFailedEvent,
@@ -81,6 +82,7 @@ export function ProductWindow(): ReactElement {
   const reportedLayoutNotice = useRef<string | null>(null)
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
+  const reportedBriefs = useRef<{ root: string; notices: string[] } | null>(null)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
 
@@ -115,6 +117,23 @@ export function ProductWindow(): ReactElement {
       reportedUnreadable.current = key
       for (const path of snapshot.unreadable) {
         pushLine(`unreadable ${path}`)
+      }
+    },
+    [pushLine]
+  )
+
+  const reportBriefNotices = useCallback(
+    (snapshot: BriefSnapshot | null) => {
+      if (!snapshot) {
+        return
+      }
+      const { root, notices } = snapshot
+      const reported = reportedBriefs.current?.root === root ? reportedBriefs.current.notices : []
+      reportedBriefs.current = { root, notices }
+      for (const notice of notices) {
+        if (!reported.includes(notice)) {
+          pushLine(notice)
+        }
       }
     },
     [pushLine]
@@ -277,18 +296,21 @@ export function ProductWindow(): ReactElement {
       setGraphLoading(false)
       pushLine(event.error)
     })
+    const stopBriefs = api.briefs.onUpdated(reportBriefNotices)
+    void api.briefs.get().then(reportBriefNotices)
     const stopRuns = api.agentRun.onUpdated((list) => {
       setAgentRuns(list.runs)
     })
 
     return () => {
+      stopBriefs()
       stopHeartbeat()
       stopChanged()
       stopGraph()
       stopGraphFailed()
       stopRuns()
     }
-  }, [api, applyTheme, pushLine, refreshProject])
+  }, [api, applyTheme, pushLine, refreshProject, reportBriefNotices])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {

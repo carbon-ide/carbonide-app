@@ -2,11 +2,13 @@ import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityP
 import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
+  isBriefSnapshot,
   isAgentRunList,
   isGraphFailedEvent,
   isGraphSnapshot,
   isHeartbeatPayload,
   isProjectChangedEvent,
+  type BriefSnapshot,
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
@@ -40,6 +42,8 @@ export type HostRuntime = {
   getGraph: () => Promise<GraphSnapshot | null>
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
+  getBriefs: () => Promise<BriefSnapshot | null>
+  onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
   startAgentRun: () => Promise<AgentRunStartResult>
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
@@ -72,6 +76,7 @@ export function createHostRuntime(options: {
   const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
   const graphUpdatedListeners = new Set<(snapshot: GraphSnapshot) => void>()
   const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
+  const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
   const agentRunListeners = new Set<(list: AgentRunList) => void>()
 
   const createChannel =
@@ -114,6 +119,11 @@ export function createHostRuntime(options: {
       }
       if (event?.type === 'graph.failed' && isGraphFailedEvent(event.payload)) {
         for (const listener of graphFailedListeners) {
+          listener(event.payload)
+        }
+      }
+      if (event?.type === 'briefs.updated' && isBriefSnapshot(event.payload)) {
+        for (const listener of briefsUpdatedListeners) {
           listener(event.payload)
         }
       }
@@ -297,6 +307,13 @@ export function createHostRuntime(options: {
     },
     onGraphFailed: (listener) => {
       graphFailedListeners.add(listener)
+    },
+    getBriefs: async () => {
+      const response = await request({ id: randomUUID(), type: 'briefs.get' })
+      return response.type === 'briefs.state' ? response.snapshot : null
+    },
+    onBriefsUpdated: (listener) => {
+      briefsUpdatedListeners.add(listener)
     },
     startAgentRun: async () => {
       const response = await request({ id: randomUUID(), type: 'agent-run.start' })

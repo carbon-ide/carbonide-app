@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import * as ts from 'typescript'
+import { groupInputHash } from '../briefs/format'
 import { isCode } from './discover'
 import { overloadNameKey, parseFile } from './parse'
 import { listBriefSymbols } from './symbols'
@@ -22,9 +23,61 @@ export function sourceHash(path: string, source: string, symbol?: string): strin
   return tokens ? digest(tokens) : null
 }
 
-export function groupSourceHash(memberPaths: readonly string[]): string {
-  const members = [...new Set(memberPaths.filter((path) => path.length > 0))].sort()
-  return digest(members)
+export { groupInputHash as groupSourceHash }
+
+export type SourceFileHashes = {
+  file: string | null
+  symbols: ReadonlyMap<string, string>
+  /** The text has syntax errors, so a symbol that is not listed may still be there. */
+  broken: boolean
+}
+
+/** Hashes of one version of a file and of every symbol in it. */
+export function hashSourceFile(path: string, source: string): SourceFileHashes {
+  const indexes = new Map<string, FileIndex>()
+  const symbols = new Map<string, string>()
+  const file = hashOrSkip(() => digest(fileTokens(path, source, indexes)))
+  if (!isCode(path)) {
+    return { file, symbols, broken: false }
+  }
+  let index: FileIndex
+  try {
+    index = indexFile(path, source, indexes)
+  } catch {
+    return { file, symbols, broken: true }
+  }
+  for (const symbol of index.symbolIndexes.keys()) {
+    const hash = hashOrSkip(() => {
+      const tokens = symbolTokens(path, source, symbol, indexes)
+      return tokens ? digest(tokens) : null
+    })
+    if (hash) {
+      symbols.set(symbol, hash)
+    }
+  }
+  // TypeScript keeps the syntax errors of a parsed file here, but leaves them out of its types.
+  const parsed = index.sourceFile as { parseDiagnostics?: readonly unknown[] } | null
+  return { file, symbols, broken: (parsed?.parseDiagnostics?.length ?? 0) > 0 }
+}
+
+/** The files in each group. A capability holds the files of its features. */
+export function groupMembers(graph: Graph): Map<string, string[]> {
+  const members = new Map<string, string[]>()
+  const parents = new Map(graph.groups.map((group) => [group.id, group.parent]))
+  for (const group of graph.groups) {
+    members.set(group.id, [])
+  }
+  for (const node of graph.nodes) {
+    if (!node.group || !node.file) {
+      continue
+    }
+    members.get(node.group)?.push(node.file)
+    const parent = parents.get(node.group)
+    if (parent) {
+      members.get(parent)?.push(node.file)
+    }
+  }
+  return members
 }
 
 export function collectSourceHashes(
@@ -66,24 +119,9 @@ export function collectSourceHashes(
     }
   }
 
-  const members = new Map<string, string[]>()
-  for (const group of graph.groups) {
-    members.set(group.id, [])
-  }
-  for (const node of graph.nodes) {
-    if (!node.group || !node.file) {
-      continue
-    }
-    members.get(node.group)?.push(node.file)
-    const feature = graph.groups.find((group) => group.id === node.group)
-    if (feature?.parent) {
-      members.get(feature.parent)?.push(node.file)
-    }
-  }
-
   const groups: Record<string, string> = {}
-  for (const group of graph.groups) {
-    groups[group.id] = groupSourceHash(members.get(group.id) ?? [])
+  for (const [id, members] of groupMembers(graph)) {
+    groups[id] = groupInputHash(members)
   }
 
   return { files, symbols, groups }

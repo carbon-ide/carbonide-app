@@ -23,8 +23,15 @@ import {
   type GraphCompiler,
   type LoadResult
 } from './compilers'
+import {
+  createBriefIndex,
+  type BriefIndex,
+  type SaveBriefsRequest,
+  type SaveBriefsResult
+} from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import type { SourceHashes } from './graph/sourceHash'
+import { isBriefsWatchPath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
@@ -50,6 +57,8 @@ export type HostRuntimeOptions = {
   agentRuns?: AgentRunHost
   runsDir?: string
   openCommitDeadlineMs?: number
+  briefCleanupDelayMs?: number
+  gitPollMs?: number
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -64,6 +73,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   handleRequest(request: HostRequest, receivedAt?: number): Promise<void>
   notifyChanged(root: string, paths: string[]): void
   getSourceHashes(): SourceHashes | null
+  saveBriefs(request: SaveBriefsRequest): Promise<SaveBriefsResult>
   stop(): void
 } {
   const compilers = options.compilers
@@ -92,6 +102,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let graphSnapshot: GraphSnapshot | null = null
   let sourceHashes: SourceHashes | null = null
   let computeHashes: (() => SourceHashes) | null = null
+  let briefIndex: BriefIndex | null = null
   let generation = 0
   let loadSeq = 0
   let settledSeq = 0
@@ -200,6 +211,31 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     return sourceHashes
   }
 
+  function openBriefs(root: string): BriefIndex {
+    briefIndex ??= createBriefIndex({
+      root,
+      hostId,
+      graph: () => (graphSnapshot?.root === root ? graphSnapshot : null),
+      publish: (snapshot) => {
+        send({
+          type: HOST_MESSAGE.event,
+          event: { type: 'briefs.updated', payload: snapshot }
+        })
+      },
+      onGitMoved: reloadBriefs,
+      cleanupDelayMs: options.briefCleanupDelayMs,
+      gitPollMs: options.gitPollMs
+    })
+    return briefIndex
+  }
+
+  /** While the graph is loading, its publish reloads the briefs afterwards. */
+  function reloadBriefs(): void {
+    if (!reloadQueued && !(reloadLoop && reloadWatchSeq === watchSeq)) {
+      void briefIndex?.refresh()
+    }
+  }
+
   function invalidateLoads(): void {
     loadSeq += 1
     reloadQueued = false
@@ -219,6 +255,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   ): Promise<boolean> {
     const seq = ++loadSeq
     const owner = watchSeq
+    briefIndex?.graphLoading()
     let loaded: LoadResult
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
@@ -266,6 +303,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         type: HOST_MESSAGE.event,
         event: { type: 'graph.failed', payload: { root, error: loaded.error } }
       })
+      void briefIndex?.refresh(false)
       return false
     }
     if (seq < settledSeq) {
@@ -281,6 +319,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
     notePublished()
+    // A newer load can be running already. Its own result decides then.
+    void openBriefs(root).refresh(seq === loadSeq)
     return true
   }
 
@@ -324,6 +364,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     currentRoot = null
     canonicalCurrentRoot = null
     clearGraph()
+    briefIndex?.close()
+    briefIndex = null
     closingWatcher = closing
     closingRoot = root
     try {
@@ -424,6 +466,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'graph.get') {
       send({ id: request.id, type: 'graph.state', snapshot: graphSnapshot })
+      return
+    }
+
+    if (request.type === 'briefs.get') {
+      send({ id: request.id, type: 'briefs.state', snapshot: briefIndex?.snapshot() ?? null })
       return
     }
 
@@ -757,13 +804,21 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (!live && !retiring) {
       return
     }
+    const sources = paths.filter((changed) => !isBriefsWatchPath(path, changed))
+    if (sources.length === 0) {
+      if (live) {
+        reloadBriefs()
+      }
+      return
+    }
     send({
       type: HOST_MESSAGE.event,
-      event: { type: 'project.changed', payload: { root: path, paths } }
+      event: { type: 'project.changed', payload: { root: path, paths: sources } }
     })
     if (live) {
+      // The briefs of this batch are read after the new graph is published.
       scheduleReload(path)
-      sessions.noteProjectChanged(paths)
+      sessions.noteProjectChanged(sources)
     }
   }
 
@@ -830,6 +885,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'project.get' ||
       request.type === 'project.close' ||
       request.type === 'graph.get' ||
+      request.type === 'briefs.get' ||
       request.type === 'agent-run.start' ||
       request.type === 'agent-run.list'
     ) {
@@ -867,6 +923,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'project.close' ||
         request.type === 'project.get' ||
         request.type === 'graph.get' ||
+        request.type === 'briefs.get' ||
         request.type === 'agent-run.start' ||
         request.type === 'agent-run.stop' ||
         request.type === 'agent-run.list' ||
@@ -892,6 +949,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     handleRequest,
     notifyChanged: (root, paths) => notifyChanged(root, paths),
     getSourceHashes,
+    saveBriefs: async (request) =>
+      briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' },
     stop: () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()

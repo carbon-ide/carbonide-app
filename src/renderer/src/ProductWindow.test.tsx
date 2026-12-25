@@ -148,6 +148,10 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onUpdated: vi.fn().mockReturnValue(() => undefined),
       onFailed: vi.fn().mockReturnValue(() => undefined)
     },
+    briefs: {
+      get: vi.fn().mockResolvedValue(null),
+      onUpdated: vi.fn().mockReturnValue(() => undefined)
+    },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
@@ -209,6 +213,28 @@ describe('ProductWindow', () => {
       api.emitHeartbeat(3)
     })
     expect(screen.getByText('Host 3')).toBeInTheDocument()
+  })
+
+  it('names each brief notice once and leaves the map alone', async () => {
+    stubApi()
+    const ignored = 'Git ignores .carbon/ in this project, so teammates will not get its briefs.'
+    const snapshot = { root: '/tmp/mini-next', hostId: 'host-a', settled: true, briefs: {}, notices: [ignored] }
+    let updated: ((next: typeof snapshot) => void) | undefined
+    window.carbonide.briefs.get = vi.fn().mockResolvedValue(snapshot)
+    window.carbonide.briefs.onUpdated = vi.fn().mockImplementation((listener) => {
+      updated = listener
+      return () => undefined
+    })
+    render(<ProductWindow />)
+
+    expect(await screen.findByText(ignored)).toBeInTheDocument()
+    const graphReads = vi.mocked(window.carbonide.graph.get).mock.calls.length
+    act(() => {
+      updated?.({ ...snapshot, hostId: 'host-b', notices: [ignored, 'a.json is not valid JSON.'] })
+    })
+    expect(screen.getAllByText(ignored)).toHaveLength(1)
+    expect(screen.getByText('a.json is not valid JSON.')).toBeInTheDocument()
+    expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads)
   })
 
   it('closes the command palette after it was opened from Find a node', async () => {

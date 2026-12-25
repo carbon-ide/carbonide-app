@@ -38,6 +38,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       getGraph: async () => null,
       onGraphUpdated: () => undefined,
       onGraphFailed: () => undefined,
+      getBriefs: async () => null,
+      onBriefsUpdated: () => undefined,
       startAgentRun: async () => ({ ok: false, error: 'Open a project before starting an agent run.' }),
       stopAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       listAgentRuns: async () => ({ runs: [] }),
