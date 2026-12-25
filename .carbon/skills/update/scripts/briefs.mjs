@@ -1,9 +1,15 @@
 // Built by `npm run build:skills` from src/host/briefs/script.ts in carbonide-app. Do not edit.
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+/** What is wrong with a line, or null when it can be shown. */
+function briefLineProblem(line) {
+	if (typeof line !== "string" || line.trim().length === 0) return "needs a line of text";
+	if (/[\p{Cc}\u2028\u2029]/u.test(line)) return "must be a single line";
+	return [...line].length > 60 ? `is longer than 60 characters` : null;
+}
 // src/host/briefs/format.ts
 /**
 * The brief format, its hashes and its rules. The agents' script is built from this module too,
@@ -105,7 +111,7 @@ function checkDraft(draft, existing) {
 	if (unknown.length > 0) return `has fields that briefs do not use: ${unknown.join(", ")}`;
 	if (!("confirm" in draft)) {
 		const line = typeof draft.line === "string" ? draft.line.trim() : "";
-		return lineProblem(line) ?? { line };
+		return briefLineProblem(line) ?? { line };
 	}
 	if (draft.confirm !== true || "line" in draft) return "must hold either a line or \"confirm\": true";
 	return existing ? {
@@ -193,7 +199,7 @@ function parseBrief(value) {
 		"line"
 	])) return "must hold only line, inputHash and aiTextHash";
 	const { line, inputHash, aiTextHash } = value;
-	const problem = lineProblem(line);
+	const problem = briefLineProblem(line);
 	if (problem) return problem;
 	if (!isInputHash(inputHash) || typeof aiTextHash !== "string" || !/^[0-9a-f]{64}$/.test(aiTextHash)) return "has a hash that is not valid";
 	return {
@@ -201,11 +207,6 @@ function parseBrief(value) {
 		inputHash,
 		aiTextHash
 	};
-}
-function lineProblem(line) {
-	if (typeof line !== "string" || line.trim().length === 0) return "needs a line of text";
-	if (/[\p{Cc}\u2028\u2029]/u.test(line)) return "must be a single line";
-	return [...line].length > 60 ? `is longer than 60 characters` : null;
 }
 function isInputHash(value) {
 	return typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
@@ -268,6 +269,205 @@ function shouldSkipDirectory(name, atRoot) {
 }
 function isCode(path) {
 	return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(path);
+}
+// src/host/briefs/store.ts
+var MAX_FILE_BYTES = 1048576;
+var READ_CHUNK_BYTES = 65536;
+var READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+/** The saved briefs of one file or group, or null when there are none. */
+function readBriefDoc(root, target) {
+	const path = briefPath(target);
+	if (!path) return {
+		ok: false,
+		error: "That path cannot have briefs."
+	};
+	const folder = checkFolders(root, briefFolders(path));
+	if (folder.status === "refused") return {
+		ok: false,
+		error: `${folder.path} ${folder.error}.`
+	};
+	const read = folder.status === "missing" ? {
+		ok: true,
+		doc: null
+	} : readDoc(root, path, target);
+	return read.ok ? read : {
+		ok: false,
+		error: `${BRIEFS_DIR}/${path} ${read.error}.`
+	};
+}
+function briefFolders(path) {
+	return `${BRIEFS_DIR}/${path}`.split("/").slice(0, -1);
+}
+/**
+* Applies `change` to the newest briefs on disk and writes them back only when they differ. A file
+* with other formatting but the same briefs is left alone. A file without briefs is removed.
+* With `dryRun` it only tells what would happen.
+*/
+function updateBriefDoc(root, target, change, dryRun = false) {
+	const path = briefPath(target);
+	if (!path) return {
+		ok: false,
+		error: "That path cannot have briefs."
+	};
+	const folders = briefFolders(path);
+	const read = readBriefDoc(root, target);
+	if (!read.ok) return read;
+	const next = change(read.doc);
+	const text = serializeBriefDoc(next);
+	if (read.doc ? serializeBriefDoc(read.doc) === text : isEmptyDoc(next)) return {
+		ok: true,
+		changed: false
+	};
+	if (Buffer.byteLength(text) > MAX_FILE_BYTES) return {
+		ok: false,
+		error: `${BRIEFS_DIR}/${path} would be too large.`
+	};
+	if (dryRun) return {
+		ok: true,
+		changed: true
+	};
+	const full = join(root, BRIEFS_DIR, path);
+	try {
+		if (isEmptyDoc(next)) {
+			rmSync(full);
+			removeEmptyFolders(root, folders);
+		} else {
+			makeFolders(root, folders);
+			writeSafely(full, text);
+		}
+		return {
+			ok: true,
+			changed: true
+		};
+	} catch (error) {
+		return {
+			ok: false,
+			error: `${BRIEFS_DIR}/${path} could not be written: ${error instanceof Error ? error.message : "unknown error"}`
+		};
+	}
+}
+function readDoc(root, path, target) {
+	const read = readSmallFile(join(root, BRIEFS_DIR, path));
+	if (!read.ok) return read;
+	if (read.text === null) return {
+		ok: true,
+		doc: null
+	};
+	const parsed = parseBriefDoc(read.text, target);
+	return parsed.ok ? {
+		ok: true,
+		doc: parsed.doc
+	} : {
+		ok: false,
+		error: parsed.detail
+	};
+}
+/**
+* Reads a file that the opened project controls. A symlink, a pipe, a device or a large file is
+* refused, so the read cannot block the host or fill its memory. The text is null without a file.
+*/
+function readSmallFile(full) {
+	let fd;
+	try {
+		if (lstatSync(full).isSymbolicLink()) return {
+			ok: false,
+			error: "is a symlink"
+		};
+		fd = openSync(full, READ_FLAGS);
+		if (!fstatSync(fd).isFile()) return {
+			ok: false,
+			error: "is not a file"
+		};
+		const text = readBounded(fd);
+		return text === null ? {
+			ok: false,
+			error: "is too large"
+		} : {
+			ok: true,
+			text
+		};
+	} catch (error) {
+		return isMissing(error) ? {
+			ok: true,
+			text: null
+		} : {
+			ok: false,
+			error: "could not be read"
+		};
+	} finally {
+		if (fd !== void 0) closeSync(fd);
+	}
+}
+/** Null when there is more than the limit. The reported size is not used, as files in `/proc` can report 0. */
+function readBounded(fd) {
+	const chunks = [];
+	let total = 0;
+	while (total <= MAX_FILE_BYTES) {
+		const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, 1048577 - total));
+		const bytes = readSync(fd, chunk, 0, chunk.length, null);
+		if (bytes === 0) return Buffer.concat(chunks).toString("utf8");
+		chunks.push(chunk.subarray(0, bytes));
+		total += bytes;
+	}
+	return null;
+}
+/** Checks every folder below the project root, so a symlink cannot lead out of the project. */
+function checkFolders(root, folders) {
+	for (let depth = 1; depth <= folders.length; depth += 1) {
+		const path = folders.slice(0, depth).join("/");
+		try {
+			const stat = lstatSync(join(root, path));
+			if (!stat.isDirectory()) return {
+				status: "refused",
+				path,
+				error: stat.isSymbolicLink() ? "is a symlink" : "is not a folder"
+			};
+		} catch (error) {
+			return isMissing(error) ? { status: "missing" } : {
+				status: "refused",
+				path,
+				error: "could not be read"
+			};
+		}
+	}
+	return { status: "ok" };
+}
+function makeFolders(root, folders) {
+	for (let depth = 1; depth <= folders.length; depth += 1) {
+		const full = join(root, ...folders.slice(0, depth));
+		try {
+			mkdirSync(full);
+		} catch (error) {
+			if (errorCode(error) !== "EEXIST" || !lstatSync(full).isDirectory()) throw error;
+		}
+	}
+}
+function removeEmptyFolders(root, folders) {
+	for (let depth = folders.length; depth > 3; depth -= 1) try {
+		rmdirSync(join(root, ...folders.slice(0, depth)));
+	} catch {
+		return;
+	}
+}
+function writeSafely(full, text) {
+	const temp = `${full}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(temp, text, {
+			encoding: "utf8",
+			flag: "wx"
+		});
+		renameSync(temp, full);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
+}
+function isMissing(error) {
+	const code = errorCode(error);
+	return code === "ENOENT" || code === "ENOTDIR";
+}
+function errorCode(error) {
+	return error && typeof error === "object" && "code" in error ? error.code : void 0;
 }
 // src/host/briefs/git.ts
 var GIT_TIMEOUT_MS = 3e4;
@@ -370,7 +570,7 @@ function findGitDirOnDisk(root) {
 	for (let folder = root;; folder = dirname(folder)) {
 		const entry = join(folder, ".git");
 		try {
-			const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readFileSync(entry, "utf8")) : null;
+			const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readText(realpathSync(entry))) : null;
 			const gitDir = link?.[1] ? resolve(folder, link[1].trim()) : entry;
 			if (existsSync(join(gitDir, "HEAD"))) return gitDir;
 		} catch {}
@@ -413,14 +613,24 @@ function gitIndexLocked(gitDir) {
 async function waitForIndexLock(gitDir) {
 	for (let turn = 0; turn < LOCK_WAITS && gitIndexLocked(gitDir); turn += 1) await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
 }
-/** Whether briefs must not be written now. When git could not tell, `conflicts` is null and it counts as busy. */
+/**
+* Whether briefs must not be written now. `updating` means that an update was really seen. When git
+* could not tell, `conflicts` is null and that alone only counts as busy.
+*/
 async function checkGitBusy(root, gitDir) {
 	const conflicts = await gitHasConflicts(root);
 	const picking = await gitPickInProgress(root, gitDir);
+	const updating = conflicts === true || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir);
 	return {
-		busy: conflicts !== false || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir),
+		busy: updating || conflicts === null,
+		updating,
 		conflicts
 	};
+}
+/** Empty when there is no such file, or when it is not one that is safe to read. */
+function readText(file) {
+	const read = readSmallFile(file);
+	return read.ok ? read.text ?? "" : "";
 }
 // src/host/briefs/names.ts
 /**
@@ -481,173 +691,6 @@ function count(source, patterns) {
 }
 function escape(text) {
 	return text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-}
-// src/host/briefs/store.ts
-var MAX_BRIEF_BYTES = 1048576;
-var READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-/** The saved briefs of one file or group, or null when there are none. */
-function readBriefDoc(root, target) {
-	const path = briefPath(target);
-	if (!path) return {
-		ok: false,
-		error: "That path cannot have briefs."
-	};
-	const folder = checkFolders(root, briefFolders(path));
-	if (folder.status === "refused") return {
-		ok: false,
-		error: `${folder.path} ${folder.error}.`
-	};
-	const read = folder.status === "missing" ? {
-		ok: true,
-		doc: null
-	} : readDoc(root, path, target);
-	return read.ok ? read : {
-		ok: false,
-		error: `${BRIEFS_DIR}/${path} ${read.error}.`
-	};
-}
-function briefFolders(path) {
-	return `${BRIEFS_DIR}/${path}`.split("/").slice(0, -1);
-}
-/**
-* Applies `change` to the newest briefs on disk and writes them back only when they differ. A file
-* with other formatting but the same briefs is left alone. A file without briefs is removed.
-* With `dryRun` it only tells what would happen.
-*/
-function updateBriefDoc(root, target, change, dryRun = false) {
-	const path = briefPath(target);
-	if (!path) return {
-		ok: false,
-		error: "That path cannot have briefs."
-	};
-	const folders = briefFolders(path);
-	const read = readBriefDoc(root, target);
-	if (!read.ok) return read;
-	const next = change(read.doc);
-	const text = serializeBriefDoc(next);
-	if (read.doc ? serializeBriefDoc(read.doc) === text : isEmptyDoc(next)) return {
-		ok: true,
-		changed: false
-	};
-	if (Buffer.byteLength(text) > MAX_BRIEF_BYTES) return {
-		ok: false,
-		error: `${BRIEFS_DIR}/${path} would be too large.`
-	};
-	if (dryRun) return {
-		ok: true,
-		changed: true
-	};
-	const full = join(root, BRIEFS_DIR, path);
-	try {
-		if (isEmptyDoc(next)) {
-			rmSync(full);
-			removeEmptyFolders(root, folders);
-		} else {
-			makeFolders(root, folders);
-			writeSafely(full, text);
-		}
-		return {
-			ok: true,
-			changed: true
-		};
-	} catch (error) {
-		return {
-			ok: false,
-			error: `${BRIEFS_DIR}/${path} could not be written: ${error instanceof Error ? error.message : "unknown error"}`
-		};
-	}
-}
-function readDoc(root, path, target) {
-	const full = join(root, BRIEFS_DIR, path);
-	let fd;
-	try {
-		if (lstatSync(full).isSymbolicLink()) return {
-			ok: false,
-			error: "is a symlink"
-		};
-		fd = openSync(full, READ_FLAGS);
-		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > MAX_BRIEF_BYTES) return {
-			ok: false,
-			error: stat.isFile() ? "is too large" : "is not a file"
-		};
-		const parsed = parseBriefDoc(readFileSync(fd, "utf8"), target);
-		return parsed.ok ? {
-			ok: true,
-			doc: parsed.doc
-		} : {
-			ok: false,
-			error: parsed.detail
-		};
-	} catch (error) {
-		return isMissing(error) ? {
-			ok: true,
-			doc: null
-		} : {
-			ok: false,
-			error: "could not be read"
-		};
-	} finally {
-		if (fd !== void 0) closeSync(fd);
-	}
-}
-/** Checks every folder below the project root, so a symlink cannot lead out of the project. */
-function checkFolders(root, folders) {
-	for (let depth = 1; depth <= folders.length; depth += 1) {
-		const path = folders.slice(0, depth).join("/");
-		try {
-			const stat = lstatSync(join(root, path));
-			if (!stat.isDirectory()) return {
-				status: "refused",
-				path,
-				error: stat.isSymbolicLink() ? "is a symlink" : "is not a folder"
-			};
-		} catch (error) {
-			return isMissing(error) ? { status: "missing" } : {
-				status: "refused",
-				path,
-				error: "could not be read"
-			};
-		}
-	}
-	return { status: "ok" };
-}
-function makeFolders(root, folders) {
-	for (let depth = 1; depth <= folders.length; depth += 1) {
-		const full = join(root, ...folders.slice(0, depth));
-		try {
-			mkdirSync(full);
-		} catch (error) {
-			if (errorCode(error) !== "EEXIST" || !lstatSync(full).isDirectory()) throw error;
-		}
-	}
-}
-function removeEmptyFolders(root, folders) {
-	for (let depth = folders.length; depth > 3; depth -= 1) try {
-		rmdirSync(join(root, ...folders.slice(0, depth)));
-	} catch {
-		return;
-	}
-}
-function writeSafely(full, text) {
-	const temp = `${full}.${process.pid}.${randomUUID()}.tmp`;
-	try {
-		writeFileSync(temp, text, {
-			encoding: "utf8",
-			flag: "wx"
-		});
-		renameSync(temp, full);
-	} catch (error) {
-		rmSync(temp, { force: true });
-		throw error;
-	}
-}
-function isMissing(error) {
-	const code = errorCode(error);
-	return code === "ENOENT" || code === "ENOTDIR";
-}
-function errorCode(error) {
-	return error && typeof error === "object" && "code" in error ? error.code : void 0;
 }
 // src/host/briefs/script.ts
 /**

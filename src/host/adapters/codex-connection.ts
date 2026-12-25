@@ -4,8 +4,8 @@ import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
 
 const REQUEST_TIMEOUT_MS = 30_000
 const EXIT_GRACE_MS = 2000
-/** Long enough for close to have sent both signals. */
-const EXIT_WAIT_MS = EXIT_GRACE_MS * 2 + 1000
+/** How long a process may take to exit once close has sent the last signal. */
+const EXIT_WAIT_MS = 1000
 const METHOD_NOT_FOUND = -32601
 
 export type CodexLaunch = {
@@ -108,6 +108,10 @@ export async function connectCodex(
   options.signal?.throwIfAborted()
   const child = spawnCodex(launch, options.cwd)
   const processExited = new Promise<void>((resolve) => child.once('close', () => resolve()))
+  let markSignalsSent = (): void => undefined
+  const signalsSent = new Promise<void>((resolve) => {
+    markSignalsSent = resolve
+  })
   const pending = new Map<RpcId, { resolve: (result: unknown) => void; reject: (error: Error) => void }>()
   let nextId = 1
   let buffer = ''
@@ -137,7 +141,10 @@ export async function connectCodex(
     child.stdin?.end()
     const timers = [
       setTimeout(() => endProcess(child, 'SIGTERM'), EXIT_GRACE_MS),
-      setTimeout(() => endProcess(child, 'SIGKILL'), EXIT_GRACE_MS * 2)
+      setTimeout(() => {
+        endProcess(child, 'SIGKILL')
+        markSignalsSent()
+      }, EXIT_GRACE_MS * 2)
     ]
     timers.forEach((timer) => timer.unref?.())
     child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
@@ -146,9 +153,13 @@ export async function connectCodex(
   async function closeAndWait(): Promise<boolean> {
     close()
     let timer: ReturnType<typeof setTimeout> | undefined
-    const timedOut = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), EXIT_WAIT_MS)
-    })
+    // The wait starts at the last signal. A timer of its own could end first when a busy computer delays both.
+    const timedOut = signalsSent.then(
+      () =>
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), EXIT_WAIT_MS)
+        })
+    )
     const gone = await Promise.race([processExited.then(() => true), timedOut])
     clearTimeout(timer)
     return gone
@@ -159,6 +170,8 @@ export async function connectCodex(
       return
     }
     closed = true
+    // close sends no signals after this, so nothing has to wait for them.
+    markSignalsSent()
     options.signal?.removeEventListener('abort', close)
     rejectPending(error)
     handlers.onExit()

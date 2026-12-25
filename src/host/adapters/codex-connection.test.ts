@@ -3,9 +3,33 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { endProcess } from './codex-connection'
+import { connectCodex, endProcess } from './codex-connection'
 
 const platform = process.platform
+
+// Answers the handshake, then keeps running after its input ends and after SIGTERM.
+const STUBBORN_SERVER = `
+  process.on('SIGTERM', () => {})
+  setInterval(() => {}, 1000)
+  process.stdin.once('data', () => console.log(JSON.stringify({ id: 1, result: {} })))`
+
+describe.skipIf(platform === 'win32')('closeAndWait', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('still waits for the exit after SIGKILL when a stall makes every timer late', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const connection = await connectCodex(
+      { command: process.execPath, args: ['-e', STUBBORN_SERVER], env: { PATH: process.env.PATH } },
+      { onNotification: () => undefined, onRequest: () => undefined, onExit: () => undefined }
+    )
+    const gone = connection.closeAndWait()
+    // Everything that is due runs in one turn, before the exit of the process can be seen.
+    vi.advanceTimersByTime(10_000)
+    await expect(gone).resolves.toBe(true)
+  })
+})
 
 function fakeChild(exitCode: number | null = null) {
   const kill = vi.fn()

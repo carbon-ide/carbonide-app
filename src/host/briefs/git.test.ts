@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createGitHistory, resolveGit } from './git'
+import { createGitHistory, findGitDir, gitHeadStamp, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -15,6 +16,75 @@ describe('finding git', () => {
     expect(resolveGit({ Path: tools }, 'win32')).toBe(join(tools, 'git.exe'))
     expect(resolveGit({ PATH: '.;;bin' }, 'win32')).toBeNull()
     expect(resolveGit({}, 'linux')).toBe('git')
+  })
+})
+
+describe('finding the git directory', () => {
+  it('does not follow a .git file that is too large', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-git-file-'))
+    put(root, 'elsewhere/HEAD', 'ref: refs/heads/main\n')
+    put(root, '.git', 'gitdir: elsewhere\n')
+    // Git refuses this folder because it is not a whole repository, so the file is read here.
+    expect(await findGitDir(root)).toBe(join(root, 'elsewhere'))
+    put(root, '.git', `gitdir: elsewhere\n${'a'.repeat(1024 * 1024)}`)
+    expect(await findGitDir(root)).toBeNull()
+  })
+})
+
+describe('noticing that HEAD moved', () => {
+  it('looks at the tables of a worktree and at those of the main git directory', () => {
+    // Written by hand, because git before 2.45 does not know the reftable format.
+    const main = mkdtempSync(join(tmpdir(), 'carbonide-reftable-'))
+    const gitDir = join(main, 'worktrees/tree')
+    put(gitDir, 'HEAD', 'ref: refs/heads/.invalid\n')
+    put(gitDir, 'commondir', '../..\n')
+    put(gitDir, 'reftable/tables.list', '0x01-0x01-aaaaaaaa.ref\n')
+    put(main, 'reftable/tables.list', '0x01-0x01-aaaaaaaa.ref\n')
+    const first = gitHeadStamp(gitDir)
+    put(main, 'reftable/tables.list', '0x01-0x02-bbbbbbbb.ref\n')
+    const second = gitHeadStamp(gitDir)
+    put(gitDir, 'reftable/tables.list', '0x01-0x02-cccccccc.ref\n')
+    expect(new Set([first, second, gitHeadStamp(gitDir)]).size).toBe(3)
+  })
+
+  it('reads the branch that HEAD names, but never a file outside the git directory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-escape-'))
+    const gitDir = join(root, '.git')
+    put(gitDir, 'refs/heads/main', 'inside')
+    put(root, 'outside', 'outside')
+    put(gitDir, 'HEAD', 'ref: refs/heads/main\n')
+    expect(gitHeadStamp(gitDir)).toMatch(/\|inside$/)
+    put(gitDir, 'HEAD', 'ref: refs/../../outside\n')
+    expect(gitHeadStamp(gitDir)).toMatch(/\|$/)
+  })
+
+  it('does not read a branch that is too large', () => {
+    const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-large-'))
+    put(gitDir, 'HEAD', 'ref: refs/heads/main\n')
+    put(gitDir, 'refs/heads/main', 'a'.repeat(1024 * 1024 + 1))
+    expect(gitHeadStamp(gitDir)).toMatch(/\|$/)
+  })
+
+  it('does not read a file that is too large through a symlinked folder', () => {
+    const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-linked-'))
+    const elsewhere = mkdtempSync(join(tmpdir(), 'carbonide-elsewhere-'))
+    put(gitDir, 'refs/heads/other', '')
+    symlinkSync(elsewhere, join(gitDir, 'refs/heads/x'), 'junction')
+    put(gitDir, 'HEAD', 'ref: refs/heads/x/main\n')
+    put(elsewhere, 'main', 'a'.repeat(1024 * 1024))
+    expect(gitHeadStamp(gitDir)).toMatch(/\|a+$/)
+    put(elsewhere, 'main', 'a'.repeat(1024 * 1024 + 1))
+    expect(gitHeadStamp(gitDir)).toMatch(/\|$/)
+  })
+
+  it.skipIf(process.platform === 'win32')('does not wait for a file that is not a regular one', () => {
+    const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-pipe-'))
+    put(gitDir, 'HEAD', 'ref: refs/heads/main\n')
+    put(gitDir, 'refs/heads/other', '')
+    put(gitDir, 'reftable/other', '')
+    // A blocking read of a pipe that nobody writes to would never return.
+    execFileSync('mkfifo', [join(gitDir, 'refs/heads/main'), join(gitDir, 'reftable/tables.list')])
+    expect(gitHeadStamp(gitDir)).toBe('|ref: refs/heads/main|||')
   })
 })
 

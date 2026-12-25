@@ -1,5 +1,8 @@
 export const BRIEF_STATUSES = ['missing', 'current', 'stale'] as const
 
+/** The longest line a brief may have, in characters. */
+export const BRIEF_LINE_LIMIT = 60
+
 export type BriefStatus = (typeof BRIEF_STATUSES)[number]
 
 export type NodeBrief = {
@@ -14,8 +17,23 @@ export type BriefSnapshot = {
   settled: boolean
   /** Keyed by node id and group id. */
   briefs: Record<string, NodeBrief>
+  /** Ids from `briefs` whose cards say that the brief is out of date or missing. */
+  marks: string[]
+  /** Grows with every snapshot of one host, so a late one can be told from a newer one. */
+  revision: number
   /** Lines for the console, such as brief files that were left alone. */
   notices: string[]
+}
+
+/** What is wrong with a line, or null when it can be shown. */
+export function briefLineProblem(line: unknown): string | null {
+  if (typeof line !== 'string' || line.trim().length === 0) {
+    return 'needs a line of text'
+  }
+  if (/[\p{Cc}\u2028\u2029]/u.test(line)) {
+    return 'must be a single line'
+  }
+  return [...line].length > BRIEF_LINE_LIMIT ? `is longer than ${BRIEF_LINE_LIMIT} characters` : null
 }
 
 function isNodeBrief(value: unknown): value is NodeBrief {
@@ -25,7 +43,7 @@ function isNodeBrief(value: unknown): value is NodeBrief {
   const brief = value as NodeBrief
   return (
     (BRIEF_STATUSES as readonly unknown[]).includes(brief.status) &&
-    (brief.line === null || typeof brief.line === 'string')
+    (brief.status === 'missing' ? brief.line === null : briefLineProblem(brief.line) === null)
   )
 }
 
@@ -44,6 +62,13 @@ export function isBriefSnapshot(value: unknown): value is BriefSnapshot {
     typeof snapshot.briefs === 'object' &&
     !Array.isArray(snapshot.briefs) &&
     Object.values(snapshot.briefs).every(isNodeBrief) &&
+    Array.isArray(snapshot.marks) &&
+    snapshot.marks.every(
+      (id) =>
+        typeof id === 'string' && Object.hasOwn(snapshot.briefs, id) && snapshot.briefs[id]?.status !== 'current'
+    ) &&
+    Number.isInteger(snapshot.revision) &&
+    snapshot.revision > 0 &&
     Array.isArray(snapshot.notices) &&
     snapshot.notices.every((notice) => typeof notice === 'string')
   )

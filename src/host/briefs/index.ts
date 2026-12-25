@@ -32,15 +32,18 @@ import {
   checkGitBusy,
   createGitHistory,
   findGitDir,
+  gitHead,
   gitHeadStamp,
   gitIgnoresBriefs,
   gitSignature,
   waitForIndexLock,
   type FileVersion
 } from './git'
+import { createBriefMarks, type MarkPlace } from './marks'
 import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type StoredBriefs } from './store'
 
 const CLEANUP_DELAY_MS = 30000
+const MARK_DELAY_MS = 30000
 const GIT_POLL_MS = 1000
 const GIT_RETRY_MS = 30000
 const FILES_PER_TURN = 25
@@ -64,10 +67,14 @@ export type BriefIndexOptions = {
   /** Called after git finished an update. The caller decides whether the graph has to load first. */
   onGitMoved: () => void
   cleanupDelayMs?: number
+  /** How long code has to stay unchanged before a stale or missing brief is marked. */
+  markDelayMs?: number
   gitPollMs?: number
 }
 
 export type BriefIndex = {
+  /** Paths below the project root whose source just changed. The next `refresh` takes them into account. */
+  sourcesChanged: (paths: readonly string[]) => void
   /** `graphLoaded` says whether the newest load of the graph worked. Briefs only move or go after one that did. */
   refresh: (graphLoaded?: boolean) => Promise<void>
   /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
@@ -105,8 +112,13 @@ type GraphIndex = {
   unreadable: readonly string[]
 }
 
+/** Shared by all projects of this host, so a snapshot of the previous project is always the older one. */
+let revision = 0
+
 export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const { root } = options
+  const marks = createBriefMarks(options.markDelayMs ?? MARK_DELAY_MS)
+  let markTimer: ReturnType<typeof setTimeout> | undefined
   const cleanupDelayMs = options.cleanupDelayMs ?? CLEANUP_DELAY_MS
   const history = createGitHistory(root)
   /**
@@ -158,13 +170,22 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     signature = gitDir ? gitSignature(gitDir, conflicts !== false) : ''
   }
 
-  async function gitBusy(): Promise<boolean> {
+  /** `unknown` means that no update was seen, but git could not check for conflicts. */
+  async function gitActivity(): Promise<'idle' | 'updating' | 'unknown'> {
     if (!gitDir) {
-      return false
+      return 'idle'
     }
     const state = await checkGitBusy(root, gitDir)
     conflicts = state.conflicts
-    return state.busy
+    if (state.updating) {
+      return 'updating'
+    }
+    return state.busy ? 'unknown' : 'idle'
+  }
+
+  /** Whether writing has to wait. That is also so when git cannot tell. */
+  async function gitBusy(): Promise<boolean> {
+    return (await gitActivity()) !== 'idle'
   }
 
   function hashesOf(path: string, id: string, text: string): SourceFileHashes {
@@ -208,6 +229,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     })
   }
 
+  /** Hashes of a version that was read while the project is open, from git or from disk. */
+  function knownHashes(key: string): SourceFileHashes | undefined {
+    return hashes.get(key) ?? seenHashes(key)
+  }
+
   function refresh(loaded?: boolean): Promise<void> {
     graphLoaded = loaded ?? graphLoaded
     if (closed) {
@@ -227,7 +253,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         await pass()
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'unknown error'
-        publish(latest?.briefs ?? {}, false, [`Briefs could not be read: ${reason}`])
+        publish(latest?.briefs ?? {}, latest?.marks ?? [], false, [`Briefs could not be read: ${reason}`])
       }
     }
   }
@@ -293,14 +319,32 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
 
-    const briefs = markAll(shown.graph, stored, graph, readSource, old.committed)
+    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old)
     for (const [path, problem] of stored.problems) {
       notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
     }
     if (ignored) {
       notices.push(`Git ignores ${CARBON_DIR}/ in this project, so teammates will not get its briefs.`)
     }
-    publish(briefs, !(await gitBusy()), notices.sort())
+    // HEAD comes first, so an update that starts in between is still seen as one.
+    const head = gitDir ? await gitHead(root) : null
+    const activity = await gitActivity()
+    const settled = activity === 'idle'
+    if (closed) {
+      return
+    }
+    const { marked, wait } = marks.update([...places.values()], {
+      // Marks write nothing, so they only wait for an update that was really seen. Git may never run here.
+      settled: activity !== 'updating',
+      head
+    })
+    clearTimeout(markTimer)
+    if (wait !== null) {
+      markTimer = setTimeout(() => void refresh(), wait)
+      markTimer.unref?.()
+    }
+    const markedIds = Object.keys(briefs).filter((id) => marked.has(places.get(id)?.key ?? ''))
+    publish(briefs, markedIds, settled, notices.sort())
     if (gitDir && conflicts === null && !closed) {
       // Nothing in the project changes when git works again, so ask once more later.
       clearTimeout(cleanupTimer)
@@ -309,15 +353,21 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
   }
 
-  function publish(briefs: Record<string, NodeBrief>, settled: boolean, notices: string[]): void {
-    const next: BriefSnapshot = { root, hostId: options.hostId, settled, briefs, notices }
+  function publish(
+    briefs: Record<string, NodeBrief>,
+    markedIds: string[],
+    settled: boolean,
+    notices: string[]
+  ): void {
+    const next = { root, hostId: options.hostId, settled, briefs, marks: markedIds, notices }
     const text = JSON.stringify(next)
     if (closed || text === latestText) {
       return
     }
-    latest = next
+    revision += 1
+    latest = { ...next, revision }
     latestText = text
-    options.publish(next)
+    options.publish(latest)
   }
 
   /** Hashes of the committed versions that briefs in changed files were written for. */
@@ -375,32 +425,64 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { committed, unknown }
   }
 
-  function markAll(
+  /** The brief of each node and group, and the place it comes from. */
+  function readStatuses(
     graph: Graph,
     stored: StoredBriefs,
     index: GraphIndex,
     readSource: ReadSource,
-    committed: ReadonlyMap<string, SourceFileHashes>
-  ): Record<string, NodeBrief> {
-    const marks: Array<[string, NodeBrief]> = []
+    old: OldVersions
+  ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace> } {
+    const briefs: Array<[string, NodeBrief]> = []
+    const places = new Map<string, MarkPlace>()
     for (const node of graph.nodes) {
       const path = node.file
       if (!path) {
         continue
       }
-      const brief = getBrief(storedDoc(stored, { kind: 'file', path }), node.symbol)
+      const target: BriefTarget = { kind: 'file', path }
+      const brief = getBrief(storedDoc(stored, target), node.symbol)
       const source: Source = brief ? readSource(path) : { status: 'missing' }
-      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () => {
-        const old = brief && committed.get(versionKey(path, brief.inputHash))
-        return !!old && source.status === 'ok' && sameCode(old, hashesOf(path, source.id, source.text), node.symbol)
+      const isSame = (version: SourceFileHashes | undefined): boolean =>
+        !!version &&
+        source.status === 'ok' &&
+        sameCode(version, hashesOf(path, source.id, source.text), node.symbol)
+      const key = brief ? versionKey(path, brief.inputHash) : ''
+      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () =>
+        isSame(old.committed.get(key))
+      )
+      let markStatus: MarkPlace['status'] = !brief && isBlocked(stored, target) ? 'unknown' : status
+      if (brief && status === 'stale' && old.unknown.has(key)) {
+        // Git failed, which does not prove that this code changed. A version seen before can still tell.
+        const version = knownHashes(key)
+        markStatus = !version ? 'unknown' : isSame(version) ? 'current' : 'stale'
+      }
+      if (source.status === 'unreadable') {
+        markStatus = 'unreadable'
+      }
+      briefs.push([node.id, { status, line: brief?.line ?? null }])
+      places.set(node.id, {
+        key: placeKey(path, node.symbol),
+        status: markStatus,
+        path,
+        version: ''
       })
-      marks.push([node.id, { status, line: brief?.line ?? null }])
     }
     for (const [id, inputHash] of index.groups) {
-      const brief = getBrief(storedDoc(stored, { kind: 'group', id }), null)
-      marks.push([id, { status: briefStatus(brief, inputHash), line: brief?.line ?? null }])
+      const target: BriefTarget = { kind: 'group', id }
+      const brief = getBrief(storedDoc(stored, target), null)
+      const status = briefStatus(brief, inputHash)
+      briefs.push([id, { status, line: brief?.line ?? null }])
+      places.set(id, {
+        key: id,
+        // Code that cannot be read can make this mark wrong for a while. That is accepted, it is only a hint.
+        status: !brief && isBlocked(stored, target) ? 'unknown' : status,
+        path: null,
+        version: inputHash
+      })
     }
-    return Object.fromEntries(marks.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+    briefs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    return { briefs: Object.fromEntries(briefs), places }
   }
 
   /**
@@ -698,6 +780,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
   return {
     refresh,
+    sourcesChanged: marks.filesChanged,
     graphLoading: () => {
       graphLoaded = false
     },
@@ -707,6 +790,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       closed = true
       clearInterval(pollTimer)
       clearTimeout(cleanupTimer)
+      clearTimeout(markTimer)
     }
   }
 }
