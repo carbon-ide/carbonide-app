@@ -1395,6 +1395,35 @@ describe('git operations', () => {
     expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
   })
 
+  it.skipIf(process.platform === 'win32')('asks git again where the repository is after only that check failed', async () => {
+    const top = realpathSync(conflicted())
+    expect(() => git(top, 'merge', 'other')).toThrow()
+    const root = join(top, 'packages/web')
+    put(root, 'package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(root, 'app/page.tsx', 'export default function Page() { return null }\n')
+    put(root, GREET_PATH, GREET)
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', top)
+    interruptGit('*absolute-git-dir*', 1, 'exit 128')
+    // The search on disk finds the repository above, which git may not use. Only the retry can correct that.
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+    expect(index.snapshot()?.settled).toBe(false)
+    await waitFor(() => index.snapshot()?.settled === true)
+    const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+    expect(await index.save(request)).toEqual({ ok: true, kept: [] })
+  })
+
+  it.skipIf(process.platform === 'win32')('looks at HEAD again on its own when only that check failed', async () => {
+    const root = makeProject()
+    commitAll(root)
+    // Without the poll, only the retry can start another pass.
+    const index = await open(root, 60000, undefined, 50, { gitPollMs: 60000, gitRetryMs: 50 })
+    git(root, 'commit', '-q', '--allow-empty', '-m', 'Empty')
+    interruptGit('*symbolic-ref*', 1, 'exit 128')
+    await index.refresh()
+    expect(index.snapshot()?.marks).toEqual([])
+    await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+  })
+
   it('sees conflicts outside a project that is a folder of the repository', async () => {
     const root = conflicted()
     put(root, 'packages/web/package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
