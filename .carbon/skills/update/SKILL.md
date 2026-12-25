@@ -12,7 +12,7 @@ A brief is one short line that says what a piece of code is for. Carbonide shows
 For each code file, MDX file, or stylesheet that code imports, that you changed:
 
 1. Write or confirm the brief of the file itself.
-2. Write or confirm one brief for each top-level function, class or method whose code changed. Leave out functions inside other functions, constructors, getters, setters, and callbacks passed to other calls. MDX files and stylesheets have only the file's brief.
+2. Write or confirm one brief for each top-level function, class or method whose code changed. Leave out functions inside other functions, constructors, getters, setters, class fields that hold a function (`onClick = () => {}`), and callbacks passed to other calls. MDX files and stylesheets have only the file's brief.
 3. Confirm every other saved brief of the file that still holds. If one no longer holds, write a new line for it.
 
 Step 3 matters even though that code did not change. Without it, those briefs can show as out of date.
