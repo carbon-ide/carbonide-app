@@ -1,0 +1,474 @@
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { BriefSnapshot } from '../../shared/briefs'
+import type { Graph } from '../../shared/graph'
+import { loadCompiledProject } from '../compilers'
+import { inventory } from '../graph/discover'
+import { createBriefIndex, type BriefIndex } from './index'
+import {
+  GREET,
+  GREET_DRAFTS,
+  briefFile,
+  commitAll,
+  git,
+  makeProject,
+  put,
+  waitFor,
+  writeBriefs
+} from './testkit'
+
+const GREET_PATH = 'lib/greet.ts'
+const FILE = `file:${GREET_PATH}`
+const HI = `fn:${GREET_PATH}::greet:0`
+const BYE = `fn:${GREET_PATH}::bye:0`
+const CHANGED = GREET.replace('"hi"', '"hello"')
+
+type Opened = BriefIndex & {
+  updates: BriefSnapshot[]
+  reload: () => Promise<void>
+  status: (id: string) => string | undefined
+}
+
+const indexes: BriefIndex[] = []
+
+afterEach(() => {
+  for (const index of indexes.splice(0)) {
+    index.close()
+  }
+})
+
+async function open(root: string, cleanupDelayMs = 60000): Promise<Opened> {
+  let shown: { graph: Graph; unreadable: string[] } | null = null
+  const updates: BriefSnapshot[] = []
+  const index = createBriefIndex({
+    root,
+    hostId: 'host-a',
+    graph: () => shown,
+    publish: (snapshot) => updates.push(snapshot),
+    onGitMoved: () => void index.refresh(),
+    cleanupDelayMs,
+    gitPollMs: 20
+  })
+  indexes.push(index)
+  const reload = async (): Promise<void> => {
+    const loaded = await loadCompiledProject(root)
+    if (!loaded.ok) {
+      throw new Error(loaded.error)
+    }
+    shown = loaded
+    await index.refresh(true)
+  }
+  await reload()
+  return { ...index, updates, reload, status: (id) => index.snapshot()?.briefs[id]?.status }
+}
+
+function read(root: string, path: string): string {
+  return readFileSync(join(root, path), 'utf8')
+}
+
+describe('saving briefs', () => {
+  it('leaves byte-identical files when the same briefs are saved twice', async () => {
+    const root = makeProject()
+    const index = await open(root)
+    const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+    expect(await index.save(request)).toEqual({ ok: true, kept: [] })
+    const first = read(root, briefFile(GREET_PATH))
+    const { mtimeMs } = statSync(join(root, briefFile(GREET_PATH)))
+    const updates = index.updates.length
+
+    expect(await index.save(request)).toEqual({ ok: true, kept: [] })
+    expect(read(root, briefFile(GREET_PATH))).toBe(first)
+    expect(statSync(join(root, briefFile(GREET_PATH))).mtimeMs).toBe(mtimeMs)
+    expect(index.updates).toHaveLength(updates)
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'Says hi' })
+    expect(readdirSync(join(root, '.carbon/briefs/files/lib'))).toEqual(['greet.ts.json'])
+  })
+
+  it('leaves the styling of a formatter alone', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const styled = JSON.stringify(JSON.parse(read(root, briefFile(GREET_PATH))), null, 4)
+    put(root, briefFile(GREET_PATH), styled)
+    const index = await open(root)
+    await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
+    expect(read(root, briefFile(GREET_PATH))).toBe(styled)
+  })
+
+  it('saves files with brackets in their names and groups', async () => {
+    const page = 'app/blog/[slug]/page.tsx'
+    const root = makeProject({ [page]: 'export default function Post() { return null }\n' })
+    const index = await open(root)
+    await index.save({ target: { kind: 'file', path: page }, drafts: { brief: { line: 'One post' } } })
+    await index.save({ target: { kind: 'group', id: 'feat:pages:blog' }, drafts: { brief: { line: 'The blog' } } })
+    expect(existsSync(join(root, '.carbon/briefs/files/app/blog/[slug]/page.tsx.json'))).toBe(true)
+    expect(existsSync(join(root, '.carbon/briefs/groups/feat/pages/blog.json'))).toBe(true)
+    expect(index.status(`file:${page}`)).toBe('current')
+    expect(index.snapshot()?.briefs['feat:pages:blog']).toEqual({ status: 'current', line: 'The blog' })
+  })
+
+  it('refuses a draft with a text field, a path outside the project, and an unknown target', async () => {
+    const root = makeProject()
+    const index = await open(root)
+    const drafts = { brief: { line: 'Greets', text: 'More' } } as never
+    expect((await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts })).ok).toBe(false)
+    const brief = { brief: { line: 'Greets' } }
+    expect((await index.save({ target: { kind: 'file', path: '../x.ts' }, drafts: brief })).ok).toBe(false)
+    expect((await index.save({ target: { kind: 'file', path: 'lib/no.ts' }, drafts: brief })).ok).toBe(false)
+    expect((await index.save({ target: { kind: 'group', id: 'cap:no' }, drafts: brief })).ok).toBe(false)
+    expect(existsSync(join(root, '.carbon'))).toBe(false)
+  })
+
+  it('refuses symlinked folders and files', async () => {
+    const root = makeProject()
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+    symlinkSync(outside, join(root, '.carbon'))
+    const index = await open(root)
+    const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+    expect((await index.save(request)).ok).toBe(false)
+    expect(readdirSync(outside)).toEqual([])
+    expect(index.snapshot()?.notices.join()).toContain('symlink')
+
+    unlinkSync(join(root, '.carbon'))
+    writeBriefs(root, 'app/page.tsx', { brief: { line: 'Home' } })
+    renameSync(join(root, briefFile('app/page.tsx')), join(outside, 'page.json'))
+    symlinkSync(join(outside, 'page.json'), join(root, briefFile('app/page.tsx')))
+    await index.refresh()
+    expect(index.status('file:app/page.tsx')).toBe('missing')
+    expect(index.snapshot()?.notices.join()).toContain('page.tsx.json is a symlink')
+  })
+
+  it('leaves conflicts and invalid files alone and names them', async () => {
+    const root = makeProject()
+    const conflict = '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> other\n'
+    put(root, briefFile(GREET_PATH), conflict)
+    put(root, briefFile('app/page.tsx'), '{ nope')
+    const index = await open(root, 0)
+    expect(index.snapshot()?.notices).toEqual([
+      `${briefFile('app/page.tsx')} is not valid JSON. It was left alone.`,
+      `${briefFile(GREET_PATH)} has conflict markers. It was left alone.`
+    ])
+    const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+    expect((await index.save(request)).ok).toBe(false)
+    expect(read(root, briefFile(GREET_PATH))).toBe(conflict)
+    expect(read(root, briefFile('app/page.tsx'))).toBe('{ nope')
+  })
+})
+
+describe('marking briefs', () => {
+  it('marks only the changed function and its file, and keeps a reformat current', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const index = await open(root)
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
+    expect(index.status('file:app/page.tsx')).toBe('missing')
+
+    put(root, GREET_PATH, `// A comment\n${GREET.replace('  return "hi"', "    return 'hi';")}`)
+    await index.refresh()
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
+
+    put(root, GREET_PATH, CHANGED)
+    await index.refresh()
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'current'])
+  })
+
+  it('stays current when only the line endings change', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    put(root, GREET_PATH, GREET.replaceAll('\n', '\r\n'))
+    const index = await open(root)
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
+  })
+
+  it('marks the whole file when the old version was never committed or there is no git', async () => {
+    const plain = makeProject()
+    const repository = makeProject()
+    commitAll(repository)
+    put(repository, GREET_PATH, GREET.replace('"bye"', '"see you"'))
+    // Staging stores the version in this clone only, so it must not count.
+    git(repository, 'add', '-A')
+    for (const root of [plain, repository]) {
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      const index = await open(root)
+      expect(index.status(BYE)).toBe('current')
+      put(root, GREET_PATH, CHANGED.replace('"bye"', '"see you"'))
+      await index.refresh()
+      expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'stale'])
+    }
+  })
+
+  it('marks the same briefs in two clones', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, GREET_PATH, CHANGED)
+    commitAll(root)
+    const clone = join(mkdtempSync(join(tmpdir(), 'carbonide-clone-')), 'clone')
+    git(root, 'clone', '-q', root, clone)
+    const [first, second] = [await open(root), await open(clone)]
+    expect(second.snapshot()?.briefs).toEqual(first.snapshot()?.briefs)
+    expect([FILE, HI, BYE].map(second.status)).toEqual(['stale', 'stale', 'current'])
+  })
+
+  it('marks a group when a member joins or leaves, not when one is edited', async () => {
+    const root = makeProject({ 'app/blog/page.tsx': 'export default function Blog() { return null }\n' })
+    const index = await open(root)
+    const blog = 'feat:pages:blog'
+    await index.save({ target: { kind: 'group', id: blog }, drafts: { brief: { line: 'The blog' } } })
+    put(root, 'app/blog/page.tsx', 'export default function Blog() { return 1 }\n')
+    await index.reload()
+    expect(index.status(blog)).toBe('current')
+    put(root, 'app/blog/new/page.tsx', 'export default function New() { return null }\n')
+    await index.reload()
+    expect(index.status(blog)).toBe('stale')
+    rmSync(join(root, 'app/blog/new'), { recursive: true })
+    await index.reload()
+    expect(index.status(blog)).toBe('current')
+  })
+
+  it('keeps a line a person wrote after the code changes', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
+    put(root, GREET_PATH, CHANGED)
+    const index = await open(root)
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words' })
+    const saved = await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
+    expect(saved).toEqual({ ok: true, kept: ['greet'] })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words' })
+    expect(index.status(FILE)).toBe('current')
+  })
+
+  it('says when git ignores the briefs', async () => {
+    const root = makeProject({ '.gitignore': '.carbon/\n' })
+    commitAll(root)
+    const index = await open(root)
+    expect(index.snapshot()?.notices).toEqual([
+      'Git ignores .carbon/ in this project, so teammates will not get its briefs.'
+    ])
+  })
+
+  it('never lists .carbon files in the inventory', () => {
+    const root = makeProject({ 'packages/web/.carbon/briefs/files/a.ts.json': '{}' })
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    expect(inventory(root).files.filter((path) => path.includes('.carbon'))).toEqual([])
+  })
+})
+
+describe('moving briefs', () => {
+  it('moves the briefs of a moved file, with and without git', async () => {
+    for (const commit of [true, false]) {
+      const root = makeProject()
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      if (commit) {
+        commitAll(root)
+      }
+      const index = await open(root)
+      renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+      await index.reload()
+      expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+      expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+      expect(index.status('file:lib/hello.ts')).toBe('current')
+    }
+  })
+
+  it('moves the brief of a renamed function, also before its first commit', async () => {
+    for (const commit of [true, false]) {
+      const root = makeProject()
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      if (commit) {
+        commitAll(root)
+      }
+      const index = await open(root)
+      put(root, GREET_PATH, GREET.replace('greet', 'welcome'))
+      await index.reload()
+      const renamed = `fn:${GREET_PATH}::welcome:0`
+      expect(index.snapshot()?.briefs[renamed]).toEqual({ status: 'current', line: 'Says hi' })
+      expect(read(root, briefFile(GREET_PATH))).not.toContain('"greet"')
+    }
+  })
+
+  it('moves nothing when two places match', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const index = await open(root)
+    const before = read(root, briefFile(GREET_PATH))
+    rmSync(join(root, GREET_PATH))
+    put(root, 'lib/one.ts', GREET)
+    put(root, 'lib/two.ts', GREET)
+    await index.reload()
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+    expect(index.status('file:lib/one.ts')).toBe('missing')
+    expect(index.status('file:lib/two.ts')).toBe('missing')
+  })
+})
+
+describe('removing briefs', () => {
+  it('removes the brief of deleted code only after the delay', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const index = await open(root, 300)
+    put(root, GREET_PATH, 'export function greet() {\n  return "hi"\n}\n')
+    await index.reload()
+    expect(read(root, briefFile(GREET_PATH))).toContain('Says bye')
+    await waitFor(() => !read(root, briefFile(GREET_PATH)).includes('Says bye'))
+    expect(read(root, briefFile(GREET_PATH))).toContain('Says hi')
+
+    rmSync(join(root, GREET_PATH))
+    await index.reload()
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(true)
+    await waitFor(() => !existsSync(join(root, briefFile(GREET_PATH))))
+  })
+
+  it('keeps briefs after a failed load and while the file has syntax errors', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 0)
+    put(root, GREET_PATH, 'export function greet( {\n')
+    await index.reload()
+    await index.refresh()
+    expect(read(root, briefFile(GREET_PATH))).toContain('Says bye')
+    rmSync(join(root, GREET_PATH))
+    await index.refresh(false)
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(true)
+    await index.refresh(true)
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+  })
+
+  it('never removes the brief of a file that cannot be read', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      return
+    }
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 0)
+    for (const path of [GREET_PATH, 'lib']) {
+      const mode = statSync(join(root, path)).mode
+      chmodSync(join(root, path), 0)
+      try {
+        await index.reload()
+        await index.refresh()
+      } finally {
+        chmodSync(join(root, path), mode)
+      }
+      expect(read(root, briefFile(GREET_PATH))).toContain('Says bye')
+    }
+  })
+
+  it('keeps briefs when a branch is switched and switched back', async () => {
+    const root = makeProject()
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'without')
+    rmSync(join(root, GREET_PATH))
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const before = read(root, briefFile(GREET_PATH))
+    const index = await open(root, 400)
+
+    git(root, 'switch', '-q', 'without')
+    await index.reload()
+    git(root, 'switch', '-q', 'main')
+    await index.reload()
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+    expect(index.status(HI)).toBe('current')
+  })
+})
+
+describe('git operations', () => {
+  function conflicted(): string {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'other')
+    put(root, GREET_PATH, CHANGED)
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hey"'))
+    commitAll(root)
+    return root
+  }
+
+  for (const place of ['checkout', 'worktree'] as const) {
+    for (const operation of ['merge', 'rebase', 'cherry-pick'] as const) {
+      it(`writes nothing during a ${operation} in a ${place}, and settles when it is finished`, async () => {
+        const main = conflicted()
+        let root = main
+        if (place === 'worktree') {
+          root = join(mkdtempSync(join(tmpdir(), 'carbonide-worktree-')), 'tree')
+          git(main, 'worktree', 'add', '-q', '-b', 'tree', root)
+        }
+        const index = await open(root, 0)
+        expect(index.snapshot()?.settled).toBe(true)
+        expect(() => git(root, operation, 'other')).toThrow()
+
+        put(root, GREET_PATH, 'export function greet() {\n  return "both"\n}\n')
+        const before = read(root, briefFile(GREET_PATH))
+        await index.reload()
+        await index.refresh()
+        expect(index.snapshot()?.settled).toBe(false)
+        const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+        expect((await index.save(request)).ok).toBe(false)
+        expect(read(root, briefFile(GREET_PATH))).toBe(before)
+
+        git(root, 'add', '-A')
+        git(root, operation, '--continue')
+        // Nothing in the working tree changes here. The index has to notice git itself.
+        await waitFor(() => index.snapshot()?.settled === true)
+        expect(index.status(HI)).toBe('stale')
+        expect(read(root, briefFile(GREET_PATH))).not.toContain('Says bye')
+      })
+    }
+  }
+
+  it('marks new source as missing and matching briefs as current after a pull', async () => {
+    const upstream = makeProject()
+    commitAll(upstream)
+    const root = join(mkdtempSync(join(tmpdir(), 'carbonide-pull-')), 'clone')
+    git(upstream, 'clone', '-q', upstream, root)
+    const index = await open(root)
+
+    put(upstream, 'lib/extra.ts', 'export function extra() { return 1 }\n')
+    writeBriefs(upstream, GREET_PATH, GREET_DRAFTS)
+    commitAll(upstream)
+    git(root, 'pull', '-q', '--ff-only')
+    await index.reload()
+    expect(index.status('file:lib/extra.ts')).toBe('missing')
+    expect(index.status('fn:lib/extra.ts::extra:0')).toBe('missing')
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
+    expect(index.snapshot()?.settled).toBe(true)
+
+    put(upstream, GREET_PATH, CHANGED)
+    commitAll(upstream)
+    git(root, 'pull', '-q', '--ff-only')
+    await index.reload()
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'current'])
+    expect(git(root, 'status', '--porcelain')).toBe('')
+  })
+
+  it('leaves the git index alone when it saves', async () => {
+    const root = makeProject()
+    commitAll(root)
+    const index = await open(root)
+    await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
+    expect(git(root, 'status', '--porcelain')).toBe('?? .carbon/\n')
+    expect(git(root, 'rev-list', '--count', 'HEAD').trim()).toBe('1')
+  })
+})

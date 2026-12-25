@@ -3,6 +3,7 @@
  * so it must not import Electron, TypeScript, or anything that touches the disk.
  */
 import { createHash } from 'node:crypto'
+import type { BriefStatus } from '../../shared/briefs'
 
 export const CARBON_DIR = '.carbon'
 export const BRIEFS_DIR = '.carbon/briefs'
@@ -24,8 +25,6 @@ export type BriefDoc = {
 }
 
 export type BriefTarget = { kind: 'file'; path: string } | { kind: 'group'; id: string }
-
-export type BriefStatus = 'missing' | 'current' | 'stale'
 
 export type BriefDrafts = {
   brief?: { line: string }

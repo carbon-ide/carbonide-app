@@ -1,0 +1,184 @@
+import { spawn } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { BRIEFS_DIR } from './format'
+
+const GIT_TIMEOUT_MS = 30000
+
+/** Files and folders git keeps in the git directory until the operation is finished or aborted. */
+const OPERATION_MARKERS = [
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'rebase-merge',
+  'rebase-apply',
+  'sequencer'
+]
+
+function startGit(root: string, args: readonly string[]): ReturnType<typeof spawn> {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }
+  // These would point git at another repository than the opened project.
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) {
+    delete env[name]
+  }
+  return spawn('git', ['-c', 'core.fsmonitor=false', ...args], {
+    cwd: root,
+    env,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    timeout: GIT_TIMEOUT_MS,
+    windowsHide: true
+  })
+}
+
+/** Runs a git command that only reads. The code is null when git could not run or was stopped. */
+function runGit(
+  root: string,
+  args: readonly string[],
+  input = ''
+): Promise<{ code: number | null; output: Buffer }> {
+  return new Promise((resolve) => {
+    const child = startGit(root, args)
+    const chunks: Buffer[] = []
+    child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk))
+    child.on('error', () => resolve({ code: null, output: Buffer.alloc(0) }))
+    child.on('close', (code) => resolve({ code, output: Buffer.concat(chunks) }))
+    child.stdin?.on('error', () => undefined)
+    child.stdin?.end(input)
+  })
+}
+
+async function readLine(root: string, args: readonly string[]): Promise<string | null> {
+  const { code, output } = await runGit(root, args)
+  return code === 0 ? output.toString('utf8').replace(/\r?\n$/, '') : null
+}
+
+/** The git directory of this checkout. A worktree has its own. Null when the project does not use git. */
+export function findGitDir(root: string): Promise<string | null> {
+  return readLine(root, ['rev-parse', '--absolute-git-dir'])
+}
+
+export function gitOperationInProgress(gitDir: string): boolean {
+  return OPERATION_MARKERS.some((name) => existsSync(join(gitDir, name)))
+}
+
+/** Git holds this lock while it updates the index and the files of a checkout. */
+export function gitIndexLocked(gitDir: string): boolean {
+  return existsSync(join(gitDir, 'index.lock'))
+}
+
+/** Changes when an operation starts or ends, and when HEAD moves for any reason. */
+export function gitSignature(gitDir: string): string {
+  let head = ''
+  try {
+    const stat = statSync(join(gitDir, 'logs', 'HEAD'))
+    head = `${stat.mtimeMs}:${stat.size}`
+  } catch {
+    // A repository without commits has no log yet.
+  }
+  return `${gitOperationInProgress(gitDir)}:${gitIndexLocked(gitDir)}:${head}`
+}
+
+export async function gitIgnoresBriefs(root: string): Promise<boolean> {
+  const { code } = await runGit(root, ['check-ignore', '-q', '--', `${BRIEFS_DIR}/files/probe.ts.json`])
+  return code === 0
+}
+
+/**
+ * Finds old versions of files by blob id. Only versions in the history of HEAD count. A version
+ * that was staged but never committed exists in one clone only, and clones must agree.
+ */
+export function createGitHistory(root: string): {
+  committed: (ids: Iterable<string>) => Promise<ReadonlySet<string>>
+  read: (ids: Iterable<string>) => Promise<Map<string, string>>
+} {
+  let head: string | null = null
+  let known = new Map<string, boolean>()
+
+  return {
+    committed: async (ids) => {
+      const wanted = new Set(ids)
+      if (wanted.size === 0) {
+        return wanted
+      }
+      const current = await readLine(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+      if (!current) {
+        return new Set()
+      }
+      if (current !== head) {
+        head = current
+        known = new Map()
+      }
+      const unknown = new Set([...wanted].filter((id) => !known.has(id)))
+      if (unknown.size > 0) {
+        const { found, complete } = await findInHistory(root, current, unknown)
+        for (const id of unknown) {
+          if (found.has(id)) {
+            known.set(id, true)
+          } else if (complete) {
+            known.set(id, false)
+          }
+        }
+      }
+      return new Set([...wanted].filter((id) => known.get(id)))
+    },
+    read: async (ids) => {
+      const texts = new Map<string, string>()
+      const list = [...new Set(ids)]
+      if (list.length === 0) {
+        return texts
+      }
+      const { output } = await runGit(root, ['cat-file', '--batch'], `${list.join('\n')}\n`)
+      let offset = 0
+      while (offset < output.length) {
+        const end = output.indexOf(0x0a, offset)
+        if (end < 0) {
+          break
+        }
+        const [id, type, size] = output.toString('utf8', offset, end).split(' ')
+        offset = end + 1
+        if (size === undefined) {
+          continue
+        }
+        const length = Number(size)
+        if (id && type === 'blob' && offset + length <= output.length) {
+          texts.set(id, output.toString('utf8', offset, offset + length))
+        }
+        offset += length + 1
+      }
+      return texts
+    }
+  }
+}
+
+function findInHistory(
+  root: string,
+  head: string,
+  ids: ReadonlySet<string>
+): Promise<{ found: Set<string>; complete: boolean }> {
+  return new Promise((resolve) => {
+    const child = startGit(root, ['rev-list', '--objects', '--no-object-names', head])
+    const found = new Set<string>()
+    let code: number | null = null
+    child.stdin?.on('error', () => undefined)
+    child.stdin?.end()
+    child.on('error', () => resolve({ found, complete: false }))
+    if (!child.stdout) {
+      return
+    }
+    const lines = createInterface({ input: child.stdout })
+    lines.on('line', (line) => {
+      if (ids.has(line)) {
+        found.add(line)
+        if (found.size === ids.size) {
+          child.kill()
+        }
+      }
+    })
+    const linesDone = new Promise<void>((done) => lines.once('close', done))
+    child.on('close', (exitCode) => {
+      code = exitCode
+      void linesDone.then(() => resolve({ found, complete: code === 0 || found.size === ids.size }))
+    })
+  })
+}
