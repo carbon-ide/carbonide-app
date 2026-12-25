@@ -163,6 +163,44 @@ describe('createSessionHost', () => {
     await host.close()
   })
 
+  it('waits for a running rewind before it closes', async () => {
+    let finishRewind: () => void = () => undefined
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter({ ...FAKE_CAPABILITIES, rewind: true }),
+          rewind: () =>
+            new Promise((resolve) => {
+              finishRewind = () => resolve({ changed: ['app/page.tsx'], skipped: 0 })
+            })
+        }
+      ]
+    })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'Edit',
+      permissionMode: 'supervised'
+    })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.cancel(started.sessionId)
+    await waitFor(events, (event) => event.type === 'session.ended')
+
+    const rewound = host.rewind(started.sessionId, 'checkpoint')
+    let closed = false
+    const closing = host.close().then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(closed).toBe(false)
+    finishRewind()
+    await closing
+    await expect(rewound).resolves.toMatchObject({ ok: true, changed: ['app/page.tsx'] })
+  })
+
   it('lists honest capabilities and does not start a session after a project change', async () => {
     const host = createSessionHost({
       adapters: [createFakeAdapter()],

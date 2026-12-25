@@ -57,7 +57,7 @@ export type SessionHost = {
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
-  /** Cancels every session. Resolves when they have all ended, or after a few seconds if one does not. */
+  /** Cancels every session and lets a rewind finish. Resolves when all are done, or after a few seconds if one is not. */
   close: () => Promise<void>
   stopSessionsIn: (root: string) => void
   nextRunId: () => number
@@ -149,14 +149,22 @@ export function createSessionHost(
   let started = 0
   let nextRunId = 1
 
-  function release(sessionId: string): void {
-    sessions.delete(sessionId)
-    if (sessions.size === 0) {
+  function isIdle(): boolean {
+    return sessions.size === 0 && rewinding.size === 0
+  }
+
+  function notifyIdle(): void {
+    if (isIdle()) {
       for (const resolve of idleWaiters) {
         resolve()
       }
       idleWaiters.clear()
     }
+  }
+
+  function release(sessionId: string): void {
+    sessions.delete(sessionId)
+    notifyIdle()
   }
 
   function publish(event: AdapterEvent): void {
@@ -441,6 +449,7 @@ export function createSessionHost(
         }
       } finally {
         rewinding.delete(sessionId)
+        notifyIdle()
       }
     },
     steer: (sessionId, prompt, attachments = []) => {
@@ -516,7 +525,7 @@ export function createSessionHost(
     startedSessionCount: () => started,
     close: async () => {
       stopLiveSessions(sessions, () => true)
-      if (sessions.size === 0) {
+      if (isIdle()) {
         return
       }
       await new Promise<void>((resolve) => {
