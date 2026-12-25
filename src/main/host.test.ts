@@ -70,6 +70,43 @@ describe('createHostRuntime', () => {
     expect(children).toHaveLength(2)
   })
 
+  it('asks the host to shut down, and kills it only when it does not exit in time', async () => {
+    vi.useFakeTimers()
+    try {
+      const children: FakeChild[] = []
+      const runtime = createHostRuntime({
+        fork: () => {
+          const child = new FakeChild()
+          children.push(child)
+          return child
+        },
+        createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never })
+      })
+
+      runtime.start()
+      const stopped = vi.fn()
+      void runtime.stop().then(stopped)
+      void runtime.stop().then(stopped)
+      expect(children[0]?.posted.at(-1)?.message).toEqual({ type: HOST_MESSAGE.shutdown })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(stopped).not.toHaveBeenCalled()
+      children[0]?.emit('exit', 0)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stopped).toHaveBeenCalledTimes(2)
+      expect(children[0]?.killed).toBe(false)
+      expect(children).toHaveLength(1)
+
+      runtime.start()
+      const forced = runtime.stop()
+      await vi.advanceTimersByTimeAsync(8000)
+      await forced
+      expect(children[1]?.killed).toBe(true)
+      expect(children).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reopens the active project after the host restarts', async () => {
     const children: FakeChild[] = []
     const ports: FakePort[] = []

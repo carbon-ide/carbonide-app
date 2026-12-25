@@ -1,4 +1,5 @@
 import * as ts from 'typescript'
+import { detachFromSource } from './detach'
 import { declarationDoc, fileHeaderDoc } from './docs'
 
 export type ParsedFn = {
@@ -28,7 +29,12 @@ export type ParsedFile = {
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
 
+/** The result shares no text with `source`, so keeping it does not keep the source in memory. */
 export function parseFile(path: string, source: string): ParsedFile {
+  return detachFromSource(parseSource(path, source))
+}
+
+function parseSource(path: string, source: string): ParsedFile {
   const kind = scriptKind(path)
   const sourceFile =
     kind === undefined ? undefined : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)

@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { relativeInventoryPath } from '../../graph/discover'
-import { sourceHash } from '../../graph/sourceHash'
+import { HASH_TEXT_LIMIT, sourceHash } from '../../graph/sourceHash'
 import { loadProject } from './load'
 import { structuralNodes } from './routes'
 
@@ -670,6 +670,28 @@ describe('loadProject', () => {
     expect(loaded.hashes?.().files['app/small.css']).toEqual(expect.any(String))
     expect(loaded.hashes?.().files['app/large.css']).toBeUndefined()
     expect(loaded.unreadable).toEqual([])
+  })
+
+  it('keeps an oversized code file in the graph with its symbols, but does not hash it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-large-code-'))
+    mkdirSync(join(root, 'app'))
+    mkdirSync(join(root, 'lib'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    writeFileSync(join(root, 'app/page.tsx'), 'export default function Page() { return null }\n')
+    writeFileSync(
+      join(root, 'lib/bundle.js'),
+      `export function greet() { return 1 }\n/* ${'x'.repeat(HASH_TEXT_LIMIT)} */\n`
+    )
+    const loaded = await loadProject(root)
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    const symbol = 'fn:lib/bundle.js::greet:0'
+    expect(loaded.graph.nodes.some((node) => node.id === symbol)).toBe(true)
+    const hashes = loaded.hashes?.()
+    expect(Object.keys(hashes?.files ?? {})).toEqual(['app/page.tsx'])
+    expect(hashes?.symbols[symbol]).toBeUndefined()
   })
 
   it('does not read binary files while collecting brief facts', async () => {

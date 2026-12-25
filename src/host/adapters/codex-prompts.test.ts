@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest'
+import type { AdapterEvent } from '../../shared/adapters'
+import { createCodexPrompts } from './codex-prompts'
+
+function setup() {
+  const events: AdapterEvent[] = []
+  const responses: unknown[] = []
+  const prompts = createCodexPrompts({
+    sessionId: 's',
+    emit: (event) => events.push(event),
+    respond: (_id, result) => responses.push(result),
+    refuse: () => undefined
+  })
+  const answer = (value: string): void => {
+    const event = events.at(-1)
+    if (event?.type === 'question') {
+      prompts.answerQuestion(event.requestId, value)
+    } else if (event?.type === 'permission') {
+      prompts.answerPermission(event.requestId, value === 'allow' ? 'allow' : 'deny')
+    }
+  }
+  return { events, responses, prompts, answer }
+}
+
+const FORM = {
+  serverName: 'docs',
+  mode: 'form',
+  message: 'Pick a page',
+  requestedSchema: {
+    properties: { count: { type: 'integer' }, draft: { type: 'boolean' }, note: { type: 'string' } },
+    required: ['count']
+  }
+}
+
+describe('createCodexPrompts', () => {
+  it('answers an MCP form with typed values and leaves out an empty optional field', () => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', FORM)
+    answer('3')
+    answer('yes')
+    expect(responses).toEqual([])
+    answer('')
+    expect(responses).toEqual([{ action: 'accept', content: { count: 3, draft: true }, _meta: null }])
+  })
+
+  it('declines an MCP form with a value that does not fit', () => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', FORM)
+    answer('three')
+    answer('')
+    answer('')
+    expect(responses).toEqual([{ action: 'decline', content: null, _meta: null }])
+  })
+
+  it.each(['Infinity', '-Infinity', '1e999'])('declines the number %s, which JSON cannot carry', (value) => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: { properties: { ratio: { type: 'number' } } }
+    })
+    answer(value)
+    expect(responses).toEqual([{ action: 'decline', content: null, _meta: null }])
+  })
+
+  it.each([
+    ['integer', '2.5', { action: 'decline', content: null, _meta: null }],
+    ['number', '0.5', { action: 'accept', content: { count: 0.5 }, _meta: null }]
+  ])('takes a fraction only in a number field: %s, %s', (type, value, expected) => {
+    const { responses, prompts, answer } = setup()
+    const requestedSchema = { properties: { count: { type } } }
+    prompts.receive(1, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
+    answer(value)
+    expect(responses).toEqual([expected])
+  })
+
+  describe.each(['integer', 'number'])('with a large whole number in a field of type %s', (type) => {
+    const submit = (value: string): unknown[] => {
+      const { responses, prompts, answer } = setup()
+      const requestedSchema = { properties: { count: { type } } }
+      prompts.receive(1, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
+      answer(value)
+      return responses
+    }
+
+    it.each(['9007199254740993', '-9007199254740993', '9007199254740993.0', '1152921504606846976'])(
+      'declines %s, which would be sent with other digits',
+      (value) => {
+        expect(submit(value)).toEqual([{ action: 'decline', content: null, _meta: null }])
+      }
+    )
+
+    it.each([
+      ['9007199254740991', 9007199254740991],
+      ['1000000000000000000', 1e18],
+      ['-1000000000000000000', -1e18],
+      ['1500000000000000000000', 1.5e21],
+      ['1e21', 1e21]
+    ])('accepts %s, which is sent unchanged', (value, count) => {
+      expect(submit(value)).toEqual([{ action: 'accept', content: { count }, _meta: null }])
+    })
+  })
+
+  it.each([
+    [' A ', ' A '],
+    ['A', 'A'],
+    [' B ', 'B']
+  ])('matches the form choice "%s" exactly before trimming it', (given, expected) => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: { properties: { pick: { type: 'string', enum: ['A', ' A ', 'B'] } } }
+    })
+    answer(given)
+    expect(responses).toEqual([{ action: 'accept', content: { pick: expected }, _meta: null }])
+  })
+
+  it('keeps the answer to a form field named __proto__', () => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: JSON.parse('{"properties":{"__proto__":{"type":"string"}},"required":["__proto__"]}')
+    })
+    answer('kept')
+    expect(JSON.stringify(responses[0])).toBe('{"action":"accept","content":{"__proto__":"kept"},"_meta":null}')
+  })
+
+  it('grants extra permissions only when allowed, and only for the turn', () => {
+    const { responses, prompts, answer } = setup()
+    const permissions = { network: { enabled: true } }
+    prompts.receive(1, 'item/permissions/requestApproval', { permissions })
+    answer('deny')
+    prompts.receive(2, 'item/permissions/requestApproval', { permissions })
+    answer('allow')
+    expect(responses).toEqual([
+      { permissions: {}, scope: 'turn' },
+      { permissions, scope: 'turn' }
+    ])
+  })
+
+  it('uses cancel when Codex offers no other way to refuse a command', () => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'item/commandExecution/requestApproval', {
+      command: 'ls',
+      availableDecisions: ['accept', 'cancel']
+    })
+    answer('deny')
+    expect(responses).toEqual([{ decision: 'cancel' }])
+  })
+})
