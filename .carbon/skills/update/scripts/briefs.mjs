@@ -434,7 +434,7 @@ var GAP = String.raw`(?:\s|${COMMENT})*`;
 var NAME = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*`;
 var FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|\(|<|${NAME}${GAP}=>)`;
 /** The type of a variable, up to the `=` of its value. */
-var TYPE = String.raw`:(?:=>|[^=;/'"(){}[\]]|${typeParts(8)})*`;
+var TYPE = String.raw`:(?:=>|[^=;/'"\x60(){}[\]<>]|${typeParts(8)})*`;
 /** Whether the source declares `greet`, `Button.render`, or for `greet#2` at least two of them. */
 function declaresSymbol(source, symbol) {
 	const numbered = /^(.+)#([2-9]|[1-9]\d+)$/s.exec(symbol);
@@ -445,10 +445,13 @@ function declaresSymbol(source, symbol) {
 	const [className, member] = [base.slice(0, dot), base.slice(dot + 1)];
 	return isName(className) && member !== "" && member !== "constructor" && count(source, [classPattern(className)]) > 0 && count(source, [String.raw`(?<![\p{ID_Continue}$.#])(?<!\b[gs]et[^\S\n]+)${escape(member)}${GAP}\??${GAP}[<(]`]) >= needed;
 }
-/** Comments, strings and brackets of any kind. Like in `GAP`, every part starts differently. */
+/**
+* Comments, strings, templates and brackets of any kind. `\x60` is a backtick. Brackets may hold an
+* `=`, because a type parameter can have a default. Like in `GAP`, every part starts differently.
+*/
 function typeParts(depth) {
-	const flat = String.raw`${COMMENT}|"[^"\n]*"|'[^'\n]*'`;
-	return depth === 0 ? flat : String.raw`${flat}|[({[](?:[^/'"(){}[\]]|${typeParts(depth - 1)})*[)}\]]`;
+	const flat = String.raw`${COMMENT}|"[^"\n]*"|'[^'\n]*'|\x60(?:[^\x60\\]|\\[^])*\x60`;
+	return depth === 0 ? flat : String.raw`${flat}|[({[<](?:=>|=(?!>)|[^=/'"\x60(){}[\]<>]|${typeParts(depth - 1)})*[)}\]>]`;
 }
 function topLevelPatterns(name) {
 	const text = exactly(name);

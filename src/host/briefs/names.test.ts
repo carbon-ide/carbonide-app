@@ -36,6 +36,11 @@ const Memo = memo(() => null)
 const Card: FC<Props> = memo(() => null)
 const count: number = 5
 function add(left: number, right: number) { return left + right }
+const postHref: (slug: string) => \`/blog/\${string}\` = (slug) => \`/blog/\${slug}\`
+const request: <T = unknown>(url: string) => Promise<T> = async (url) => load(url)
+const nested: <T extends Map<string, () => void> = Map<string, () => void>>(value: T) => T = (value) => value
+const home: \`/\${string}\` = '/home'
+const boxed: Box<() => void> = memo(() => null)
 const last = () => null
 `
 
@@ -46,6 +51,7 @@ describe('symbol names in the script', () => {
       expect.arrayContaining(['default', 'greet', 'greet#2', 'Button.render#2', 'Button.#load', 'été', '$odd_1'])
     )
     expect(names).toEqual(expect.arrayContaining(['Button.get', 'Button.afterGet', 'first', 'second', 'third']))
+    expect(names).toEqual(expect.arrayContaining(['postHref', 'request', 'nested']))
     expect(names.filter((name) => !declaresSymbol(SOURCE, name))).toEqual([])
   })
 
@@ -53,13 +59,16 @@ describe('symbol names in the script', () => {
     const wrong = ['gree', 'greet#1', 'wave#2', 'limit', 'Memo', 'Card.render', 'Button.', '']
     wrong.push('Button.onClick', 'Button.constructor', 'Button.render#4')
     wrong.push('Button.total', 'Button.size', "Button.'full name'", 'Card', 'count', 'left', 'right')
+    wrong.push('home', 'boxed')
     expect(wrong.filter((name) => declaresSymbol(SOURCE, name))).toEqual([])
   })
 
   it.each([
     ['comments', `const a ${'/* x */ '.repeat(5000)}`],
     ['types', `const a: ${"{ b: ['c', (d: e) => f] } | ".repeat(5000)}`],
-    ['open brackets', `const a: ${'({['.repeat(5000)}`]
+    ['open brackets', `const a: ${'({[<'.repeat(5000)}`],
+    ['open type parameters', `const a: ${'<T = () => '.repeat(5000)}`],
+    ['templates', `const a: ${'`/${b}` | '.repeat(5000)}`]
   ])('stays fast on long %s', (_name, source) => {
     const start = Date.now()
     // Every pattern has to get past the name, or it never reaches the long part.

@@ -12,7 +12,7 @@ const FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|\(|<|${NA
 /** How deep the brackets of a type annotation may be nested. */
 const TYPE_DEPTH = 8
 /** The type of a variable, up to the `=` of its value. */
-const TYPE = String.raw`:(?:=>|[^=;/'"(){}[\]]|${typeParts(TYPE_DEPTH)})*`
+const TYPE = String.raw`:(?:=>|[^=;/'"\x60(){}[\]<>]|${typeParts(TYPE_DEPTH)})*`
 
 /** Whether the source declares `greet`, `Button.render`, or for `greet#2` at least two of them. */
 export function declaresSymbol(source: string, symbol: string): boolean {
@@ -37,10 +37,15 @@ export function declaresSymbol(source: string, symbol: string): boolean {
   )
 }
 
-/** Comments, strings and brackets of any kind. Like in `GAP`, every part starts differently. */
+/**
+ * Comments, strings, templates and brackets of any kind. `\x60` is a backtick. Brackets may hold an
+ * `=`, because a type parameter can have a default. Like in `GAP`, every part starts differently.
+ */
 function typeParts(depth: number): string {
-  const flat = String.raw`${COMMENT}|"[^"\n]*"|'[^'\n]*'`
-  return depth === 0 ? flat : String.raw`${flat}|[({[](?:[^/'"(){}[\]]|${typeParts(depth - 1)})*[)}\]]`
+  const flat = String.raw`${COMMENT}|"[^"\n]*"|'[^'\n]*'|\x60(?:[^\x60\\]|\\[^])*\x60`
+  return depth === 0
+    ? flat
+    : String.raw`${flat}|[({[<](?:=>|=(?!>)|[^=/'"\x60(){}[\]<>]|${typeParts(depth - 1)})*[)}\]>]`
 }
 
 function topLevelPatterns(name: string): string[] {
