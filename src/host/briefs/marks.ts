@@ -5,10 +5,10 @@ export type MarkPlace = {
   key: string
   /**
    * `unknown` when the brief file was left alone, so nobody can tell whether there is a brief, or when
-   * the code cannot be read, or git failed to give the code the brief was written for, so nobody can
-   * tell whether it changed.
+   * git failed to give the code the brief was written for, so nobody can tell whether it changed.
+   * `unreadable` when there is a brief, but its code cannot be read now.
    */
-  status: BriefStatus | 'unknown'
+  status: BriefStatus | 'unknown' | 'unreadable'
   /** The file that has to stay unchanged. A group has none. */
   path: string | null
   /** Changes when the place itself changes in a way no single file shows, such as the members of a group. */
@@ -39,8 +39,10 @@ type Seen = Pick<MarkPlace, 'status' | 'version'> & { changedAt: number | null; 
  * the brief goes away, or git finishes an update. A mark that is already there stays until its own
  * code changes, so a commit does not make every mark blink.
  *
- * A place that is unknown is never marked. What was known about it before is kept until its brief file,
- * its code or its old code can be read again.
+ * A place that is unknown is never marked. What was known about it before is kept until its brief file
+ * or its old code can be read again. The same goes for a place whose code is unreadable, but there the
+ * mark of a stale brief stays. Nothing tells when a file can be read again, so it is worth another look
+ * after `quietMs`.
  */
 export function createBriefMarks(quietMs: number): BriefMarks {
   const openedAt = Date.now()
@@ -81,8 +83,14 @@ export function createBriefMarks(quietMs: number): BriefMarks {
       let wait: number | null = null
       for (const { key, status, path, version } of places) {
         const before = seen?.get(key)
-        if (status === 'unknown') {
-          next.set(key, before ?? { status, version, changedAt: seen === null ? null : now, marked: false })
+        if (status === 'unknown' || status === 'unreadable') {
+          next.set(key, before ?? { status: 'unknown', version, changedAt: seen === null ? null : now, marked: false })
+          if (status === 'unreadable') {
+            if (before?.marked && before.status === 'stale') {
+              marked.add(key)
+            }
+            wait = Math.min(wait ?? Infinity, quietMs)
+          }
           continue
         }
         const isNewStatus =

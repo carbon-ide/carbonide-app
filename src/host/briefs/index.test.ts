@@ -1184,6 +1184,34 @@ describe('git operations', () => {
     await waitFor(() => index.snapshot()?.marks.includes(FILE) === true)
   })
 
+  it('reads code again on its own after it could not be read, and keeps a mark meanwhile', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 60000, undefined, 50)
+    const full = join(root, GREET_PATH)
+    const mode = statSync(full).mode
+    put(root, GREET_PATH, CHANGED)
+    chmodSync(full, 0)
+    try {
+      index.sourcesChanged([GREET_PATH])
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(index.snapshot()?.marks).toEqual([])
+      // Nothing tells the index about this, as when another program lets go of a file.
+      chmodSync(full, mode)
+      await waitFor(() => index.snapshot()?.marks.includes(FILE) === true)
+
+      chmodSync(full, 0)
+      await index.refresh()
+      expect(index.snapshot()?.marks).toContain(FILE)
+    } finally {
+      chmodSync(full, mode)
+    }
+  })
+
   it('marks code that changed before the project opened only once git gives the old version', async () => {
     const root = conflicted()
     const path = process.env.PATH

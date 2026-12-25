@@ -77,6 +77,21 @@ describe('createBriefMarks', () => {
     expect(marked(missing)).toEqual(['had.ts'])
   })
 
+  it('keeps only a stale mark while the code is unreadable, and asks for another look', () => {
+    const before = [place('old.ts', 'stale'), place('fine.ts', 'current'), place('new.ts', 'missing')]
+    marked(before)
+    marks.filesChanged(['new.ts'])
+    wait(QUIET)
+    expect(marked(before)).toEqual(['old.ts', 'new.ts'])
+
+    const unreadable = before.map(({ key }) => place(key, 'unreadable'))
+    marks.filesChanged(['old.ts', 'fine.ts'])
+    expect(marks.update(unreadable, GIT)).toEqual({ marked: new Set(['old.ts']), wait: QUIET })
+    wait(QUIET)
+    expect(marks.update(unreadable, GIT)).toEqual({ marked: new Set(['old.ts']), wait: QUIET })
+    expect(marked([place('old.ts', 'current')])).toEqual([])
+  })
+
   it('does not mark a missing brief because its brief file was unreadable when the project opened', () => {
     marked([place('a.ts', 'unknown')])
     marked([place('a.ts', 'missing')])
