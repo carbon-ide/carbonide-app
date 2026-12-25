@@ -604,16 +604,24 @@ async function gitHasConflicts(root) {
 	]);
 	return code === 0 ? output.length > 0 : null;
 }
-/** The reftable format keeps these refs in its tables, so there is no file to look for. */
+/**
+* The reftable format keeps these refs in its tables, so there is no file to look for. Null when git
+* could not tell.
+*/
 async function gitPickInProgress(root, gitDir) {
 	if (!existsSync(join(gitDir, "reftable"))) return false;
-	for (const name of ["CHERRY_PICK_HEAD", "REVERT_HEAD"]) if (firstLine(await runGit(root, [
-		"rev-parse",
-		"--verify",
-		"--quiet",
-		name
-	]))) return true;
-	return false;
+	let failed = false;
+	for (const name of ["CHERRY_PICK_HEAD", "REVERT_HEAD"]) {
+		const { code } = await runGit(root, [
+			"rev-parse",
+			"--verify",
+			"--quiet",
+			name
+		]);
+		if (code === 0) return true;
+		failed ||= code !== 1;
+	}
+	return failed ? null : false;
 }
 /** Git holds this lock while it updates the index and the files of a checkout. */
 function gitIndexLocked(gitDir) {
@@ -624,16 +632,19 @@ async function waitForIndexLock(gitDir) {
 	for (let turn = 0; turn < LOCK_WAITS && gitIndexLocked(gitDir); turn += 1) await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
 }
 /**
-* Whether briefs must not be written now. `updating` means that an update was really seen. When git
-* could not tell, `conflicts` is null and that alone only counts as busy.
+* Whether briefs must not be written now. `updating` means that an update was really seen. `failed`
+* means that git could not answer a check, and that alone only counts as busy. `conflicts` is null when
+* it was the check for conflicts.
 */
 async function checkGitBusy(root, gitDir) {
 	const conflicts = await gitHasConflicts(root);
 	const picking = await gitPickInProgress(root, gitDir);
-	const updating = conflicts === true || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir);
+	const updating = conflicts === true || picking === true || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir);
+	const failed = conflicts === null || picking === null;
 	return {
-		busy: updating || conflicts === null,
+		busy: updating || failed,
 		updating,
+		failed,
 		conflicts
 	};
 }
@@ -786,8 +797,8 @@ async function refuseWhileGitIsBusy(root) {
 	const gitDir = await findGitDir(root);
 	if (!gitDir) return;
 	await waitForIndexLock(gitDir);
-	const { busy, conflicts } = await checkGitBusy(root, gitDir);
-	if (busy) throw new Refused([`Nothing was saved. ${conflicts === null ? "Git could not check the project for conflicts." : "A git operation, such as a merge or rebase, is not finished."}`]);
+	const { busy, updating } = await checkGitBusy(root, gitDir);
+	if (busy) throw new Refused([`Nothing was saved. ${updating ? "A git operation, such as a merge or rebase, is not finished." : "Git could not check the project for conflicts."}`]);
 }
 /** Agents often may run only this script, so it cleans up for them. The briefs are saved either way. */
 function deleteDraft(path) {

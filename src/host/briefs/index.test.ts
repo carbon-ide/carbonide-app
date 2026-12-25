@@ -966,12 +966,18 @@ describe('moving briefs', () => {
   for (const [name, pattern, turn] of [
     ['first conflict check', '*ls-files*', 1],
     ['conflict check before writing', '*ls-files*', 2],
+    ['cherry-pick check', '*CHERRY_PICK_HEAD*', 1],
+    ['revert check before writing', '*REVERT_HEAD*', 2],
     ['search for old versions', '*batch-check*', 1]
   ] as const) {
     it.skipIf(process.platform === 'win32')(`tries a move again on its own when only the ${name} failed`, async () => {
       const root = makeProject()
       writeBriefs(root, GREET_PATH, GREET_DRAFTS)
       commitAll(root)
+      if (pattern.includes('_HEAD')) {
+        // Only this folder makes the index ask git for these refs. Git before 2.45 cannot create the format.
+        mkdirSync(join(root, '.git/reftable'))
+      }
       renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
       put(root, 'lib/hello.ts', GREET.replace('"bye"', '"see you"'))
       interruptGit(pattern, turn, 'exit 128')

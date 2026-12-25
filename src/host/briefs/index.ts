@@ -191,14 +191,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
   }
 
-  /** `unknown` means that no update was seen, but git could not check for conflicts. */
+  /** `unknown` means that no update was seen, but git could not answer every check. */
   async function gitActivity(): Promise<'idle' | 'updating' | 'unknown'> {
     if (!gitDir) {
       return 'idle'
     }
     const state = await checkGitBusy(root, gitDir)
     conflicts = state.conflicts
-    gitFailed ||= conflicts === null
+    gitFailed ||= state.failed
     if (state.updating) {
       return 'updating'
     }
@@ -868,11 +868,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (gitDir) {
       await waitForIndexLock(gitDir)
     }
-    if ((await gitBusy()) || closed) {
+    const activity = await gitActivity()
+    if (activity !== 'idle' || closed) {
       return {
         ok: false,
         error:
-          conflicts === null
+          activity === 'unknown'
             ? 'Git could not check the project for conflicts, so the briefs were not saved.'
             : 'Finish the git operation before saving briefs.'
       }

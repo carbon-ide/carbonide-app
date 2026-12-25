@@ -175,17 +175,24 @@ export async function gitHasConflicts(root: string): Promise<boolean | null> {
   return code === 0 ? output.length > 0 : null
 }
 
-/** The reftable format keeps these refs in its tables, so there is no file to look for. */
-export async function gitPickInProgress(root: string, gitDir: string): Promise<boolean> {
+/**
+ * The reftable format keeps these refs in its tables, so there is no file to look for. Null when git
+ * could not tell.
+ */
+export async function gitPickInProgress(root: string, gitDir: string): Promise<boolean | null> {
   if (!existsSync(join(gitDir, 'reftable'))) {
     return false
   }
+  let failed = false
   for (const name of ['CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
-    if (firstLine(await runGit(root, ['rev-parse', '--verify', '--quiet', name]))) {
+    const { code } = await runGit(root, ['rev-parse', '--verify', '--quiet', name])
+    if (code === 0) {
       return true
     }
+    // Git answers 1 when there is no such ref.
+    failed ||= code !== 1
   }
-  return false
+  return failed ? null : false
 }
 
 /** Git holds this lock while it updates the index and the files of a checkout. */
@@ -201,19 +208,21 @@ export async function waitForIndexLock(gitDir: string): Promise<void> {
 }
 
 /**
- * Whether briefs must not be written now. `updating` means that an update was really seen. When git
- * could not tell, `conflicts` is null and that alone only counts as busy.
+ * Whether briefs must not be written now. `updating` means that an update was really seen. `failed`
+ * means that git could not answer a check, and that alone only counts as busy. `conflicts` is null when
+ * it was the check for conflicts.
  */
 export async function checkGitBusy(
   root: string,
   gitDir: string
-): Promise<{ busy: boolean; updating: boolean; conflicts: boolean | null }> {
+): Promise<{ busy: boolean; updating: boolean; failed: boolean; conflicts: boolean | null }> {
   const conflicts = await gitHasConflicts(root)
   const picking = await gitPickInProgress(root, gitDir)
   // The checks of files come last, so they are as fresh as they can be when the caller writes.
   const updating =
-    conflicts === true || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir)
-  return { busy: updating || conflicts === null, updating, conflicts }
+    conflicts === true || picking === true || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir)
+  const failed = conflicts === null || picking === null
+  return { busy: updating || failed, updating, failed, conflicts }
 }
 
 /**
