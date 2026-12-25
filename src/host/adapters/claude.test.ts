@@ -725,6 +725,70 @@ describe('createClaudeAdapter', () => {
     expect(calls.at(-1)).not.toHaveProperty('resume')
   })
 
+  it('keeps the conversation whole when Claude refuses a rewind', async () => {
+    const { host, calls, rewindFiles, waitFor, start } = setup({
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'Second' })
+    await waitFor('session.ended', 2)
+    const second = await waitFor('checkpoint', 2)
+
+    rewindFiles.mockResolvedValueOnce({ canRewind: false, error: 'The files changed.' } as never)
+    expect(await host.rewind(sessionId, second.checkpointId)).toEqual({ ok: false, error: 'The files changed.' })
+    expect(rewindFiles).toHaveBeenCalledTimes(1)
+    await host.resume({ sessionId, prompt: 'Third' })
+    expect(calls.at(-1)?.resume).toBe('claude-session')
+    expect(calls.at(-1)).not.toHaveProperty('resumeSessionAt')
+    await waitFor('session.ended', 3)
+    expect(await host.rewind(sessionId, second.checkpointId)).toMatchObject({ ok: true })
+  })
+
+  it('never runs a turn and a rewind of the same session at once', async () => {
+    const { host, rewindFiles, turns, waitFor, start } = setup({
+      script: async (turn, index) => {
+        if (index === 1) {
+          await turn.ask('Write', { file_path: 'a.ts' })
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    const { checkpointId } = await waitFor('checkpoint')
+
+    let release: () => void = () => undefined
+    rewindFiles.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ canRewind: false, filesChanged: [] })
+        })
+    )
+    const rewinding = host.rewind(sessionId, checkpointId)
+    await vi.waitFor(() => expect(rewindFiles).toHaveBeenCalledTimes(1))
+    expect(await host.resume({ sessionId, prompt: 'Too soon' })).toEqual({
+      ok: false,
+      error: 'That session is being rewound.'
+    })
+    expect(turns).toHaveLength(1)
+    release()
+    await rewinding
+
+    await host.resume({ sessionId, prompt: 'Now' })
+    const permission = await waitFor('permission')
+    expect(await host.rewind(sessionId, checkpointId)).toEqual({
+      ok: false,
+      error: 'Wait for the session to finish before rewinding it.'
+    })
+    expect(rewindFiles).toHaveBeenCalledTimes(1)
+    host.answerPermission(sessionId, permission.requestId, 'allow')
+    await waitFor('session.ended', 2)
+  })
+
   it('does not start a session cancelled while Claude reports its capabilities', async () => {
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => {
