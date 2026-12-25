@@ -508,6 +508,34 @@ describe('a project folder that is not the same any more', () => {
     expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'older\n', 'b.txt': 'newer\n' })
   })
 
+  // Git before 2.47 would connect the older run to the new clone here, and take over the entry of the newer run.
+  it('leaves the run of a new clone alone when an older run is stopped and accepted in the renamed folder', () => {
+    const project = newProject({ 'a.txt': START, 'b.txt': START }, { git: true })
+    const older = startRun(project)
+    writeFileSync(join(older.cwd, 'a.txt'), 'older\n')
+    const renamed = `${project}-old`
+    renameSync(project, renamed)
+    git(renamed, ['clone', '--no-hardlinks', renamed, project])
+    const newer = startRun(project, older.runsDir, older.host)
+    writeFileSync(join(newer.cwd, 'b.txt'), 'newer\n')
+    expect(readFileSync(join(newer.cwd, '.git'), 'utf8')).toBe(readFileSync(join(older.cwd, '.git'), 'utf8'))
+    const entry = join(project, '.git/worktrees/tree/gitdir')
+    const before = readFileSync(entry, 'utf8')
+
+    expect(older.host.stop(older.id, renamed)).toMatchObject({ ok: true, run: { changed: ['a.txt'] } })
+    expect(readFileSync(entry, 'utf8')).toBe(before)
+    expect(git(older.cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).toBe(join(renamed, '.git'))
+    expect(refused(older, renamed)).toContain(`moved to ${renamed}`)
+    accept(older, renamed)
+    expect(readFileSync(entry, 'utf8')).toBe(before)
+    expect(readFileSync(join(renamed, 'a.txt'), 'utf8')).toBe('older\n')
+    expect(git(renamed, ['worktree', 'list'])).not.toContain(older.runsDir)
+
+    expect(stopRun(newer).changed).toEqual(['b.txt'])
+    accept(newer, project)
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': START, 'b.txt': 'newer\n' })
+  })
+
   it('asks again when the folder was replaced once more after the question', () => {
     const project = newProject({ 'a.txt': START })
     const run = startRun(project)

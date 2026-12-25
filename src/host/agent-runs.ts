@@ -10,7 +10,8 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
-  symlinkSync
+  symlinkSync,
+  writeFileSync
 } from 'node:fs'
 import { tmpdir, uptime } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -1013,7 +1014,11 @@ function repairWorktree(record: RunRecord, projectRoot: string): void {
     const entry = join(resolve(probed.root, common.stdout), 'worktrees', name)
     if (common.ok && entryBelongsTo(entry, record.worktreeRoot)) {
       record.gitRoot = probed.root
-      git(probed.root, ['worktree', 'repair', record.worktreeRoot])
+      // Before 2.47, `git worktree repair <path>` changes the entry that the old link names, which can be another run's.
+      // Without a path it changes the links of the user's own worktrees too. Only this one link is wrong.
+      const temp = join(dirname(record.worktreeRoot), `.carbonide-link-${randomUUID()}`)
+      writeFileSync(temp, `gitdir: ${entry.split(sep).join('/')}\n`)
+      renameSync(temp, join(record.worktreeRoot, '.git'))
     }
   } catch {
     // A saved review can be accepted without git.
