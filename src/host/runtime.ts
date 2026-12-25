@@ -68,6 +68,10 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
+/** How long background hashing runs before other host work gets a turn. A single large file can take longer. */
+const HASH_TURN_MS = 10
+
+type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -102,7 +106,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let projectQueue: Promise<void> = Promise.resolve()
   let graphSnapshot: GraphSnapshot | null = null
   let sourceHashes: SourceHashes | null = null
-  let computeHashes: (() => SourceHashes) | null = null
+  /** Holds source text of the published graph until its hashes are ready. */
+  let pendingHashes: PendingHashes | null = null
   let briefIndex: BriefIndex | null = null
   let generation = 0
   let loadSeq = 0
@@ -201,16 +206,32 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function clearGraph(): void {
     graphSnapshot = null
     sourceHashes = null
-    computeHashes = null
+    pendingHashes = null
   }
 
-  /** Hashes of the published graph. The first call after a publish computes them and releases the source text. */
+  /** Hashes of the published graph. A call before the background work is done finishes it at once. */
   function getSourceHashes(): SourceHashes | null {
-    if (computeHashes) {
-      sourceHashes = computeHashes()
-      computeHashes = null
+    if (pendingHashes) {
+      sourceHashes = pendingHashes.hashes()
+      pendingHashes = null
     }
     return sourceHashes
+  }
+
+  /** Hashes in short turns, so the source text is released even if nobody asks for a hash. */
+  function hashInBackground(pending: PendingHashes): void {
+    setImmediate(() => {
+      const turnEnd = performance.now() + HASH_TURN_MS
+      // A newer graph, a closed project or a call to getSourceHashes ends this work.
+      while (pendingHashes === pending) {
+        if (!pending.hashNext?.()) {
+          getSourceHashes()
+        } else if (performance.now() >= turnEnd) {
+          hashInBackground(pending)
+          return
+        }
+      }
+    })
   }
 
   function openBriefs(root: string): BriefIndex {
@@ -314,13 +335,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     settledSeq = seq
     generation += 1
     sourceHashes = null
-    computeHashes = loaded.hashes ?? null
+    pendingHashes = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
     graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
     notePublished()
+    if (pendingHashes) {
+      hashInBackground(pendingHashes)
+    }
     // A newer load can be running already. Its own result decides then.
     void openBriefs(root).refresh(seq === loadSeq)
     return true
