@@ -2188,6 +2188,7 @@ describe('agent run isolation', () => {
           }
         }),
         stop: () => ({ ok: false, error: 'unused' }),
+        resume: () => ({ ok: false, error: 'unused' }),
         list: () => [],
         unreadable: () => [],
         relation: () => 'own',

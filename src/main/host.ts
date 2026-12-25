@@ -4,6 +4,7 @@ import {
   HOST_MESSAGE,
   isBriefSnapshot,
   isAgentRunList,
+  isChatEvent,
   isGraphFailedEvent,
   isGraphSnapshot,
   isHeartbeatPayload,
@@ -12,6 +13,10 @@ import {
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
+  type ChatAnswerRequest,
+  type ChatEvent,
+  type ChatResult,
+  type ChatSendRequest,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -51,6 +56,10 @@ export type HostRuntime = {
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
   discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
+  sendChat: (request: ChatSendRequest) => Promise<ChatResult>
+  stopChat: (chatId: string) => Promise<ChatResult>
+  answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
+  onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
 
 type Pending = {
@@ -82,6 +91,9 @@ export function createHostRuntime(options: {
   const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
   const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
   const agentRunListeners = new Set<(list: AgentRunList) => void>()
+  const chatListeners = new Set<(event: ChatEvent) => void>()
+  /** The session of each chat turn that is running, by chat id. */
+  const chatTurns = new Map<string, string>()
 
   const createChannel =
     options.createChannel ??
@@ -96,6 +108,33 @@ export function createHostRuntime(options: {
     }
     pending.clear()
     lateOpens.clear()
+  }
+
+  function publishChat(payload: ChatEvent): void {
+    const { chatId, event } = payload
+    if (event.type === 'session.started') {
+      chatTurns.set(chatId, event.sessionId)
+    } else if (event.type === 'session.ended') {
+      chatTurns.delete(chatId)
+    }
+    for (const listener of chatListeners) {
+      listener(payload)
+    }
+  }
+
+  /** A host that exits cannot report the end of its turns, and the chat would wait for it forever. */
+  function endChatTurns(): void {
+    for (const [chatId, sessionId] of [...chatTurns]) {
+      publishChat({
+        chatId,
+        event: {
+          type: 'session.ended',
+          sessionId,
+          reason: 'error',
+          error: 'The host stopped before the turn finished. The edits so far are in the run list.'
+        }
+      })
+    }
   }
 
   function handleHostMessage(message: unknown): void {
@@ -135,6 +174,9 @@ export function createHostRuntime(options: {
         for (const listener of agentRunListeners) {
           listener(event.payload)
         }
+      }
+      if (event?.type === 'chat.event' && isChatEvent(event.payload)) {
+        publishChat(event.payload)
       }
       return
     }
@@ -176,6 +218,7 @@ export function createHostRuntime(options: {
       child = null
       port = null
       rejectPending(new Error(HOST_EXITED))
+      endChatTurns()
       if (!stopped) {
         spawn()
         const root = openRoot
@@ -192,7 +235,7 @@ export function createHostRuntime(options: {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (type.startsWith('agent-run.')) {
+    if (type.startsWith('agent-run.') || type.startsWith('chat.')) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
       // The request still ends when the host exits.
       return null
@@ -233,6 +276,11 @@ export function createHostRuntime(options: {
   async function readProject(): Promise<string | null> {
     const response = await request({ id: randomUUID(), type: 'project.get' })
     return response.type === 'project.state' ? response.root : null
+  }
+
+  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
+    const response = await request(payload)
+    return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
   }
 
   async function listAgentRuns(): Promise<AgentRunList> {
@@ -438,6 +486,12 @@ export function createHostRuntime(options: {
     discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
+    },
+    sendChat: (chat) => requestChat({ ...chat, id: randomUUID(), type: 'chat.send' }),
+    stopChat: (chatId) => requestChat({ id: randomUUID(), type: 'chat.stop', chatId }),
+    answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
+    onChatEvent: (listener) => {
+      chatListeners.add(listener)
     }
   }
 }

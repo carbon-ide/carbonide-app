@@ -1,0 +1,150 @@
+import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import type { AdapterEvent } from '../../shared/adapters'
+import type { ChatApi, ChatEvent, ChatResult } from '../../shared/chat'
+import { useChat } from './chat'
+import { ChatInput, ChatTranscript } from './ChatRail'
+
+type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
+
+function Rail({ api, root }: { api: ChatApi; root: string | null }) {
+  const chat = useChat(api, root)
+  return (
+    <>
+      <ChatTranscript chat={chat} />
+      <ChatInput chat={chat} enabled={root !== null} />
+    </>
+  )
+}
+
+function setup(root: string | null = '/tmp/one') {
+  const listeners = new Set<(event: ChatEvent) => void>()
+  const api = {
+    send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
+    stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
+    answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+    onEvent: (listener: (event: ChatEvent) => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+  }
+  const view = render(<Rail api={api} root={root} />)
+  const user = userEvent.setup()
+  return {
+    api,
+    user,
+    open: (next: string | null) => view.rerender(<Rail api={api} root={next} />),
+    send: async (text: string): Promise<string> => {
+      await user.type(screen.getByLabelText('Message'), text)
+      await user.click(screen.getByRole('button', { name: 'Send' }))
+      return api.send.mock.lastCall?.[0].chatId ?? ''
+    },
+    emit: (chatId: string, event: Unsent) =>
+      act(() => {
+        for (const listener of listeners) {
+          listener({ chatId, event: { ...event, sessionId: 's' } as AdapterEvent })
+        }
+      })
+  }
+}
+
+const log = (): HTMLElement => screen.getByRole('log', { name: 'Conversation' })
+const lines = (): Array<string | null> => [...log().querySelectorAll('p')].map((line) => line.textContent)
+
+describe('the chat rail', () => {
+  it('sends a turn, shows the text as it streams, and can send again when it ends', async () => {
+    const { api, send, emit } = setup()
+    const chatId = await send('Explain the Pages node')
+    expect(api.send).toHaveBeenCalledWith({ chatId, root: '/tmp/one', prompt: 'Explain the Pages node' })
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+
+    emit(chatId, { type: 'text', text: 'It lists ' })
+    emit(chatId, { type: 'text', text: 'the routes.' })
+    expect(lines()).toEqual(['Explain the Pages node', 'It lists the routes.'])
+    emit(chatId, { type: 'tool', name: 'Read', target: 'app/page.tsx' })
+    emit(chatId, { type: 'text', text: 'Next.' })
+    expect(lines()).toEqual(['Explain the Pages node', 'It lists the routes.', 'Next.'])
+
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    expect(await send('And API?')).toBe(chatId)
+  })
+
+  it('stops the turn and waits for it to end', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    await user.click(screen.getByRole('button', { name: 'Stop turn' }))
+    expect(api.stop).toHaveBeenCalledWith(chatId)
+    expect(screen.getByRole('button', { name: 'Stopping' })).toBeDisabled()
+    emit(chatId, { type: 'session.ended', reason: 'cancelled' })
+    expect(lines()).toEqual(['Work', 'Stopped.'])
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+  })
+
+  it('answers a permission request and a question', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    const permission = screen.getByRole('region', { name: 'Permission request' })
+    expect(permission).toHaveTextContent('npm test')
+    await user.click(within(permission).getByRole('button', { name: 'Allow' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'allow' })
+    expect(permission).not.toBeInTheDocument()
+
+    emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which file?', secret: true })
+    await user.type(screen.getByLabelText('Your answer'), 'a.ts')
+    expect(screen.getByLabelText('Your answer')).toHaveAttribute('type', 'password')
+    await user.click(screen.getByRole('button', { name: 'Answer' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'q1', answer: 'a.ts' })
+
+    emit(chatId, { type: 'permission', requestId: 'p2', tool: 'Bash', detail: 'ls' })
+    emit(chatId, { type: 'request.resolved', requestId: 'p2' })
+    expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
+  })
+
+  it('shows why a turn was refused or failed', async () => {
+    const { api, send, emit } = setup()
+    api.send.mockResolvedValueOnce({ ok: false, error: 'No agent is ready.' })
+    const chatId = await send('Work')
+    expect(await screen.findByText('No agent is ready.')).toBeInTheDocument()
+    await send('Again')
+    emit(chatId, { type: 'session.ended', reason: 'error', error: 'Model overloaded' })
+    expect(lines().at(-1)).toBe('Model overloaded')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+  })
+
+  it('ignores the events and the refusal of the previous project after a switch', async () => {
+    const { api, open, send, emit } = setup()
+    let refuse: ((result: ChatResult) => void) | undefined
+    api.send.mockReturnValueOnce(
+      new Promise((resolve) => {
+        refuse = resolve
+      })
+    )
+    const first = await send('Work')
+    emit(first, { type: 'text', text: 'Old answer' })
+    open('/tmp/two')
+    expect(lines()).toEqual([])
+    emit(first, { type: 'text', text: 'Late answer' })
+    emit(first, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'ls' })
+    await act(async () => refuse?.({ ok: false, error: 'Too late' }))
+    expect(lines()).toEqual([])
+
+    const second = await send('Hello')
+    expect(second).not.toBe(first)
+    emit(first, { type: 'session.ended', reason: 'cancelled' })
+    expect(lines()).toEqual(['Hello'])
+    expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
+
+    // Going back to the first project is a new chat too.
+    open('/tmp/one')
+    emit(first, { type: 'text', text: 'Late answer' })
+    expect(lines()).toEqual([])
+  })
+
+  it('takes no message while no project is open', () => {
+    setup(null)
+    expect(screen.getByLabelText('Message')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+})

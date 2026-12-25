@@ -3,6 +3,7 @@ import {
   HOST_MESSAGE,
   isAdapterHostRequest,
   isAgentRunId,
+  isChatHostRequest,
   type AgentRunList,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -32,6 +33,7 @@ import {
   type SaveBriefsResult
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
+import { createChatHost } from './chat'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
@@ -143,11 +145,35 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       createCursorAdapter()
     ]
   })
+  const chat = createChatHost({
+    sessions,
+    agentRuns,
+    project: () =>
+      currentRoot
+        ? { root: currentRoot, canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot) }
+        : null,
+    inProjectQueue: (work) =>
+      new Promise((resolve, reject) => {
+        enqueueProjectWork(async () => {
+          try {
+            resolve(work())
+          } catch (error) {
+            reject(error)
+          }
+        })
+      }),
+    publish: (payload) => {
+      send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
+    },
+    publishRuns
+  })
   sessions.onEvent((event) => {
-    send({
-      type: HOST_MESSAGE.event,
-      event: { type: 'adapter.event', payload: event }
-    })
+    if (!chat.take(event)) {
+      send({
+        type: HOST_MESSAGE.event,
+        event: { type: 'adapter.event', payload: event }
+      })
+    }
   })
   const heartbeatTimer = setInterval(() => {
     count += 1
@@ -201,6 +227,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
    * Stop, Accept and Discard check again, and refuse while a session still works in the run's folder.
    */
   async function endProjectSessions(root: string, timeoutMs = sessionEndTimeoutMs): Promise<void> {
+    chat.release(root)
     await sessions.stopSessionsIn([root, ...agentRuns.foldersOf(root)], {
       timeoutMs,
       startedBefore: sessions.nextRunId()
@@ -492,6 +519,22 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function handleRequest(request: HostRequest, receivedAt = Date.now()): Promise<void> {
     if (request.type === 'heartbeat') {
       send({ id: request.id, type: 'heartbeat', payload: nowHeartbeat() })
+      return
+    }
+
+    if (request.type === 'chat.send') {
+      const { chatId, root, prompt, provider } = request
+      send({ id: request.id, type: 'chat.done', result: await chat.send({ chatId, root, prompt, provider }) })
+      return
+    }
+
+    if (request.type === 'chat.stop') {
+      send({ id: request.id, type: 'chat.done', result: chat.stop(request.chatId) })
+      return
+    }
+
+    if (request.type === 'chat.answer') {
+      send({ id: request.id, type: 'chat.done', result: chat.answer(request) })
       return
     }
 
@@ -952,7 +995,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     ) {
       return isAgentRunId(request.runId)
     }
-    if (isAdapterHostRequest(request)) {
+    if (isChatHostRequest(request) || isAdapterHostRequest(request)) {
       return true
     }
     return (

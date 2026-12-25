@@ -76,6 +76,8 @@ export type AgentRunHost = {
   start: (projectRoot: string) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
   /** With the open folder, a run whose project was moved there can still read its git data. */
   stop: (runId: string, openRoot?: string | null) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
+  /** Sets a reviewed run back to running, so an agent can go on in the same folder. */
+  resume: (runId: string) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
   list: () => AgentRunSnapshot[]
   /** Runs from before this launch that could not be read, so they are not listed. Null when none could be read. */
   unreadable: () => string[] | null
@@ -1938,6 +1940,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       record.status = 'review'
       persist(record)
+      return { ok: true, run: snapshotOf(record) }
+    },
+    resume: (runId) => {
+      const record = runs.get(runId)
+      if (!record || record.settled || isAccepting(record) || record.acceptUnreadable || !existsSync(record.cwd)) {
+        return { ok: false, error: 'That agent run is finished.' }
+      }
+      if (record.status === 'running') {
+        return { ok: true, run: snapshotOf(record) }
+      }
+      const { ownerPid, startedAt, reviewSnapshot } = record
+      // Without the old review, the next launch reads the folder again if this host does not get to it.
+      Object.assign(record, { status: 'running', ownerPid: process.pid, startedAt: Date.now(), reviewSnapshot: null })
+      try {
+        persist(record)
+      } catch (error) {
+        Object.assign(record, { status: 'review', ownerPid, startedAt, reviewSnapshot })
+        return { ok: false, error: error instanceof Error ? error.message : 'The run record could not be written.' }
+      }
       return { ok: true, run: snapshotOf(record) }
     },
     list: () => [...runs.values()].map(snapshotOf),

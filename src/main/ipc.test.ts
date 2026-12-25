@@ -45,7 +45,11 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       listAgentRuns: async () => ({ runs: [] }),
       acceptAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       discardAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
-      onAgentRunsUpdated: () => undefined
+      onAgentRunsUpdated: () => undefined,
+      sendChat: async () => ({ ok: true }),
+      stopChat: async () => ({ ok: true }),
+      answerChat: async () => ({ ok: true }),
+      onChatEvent: () => undefined
     }
   }
 }
@@ -229,6 +233,39 @@ describe('agent run IPC', () => {
       ok: false,
       error: 'The host exited'
     })
+  })
+})
+
+describe('chat IPC', () => {
+  it('passes valid requests on, refuses others, and returns a host failure instead of throwing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    const sendChat = vi.fn(async () => ({ ok: true as const }))
+    context.host.sendChat = sendChat
+    context.host.stopChat = async () => {
+      throw new Error('The host exited')
+    }
+    const answerChat = vi.fn(async () => ({ ok: true as const }))
+    context.host.answerChat = answerChat
+    handlers.clear()
+    registerIpc(context)
+
+    const request = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Explain /blog/[slug]' }
+    await expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, request)).resolves.toEqual({ ok: true })
+    expect(sendChat).toHaveBeenCalledWith(request)
+    for (const invalid of [{ ...request, prompt: ' ' }, { ...request, root: '' }, { ...request, provider: 'x' }, null]) {
+      expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, invalid)).toMatchObject({ ok: false })
+    }
+    expect(sendChat).toHaveBeenCalledTimes(1)
+
+    await expect(handlers.get(IPC_CHANNELS.chatStop)?.({}, 'chat-1')).resolves.toEqual({
+      ok: false,
+      error: 'The host exited'
+    })
+    expect(
+      handlers.get(IPC_CHANNELS.chatAnswer)?.({}, { chatId: 'chat-1', requestId: 'r', decision: 'maybe' })
+    ).toMatchObject({ ok: false })
+    expect(answerChat).not.toHaveBeenCalled()
   })
 })
 

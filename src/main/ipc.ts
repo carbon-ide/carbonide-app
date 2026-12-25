@@ -2,9 +2,13 @@ import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron
 import { isAbsolute } from 'node:path'
 import {
   IPC_CHANNELS,
+  isChatAnswerRequest,
+  isChatId,
+  isChatSendRequest,
   isLayoutPositions,
   isThemeName,
   type CarbonideSettings,
+  type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type SettingsPatch
@@ -218,6 +222,32 @@ export function registerIpc(context: IpcContext): void {
       }
     }
   })
+
+  const chatRequest = async (work: () => Promise<ChatResult>): Promise<ChatResult> => {
+    try {
+      return await work()
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not answer the chat.' }
+    }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
+    isChatSendRequest(request)
+      ? chatRequest(() => context.host.sendChat(request))
+      : ({ ok: false, error: 'Open a project and write a message first.' } satisfies ChatResult)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatStop, (_event, chatId: unknown) =>
+    isChatId(chatId)
+      ? chatRequest(() => context.host.stopChat(chatId))
+      : ({ ok: false, error: 'No turn is running.' } satisfies ChatResult)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatAnswer, (_event, request: unknown) =>
+    isChatAnswerRequest(request)
+      ? chatRequest(() => context.host.answerChat(request))
+      : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
+  )
 
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()

@@ -32,6 +32,11 @@ import {
   isPermissionMode
 } from './adapters'
 
+import type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
+import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
+
+export type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest }
+export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
@@ -74,7 +79,11 @@ export const IPC_CHANNELS = {
   agentRunList: 'carbonide:agent-run:list',
   agentRunAccept: 'carbonide:agent-run:accept',
   agentRunDiscard: 'carbonide:agent-run:discard',
-  agentRunUpdated: 'carbonide:agent-run:updated'
+  agentRunUpdated: 'carbonide:agent-run:updated',
+  chatSend: 'carbonide:chat:send',
+  chatStop: 'carbonide:chat:stop',
+  chatAnswer: 'carbonide:chat:answer',
+  chatEvent: 'carbonide:chat:event'
 } as const
 
 export type ThemeName = 'graphite' | 'docs'
@@ -164,6 +173,7 @@ export type CarbonideApi = {
     discard: (runId: string) => Promise<AgentRunActionResult>
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
+  chat: ChatApi
   app: {
     about: () => Promise<void>
   }
@@ -189,6 +199,9 @@ export type HostRequest =
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
+  | ({ id: string; type: 'chat.send' } & ChatSendRequest)
+  | { id: string; type: 'chat.stop'; chatId: string }
+  | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | { id: string; type: 'adapter.list' }
   | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
   | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
@@ -226,6 +239,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
+  | { id: string; type: 'chat.done'; result: ChatResult }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -242,6 +256,8 @@ export type HostEvent =
   | { type: 'graph.failed'; payload: GraphFailedEvent }
   | { type: 'briefs.updated'; payload: BriefSnapshot }
   | { type: 'agent-run.updated'; payload: AgentRunList }
+  | { type: 'chat.event'; payload: ChatEvent }
+  /** An event of a session that no chat owns. */
   | { type: 'adapter.event'; payload: AdapterEvent }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
@@ -300,6 +316,18 @@ export function isAgentRunId(value: unknown): value is string {
 
 export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')
+}
+
+export function isChatHostRequest(value: unknown): value is Extract<HostRequest, { type: `chat.${string}` }> {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as HostRequest
+  return (
+    (request.type === 'chat.send' && isChatSendRequest(request)) ||
+    (request.type === 'chat.stop' && isChatId(request.chatId)) ||
+    (request.type === 'chat.answer' && isChatAnswerRequest(request))
+  )
 }
 
 export function isAdapterHostRequest(value: unknown): value is Extract<

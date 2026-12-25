@@ -185,6 +185,12 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       discard: vi.fn().mockResolvedValue({ ok: true, run: null }),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
+    chat: {
+      send: vi.fn().mockResolvedValue({ ok: true }),
+      stop: vi.fn().mockResolvedValue({ ok: true }),
+      answer: vi.fn().mockResolvedValue({ ok: true }),
+      onEvent: vi.fn().mockReturnValue(() => undefined)
+    },
     app: {
       about: vi.fn()
     }
@@ -220,6 +226,19 @@ describe('ProductWindow', () => {
       api.emitHeartbeat(3)
     })
     expect(screen.getByText('Host 3')).toBeInTheDocument()
+  })
+
+  it('sends a chat turn for the open project from the rail', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(screen.getByLabelText('Message')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+    expect(window.carbonide.chat.send).toHaveBeenCalledWith(
+      expect.objectContaining({ root: '/tmp/mini-next', prompt: 'Explain the Pages node' })
+    )
   })
 
   it('names each brief notice once and leaves the map alone', async () => {

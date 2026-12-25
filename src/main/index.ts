@@ -180,6 +180,9 @@ app.whenReady().then(() => {
   host.onAgentRunsUpdated((list) => {
     broadcastToWindows(IPC_CHANNELS.agentRunUpdated, list)
   })
+  host.onChatEvent((event) => {
+    broadcastToWindows(IPC_CHANNELS.chatEvent, event)
+  })
 
   registerIpc({
     userDataDir: app.getPath('userData'),
