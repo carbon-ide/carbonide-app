@@ -320,7 +320,7 @@ describe('createSessionHost', () => {
     if (!started.ok) {
       return
     }
-    host.close()
+    void host.close()
     await expect(host.resume({ sessionId: started.sessionId, prompt: 'Too soon' })).resolves.toEqual({
       ok: false,
       error: 'That session is already running.'
@@ -508,12 +508,13 @@ describe('createSessionHost', () => {
     expect(events.some((event) => event.type === 'session.ended' && event.sessionId === other.sessionId)).toBe(
       false
     )
-    host.close()
-    const ended = await waitFor(
-      events,
-      (event) => event.type === 'session.ended' && event.sessionId === other.sessionId
-    )
-    expect(ended).toMatchObject({ reason: 'cancelled' })
+    await host.close()
+    expect(events.at(-1)).toMatchObject({
+      type: 'session.ended',
+      sessionId: other.sessionId,
+      reason: 'cancelled'
+    })
+    await host.close()
   })
 })
 

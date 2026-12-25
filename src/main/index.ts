@@ -191,6 +191,16 @@ app.on('window-all-closed', () => {
   }
 })
 
-app.on('before-quit', () => {
-  host.stop()
+let hostStopped = false
+
+app.on('before-quit', (event) => {
+  if (hostStopped) {
+    return
+  }
+  // Wait for the host, so an agent does not keep editing after the app is gone.
+  event.preventDefault()
+  void host.stop().finally(() => {
+    hostStopped = true
+    app.quit()
+  })
 })

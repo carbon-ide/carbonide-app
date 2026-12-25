@@ -163,7 +163,9 @@ export type CarbonideApi = {
 export const HOST_MESSAGE = {
   request: 'carbonide.host.request',
   response: 'carbonide.host.response',
-  event: 'carbonide.host.event'
+  event: 'carbonide.host.event',
+  /** Sent to the host process itself, not over its port. */
+  shutdown: 'carbonide.host.shutdown'
 } as const
 
 export type HostRequest =

@@ -64,7 +64,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   handleRequest(request: HostRequest, receivedAt?: number): Promise<void>
   notifyChanged(root: string, paths: string[]): void
   getSourceHashes(): SourceHashes | null
-  stop(): void
+  /** Resolves when the agent sessions have ended, so their processes do not outlive the host. */
+  stop(): Promise<void>
 } {
   const compilers = options.compilers
   const load =
@@ -895,6 +896,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     stop: () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()
+      return sessions.close()
     }
   }
 }

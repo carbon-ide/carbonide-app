@@ -29,7 +29,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     getWindow: () => null,
     host: {
       start: () => undefined,
-      stop: () => undefined,
+      stop: async () => undefined,
       heartbeat: async () => ({ at: 1, count: 1 }),
       openProject,
       getProject: async () => null,

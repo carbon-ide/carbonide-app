@@ -26,6 +26,9 @@ import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
 import type { AdapterSessionHandle, AgentAdapter, CommandRunner } from './types'
 
+/** Longer than an adapter's own cancel grace, and shorter than the time the app gives the host to stop. */
+const CLOSE_TIMEOUT_MS = 5000
+
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
   start: (request: AdapterStartRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
@@ -54,7 +57,8 @@ export type SessionHost = {
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
-  close: () => void
+  /** Cancels every session. Resolves when they have all ended, or after a few seconds if one does not. */
+  close: () => Promise<void>
   stopSessionsIn: (root: string) => void
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
@@ -141,8 +145,19 @@ export function createSessionHost(
   const records = new Map<string, SessionRecord>()
   const rewinding = new Set<string>()
   const listeners = new Set<(event: AdapterEvent) => void>()
+  const idleWaiters = new Set<() => void>()
   let started = 0
   let nextRunId = 1
+
+  function release(sessionId: string): void {
+    sessions.delete(sessionId)
+    if (sessions.size === 0) {
+      for (const resolve of idleWaiters) {
+        resolve()
+      }
+      idleWaiters.clear()
+    }
+  }
 
   function publish(event: AdapterEvent): void {
     for (const listener of listeners) {
@@ -276,7 +291,7 @@ export function createSessionHost(
       // The run is already registered, so closing the project while the vendor answers still stops it.
       const reason = (await prepare(adapter, false)) ?? unsupported(adapter, record, turn, resuming)
       if (reason || live.cancelRequested) {
-        sessions.delete(sessionId)
+        release(sessionId)
         return { ok: false, error: reason ?? 'The session was cancelled before it started.' }
       }
     }
@@ -302,7 +317,7 @@ export function createSessionHost(
         }
       }
       if (event.type === 'session.ended') {
-        sessions.delete(event.sessionId)
+        release(event.sessionId)
       }
       publish(event)
     }
@@ -344,7 +359,7 @@ export function createSessionHost(
     } catch (error) {
       const current = sessions.get(sessionId)
       if (current && current.runId === runId) {
-        sessions.delete(sessionId)
+        release(sessionId)
         publish({
           type: 'session.ended',
           sessionId,
@@ -497,8 +512,20 @@ export function createSessionHost(
       // After git or any other project change, Carbonide marks files and starts no session.
     },
     startedSessionCount: () => started,
-    close: () => {
+    close: async () => {
       stopLiveSessions(sessions, () => true)
+      if (sessions.size === 0) {
+        return
+      }
+      await new Promise<void>((resolve) => {
+        const finish = (): void => {
+          clearTimeout(timer)
+          idleWaiters.delete(finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, CLOSE_TIMEOUT_MS)
+        idleWaiters.add(finish)
+      })
     },
     stopSessionsIn: (root) => {
       stopLiveSessions(sessions, (live) => cwdBelongsTo(root, live.canonicalCwd))
