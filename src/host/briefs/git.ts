@@ -41,7 +41,11 @@ export function resolveGit(
   return null
 }
 
-function startGit(root: string, args: readonly string[]): ReturnType<typeof spawn> | null {
+function startGit(
+  root: string,
+  args: readonly string[],
+  timeoutMs = GIT_TIMEOUT_MS
+): ReturnType<typeof spawn> | null {
   const command = resolveGit()
   if (!command) {
     return null
@@ -55,7 +59,7 @@ function startGit(root: string, args: readonly string[]): ReturnType<typeof spaw
     cwd: root,
     env,
     stdio: ['pipe', 'pipe', 'ignore'],
-    timeout: GIT_TIMEOUT_MS,
+    timeout: timeoutMs,
     windowsHide: true
   })
 }
@@ -165,12 +169,14 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
  * Finds old versions of files by blob id. Only versions in the history of HEAD count. A version
  * that was staged but never committed exists in one clone only, and clones must agree.
  */
-export function createGitHistory(root: string): {
+export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   committed: (ids: Iterable<string>) => Promise<ReadonlySet<string>>
   read: (ids: Iterable<string>) => Promise<Map<string, string>>
 } {
   let head: string | null = null
   let known = new Map<string, boolean>()
+  /** The walk ran out of time for this HEAD. Doing it again would hold up every update of the briefs. */
+  let walkFailed = false
 
   return {
     committed: async (ids) => {
@@ -185,17 +191,20 @@ export function createGitHistory(root: string): {
       if (current !== head) {
         head = current
         known = new Map()
+        walkFailed = false
       }
       const unknown = new Set([...wanted].filter((id) => !known.has(id)))
-      if (unknown.size > 0) {
-        const { found, complete } = await findInHistory(root, current, unknown)
-        for (const id of unknown) {
-          if (found.has(id)) {
-            known.set(id, true)
-          } else if (complete) {
-            known.set(id, false)
-          }
+      // An id that is not in this clone would make the walk go through the whole history for nothing.
+      const local = unknown.size > 0 && !walkFailed ? await findLocal(root, unknown) : new Set<string>()
+      if (local.size > 0) {
+        const { found, complete } = await findInHistory(root, current, local, timeoutMs)
+        walkFailed = !complete
+        for (const id of found) {
+          known.set(id, true)
         }
+      }
+      for (const id of unknown) {
+        known.set(id, known.has(id))
       }
       return new Set([...wanted].filter((id) => known.get(id)))
     },
@@ -228,13 +237,20 @@ export function createGitHistory(root: string): {
   }
 }
 
+async function findLocal(root: string, ids: ReadonlySet<string>): Promise<Set<string>> {
+  const { output } = await runGit(root, ['cat-file', '--batch-check'], `${[...ids].join('\n')}\n`)
+  const lines = output.toString('utf8').split('\n').map((line) => line.split(' '))
+  return new Set(lines.flatMap(([id, type]) => (id && type === 'blob' && ids.has(id) ? [id] : [])))
+}
+
 function findInHistory(
   root: string,
   head: string,
-  ids: ReadonlySet<string>
+  ids: ReadonlySet<string>,
+  timeoutMs: number
 ): Promise<{ found: Set<string>; complete: boolean }> {
   return new Promise((resolve) => {
-    const child = startGit(root, ['rev-list', '--objects', '--no-object-names', head])
+    const child = startGit(root, ['rev-list', '--objects', '--no-object-names', head], timeoutMs)
     const found = new Set<string>()
     if (!child) {
       resolve({ found, complete: false })
