@@ -79,6 +79,11 @@ type LostBrief = { target: BriefTarget; symbol: string | null; brief: Brief; fil
 
 type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: string }
 
+type OldVersion = { id: string; hashes: SourceFileHashes | undefined }
+
+/** A file and its places that have no brief yet. */
+type OpenFile = { path: string; id: string; hashes: SourceFileHashes; free: Set<string | null> }
+
 type GraphIndex = {
   files: Map<string, Set<string>>
   groups: Map<string, string>
@@ -93,6 +98,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const history = createGitHistory(root)
   /** Text of briefed versions seen while the project is open, so a rename before the first commit is found. */
   const seen = new Map<string, string>()
+  /** The newest version of each file with briefs, so code that changed after its brief is found when it moves. */
+  const lastSeen = new Map<string, { id: string; text: string }>()
   /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
   /** When each file and symbol was first seen. Zero means it was there when the project was opened. */
@@ -213,6 +220,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const before = lostBeforeOpen
       lostBeforeOpen = new Set(lost.map(lostKey).filter((key) => !before || before.has(key)))
     }
+    let waiting: readonly LostBrief[] = lost
     if (lost.length > 0) {
       const moves = await findMoves(lost, stored, graph, readSource, committed, now)
       // Git can start an operation at any time, so look again right before writing.
@@ -220,7 +228,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         lostSince.clear()
       } else {
         const moved = applyMoves(moves, notices)
-        removeOld(lost.filter((item) => !moved.has(item)), notices, now)
+        waiting = lost.filter((item) => !moved.has(item))
+        removeOld(waiting, notices, now)
         stored = readAllBriefs(root)
       }
     } else {
@@ -228,6 +237,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     if (closed) {
       return
+    }
+    if (mayWrite) {
+      rememberFiles(stored, waiting, readSource)
     }
 
     const briefs = markAll(shown.graph, stored, graph, readSource, committed)
@@ -459,6 +471,106 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     )
   }
 
+  /** The new places of the code that a brief had in one old version of its file. */
+  async function matchVersion(
+    from: LostBrief,
+    old: OldVersion,
+    open: readonly OpenFile[],
+    inputHash: (file: OpenFile) => string,
+    now: number
+  ): Promise<Move[]> {
+    const { symbol } = from
+    const matches: Move[] = []
+    if (from.fileGone) {
+      // The whole file moved, so its symbols keep their names.
+      for (const file of open) {
+        const same = file.id === old.id || (!!old.hashes && sameCode(old.hashes, file.hashes, null))
+        const move: Move = { from, path: file.path, symbol, inputHash: inputHash(file) }
+        if (same && file.free.has(symbol) && (await isNewPlace(move, old.hashes, now))) {
+          matches.push(move)
+        }
+      }
+    }
+    const hash = symbol === null ? undefined : old.hashes?.symbols.get(symbol)
+    if (matches.length > 0 || !hash) {
+      return matches
+    }
+    for (const file of open) {
+      for (const [name, candidate] of file.hashes.symbols) {
+        const move: Move = { from, path: file.path, symbol: name, inputHash: inputHash(file) }
+        if (candidate === hash && file.free.has(name) && (await isNewPlace(move, old.hashes, now))) {
+          matches.push(move)
+        }
+      }
+    }
+    return matches
+  }
+
+  /**
+   * A moved file often gets other import paths, so it is not the same code as a whole. Its brief
+   * follows when every symbol of the file is in the new one. It stays stale, because the file changed.
+   */
+  async function matchSymbols(
+    from: LostBrief,
+    old: OldVersion,
+    open: readonly OpenFile[],
+    now: number
+  ): Promise<Move[]> {
+    const symbols = [...(old.hashes?.symbols ?? [])]
+    const matches: Move[] = []
+    for (const file of open) {
+      const same = symbols.length > 0 && symbols.every(([name, hash]) => file.hashes.symbols.get(name) === hash)
+      const move: Move = { from, path: file.path, symbol: null, inputHash: from.brief.inputHash }
+      if (same && file.free.has(null) && (await isNewPlace(move, old.hashes, now))) {
+        matches.push(move)
+      }
+    }
+    return matches
+  }
+
+  /** The newest version of a file from before its briefs lost their code. */
+  async function lastVersion(path: string): Promise<OldVersion | null> {
+    if (!lastSeen.has(path) && isCode(path)) {
+      // The code went away while the project was closed.
+      const commit = await history.before(path)
+      const text = commit ? (await history.readAt(commit, [path])).get(path) : undefined
+      if (text !== undefined) {
+        lastSeen.set(path, { id: fileInputHash(Buffer.from(text)), text })
+      }
+    }
+    const last = lastSeen.get(path)
+    return last
+      ? { id: last.id, hashes: isCode(path) ? hashesOf(path, last.id, last.text) : undefined }
+      : null
+  }
+
+  /** Remembers the files that have briefs. A file that just lost code keeps its version from before that. */
+  function rememberFiles(stored: StoredBriefs, lost: readonly LostBrief[], readSource: ReadSource): void {
+    const waiting = new Set(lost.map((item) => targetName(item.target)))
+    const briefed = new Set<string>()
+    for (const { target } of stored.docs.values()) {
+      if (target.kind !== 'file') {
+        continue
+      }
+      const { path } = target
+      briefed.add(path)
+      const source = readSource(path)
+      const last = lastSeen.get(path)
+      if (waiting.has(path) || source.status !== 'ok' || last?.id === source.id) {
+        continue
+      }
+      // Half-typed code says little about what was there.
+      if (!last || !isCode(path) || !hashesOf(path, source.id, source.text).broken) {
+        lastSeen.set(path, { id: source.id, text: source.text })
+      }
+    }
+    for (const path of lastSeen.keys()) {
+      if (!briefed.has(path)) {
+        lastSeen.delete(path)
+      }
+    }
+  }
+
   async function findMoves(
     lost: readonly LostBrief[],
     stored: StoredBriefs,
@@ -472,7 +584,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return []
     }
     /** Files with at least one place that has no brief yet. */
-    const open: Array<{ path: string; id: string; hashes: SourceFileHashes; free: Set<string | null> }> = []
+    const open: OpenFile[] = []
     let turn = 0
     for (const [path, symbols] of graph.files) {
       const target: BriefTarget = { kind: 'file', path }
@@ -496,31 +608,23 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const { symbol, brief } = from
       const path = targetName(from.target)
       const text = seen.get(brief.inputHash)
-      const old =
-        committed.get(versionKey(path, brief.inputHash)) ??
-        (text === undefined ? undefined : hashesOf(path, brief.inputHash, text))
-      const matches: Move[] = []
-      const addIfNew = async (move: Move): Promise<void> => {
-        if (await isNewPlace(move, old, now)) {
-          matches.push(move)
-        }
+      const written: OldVersion = {
+        id: brief.inputHash,
+        hashes:
+          committed.get(versionKey(path, brief.inputHash)) ??
+          (text === undefined ? undefined : hashesOf(path, brief.inputHash, text))
       }
-      if (from.fileGone) {
-        // The whole file moved, so its symbols keep their names.
-        for (const file of open) {
-          const same = file.id === brief.inputHash || (!!old && sameCode(old, file.hashes, null))
-          if (same && file.free.has(symbol)) {
-            await addIfNew({ from, path: file.path, symbol, inputHash: file.id })
-          }
+      let matches = await matchVersion(from, written, open, (file) => file.id, now)
+      if (matches.length === 0) {
+        // The code changed after the brief was written. The line still belongs to it, but stays stale.
+        const last = await lastVersion(path)
+        const versions = last ? [last, written] : [written]
+        if (last) {
+          matches = await matchVersion(from, last, open, () => brief.inputHash, now)
         }
-      }
-      const hash = symbol === null ? undefined : old?.symbols.get(symbol)
-      if (matches.length === 0 && hash) {
-        for (const file of open) {
-          for (const [name, candidate] of file.hashes.symbols) {
-            if (candidate === hash && file.free.has(name)) {
-              await addIfNew({ from, path: file.path, symbol: name, inputHash: file.id })
-            }
+        for (const version of versions) {
+          if (matches.length === 0 && from.fileGone && symbol === null) {
+            matches = await matchSymbols(from, version, open, now)
           }
         }
       }

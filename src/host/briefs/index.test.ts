@@ -449,6 +449,57 @@ describe('moving briefs', () => {
     expect(index.status('fn:lib/copy.ts::greet:0')).toBe('current')
   })
 
+  for (const closed of [false, true]) {
+    it(`moves a stale line a person wrote, ${closed ? 'also when the rename happened while closed' : 'and keeps it stale'}`, async () => {
+      for (const rename of ['function', 'file'] as const) {
+        const root = makeProject()
+        writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+        put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
+        commitAll(root)
+        put(root, GREET_PATH, CHANGED)
+        commitAll(root)
+        let index = await open(root)
+        expect(index.status(HI)).toBe('stale')
+        if (closed) {
+          index.close()
+        }
+        if (rename === 'function') {
+          put(root, GREET_PATH, CHANGED.replace('greet', 'welcome'))
+        } else {
+          renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+        }
+        if (closed) {
+          index = await open(root)
+        } else {
+          await index.reload()
+        }
+        const id = rename === 'function' ? `fn:${GREET_PATH}::welcome:0` : 'fn:lib/hello.ts::greet:0'
+        expect(index.snapshot()?.briefs[id]).toEqual({ status: 'stale', line: 'My own words' })
+        const bye = rename === 'function' ? BYE : 'fn:lib/hello.ts::bye:0'
+        expect(index.status(bye)).toBe('current')
+      }
+    })
+  }
+
+  it('moves the brief of a file whose import paths changed with it, and marks it stale', async () => {
+    const card = (from: string): string =>
+      `import { Button } from "${from}"\nexport function Card() { return Button() }\n`
+    const root = makeProject({
+      'components/Button.tsx': 'export function Button() { return null }\n',
+      'components/Card.tsx': card('./Button')
+    })
+    writeBriefs(root, 'components/Card.tsx', { brief: { line: 'Cards' }, symbols: { Card: { line: 'One card' } } })
+    commitAll(root)
+    const index = await open(root)
+    rmSync(join(root, 'components/Card.tsx'))
+    put(root, 'components/cards/Card.tsx', card('../Button'))
+    await index.reload()
+    const moved = 'components/cards/Card.tsx'
+    expect(index.snapshot()?.briefs[`file:${moved}`]).toEqual({ status: 'stale', line: 'Cards' })
+    expect(index.snapshot()?.briefs[`fn:${moved}::Card:0`]).toEqual({ status: 'current', line: 'One card' })
+    expect(existsSync(join(root, briefFile('components/Card.tsx')))).toBe(false)
+  })
+
   it('moves nothing when two places match', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
