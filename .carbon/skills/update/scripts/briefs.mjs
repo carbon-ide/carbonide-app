@@ -428,10 +428,13 @@ async function checkGitBusy(root, gitDir) {
 * text, so it catches typos, variables and callbacks, but not every nested function. Carbonide's
 * own names come from `graph/symbols.ts`.
 */
+var COMMENT = String.raw`/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n`;
 /** Space and comments. Every part starts differently, so this cannot backtrack for long. */
-var GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n)*`;
+var GAP = String.raw`(?:\s|${COMMENT})*`;
 var NAME = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*`;
 var FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|\(|<|${NAME}${GAP}=>)`;
+/** The type of a variable, up to the `=` of its value. */
+var TYPE = String.raw`:(?:=>|[^=;/'"(){}[\]]|${typeParts(8)})*`;
 /** Whether the source declares `greet`, `Button.render`, or for `greet#2` at least two of them. */
 function declaresSymbol(source, symbol) {
 	const numbered = /^(.+)#([2-9]|[1-9]\d+)$/s.exec(symbol);
@@ -440,15 +443,19 @@ function declaresSymbol(source, symbol) {
 	const dot = base.indexOf(".");
 	if (dot === -1) return isName(base) && count(source, topLevelPatterns(base)) >= needed;
 	const [className, member] = [base.slice(0, dot), base.slice(dot + 1)];
-	return isName(className) && member !== "" && member !== "constructor" && count(source, [classPattern(className)]) > 0 && count(source, [String.raw`(?<![\p{ID_Continue}$.#])${escape(member)}${GAP}\??${GAP}[<(]`]) >= needed;
+	return isName(className) && member !== "" && member !== "constructor" && count(source, [classPattern(className)]) > 0 && count(source, [String.raw`(?<![\p{ID_Continue}$.#])(?<!\b[gs]et[^\S\n]+)${escape(member)}${GAP}\??${GAP}[<(]`]) >= needed;
+}
+/** Comments, strings and brackets of any kind. Like in `GAP`, every part starts differently. */
+function typeParts(depth) {
+	const flat = String.raw`${COMMENT}|"[^"\n]*"|'[^'\n]*'`;
+	return depth === 0 ? flat : String.raw`${flat}|[({[](?:[^/'"(){}[\]]|${typeParts(depth - 1)})*[)}\]]`;
 }
 function topLevelPatterns(name) {
 	const text = exactly(name);
 	const patterns = [
 		String.raw`\bfunction\b${GAP}\*?${GAP}${text}`,
 		classPattern(name),
-		String.raw`\b(?:const|let|var)\b${GAP}${text}${GAP}(?::|${FUNCTION_VALUE})`,
-		String.raw`,${GAP}${text}${GAP}${FUNCTION_VALUE}`
+		String.raw`(?:\b(?:const|let|var)\b|,)${GAP}${text}${GAP}(?:${TYPE})?${FUNCTION_VALUE}`
 	];
 	if (name === "default") patterns.push(String.raw`\bexport\b${GAP}default\b${GAP}(?:async\b${GAP})?function\b${GAP}\*?${GAP}[<(]`);
 	return patterns;

@@ -4,10 +4,15 @@
  * own names come from `graph/symbols.ts`.
  */
 
+const COMMENT = String.raw`/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n`
 /** Space and comments. Every part starts differently, so this cannot backtrack for long. */
-const GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n)*`
+const GAP = String.raw`(?:\s|${COMMENT})*`
 const NAME = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*`
 const FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|\(|<|${NAME}${GAP}=>)`
+/** How deep the brackets of a type annotation may be nested. */
+const TYPE_DEPTH = 8
+/** The type of a variable, up to the `=` of its value. */
+const TYPE = String.raw`:(?:=>|[^=;/'"(){}[\]]|${typeParts(TYPE_DEPTH)})*`
 
 /** Whether the source declares `greet`, `Button.render`, or for `greet#2` at least two of them. */
 export function declaresSymbol(source: string, symbol: string): boolean {
@@ -25,8 +30,17 @@ export function declaresSymbol(source: string, symbol: string): boolean {
     // Carbonide shows no card for a constructor.
     member !== 'constructor' &&
     count(source, [classPattern(className)]) > 0 &&
-    count(source, [String.raw`(?<![\p{ID_Continue}$.#])${escape(member)}${GAP}\??${GAP}[<(]`]) >= needed
+    // It shows none for a getter or setter either. `get` must be on the same line, because a comment can end with it.
+    count(source, [
+      String.raw`(?<![\p{ID_Continue}$.#])(?<!\b[gs]et[^\S\n]+)${escape(member)}${GAP}\??${GAP}[<(]`
+    ]) >= needed
   )
+}
+
+/** Comments, strings and brackets of any kind. Like in `GAP`, every part starts differently. */
+function typeParts(depth: number): string {
+  const flat = String.raw`${COMMENT}|"[^"\n]*"|'[^'\n]*'`
+  return depth === 0 ? flat : String.raw`${flat}|[({[](?:[^/'"(){}[\]]|${typeParts(depth - 1)})*[)}\]]`
 }
 
 function topLevelPatterns(name: string): string[] {
@@ -34,8 +48,7 @@ function topLevelPatterns(name: string): string[] {
   const patterns = [
     String.raw`\bfunction\b${GAP}\*?${GAP}${text}`,
     classPattern(name),
-    String.raw`\b(?:const|let|var)\b${GAP}${text}${GAP}(?::|${FUNCTION_VALUE})`,
-    String.raw`,${GAP}${text}${GAP}${FUNCTION_VALUE}`
+    String.raw`(?:\b(?:const|let|var)\b|,)${GAP}${text}${GAP}(?:${TYPE})?${FUNCTION_VALUE}`
   ]
   if (name === 'default') {
     patterns.push(String.raw`\bexport\b${GAP}default\b${GAP}(?:async\b${GAP})?function\b${GAP}\*?${GAP}[<(]`)
