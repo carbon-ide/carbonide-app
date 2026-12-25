@@ -198,7 +198,12 @@ export function createHostRuntime(options: {
   ): Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }> {
     const id = randomUUID()
     try {
-      const response = await request({ id, type: 'project.open', path })
+      const response = await request({
+        id,
+        type: 'project.open',
+        path,
+        deadline: Date.now() + GRAPH_TIMEOUT_MS
+      })
       if (response.type === 'project.opened') {
         openRoot = response.root
         return { ok: true, root: response.root }
@@ -270,9 +275,10 @@ export function createHostRuntime(options: {
   }
 }
 
-export function forkUtilityHost(modulePath: string): UtilityProcess {
+export function forkUtilityHost(modulePath: string, env: NodeJS.ProcessEnv = process.env): UtilityProcess {
   return utilityProcess.fork(modulePath, [], {
     serviceName: 'Carbonide Host',
-    stdio: 'pipe'
+    stdio: 'pipe',
+    env
   })
 }

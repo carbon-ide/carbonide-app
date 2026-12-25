@@ -17,7 +17,12 @@ name: Claude review fallback
 #
 # A CodeRabbit rate-limit check starts a review of the pull request's current
 # head. The diff is pinned to that head and the merge base captured for it.
-# The line comments are pinned to that head.
+# The line comments are pinned to that head. The first review covers the whole
+# pull request. A later one covers what changed since the last commit that
+# Claude or CodeRabbit finished reviewing, and the code those changes affect.
+# It covers everything again after a new base branch, or when a force push
+# leaves no reviewed commit in the branch. The job saves the diff to a file, so
+# the reviewer needs no shell.
 #
 # When Claude is about to review, the job posts the documented CodeRabbit
 # pause comment and waits until CodeRabbit shows the review as paused. If
@@ -34,7 +39,8 @@ name: Claude review fallback
 # A rate-limit notice does not hide that earlier pause. An in-progress
 # CodeRabbit summary does not count as a resume. A pause or resume command
 # stays visible after CodeRabbit replaces its summary. Only this workflow
-# and a commenter with a repository association can issue those commands.
+# and people with write access to the repository can issue those commands. If
+# that access cannot be read, the job stops instead of guessing.
 # A checked Resume reviews box in the summary history also counts as a
 # resume. A pause command does not confirm itself. Before pausing, Claude
 # skips a head that CodeRabbit finished or is still reviewing. After
@@ -266,6 +272,7 @@ jobs:
           load_pause_state() {
             fetch_to /tmp/pause-check-runs.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
             fetch_to /tmp/pause-comments.json --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            ISSUE_COMMENTS_PATH=/tmp/pause-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions || return 1
             fetch_to /tmp/pause-comment-edits.json graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
@@ -366,6 +373,7 @@ jobs:
             local edits_path=$3
             fetch_to "$checks_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
             fetch_to "$comments_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            ISSUE_COMMENTS_PATH="$comments_path" node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions || return 1
             fetch_to "$edits_path" graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
@@ -485,6 +493,71 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin "$BASE_SHA"
 
+      - name: Save the diff to review
+        id: scope
+        if: steps.pr.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.pause.outcome == 'success' && steps.busy.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.decide.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          BASE_SHA: ${{ steps.comparison.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          out="${REVIEW_DIR:-/tmp}"
+          diff() { git --literal-pathspecs diff --no-ext-diff --no-textconv "$@"; }
+          diff "$BASE_SHA" "$HEAD_SHA" > "$out/pr.diff"
+          cp "$out/pr.diff" "$out/review.diff"
+          scope="This is the whole pull request."
+          since=""
+          # Without the event list a base branch change could be missed, so review everything.
+          if gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/events" > "$out/issue-events.json"; then
+            ISSUE_COMMENTS_PATH="$out/issue-comments.json" PULL_REVIEWS_PATH="$out/pull-reviews.json" \
+              ISSUE_EVENTS_PATH="$out/issue-events.json" \
+              node "$RUNNER_TEMP/coderabbit-limit.mjs" --earlier-heads > "$out/earlier-heads.txt"
+            while read -r sha used_base; do
+              # A review against a base outside the current one saw less than this pull request holds.
+              if [ -n "$used_base" ] && ! git merge-base --is-ancestor "$used_base" "$BASE_SHA" 2>/dev/null; then
+                continue
+              fi
+              # A force push can leave a reviewed commit outside this branch. An older
+              # reviewed commit still in the branch works, because all up to it was reviewed.
+              if git merge-base --is-ancestor "$sha" "$HEAD_SHA" 2>/dev/null; then
+                since=$sha
+                break
+              fi
+            done < "$out/earlier-heads.txt"
+          fi
+          if [ -n "$since" ]; then
+            old_base=$(git merge-base "$BASE_SHA" "$since")
+            if [ "$old_base" = "$BASE_SHA" ]; then
+              diff "$since" "$HEAD_SHA" > "$out/new.diff"
+            else
+              # The base branch was merged in. For files it changed, review all this pull
+              # request does to them, because a merge can drop a base change without touching
+              # the file. For the rest, review only what is new. Work already merged on the
+              # base branch stays out.
+              names() { diff --no-renames --name-only -z "$@" | sort -z; }
+              names "$old_base" "$BASE_SHA" > "$out/base-files.txt"
+              names "$since" "$HEAD_SHA" | comm -z -23 - "$out/base-files.txt" > "$out/new-files.txt"
+              names "$BASE_SHA" "$HEAD_SHA" | comm -z -12 - "$out/base-files.txt" > "$out/shared-files.txt"
+              mapfile -d '' -t new_files < "$out/new-files.txt"
+              mapfile -d '' -t shared_files < "$out/shared-files.txt"
+              : > "$out/new.diff"
+              if [ "${#new_files[@]}" -gt 0 ]; then
+                diff "$since" "$HEAD_SHA" -- "${new_files[@]}" >> "$out/new.diff"
+              fi
+              if [ "${#shared_files[@]}" -gt 0 ]; then
+                diff "$BASE_SHA" "$HEAD_SHA" -- "${shared_files[@]}" >> "$out/new.diff"
+              fi
+            fi
+            if [ -s "$out/new.diff" ]; then
+              mv "$out/new.diff" "$out/review.diff"
+              scope="These are only the changes since ${since}, which was already reviewed, plus the whole change to any file the base branch also changed. Also read the code those changes touch or that depends on them, and report anything they break."
+            fi
+          fi
+          echo "$scope"
+          echo "scope=${scope}" >> "$GITHUB_OUTPUT"
+
       - name: Restore trusted Claude config for dispatched reviews
         if: >
           steps.pr.outputs.skip != 'true' &&
@@ -589,7 +662,7 @@ jobs:
         run: |
           set -euo pipefail
           # Pin model and effort here. Change --effort to low, medium, high, xhigh, or max.
-          args='--model claude-opus-5-6 --effort max --permission-mode default --setting-sources user --strict-mcp-config --disallowedTools "Agent,Edit,Write,NotebookEdit,Read(//tmp/mcp-config.json)" --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(git diff *),Bash(git log *),Bash(git show *),Bash(git rev-parse *),Bash(git merge-base *),Bash(gh pr view *)"'
+          args='--model claude-opus-5-6 --effort max --permission-mode default --setting-sources user --strict-mcp-config --disallowedTools "Agent,Bash,Edit,Write,NotebookEdit,Read(//tmp/mcp-config.json)" --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"'
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             args="${args} --mcp-config ${{ steps.mcp.outputs.file }}"
           fi
@@ -621,15 +694,16 @@ jobs:
             BASE SHA: ${{ steps.comparison.outputs.base_sha }}
             HEAD SHA: ${{ steps.pr.outputs.head_sha }}
 
-            Review only this pinned diff:
-              git diff ${{ steps.comparison.outputs.base_sha }} ${{ steps.pr.outputs.head_sha }}
-            Do not use gh pr diff. Do not diff against the live base branch.
+            Review the diff in /tmp/review.diff. ${{ steps.scope.outputs.scope }}
+            The whole pull request diff is in /tmp/pr.diff. Use it for context and to find lines you can comment on.
+            The repository is checked out at HEAD SHA. You have no shell, so use Read, Grep, and Glob.
             Existing pull request line comments are in /tmp/review-threads.json. Read that file first.
             Each exported thread includes isResolved. If this is a retry of the same HEAD SHA, skip a finding only when a matching thread on that head is still open.
             A resolved or answered thread does not suppress a finding that remains in the current diff, or that appears again after an earlier fix.
             Do not read /tmp/mcp-config.json.
             Look at correctness, security, and missing tests.
             For each concrete finding, call mcp__github_inline_comment__create_inline_comment with confirmed=true and commit_id set to the HEAD SHA above, on the changed file and line.
+            GitHub accepts line comments only on lines in /tmp/pr.diff. For a problem elsewhere, comment on the closest related line there and name the real file and line.
             If there are no findings, say so in your final reply. Do not post a pull request approval.
 
       - name: Fail if Claude did not actually review
@@ -762,6 +836,7 @@ jobs:
             local edits_path=$3
             fetch_to "$checks_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?filter=all" || return 1
             fetch_to "$comments_path" --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" || return 1
+            ISSUE_COMMENTS_PATH="$comments_path" node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions || return 1
             fetch_to "$edits_path" graphql --paginate --slurp \
               -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                 repository(owner: $owner, name: $name) {
@@ -785,6 +860,7 @@ jobs:
           listed=false
           for _ in 1 2 3 4 5; do
             if gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" > /tmp/resume-owner-comments.json &&
+              ISSUE_COMMENTS_PATH=/tmp/resume-owner-comments.json node "$RUNNER_TEMP/coderabbit-limit.mjs" --command-permissions &&
               gh api graphql --paginate --slurp \
                 -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
                   repository(owner: $owner, name: $name) {
