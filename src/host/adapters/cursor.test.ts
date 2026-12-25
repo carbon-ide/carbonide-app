@@ -222,6 +222,10 @@ describe('createCursorAdapter', () => {
     expect(auto?.local).toMatchObject({ autoReview: true })
     expect(auto?.local?.onToolApproval).toBeTypeOf('function')
     expect(full?.local?.onToolApproval).toBeUndefined()
+    // A sandbox file in the user's home folder would approve commands in Supervised.
+    expect(supervised?.local?.sandboxOptions).toEqual({ enabled: false })
+    expect(full?.local?.sandboxOptions).toEqual({ enabled: false })
+    expect(auto?.local?.sandboxOptions).toBeUndefined()
     // Repository settings could run hooks without asking.
     expect(fake.created.map((options) => options.local?.settingSources)).toEqual([[], [], []])
   })

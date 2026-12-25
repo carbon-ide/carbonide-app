@@ -57,7 +57,14 @@ export const SUPERVISED_TOOLS = [
 /** The `shell` and `mcp` names above also grant these tools, which the SDK runs without asking. */
 export const SUPERVISED_EXCLUDED_TOOLS = ['writeShellStdin', 'listMcpResources', 'readMcpResource']
 
-const TARGET_KEYS = ['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
+/**
+ * Without this the SDK loads `~/.cursor/sandbox.json`, whatever `settingSources` says. A sandbox
+ * makes Supervised approve every command that fits it, and makes Full access refuse the others.
+ * Auto keeps the user's sandbox, because there it only adds a limit.
+ */
+const NO_SANDBOX = { enabled: false }
+
+const TARGET_KEYS =['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
 
 type StoredConversation = {
   agentId: string
@@ -191,7 +198,7 @@ function permissionOptions(
     // With a handler and no sandbox or Auto-review, the SDK asks before every command, deletion,
     // and MCP call. Subagents get the same tool limits only when `subagentInherit` is set.
     return {
-      local: { onToolApproval, subagentInherit: {} },
+      local: { onToolApproval, subagentInherit: {}, sandboxOptions: NO_SANDBOX },
       tools: SUPERVISED_TOOLS,
       disallowedTools: SUPERVISED_EXCLUDED_TOOLS
     }
@@ -201,7 +208,7 @@ function permissionOptions(
     return { local: { autoReview: true, onToolApproval } }
   }
   if (mode === 'full-access') {
-    return { local: {} }
+    return { local: { sandboxOptions: NO_SANDBOX } }
   }
   throw new Error('Cursor cannot enforce that permission mode.')
 }
