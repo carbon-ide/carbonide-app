@@ -13,6 +13,8 @@ export type PermissionMode = (typeof PERMISSION_MODES)[number]
 export type AdapterModel = {
   id: string
   label: string
+  efforts?: string[]
+  defaultEffort?: string
 }
 
 export type AdapterCapabilities = {
@@ -23,7 +25,24 @@ export type AdapterCapabilities = {
   rewind: boolean
   questions: boolean
   resume: boolean
+  effort?: boolean
+  compact?: boolean
+  goals?: boolean
+  plans?: boolean
+  subagents?: boolean
+  usageLimits?: boolean
+  mcpServers?: boolean
 }
+
+const OPTIONAL_CAPABILITIES = [
+  'effort',
+  'compact',
+  'goals',
+  'plans',
+  'subagents',
+  'usageLimits',
+  'mcpServers'
+] as const
 
 export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
 
@@ -45,17 +64,58 @@ export type InstructionFile = {
   text: string
 }
 
-export type AdapterStartRequest = {
+export type AdapterAttachment = {
+  kind: 'image' | 'file'
+  path: string
+}
+
+export type AdapterMcpServer =
+  | { name: string; command: string; args?: string[]; env?: Record<string, string> }
+  | { name: string; url: string; headers?: Record<string, string> }
+
+export type AdapterTurnOptions = {
+  model?: string
+  effort?: string
+  attachments?: AdapterAttachment[]
+  plan?: boolean
+  goal?: string
+}
+
+export type AdapterStartRequest = AdapterTurnOptions & {
   provider: AdapterProvider
   cwd: string
   prompt: string
   permissionMode: PermissionMode
-  model?: string
+  mcpServers?: AdapterMcpServer[]
 }
 
-export type AdapterResumeRequest = {
+export type AdapterResumeRequest = AdapterTurnOptions & {
   sessionId: string
   prompt: string
+}
+
+/** Rewind drops turns from the conversation. It does not change files. */
+export type AdapterControl =
+  | { type: 'compact' }
+  | { type: 'rewind'; turns: number }
+  | { type: 'goal'; objective: string | null }
+
+export type AdapterPlanStep = {
+  step: string
+  status: 'pending' | 'in-progress' | 'completed'
+}
+
+export type AdapterUsageWindow = {
+  label: string
+  usedPercent: number
+  windowMinutes: number | null
+  /** Unix seconds. */
+  resetsAt: number | null
+}
+
+export type AdapterQuestionOption = {
+  label: string
+  description: string
 }
 
 export type PermissionDecision = 'allow' | 'deny'
@@ -71,7 +131,28 @@ export type AdapterEvent =
       tool: string
       detail: string
     }
-  | { type: 'question'; sessionId: string; requestId: string; prompt: string }
+  | {
+      type: 'question'
+      sessionId: string
+      requestId: string
+      prompt: string
+      options?: AdapterQuestionOption[]
+      secret?: boolean
+    }
+  /** The vendor withdrew a permission request or question, so no answer is needed. */
+  | { type: 'request.resolved'; sessionId: string; requestId: string }
+  | { type: 'instructions'; sessionId: string; files: string[] }
+  | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
+  | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
+  | {
+      type: 'subagent'
+      sessionId: string
+      agentId: string
+      status: 'running' | 'completed' | 'failed' | 'stopped'
+      detail: string | null
+    }
+  | { type: 'usage-limits'; sessionId: string; windows: AdapterUsageWindow[] }
+  | { type: 'compacted'; sessionId: string }
   | { type: 'session.ended'; sessionId: string; reason: 'completed' | 'cancelled' | 'error'; error?: string }
 
 export const EMPTY_CAPABILITIES: AdapterCapabilities = {
@@ -116,6 +197,87 @@ export function isPermissionDecision(value: unknown): value is PermissionDecisio
   return value === 'allow' || value === 'deny'
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'string')
+  )
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || typeof value === 'number'
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export function isAdapterAttachment(value: unknown): value is AdapterAttachment {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const attachment = value as AdapterAttachment
+  return (attachment.kind === 'image' || attachment.kind === 'file') && isAbsoluteAdapterCwd(attachment.path)
+}
+
+export function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const server = value as Record<string, unknown>
+  if (typeof server.name !== 'string' || !/^[A-Za-z0-9_-]+$/.test(server.name)) {
+    return false
+  }
+  if (server.command !== undefined) {
+    return (
+      server.url === undefined &&
+      isNonEmptyString(server.command) &&
+      (server.args === undefined || isStringArray(server.args)) &&
+      (server.env === undefined || isStringRecord(server.env))
+    )
+  }
+  return (
+    typeof server.url === 'string' &&
+    /^https?:\/\//i.test(server.url) &&
+    (server.headers === undefined || isStringRecord(server.headers))
+  )
+}
+
+export function isAdapterTurnOptions(value: AdapterTurnOptions): boolean {
+  return (
+    (value.model === undefined || typeof value.model === 'string') &&
+    (value.effort === undefined || isNonEmptyString(value.effort)) &&
+    (value.attachments === undefined ||
+      (Array.isArray(value.attachments) && value.attachments.every(isAdapterAttachment))) &&
+    (value.plan === undefined || typeof value.plan === 'boolean') &&
+    (value.goal === undefined || isNonEmptyString(value.goal))
+  )
+}
+
+export function isAdapterControl(value: unknown): value is AdapterControl {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const control = value as AdapterControl
+  if (control.type === 'compact') {
+    return true
+  }
+  if (control.type === 'rewind') {
+    return Number.isInteger(control.turns) && control.turns >= 1
+  }
+  return control.type === 'goal' && (control.objective === null || isNonEmptyString(control.objective))
+}
+
 export function isAdapterCapabilities(value: unknown): value is AdapterCapabilities {
   if (!value || typeof value !== 'object') {
     return false
@@ -131,13 +293,18 @@ export function isAdapterCapabilities(value: unknown): value is AdapterCapabilit
         typeof model === 'object' &&
         typeof model.id === 'string' &&
         model.id.length > 0 &&
-        typeof model.label === 'string'
+        typeof model.label === 'string' &&
+        (model.efforts === undefined || isStringArray(model.efforts)) &&
+        (model.defaultEffort === undefined || typeof model.defaultEffort === 'string')
     ) &&
     typeof capabilities.steer === 'boolean' &&
     typeof capabilities.attachments === 'boolean' &&
     typeof capabilities.rewind === 'boolean' &&
     typeof capabilities.questions === 'boolean' &&
-    typeof capabilities.resume === 'boolean'
+    typeof capabilities.resume === 'boolean' &&
+    OPTIONAL_CAPABILITIES.every(
+      (key) => capabilities[key] === undefined || typeof capabilities[key] === 'boolean'
+    )
   )
 }
 
@@ -192,7 +359,62 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     )
   }
   if (event.type === 'question') {
-    return typeof event.requestId === 'string' && event.requestId.length > 0 && typeof event.prompt === 'string'
+    return (
+      typeof event.requestId === 'string' &&
+      event.requestId.length > 0 &&
+      typeof event.prompt === 'string' &&
+      (event.options === undefined ||
+        (Array.isArray(event.options) &&
+          event.options.every(
+            (option) => !!option && typeof option.label === 'string' && typeof option.description === 'string'
+          ))) &&
+      (event.secret === undefined || typeof event.secret === 'boolean')
+    )
+  }
+  if (event.type === 'request.resolved') {
+    return typeof event.requestId === 'string' && event.requestId.length > 0
+  }
+  if (event.type === 'instructions') {
+    return isStringArray(event.files)
+  }
+  if (event.type === 'plan') {
+    return (
+      isNullableString(event.explanation) &&
+      Array.isArray(event.steps) &&
+      event.steps.every(
+        (step) =>
+          !!step &&
+          typeof step.step === 'string' &&
+          (step.status === 'pending' || step.status === 'in-progress' || step.status === 'completed')
+      )
+    )
+  }
+  if (event.type === 'goal') {
+    return isNullableString(event.objective) && isNullableString(event.status)
+  }
+  if (event.type === 'subagent') {
+    return (
+      typeof event.agentId === 'string' &&
+      event.agentId.length > 0 &&
+      ['running', 'completed', 'failed', 'stopped'].includes(event.status) &&
+      isNullableString(event.detail)
+    )
+  }
+  if (event.type === 'usage-limits') {
+    return (
+      Array.isArray(event.windows) &&
+      event.windows.every(
+        (window) =>
+          !!window &&
+          typeof window.label === 'string' &&
+          typeof window.usedPercent === 'number' &&
+          isNullableNumber(window.windowMinutes) &&
+          isNullableNumber(window.resetsAt)
+      )
+    )
+  }
+  if (event.type === 'compacted') {
+    return true
   }
   if (event.type === 'session.ended') {
     return (

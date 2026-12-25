@@ -133,6 +133,66 @@ describe('createSessionHost', () => {
     })
   })
 
+  it('refuses options and actions the adapter does not support', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const request = { provider: 'fake', cwd: worktree(), prompt: 'Go', permissionMode: 'auto' } as const
+    await expect(host.start({ ...request, plan: true })).resolves.toEqual({
+      ok: false,
+      error: 'This adapter cannot plan.'
+    })
+    await expect(host.start({ ...request, mcpServers: [{ name: 'docs', command: 'docs' }] })).resolves.toEqual({
+      ok: false,
+      error: 'This adapter cannot take MCP servers.'
+    })
+    const started = await host.start(request)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    await waitFor(events, (event) => event.type === 'question')
+    await expect(host.steer(started.sessionId, 'Also', [])).resolves.toMatchObject({ ok: false })
+    await expect(host.control(started.sessionId, { type: 'compact' })).resolves.toEqual({
+      ok: false,
+      error: 'This adapter does not support that action.'
+    })
+    host.close()
+  })
+
+  it('keeps every permission request answerable until the vendor withdraws it', async () => {
+    const answered: string[] = []
+    let withdraw: (() => void) | undefined
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter(),
+          start: async (context) => {
+            for (const requestId of ['a', 'b', 'c']) {
+              context.emit({ type: 'permission', sessionId: context.sessionId, requestId, tool: 'Run', detail: '' })
+            }
+            withdraw = () =>
+              context.emit({ type: 'request.resolved', sessionId: context.sessionId, requestId: 'c' })
+            return {
+              sessionId: context.sessionId,
+              cwd: context.cwd,
+              answerPermission: (requestId) => answered.push(requestId),
+              answerQuestion: () => undefined,
+              cancel: () => undefined
+            }
+          }
+        }
+      ]
+    })
+    const started = await host.start({ provider: 'fake', cwd: worktree(), prompt: 'Go', permissionMode: 'auto' })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    withdraw?.()
+    expect(host.answerPermission(started.sessionId, 'a', 'allow')).toEqual({ ok: true })
+    expect(host.answerPermission(started.sessionId, 'b', 'deny')).toEqual({ ok: true })
+    expect(host.answerPermission(started.sessionId, 'c', 'allow')).toMatchObject({ ok: false })
+    expect(answered).toEqual(['a', 'b'])
+  })
+
   it('lists honest capabilities and does not start a session after a project change', async () => {
     const host = createSessionHost({
       adapters: [createFakeAdapter()],

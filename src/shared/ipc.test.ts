@@ -63,6 +63,38 @@ describe('isAdapterHostRequest', () => {
     ).toBe(true)
   })
 
+  it('checks turn options, MCP servers, steer, and control requests', () => {
+    const start = {
+      id: '1',
+      type: 'adapter.start',
+      provider: 'codex',
+      cwd: '/tmp/run',
+      prompt: 'Go',
+      permissionMode: 'supervised'
+    }
+    expect(
+      isAdapterHostRequest({
+        ...start,
+        effort: 'high',
+        plan: true,
+        goal: 'Ship it',
+        attachments: [{ kind: 'image', path: '/tmp/a.png' }],
+        mcpServers: [
+          { name: 'docs', command: 'docs-mcp', args: ['--stdio'], env: { TOKEN: 'x' } },
+          { name: 'web', url: 'https://example.com/mcp' }
+        ]
+      })
+    ).toBe(true)
+    expect(isAdapterHostRequest({ ...start, attachments: [{ kind: 'image', path: 'a.png' }] })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: [{ name: 'a.b', command: 'x' }] })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: [{ name: 'a', url: 'file:///x' }] })).toBe(false)
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.steer', sessionId: 's', prompt: 'Also' })).toBe(true)
+    const control = { id: '1', type: 'adapter.control', sessionId: 's' }
+    expect(isAdapterHostRequest({ ...control, control: { type: 'compact' } })).toBe(true)
+    expect(isAdapterHostRequest({ ...control, control: { type: 'goal', objective: null } })).toBe(true)
+    expect(isAdapterHostRequest({ ...control, control: { type: 'rewind', turns: 0 } })).toBe(false)
+  })
+
   it('rejects adapter requests that name a vendor protocol or omit the worktree', () => {
     expect(isAdapterHostRequest({ id: '1', type: 'adapter.start', provider: 'fake' })).toBe(false)
     expect(

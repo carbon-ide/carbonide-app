@@ -14,16 +14,41 @@ export async function handleAdapterRequest(
       cwd: request.cwd,
       prompt: request.prompt,
       permissionMode: request.permissionMode,
-      model: request.model
+      model: request.model,
+      effort: request.effort,
+      attachments: request.attachments,
+      plan: request.plan,
+      goal: request.goal,
+      mcpServers: request.mcpServers
     })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.resume') {
-    const result = await sessions.resume({ sessionId: request.sessionId, prompt: request.prompt })
+    const result = await sessions.resume({
+      sessionId: request.sessionId,
+      prompt: request.prompt,
+      model: request.model,
+      effort: request.effort,
+      attachments: request.attachments,
+      plan: request.plan,
+      goal: request.goal
+    })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.steer') {
+    const result = await sessions.steer(request.sessionId, request.prompt, request.attachments ?? [])
+    return result.ok
+      ? { id: request.id, type: 'adapter.steered' }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.control') {
+    const result = await sessions.control(request.sessionId, request.control)
+    return result.ok
+      ? { id: request.id, type: 'adapter.controlled' }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.cancel') {
