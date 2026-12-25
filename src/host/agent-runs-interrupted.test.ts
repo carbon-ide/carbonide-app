@@ -526,6 +526,27 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
   })
 
+  it('does not ask about deleted backups again when a discarded copy is still left after a restart', () => {
+    const run = prepare()
+    failAt(run, 'gone.txt', 'unlinkSync')
+    disk.before = (path, operation) => {
+      if (operation === 'rmSync' && path.startsWith(join(run.runsDir, run.id))) {
+        throw new Error('EBUSY')
+      }
+    }
+    const first = run.host.discard(run.id)
+    expect(first.ok ? '' : first.error).toContain('This run was discarded, but the isolated copy could not be removed')
+    expect(backupsOf(run)).toEqual([])
+
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
+    const second = host.discard(run.id)
+    expect(second.ok ? '' : second.error).toContain('This run was discarded, but the isolated copy could not be removed')
+    disk.before = null
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(existsSync(run.cwd)).toBe(false)
+  })
+
   it('keeps the original files of an accept that an older version did not finish', () => {
     const run = prepare()
     const recordPath = join(run.runsDir, run.id, 'run.json')

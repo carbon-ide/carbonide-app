@@ -1999,7 +1999,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         return { ok: false, error: 'That agent run record is not valid.' }
       }
       if (record.settled !== 'accepted') {
-        const untold = tellBackups(record)
+        // A run that is already discarded has no backups left to ask about.
+        const untold = record.settled === null ? tellBackups(record) : ''
         if (untold) {
           return { ok: false, error: `This run was not discarded yet.${untold} Discard again to delete them.` }
         }
