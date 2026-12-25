@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,6 +36,12 @@ describe('isNextProject', () => {
       code: DETECT_CODE.missingPackageJson,
       error: 'This folder has no package.json. Open a Next.js app.'
     })
+  })
+
+  it('rejects a package.json that is a link to a file outside the folder', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-manifest-link-'))
+    symlinkSync(join(fixturesDir, 'mini-next/package.json'), join(root, 'package.json'))
+    expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
   })
 
   it('rejects a missing package.json, invalid JSON, and a folder without next', () => {

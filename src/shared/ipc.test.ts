@@ -63,6 +63,62 @@ describe('isAdapterHostRequest', () => {
     ).toBe(true)
   })
 
+  it('checks turn options, MCP servers, steer, and control requests', () => {
+    const start = {
+      id: '1',
+      type: 'adapter.start',
+      provider: 'codex',
+      cwd: '/tmp/run',
+      prompt: 'Go',
+      permissionMode: 'supervised'
+    }
+    expect(
+      isAdapterHostRequest({
+        ...start,
+        effort: 'high',
+        plan: true,
+        goal: 'Ship it',
+        attachments: [{ kind: 'image', path: '/tmp/a.png' }],
+        mcpServers: {
+          docs: { type: 'stdio', command: 'docs-mcp', args: ['--stdio'], env: { TOKEN: 'x' } },
+          web: { type: 'http', url: 'https://example.com/mcp' }
+        }
+      })
+    ).toBe(true)
+    const accepts = (path: string): boolean =>
+      isAdapterHostRequest({ ...start, attachments: [{ kind: 'image', path }] })
+    expect(accepts('a.png')).toBe(false)
+    expect(accepts('C:\\shots\\a.png')).toBe(true)
+    expect(accepts('\\\\server\\share\\a.png')).toBe(true)
+    expect(accepts('\\shots\\a.png')).toBe(false)
+    expect(accepts('\\\\server')).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: { '': { type: 'stdio', command: 'x' } } })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: { a: { type: 'http', url: 'file:///x' } } })).toBe(false)
+    const steer = { id: '1', type: 'adapter.steer', sessionId: 's', text: 'Also' }
+    expect(isAdapterHostRequest(steer)).toBe(true)
+    expect(isAdapterHostRequest({ ...steer, attachments: [{ kind: 'file', path: '/tmp/a.md' }] })).toBe(true)
+    expect(isAdapterHostRequest({ ...steer, attachments: [{ kind: 'file', path: 'a.md' }] })).toBe(false)
+    const control = { id: '1', type: 'adapter.control', sessionId: 's' }
+    expect(isAdapterHostRequest({ ...control, control: { type: 'compact' } })).toBe(true)
+    expect(isAdapterHostRequest({ ...control, control: { type: 'goal', objective: null } })).toBe(true)
+    expect(isAdapterHostRequest({ ...control, control: { type: 'rewind', turns: 0 } })).toBe(false)
+  })
+
+  it('lets the host answer a request whose MCP headers need https', () => {
+    const accepts = (headers: unknown): boolean =>
+      isAdapterHostRequest({
+        id: '1',
+        type: 'adapter.start',
+        provider: 'codex',
+        cwd: '/tmp/run',
+        prompt: 'Go',
+        permissionMode: 'supervised',
+        mcpServers: { web: { type: 'http', url: 'http://example.com/mcp', headers } }
+      })
+    expect(accepts({ Authorization: 'Bearer x' })).toBe(true)
+    expect(accepts({ Authorization: 1 })).toBe(false)
+  })
+
   it('checks steer, attachment, and session MCP server payloads', () => {
     const start = {
       id: '1',

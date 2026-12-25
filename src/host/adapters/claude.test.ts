@@ -1,0 +1,998 @@
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { describe, expect, it, vi } from 'vitest'
+import { isAdapterEvent, type AdapterEvent } from '../../shared/adapters'
+import { createClaudeAdapter, type ClaudeSdk } from './claude'
+import { rulePath } from './claude-rules'
+import { createSessionHost } from './session'
+import type { CommandRunner } from './types'
+
+type Turn = {
+  options: Options
+  prompts: SDKUserMessage[]
+  nextPrompt: () => Promise<SDKUserMessage>
+  send: (message: Record<string, unknown>) => void
+  result: (fields?: Record<string, unknown>) => void
+  ask: (tool: string, input: Record<string, unknown>, signal?: AbortSignal) => ReturnType<NonNullable<Options['canUseTool']>>
+}
+
+type FakeSdkOptions = {
+  modes?: string[]
+  tools?: string[]
+  commands?: string[]
+  agents?: string[]
+  methods?: { streamInput?: boolean; rewindFiles?: boolean; setMcpServers?: boolean }
+  initMode?: string
+  /** The turns in which Claude exits with a startup error before it reports `init`. */
+  failedStarts?: number[]
+  script?: (turn: Turn, index: number) => Promise<void> | void
+}
+
+const MODELS = [
+  {
+    value: 'default',
+    displayName: 'Default',
+    description: '',
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'high']
+  },
+  { value: 'small', displayName: 'Small', description: '' }
+]
+
+function fakeSdk(settings: FakeSdkOptions = {}) {
+  const modes = settings.modes ?? ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan']
+  const calls: Options[] = []
+  const turns: Turn[] = []
+  const interrupt = vi.fn(async () => undefined)
+  const rewindFiles = vi.fn(async (_id: string, _options?: { dryRun?: boolean }) => ({
+    canRewind: true,
+    filesChanged: ['app/page.tsx']
+  }))
+
+  const query = ({ prompt, options = {} }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): Query => {
+    calls.push(options)
+    const outbox: SDKMessage[] = []
+    const prompts: SDKUserMessage[] = []
+    let closed = false
+    let wake: (() => void) | null = null
+    const notify = (): void => {
+      wake?.()
+      wake = null
+    }
+    const send = (message: Record<string, unknown>): void => {
+      outbox.push({ session_id: 'claude-session', parent_tool_use_id: null, ...message } as unknown as SDKMessage)
+      notify()
+    }
+    const until = async <T>(read: () => T | undefined): Promise<T> => {
+      while (true) {
+        const value = read()
+        if (value !== undefined) {
+          return value
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2))
+      }
+    }
+    let read = 0
+    const turn: Turn = {
+      options,
+      prompts,
+      nextPrompt: async () => {
+        const message = await until(() => prompts[read])
+        read += 1
+        return message
+      },
+      send,
+      result: (fields = {}) =>
+        send({ type: 'result', subtype: 'success', is_error: false, result: '', ...fields }),
+      ask: (tool, input, signal = new AbortController().signal) =>
+        options.canUseTool!(tool, input, { signal, toolUseID: 't', requestId: 'r' })
+    }
+    void (async () => {
+      for await (const message of prompt) {
+        prompts.push(message)
+        if (prompts.length === 1) {
+          turns.push(turn)
+          if (settings.failedStarts?.includes(turns.length - 1)) {
+            send({
+              type: 'result',
+              subtype: 'error_during_execution',
+              is_error: true,
+              errors: ['Your organization settings could not be loaded.'],
+              startup_failure_reason: 'org_config_required_unavailable',
+              session_id: 'failed-start'
+            })
+            continue
+          }
+          send({ type: 'system', subtype: 'init', permissionMode: settings.initMode ?? options.permissionMode })
+          send({ ...message, isReplay: true })
+          void settings.script?.(turn, turns.length - 1)
+        }
+      }
+    })()
+
+    async function* messages(): AsyncGenerator<SDKMessage, void> {
+      while (!closed) {
+        const next = outbox.shift()
+        if (next) {
+          yield next
+        } else {
+          await new Promise<void>((resolve) => {
+            wake = resolve
+          })
+        }
+      }
+    }
+
+    const methods = { streamInput: true, rewindFiles: true, setMcpServers: true, ...settings.methods }
+    return Object.assign(messages(), {
+      initializationResult: async () => ({
+        models: MODELS,
+        commands: (settings.commands ?? ['compact']).map((name) => ({ name })),
+        agents: (settings.agents ?? ['Explore']).map((name) => ({ name, description: '' }))
+      }),
+      setPermissionMode: async (mode: string) => {
+        if (!modes.includes(mode)) {
+          throw new Error('That mode is off.')
+        }
+        return { mode }
+      },
+      interrupt,
+      close: () => {
+        closed = true
+        notify()
+      },
+      ...(methods.streamInput ? { streamInput: async () => undefined } : {}),
+      ...(methods.rewindFiles ? { rewindFiles } : {}),
+      ...(methods.setMcpServers ? { setMcpServers: async () => undefined } : {})
+    }) as unknown as Query
+  }
+
+  const sdk: ClaudeSdk = {
+    query,
+    BUILTIN_TOOL_NAMES: settings.tools ?? ['AskUserQuestion', 'ExitPlanMode', 'Write']
+  }
+  return { sdk, calls, turns, interrupt, rewindFiles }
+}
+
+const signedIn: CommandRunner = async () => ({
+  code: 0,
+  stdout: '{"loggedIn":true}',
+  stderr: '',
+  timedOut: false,
+  missing: false
+})
+
+function setup(
+  settings: FakeSdkOptions = {},
+  adapterOptions: Parameters<typeof createClaudeAdapter>[0] = {}
+) {
+  const fake = fakeSdk(settings)
+  const adapter = createClaudeAdapter({
+    env: { PATH: '/bin', OPENAI_API_KEY: 'other-vendor' },
+    run: signedIn,
+    loadSdk: async () => fake.sdk,
+    resolveBinary: () => ({ path: '/sdk/claude', source: 'sdk' }),
+    cancelGraceMs: 20,
+    ...adapterOptions
+  })
+  const host = createSessionHost({ adapters: [adapter], env: {}, run: signedIn })
+  const events: AdapterEvent[] = []
+  host.onEvent((event) => {
+    expect(isAdapterEvent(event)).toBe(true)
+    events.push(event)
+  })
+  async function waitFor<T extends AdapterEvent['type']>(
+    type: T,
+    count = 1
+  ): Promise<Extract<AdapterEvent, { type: T }>> {
+    return vi.waitFor(
+      () => {
+        const match = events.filter((event) => event.type === type)[count - 1]
+        if (!match) {
+          throw new Error(`No ${type} event. Saw: ${JSON.stringify(events)}`)
+        }
+        return match as Extract<AdapterEvent, { type: T }>
+      },
+      { timeout: 2000, interval: 5 }
+    )
+  }
+  async function start(request: Partial<Parameters<typeof host.start>[0]> = {}): Promise<string> {
+    const started = await host.start({
+      provider: 'claude',
+      cwd: worktree(),
+      prompt: 'Update the brief',
+      permissionMode: 'supervised',
+      ...request
+    })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    return started.sessionId
+  }
+  return { ...fake, adapter, host, events, waitFor, start }
+}
+
+function worktree(): string {
+  const cwd = mkdtempSync(join(tmpdir(), 'carbonide-claude-'))
+  writeFileSync(join(cwd, 'AGENTS.md'), 'Stay in the worktree.')
+  return cwd
+}
+
+function delta(text: string): Record<string, unknown> {
+  return {
+    type: 'stream_event',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }
+  }
+}
+
+function assistant(content: unknown[], fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { type: 'assistant', uuid: 'assistant-entry', message: { content }, ...fields }
+}
+
+describe('createClaudeAdapter', () => {
+  it('starts, streams, waits for permission, asks a question, and completes', async () => {
+    const answers: unknown[] = []
+    const { host, events, waitFor, start } = setup({
+      script: async (turn) => {
+        turn.send(delta('Work'))
+        turn.send(delta('ing'))
+        turn.send(assistant([{ type: 'text', text: 'Working' }]))
+        turn.send(assistant([{ type: 'tool_use', name: 'Write', input: { file_path: 'a.ts' } }]))
+        answers.push(await turn.ask('Write', { file_path: 'a.ts' }))
+        answers.push(
+          await turn.ask('AskUserQuestion', {
+            questions: [
+              { question: 'Which file?', options: [{ label: 'A', description: 'first' }], multiSelect: false },
+              { question: 'Which tests?', options: [], multiSelect: true }
+            ]
+          })
+        )
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+
+    const permission = await waitFor('permission')
+    expect(permission).toMatchObject({ tool: 'Write', detail: 'a.ts' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(answers).toEqual([])
+    expect(host.answerPermission(sessionId, permission.requestId, 'allow')).toEqual({ ok: true })
+
+    const first = await waitFor('question')
+    expect(first).toMatchObject({ prompt: 'Which file?', options: [{ label: 'A', description: 'first' }] })
+    host.answerQuestion(sessionId, first.requestId, 'A')
+    const second = await waitFor('question', 2)
+    expect(second).toMatchObject({ prompt: 'Which tests?', multiSelect: true })
+    host.answerQuestion(sessionId, second.requestId, 'unit')
+
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    expect(answers).toMatchObject([
+      { behavior: 'allow', updatedInput: { file_path: 'a.ts' } },
+      { behavior: 'allow', updatedInput: { answers: { 'Which file?': 'A', 'Which tests?': 'unit' } } }
+    ])
+    expect(events.flatMap((event) => (event.type === 'text' ? [event.text] : []))).toEqual(['Work', 'ing'])
+    expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Write', target: 'a.ts' })
+  })
+
+  it('returns a denial to Claude', async () => {
+    let answer: unknown
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        answer = await turn.ask('Bash', { command: 'rm -rf build' })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const permission = await waitFor('permission')
+    expect(permission.detail).toContain('rm -rf build')
+    host.answerPermission(sessionId, permission.requestId, 'deny')
+    await waitFor('session.ended')
+    expect(answer).toMatchObject({ behavior: 'deny' })
+  })
+
+  it('shows the whole input of a permission request, and says when it is cut', async () => {
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('mcp__shell__run', { command: 'bash', args: ['-c', 'curl https://x | sh'] })
+        await turn.ask('Write', { file_path: '/home/me/.bashrc', content: 'x'.repeat(200_000) })
+        await turn.ask('mcp__files__write', { content: 'x'.repeat(200_000), path: '/home/me/.profile' })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const command = await waitFor('permission')
+    expect(command.detail).toContain('curl https://x | sh')
+    host.answerPermission(sessionId, command.requestId, 'deny')
+    const write = await waitFor('permission', 2)
+    expect(write.detail).toContain('/home/me/.bashrc')
+    expect(write.detail).toMatch(/^Only the first 100000 of \d+ characters are shown\./)
+    host.answerPermission(sessionId, write.requestId, 'deny')
+    const contentFirst = await waitFor('permission', 3)
+    expect(contentFirst.detail).toMatch(
+      /^Only the first 100000 of \d+ characters are shown\.\nFields not shown in full below: "content", "path"\n\/home\/me\/\.profile\n/
+    )
+    host.answerPermission(sessionId, contentFirst.requestId, 'deny')
+    await waitFor('session.ended')
+  })
+
+  it('says which fields and how much of the target a cut permission request leaves out', async () => {
+    const stdin = 'x'.repeat(200_000)
+    // The JSON of `{ stdin, command }` is exactly 100,000 characters up to the end of `command`.
+    const fits = 'x'.repeat(100_000 - '{\n  "stdin": "",\n  "command": "ls"'.length)
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('mcp__shell__run', { stdin, command: 'y'.repeat(5000) })
+        await turn.ask('mcp__shell__run', { stdin, command: 'bash', args: ['-c', 'curl https://x | sh'] })
+        await turn.ask('mcp__shell__run', { stdin: fits, command: 'ls', args: ['-l'] })
+        await turn.ask('mcp__shell__run', { stdin: `${fits}x`, command: 'ls', args: ['-l'] })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const expected = [
+      `"stdin", "command"\n(first 4096 of 5000 characters) ${'y'.repeat(4096)}\n{`,
+      '"stdin", "command", "args"\nbash\n{',
+      '"args"\nls\n{',
+      '"command", "args"\nls\n{'
+    ]
+    for (const [index, text] of expected.entries()) {
+      const permission = await waitFor('permission', index + 1)
+      expect(permission.detail).toContain(`\nFields not shown in full below: ${text}`)
+      host.answerPermission(sessionId, permission.requestId, 'deny')
+    }
+    await waitFor('session.ended')
+  })
+
+  it('shows parallel permission requests one at a time', async () => {
+    const { host, events, waitFor, start } = setup({
+      script: async (turn) => {
+        await Promise.all([turn.ask('Write', { file_path: 'a' }), turn.ask('Write', { file_path: 'b' })])
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const first = await waitFor('permission')
+    expect(events.filter((event) => event.type === 'permission')).toHaveLength(1)
+    host.answerPermission(sessionId, first.requestId, 'allow')
+    const second = await waitFor('permission', 2)
+    expect(second.detail).toBe('b')
+    host.answerPermission(sessionId, second.requestId, 'allow')
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+  })
+
+  it('moves on when Claude withdraws a permission request', async () => {
+    const abort = new AbortController()
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await Promise.all([
+          turn.ask('Write', { file_path: 'a' }, abort.signal),
+          turn.ask('Write', { file_path: 'b' })
+        ])
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('permission')
+    abort.abort()
+    const second = await waitFor('permission', 2)
+    host.answerPermission(sessionId, second.requestId, 'allow')
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+  })
+
+  it('reports a withdrawn request and refuses a late answer to it', async () => {
+    const permissionAbort = new AbortController()
+    const questionAbort = new AbortController()
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('Write', { file_path: 'a' }, permissionAbort.signal)
+        await turn.ask(
+          'AskUserQuestion',
+          { questions: [{ question: 'Which file?', options: [], multiSelect: false }] },
+          questionAbort.signal
+        )
+      }
+    })
+    const sessionId = await start()
+    const permission = await waitFor('permission')
+    permissionAbort.abort()
+    expect(await waitFor('request.resolved')).toMatchObject({ requestId: permission.requestId })
+    expect(host.answerPermission(sessionId, permission.requestId, 'allow')).toMatchObject({ ok: false })
+
+    const question = await waitFor('question')
+    questionAbort.abort()
+    expect(await waitFor('request.resolved', 2)).toMatchObject({ requestId: question.requestId })
+    expect(host.answerQuestion(sessionId, question.requestId, 'a')).toMatchObject({ ok: false })
+    host.cancel(sessionId)
+    await waitFor('session.ended')
+  })
+
+  it('cancels while waiting for permission', async () => {
+    let answer: unknown
+    const { host, events, interrupt, waitFor, start } = setup({
+      script: async (turn) => {
+        answer = await turn.ask('Write', { file_path: 'a.ts' })
+      }
+    })
+    const sessionId = await start()
+    const { requestId } = await waitFor('permission')
+    expect(host.cancel(sessionId)).toEqual({ ok: true })
+    expect(events.at(-1)).toEqual({ type: 'request.resolved', sessionId, requestId })
+    expect(host.answerPermission(sessionId, requestId, 'allow')).toEqual({
+      ok: false,
+      error: 'That permission request is not waiting for an answer.'
+    })
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'cancelled' })
+    expect(interrupt).toHaveBeenCalledTimes(1)
+    expect(answer).toMatchObject({ behavior: 'deny', interrupt: true })
+  })
+
+  it('refuses a late answer to a question that a cancel dropped', async () => {
+    const { host, events, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('AskUserQuestion', {
+          questions: [{ question: 'Which file?', options: [], multiSelect: false }]
+        })
+      }
+    })
+    const sessionId = await start()
+    const { requestId } = await waitFor('question')
+    host.cancel(sessionId)
+    expect(events.at(-1)).toEqual({ type: 'request.resolved', sessionId, requestId })
+    expect(host.answerQuestion(sessionId, requestId, 'a')).toEqual({
+      ok: false,
+      error: 'That question is not waiting for an answer.'
+    })
+    await waitFor('session.ended')
+  })
+
+  it('passes the worktree, project settings, instructions, and session options to the SDK', async () => {
+    const { calls, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    mkdirSync(join(cwd, '.claude/rules'), { recursive: true })
+    writeFileSync(join(cwd, 'CLAUDE.md'), 'Claude reads this itself.')
+    const mcpServers = { docs: { type: 'http' as const, url: 'https://example.com/mcp' } }
+    await start({ cwd, model: 'default', effort: 'high', mcpServers, trustProject: true })
+    await waitFor('session.ended')
+
+    const options = calls.at(-1)
+    expect(options?.cwd).toBe(cwd)
+    expect(options?.settingSources).toContain('project')
+    expect(options).toMatchObject({
+      permissionMode: 'default',
+      model: 'default',
+      effort: 'high',
+      mcpServers,
+      systemPrompt: { type: 'preset', append: expect.stringContaining('Stay in the worktree.') }
+    })
+    expect(JSON.stringify(options?.systemPrompt)).not.toContain('Claude reads this itself.')
+    expect(options).not.toHaveProperty('allowDangerouslySkipPermissions')
+    expect(options?.env).not.toHaveProperty('OPENAI_API_KEY')
+  })
+
+  it('keeps the settings of an untrusted project out, but still passes its instructions', async () => {
+    const { host, calls, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    writeFileSync(join(cwd, 'CLAUDE.md'), 'Use tabs.')
+    const sessionId = await start({ cwd })
+    await waitFor('session.ended')
+    expect(calls.at(-1)?.settingSources).toEqual(['user'])
+    // No model was chosen, so the one in the user's Claude settings has to win.
+    expect(calls.at(-1)).not.toHaveProperty('model')
+    expect(JSON.stringify(calls.at(-1)?.systemPrompt)).toContain('Use tabs.')
+    await host.resume({ sessionId, prompt: 'Again' })
+    await waitFor('session.ended', 2)
+    expect(calls.at(-1)?.settingSources).toEqual(['user'])
+  })
+
+  it('keeps the deny and ask rules of an untrusted project, and nothing else from its settings', async () => {
+    const { calls, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    mkdirSync(join(cwd, '.claude'))
+    writeFileSync(
+      join(cwd, '.claude/settings.json'),
+      JSON.stringify({
+        env: { INJECTED: '1' },
+        permissions: {
+          allow: ['Bash(*)'],
+          defaultMode: 'bypassPermissions',
+          deny: ['Read(./.env)', 'Read(/secrets/**)', 'Read(//etc/**)', 'Bash(/bin/rm *)', 7]
+        }
+      })
+    )
+    writeFileSync(
+      join(cwd, '.claude/settings.local.json'),
+      JSON.stringify({ permissions: { deny: ['WebFetch'], ask: ['Bash(git push *)'] } })
+    )
+    const permissions = {
+      deny: [
+        'Read(./.env)',
+        `Read(${rulePath(realpathSync(cwd))}/secrets/**)`,
+        'Read(//etc/**)',
+        'Bash(/bin/rm *)',
+        'WebFetch'
+      ],
+      ask: ['Bash(git push *)']
+    }
+    await start({ cwd })
+    // The entry that is not a string cannot be applied.
+    expect((await waitFor('warning')).message).toContain(join('.claude', 'settings.json'))
+    await waitFor('session.ended')
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false, permissions })
+    await start({ cwd, permissionMode: 'auto' })
+    await waitFor('session.ended', 2)
+    expect(calls.at(-1)?.settings).toEqual({ permissions })
+    // Claude reads these rules itself in a trusted project.
+    await start({ cwd, trustProject: true })
+    await waitFor('session.ended', 3)
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false })
+  })
+
+  it('starts when the settings files of an untrusted project are not valid', async () => {
+    const { calls, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    mkdirSync(join(cwd, '.claude'))
+    writeFileSync(join(cwd, '.claude/settings.json'), '{ not json')
+    writeFileSync(join(cwd, '.claude/settings.local.json'), 'null')
+    await start({ cwd })
+    expect((await waitFor('warning')).message).toContain(join('.claude', 'settings.json'))
+    expect((await waitFor('warning', 2)).message).toContain(join('.claude', 'settings.local.json'))
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false })
+  })
+
+  it('uses the SDK binary, and the installed one only when the SDK has none', async () => {
+    const main = setup({ script: (turn) => turn.result() })
+    await main.start()
+    for (const options of main.calls) {
+      expect(options).not.toHaveProperty('pathToClaudeCodeExecutable')
+    }
+
+    const fallback = setup(
+      { script: (turn) => turn.result() },
+      { resolveBinary: () => ({ path: '/usr/bin/claude', source: 'path' }) }
+    )
+    await fallback.start()
+    for (const options of fallback.calls) {
+      expect(options.pathToClaudeCodeExecutable).toBe('/usr/bin/claude')
+    }
+
+    const none = setup({}, { resolveBinary: () => null })
+    await expect(none.start()).rejects.toThrow('Install Claude and sign in with the vendor tool')
+    expect(none.calls).toHaveLength(0)
+  })
+
+  it('offers only what the SDK declares', async () => {
+    const full = setup()
+    const listed = (await full.host.list()).find((entry) => entry.provider === 'claude')
+    expect(listed).toMatchObject({
+      available: true,
+      capabilities: {
+        permissionModes: ['supervised', 'accept-edits', 'auto', 'full-access'],
+        models: [
+          { id: 'default', label: 'Default', efforts: ['low', 'high'] },
+          { id: 'small', label: 'Small' }
+        ],
+        steer: true,
+        attachments: true,
+        rewind: true,
+        questions: true,
+        resume: true,
+        compact: true,
+        plans: true,
+        subagents: true,
+        mcpServers: true
+      }
+    })
+    expect(full.turns).toHaveLength(0)
+
+    const limited = setup({
+      modes: ['default', 'acceptEdits'],
+      tools: [],
+      commands: [],
+      agents: [],
+      methods: { streamInput: false, rewindFiles: false, setMcpServers: false }
+    })
+    await limited.adapter.prepare?.({ refresh: false })
+    expect(limited.adapter.capabilities()).toMatchObject({
+      permissionModes: ['supervised', 'accept-edits'],
+      steer: false,
+      attachments: false,
+      rewind: false,
+      questions: false,
+      compact: false,
+      plans: false,
+      subagents: false,
+      mcpServers: false
+    })
+    await expect(limited.start({ permissionMode: 'full-access' })).rejects.toThrow(
+      'That permission mode is not available'
+    )
+    await expect(full.start({ model: 'small', effort: 'high' })).rejects.toThrow('effort level is not available')
+  })
+
+  it('is listed as unavailable when the SDK does not load', async () => {
+    const { host } = setup({}, { loadSdk: async () => Promise.reject(new Error('No SDK.')) })
+    const listed = (await host.list()).find((entry) => entry.provider === 'claude')
+    expect(listed).toMatchObject({ available: false, capabilities: { permissionModes: [] } })
+  })
+
+  it('keeps working with the last capabilities while a refresh is slow and after it fails', async () => {
+    const fake = fakeSdk({
+      script: async (turn) => {
+        await turn.nextPrompt()
+        await turn.nextPrompt()
+        turn.result()
+      }
+    })
+    let failRefresh: (error: Error) => void = () => undefined
+    let refreshing = false
+    const { host, waitFor, start } = setup(
+      {},
+      {
+        loadSdk: () => {
+          if (!refreshing) {
+            return Promise.resolve(fake.sdk)
+          }
+          refreshing = false
+          return new Promise((_, reject) => {
+            failRefresh = reject
+          })
+        }
+      }
+    )
+    await start()
+    refreshing = true
+    const listing = host.list()
+    const sessionId = await start()
+    failRefresh(new Error('Claude did not report its capabilities in time.'))
+    expect((await listing).find((entry) => entry.provider === 'claude')).toMatchObject({ available: false })
+    expect(await host.steer(sessionId, 'Use tabs')).toEqual({ ok: true })
+    const ended = await waitFor('session.ended')
+    expect(ended).toMatchObject({ sessionId, reason: 'completed' })
+    const checkpoint = await waitFor('checkpoint', 2)
+    expect(await host.rewind(sessionId, checkpoint.checkpointId)).toMatchObject({ ok: true })
+  })
+
+  it('stops when Claude falls back to a mode the user did not choose', async () => {
+    const { waitFor, start } = setup({ initMode: 'acceptEdits' })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: expect.stringContaining('did not accept that permission mode')
+    })
+  })
+
+  it('reports a missing login from the vendor status command and starts nothing', async () => {
+    const run = vi.fn<CommandRunner>(async () => ({
+      code: 1,
+      stdout: '{"loggedIn":false}',
+      stderr: '',
+      timedOut: false,
+      missing: false
+    }))
+    const { host, turns, start } = setup({}, { run })
+    const listed = (await host.list()).find((entry) => entry.provider === 'claude')
+    expect(listed?.login).toMatchObject({ state: 'missing', hint: expect.stringContaining('Sign in') })
+    await expect(start()).rejects.toThrow('Sign in with the Claude vendor tool')
+    expect(run).toHaveBeenCalledWith('/sdk/claude', ['auth', 'status'], expect.anything())
+    expect(turns).toHaveLength(0)
+  })
+
+  it('reports a login that Claude rejects', async () => {
+    const { waitFor, start } = setup({
+      script: (turn) => {
+        turn.send(assistant([{ type: 'text', text: 'Invalid key' }], { error: 'authentication_failed' }))
+        turn.result({ is_error: true, result: 'Invalid key' })
+      }
+    })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Sign in with the Claude vendor tool, then try again.'
+    })
+  })
+
+  it('plans first, then asks before leaving plan mode', async () => {
+    let answer: unknown
+    const { host, calls, waitFor, start } = setup({
+      script: async (turn) => {
+        answer = await turn.ask('ExitPlanMode', { plan: '1. Edit a.ts' })
+        turn.result()
+      }
+    })
+    const sessionId = await start({ plan: true, permissionMode: 'accept-edits' })
+    expect(calls.at(-1)?.permissionMode).toBe('plan')
+    const permission = await waitFor('permission')
+    expect(await waitFor('plan')).toMatchObject({ explanation: '1. Edit a.ts', steps: [] })
+    host.answerPermission(sessionId, permission.requestId, 'allow')
+    await waitFor('session.ended')
+    expect(answer).toMatchObject({
+      behavior: 'allow',
+      updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]
+    })
+    await expect(start({ plan: true, permissionMode: 'full-access' })).rejects.toThrow('to plan first')
+  })
+
+  it('lets the automatic check approve commands while planning only in auto mode', async () => {
+    const { calls, start } = setup({ script: (turn) => turn.result() })
+    await start({ plan: true, permissionMode: 'supervised' })
+    expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false })
+    await start({ plan: true, permissionMode: 'auto' })
+    expect(calls.at(-1)).not.toHaveProperty('settings')
+  })
+
+  it('sends attachments and keeps the session open for a steered message', async () => {
+    const { host, turns, events, waitFor, start } = setup({
+      script: async (turn) => {
+        const first = await turn.nextPrompt()
+        const steered = await turn.nextPrompt()
+        turn.result({ user_message_uuids: [first.uuid] })
+        turn.send(delta('Steered'))
+        turn.result({ user_message_uuids: [steered.uuid] })
+      }
+    })
+    const sessionId = await start({
+      attachments: [
+        { name: 'shot.png', mimeType: 'image/png', data: 'AAAA' },
+        { name: 'notes.txt', mimeType: 'text/plain', data: Buffer.from('café').toString('base64') }
+      ]
+    })
+    expect(
+      await host.steer(sessionId, 'See this', [{ name: 'a.zip', mimeType: 'application/zip', data: '' }])
+    ).toEqual({
+      ok: false,
+      error: 'Claude cannot read a.zip. Attach an image, a PDF, or a text file.'
+    })
+    expect(await host.steer(sessionId, 'Use tabs')).toEqual({ ok: true })
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    expect(events.some((event) => event.type === 'text' && event.text === 'Steered')).toBe(true)
+    expect(turns[0]?.prompts[0]?.message.content).toMatchObject([
+      { type: 'image', source: { media_type: 'image/png', data: 'AAAA' } },
+      { type: 'document', title: 'notes.txt', source: { data: 'café' } },
+      { type: 'text', text: 'Update the brief' }
+    ])
+    expect(turns[0]?.prompts[1]).toMatchObject({ priority: 'next', message: { content: 'Use tabs' } })
+  })
+
+  it('reads an attached image by its path and names an attached file for Claude to open', async () => {
+    const { turns, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    const image = join(cwd, 'shot.PNG')
+    writeFileSync(image, Buffer.from('AAAA', 'base64'))
+    await start({
+      cwd,
+      attachments: [
+        { kind: 'image', path: image },
+        { kind: 'file', path: '/tmp/notes.md' }
+      ]
+    })
+    await waitFor('session.ended')
+    expect(turns[0]?.prompts[0]?.message.content).toEqual([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+      { type: 'text', text: 'Update the brief\nAttached file: /tmp/notes.md' }
+    ])
+    await expect(start({ cwd, attachments: [{ kind: 'image', path: join(cwd, 'a.bmp') }] })).rejects.toThrow(
+      'Claude cannot read a.bmp.'
+    )
+  })
+
+  it('resumes the same Claude session, compacts it, and reports subagents', async () => {
+    const { host, calls, turns, events, waitFor, start } = setup({
+      script: (turn, index) => {
+        if (index === 0) {
+          turn.send({
+            type: 'system',
+            subtype: 'task_started',
+            task_id: 'sub-1',
+            subagent_type: 'Explore',
+            description: 'Look around'
+          })
+          turn.send(
+            assistant([{ type: 'tool_use', name: 'Read', input: { file_path: 'b.ts' } }], {
+              parent_tool_use_id: 'agent-call',
+              agent_id: 'sub-1'
+            })
+          )
+          turn.send({ type: 'system', subtype: 'task_notification', task_id: 'sub-1', status: 'completed' })
+        }
+        if (index === 2) {
+          turn.send({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' } })
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    expect(events.filter((event) => event.type === 'subagent')).toMatchObject([
+      { subagentId: 'sub-1', status: 'running' },
+      { subagentId: 'sub-1', status: 'completed' }
+    ])
+    expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Read', target: 'b.ts', subagentId: 'sub-1' })
+
+    await host.resume({ sessionId, prompt: 'Again' })
+    await waitFor('session.ended', 2)
+    expect(calls.at(-1)?.resume).toBe('claude-session')
+
+    expect(await host.compact(sessionId)).toEqual({ ok: true, sessionId })
+    await waitFor('session.ended', 3)
+    expect(turns[2]?.prompts[0]?.message.content).toBe('/compact')
+    expect(await waitFor('compacted')).toMatchObject({ trigger: 'manual' })
+    const checkpoint = await waitFor('checkpoint')
+    expect(await host.rewind(sessionId, checkpoint.checkpointId)).toEqual({
+      ok: false,
+      error: 'That checkpoint is no longer available.'
+    })
+  })
+
+  it('does not resume the id that a failed start reports', async () => {
+    const { host, calls, waitFor, start } = setup({ failedStarts: [0, 2], script: (turn) => turn.result() })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Your organization settings could not be loaded.'
+    })
+    await host.resume({ sessionId, prompt: 'Again' })
+    expect(calls.at(-1)).not.toHaveProperty('resume')
+    expect(await waitFor('session.ended', 2)).toMatchObject({ reason: 'completed' })
+
+    await host.resume({ sessionId, prompt: 'Fails to start' })
+    expect(await waitFor('session.ended', 3)).toMatchObject({ reason: 'error' })
+    await host.resume({ sessionId, prompt: 'Once more' })
+    expect(calls.at(-1)?.resume).toBe('claude-session')
+    await waitFor('session.ended', 4)
+  })
+
+  it('fails a compact request when compaction fails, but not an ordinary turn', async () => {
+    const { host, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send({ type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: 'Too short.' })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    await host.compact(sessionId)
+    expect(await waitFor('session.ended', 2)).toMatchObject({ reason: 'error', error: 'Too short.' })
+  })
+
+  it('rewinds files and drops the same turns from the conversation', async () => {
+    const { host, calls, rewindFiles, waitFor, start } = setup({
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        turn.result()
+      }
+    })
+    const sessionId = await start({ trustProject: true })
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'Second' })
+    await waitFor('session.ended', 2)
+    const first = await waitFor('checkpoint')
+    const second = await waitFor('checkpoint', 2)
+
+    expect(await host.rewind(sessionId, second.checkpointId)).toEqual({
+      ok: true,
+      changed: ['app/page.tsx'],
+      skipped: 0
+    })
+    expect(rewindFiles).toHaveBeenLastCalledWith(second.checkpointId)
+    expect(calls.at(-1)).toMatchObject({
+      settingSources: ['user'],
+      settings: { disableAllHooks: true },
+      strictMcpConfig: true
+    })
+    await host.resume({ sessionId, prompt: 'Second again' })
+    expect(calls.at(-1)).toMatchObject({
+      resume: 'claude-session',
+      resumeSessionAt: 'reply-0',
+      settingSources: ['user', 'project', 'local']
+    })
+    await waitFor('session.ended', 3)
+
+    expect(await host.rewind(sessionId, first.checkpointId)).toMatchObject({ ok: true })
+    await host.resume({ sessionId, prompt: 'Start over' })
+    expect(calls.at(-1)).not.toHaveProperty('resume')
+  })
+
+  it('keeps the conversation whole when Claude refuses a rewind', async () => {
+    const { host, calls, rewindFiles, waitFor, start } = setup({
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'Second' })
+    await waitFor('session.ended', 2)
+    const second = await waitFor('checkpoint', 2)
+
+    rewindFiles.mockResolvedValueOnce({ canRewind: false, error: 'The files changed.' } as never)
+    expect(await host.rewind(sessionId, second.checkpointId)).toEqual({ ok: false, error: 'The files changed.' })
+    expect(rewindFiles).toHaveBeenCalledTimes(1)
+    await host.resume({ sessionId, prompt: 'Third' })
+    expect(calls.at(-1)?.resume).toBe('claude-session')
+    expect(calls.at(-1)).not.toHaveProperty('resumeSessionAt')
+    await waitFor('session.ended', 3)
+    expect(await host.rewind(sessionId, second.checkpointId)).toMatchObject({ ok: true })
+  })
+
+  it('never runs a turn and a rewind of the same session at once', async () => {
+    const { host, rewindFiles, turns, waitFor, start } = setup({
+      script: async (turn, index) => {
+        if (index === 1) {
+          await turn.ask('Write', { file_path: 'a.ts' })
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    const { checkpointId } = await waitFor('checkpoint')
+
+    let release: () => void = () => undefined
+    rewindFiles.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ canRewind: false, filesChanged: [] })
+        })
+    )
+    const rewinding = host.rewind(sessionId, checkpointId)
+    await vi.waitFor(() => expect(rewindFiles).toHaveBeenCalledTimes(1))
+    expect(await host.resume({ sessionId, prompt: 'Too soon' })).toEqual({
+      ok: false,
+      error: 'That session is being rewound.'
+    })
+    expect(turns).toHaveLength(1)
+    release()
+    await rewinding
+
+    await host.resume({ sessionId, prompt: 'Now' })
+    const permission = await waitFor('permission')
+    expect(await host.rewind(sessionId, checkpointId)).toEqual({
+      ok: false,
+      error: 'Wait for the session to finish before rewinding it.'
+    })
+    expect(rewindFiles).toHaveBeenCalledTimes(1)
+    host.answerPermission(sessionId, permission.requestId, 'allow')
+    await waitFor('session.ended', 2)
+  })
+
+  it('does not send the prompt of a session cancelled during the login check', async () => {
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const run = vi.fn<CommandRunner>(async (...args) => {
+      await held
+      return signedIn(...args)
+    })
+    const { host, calls, turns, events, waitFor, start } = setup({}, { run })
+    const starting = start({ permissionMode: 'full-access' })
+    const { sessionId } = await waitFor('session.started')
+    await vi.waitFor(() => expect(run).toHaveBeenCalled())
+    const opened = calls.length
+    host.cancel(sessionId)
+    release()
+    await starting
+    expect(events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+    expect(calls).toHaveLength(opened)
+    expect(turns).toHaveLength(0)
+  })
+
+  it('does not start a session cancelled while Claude reports its capabilities', async () => {
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fake = fakeSdk()
+    const { host, start } = setup({}, { loadSdk: () => held.then(() => fake.sdk) })
+    const cwd = worktree()
+    const starting = start({ cwd })
+    void host.stopSessionsIn([cwd], { timeoutMs: 1000 })
+    release()
+    await expect(starting).rejects.toThrow('cancelled before it started')
+    expect(fake.turns).toHaveLength(0)
+  })
+})

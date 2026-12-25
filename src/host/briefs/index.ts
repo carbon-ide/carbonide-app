@@ -4,7 +4,13 @@ import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { groupHasFiles } from '../compilers/next/groups'
 import { inventory, isCode, type Inventory } from '../graph/discover'
-import { groupMembers, hashSourceFile, type SourceFileHashes } from '../graph/sourceHash'
+import {
+  HASH_TEXT_LIMIT,
+  HASH_TURN_MS,
+  groupMembers,
+  hashSourceFile,
+  type SourceFileHashes
+} from '../graph/sourceHash'
 import {
   BRIEFS_DIR,
   CARBON_DIR,
@@ -26,6 +32,7 @@ import {
   createGitHistory,
   findGitDir,
   gitHasConflicts,
+  gitHead,
   gitHeadStamp,
   gitIgnoresBriefs,
   gitIndexLocked,
@@ -34,9 +41,11 @@ import {
   gitSignature,
   type FileVersion
 } from './git'
+import { createBriefMarks, type MarkPlace } from './marks'
 import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type StoredBriefs } from './store'
 
 const CLEANUP_DELAY_MS = 30000
+const MARK_DELAY_MS = 30000
 const GIT_POLL_MS = 1000
 const GIT_RETRY_MS = 30000
 const LOCK_WAIT_MS = 50
@@ -62,10 +71,14 @@ export type BriefIndexOptions = {
   /** Called after git finished an update. The caller decides whether the graph has to load first. */
   onGitMoved: () => void
   cleanupDelayMs?: number
+  /** How long code has to stay unchanged before a stale or missing brief is marked. */
+  markDelayMs?: number
   gitPollMs?: number
 }
 
 export type BriefIndex = {
+  /** Paths below the project root whose source just changed. The next `refresh` takes them into account. */
+  sourcesChanged: (paths: readonly string[]) => void
   /** `graphLoaded` says whether the newest load of the graph worked. Briefs only move or go after one that did. */
   refresh: (graphLoaded?: boolean) => Promise<void>
   /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
@@ -81,10 +94,11 @@ type ReadSource = (path: string) => Source
 
 type LostBrief = { target: BriefTarget; symbol: string | null; brief: Brief }
 
-type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: string }
-
 /** The hashes are left out for files that are not code. */
 type Version = { id: string; hashes: SourceFileHashes | undefined }
+
+/** `to` is the version of the file at `path` that the brief moves to. */
+type Move = { from: LostBrief; path: string; symbol: string | null; to: Version }
 
 /** A file and its places that have no brief yet. `blocked` says that its brief file was left alone. */
 type OpenFile = Version & { path: string; free: ReadonlySet<string | null>; blocked: boolean }
@@ -102,12 +116,23 @@ type GraphIndex = {
   unreadable: readonly string[]
 }
 
+/** Shared by all projects of this host, so a snapshot of the previous project is always the older one. */
+let revision = 0
+
 export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const { root } = options
+  const marks = createBriefMarks(options.markDelayMs ?? MARK_DELAY_MS)
+  let markTimer: ReturnType<typeof setTimeout> | undefined
   const cleanupDelayMs = options.cleanupDelayMs ?? CLEANUP_DELAY_MS
   const history = createGitHistory(root)
-  /** Text of briefed versions seen while the project is open, so a rename before the first commit is found. */
-  const seen = new Map<string, string>()
+  /**
+   * Hashes of briefed versions seen while the project is open, by `versionKey`, so a rename before
+   * the first commit is found.
+   */
+  const seen = new Map<string, SourceFileHashes>()
+  /** Seen versions that are not hashed yet. Only a file above `HASH_TEXT_LIMIT` keeps its text here. */
+  const unhashed = new Map<string, { path: string; id: string; text: string }>()
+  let hashingSeen = false
   /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
   /** Where HEAD was when `lostSince` was last used. */
@@ -149,15 +174,25 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     signature = gitDir ? gitSignature(gitDir, conflicts !== false) : ''
   }
 
-  async function gitBusy(): Promise<boolean> {
+  /** `unknown` means that no update was seen, but git could not check for conflicts. */
+  async function gitActivity(): Promise<'idle' | 'updating' | 'unknown'> {
     if (!gitDir) {
-      return false
+      return 'idle'
     }
     const dir = gitDir
-    conflicts = await gitHasConflicts(root)
+    const found = await gitHasConflicts(root)
+    conflicts = found
     const picking = await gitPickInProgress(root, dir)
     // The checks of files come last, so they are as fresh as they can be when the caller writes.
-    return conflicts !== false || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)
+    if (found || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)) {
+      return 'updating'
+    }
+    return found === null ? 'unknown' : 'idle'
+  }
+
+  /** Whether writing has to wait. That is also so when git cannot tell. */
+  async function gitBusy(): Promise<boolean> {
+    return (await gitActivity()) !== 'idle'
   }
 
   /** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
@@ -172,6 +207,45 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const hashed = hashes.get(key) ?? hashSourceFile(path, text)
     hashes.set(key, hashed)
     return hashed
+  }
+
+  function seenHashes(key: string): SourceFileHashes | undefined {
+    const version = unhashed.get(key)
+    if (version) {
+      seen.set(key, hashesOf(version.path, version.id, version.text))
+      unhashed.delete(key)
+    }
+    return seen.get(key)
+  }
+
+  /** Hashes seen versions in short turns, so their text does not stay in memory. */
+  function hashSeen(): void {
+    if (hashingSeen) {
+      return
+    }
+    hashingSeen = true
+    setImmediate(() => {
+      hashingSeen = false
+      const turnEnd = performance.now() + HASH_TURN_MS
+      for (const [key, { text }] of unhashed) {
+        if (closed) {
+          return
+        }
+        if (text.length > HASH_TEXT_LIMIT) {
+          continue
+        }
+        if (performance.now() >= turnEnd) {
+          hashSeen()
+          return
+        }
+        seenHashes(key)
+      }
+    })
+  }
+
+  /** Hashes of a version that was read while the project is open, from git or from disk. */
+  function knownHashes(key: string): SourceFileHashes | undefined {
+    return hashes.get(key) ?? seenHashes(key)
   }
 
   function refresh(loaded?: boolean): Promise<void> {
@@ -193,7 +267,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         await pass()
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'unknown error'
-        publish(latest?.briefs ?? {}, false, [`Briefs could not be read: ${reason}`])
+        publish(latest?.briefs ?? {}, latest?.marks ?? [], false, [`Briefs could not be read: ${reason}`])
       }
     }
   }
@@ -238,9 +312,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
         const gone = new Set(findLost(stored, graph, readAgain).map(lostKey))
         const stillLost = lost.filter((item) => gone.has(lostKey(item)))
-        const ready = moves.filter(({ from, path, inputHash }) => {
+        const ready = moves.filter(({ from, path, to }) => {
           const place = readAgain(path)
-          if (place.status === 'ok' && place.id === inputHash) {
+          if (place.status === 'ok' && place.id === to.id) {
             return gone.has(lostKey(from))
           }
           undecided.add(from)
@@ -257,14 +331,32 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
 
-    const briefs = markAll(shown.graph, stored, graph, readSource, old.committed)
+    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old)
     for (const [path, problem] of stored.problems) {
       notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
     }
     if (ignored) {
       notices.push(`Git ignores ${CARBON_DIR}/ in this project, so teammates will not get its briefs.`)
     }
-    publish(briefs, !(await gitBusy()), notices.sort())
+    // HEAD comes first, so an update that starts in between is still seen as one.
+    const head = gitDir ? await gitHead(root) : null
+    const activity = await gitActivity()
+    const settled = activity === 'idle'
+    if (closed) {
+      return
+    }
+    const { marked, wait } = marks.update([...places.values()], {
+      // Marks write nothing, so they only wait for an update that was really seen. Git may never run here.
+      settled: activity !== 'updating',
+      head
+    })
+    clearTimeout(markTimer)
+    if (wait !== null) {
+      markTimer = setTimeout(() => void refresh(), wait)
+      markTimer.unref?.()
+    }
+    const markedIds = Object.keys(briefs).filter((id) => marked.has(places.get(id)?.key ?? ''))
+    publish(briefs, markedIds, settled, notices.sort())
     if (gitDir && conflicts === null && !closed) {
       // Nothing in the project changes when git works again, so ask once more later.
       clearTimeout(cleanupTimer)
@@ -273,15 +365,21 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
   }
 
-  function publish(briefs: Record<string, NodeBrief>, settled: boolean, notices: string[]): void {
-    const next: BriefSnapshot = { root, hostId: options.hostId, settled, briefs, notices }
+  function publish(
+    briefs: Record<string, NodeBrief>,
+    markedIds: string[],
+    settled: boolean,
+    notices: string[]
+  ): void {
+    const next = { root, hostId: options.hostId, settled, briefs, marks: markedIds, notices }
     const text = JSON.stringify(next)
     if (closed || text === latestText) {
       return
     }
-    latest = next
+    revision += 1
+    latest = { ...next, revision }
     latestText = text
-    options.publish(next)
+    options.publish(latest)
   }
 
   /** Hashes of the committed versions that briefs in changed files were written for. */
@@ -303,19 +401,23 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         if (!brief) {
           continue
         }
-        referenced.add(brief.inputHash)
-        if (source.status === 'ok' && source.id === brief.inputHash) {
-          seen.set(source.id, source.text)
-        } else {
-          wanted.set(versionKey(target.path, brief.inputHash), { id: brief.inputHash, path: target.path })
+        const key = versionKey(target.path, brief.inputHash)
+        referenced.add(key)
+        if (source.status !== 'ok' || source.id !== brief.inputHash) {
+          wanted.set(key, { id: brief.inputHash, path: target.path })
+        } else if (!seen.has(key)) {
+          unhashed.set(key, { path: target.path, id: source.id, text: source.text })
         }
       }
     }
-    for (const id of seen.keys()) {
-      if (!referenced.has(id)) {
-        seen.delete(id)
+    for (const versions of [seen, unhashed]) {
+      for (const key of versions.keys()) {
+        if (!referenced.has(key)) {
+          versions.delete(key)
+        }
       }
     }
+    hashSeen()
 
     const committed = new Map<string, SourceFileHashes>()
     const unknown = new Set<string>()
@@ -335,32 +437,64 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { committed, unknown }
   }
 
-  function markAll(
+  /** The brief of each node and group, and the place it comes from. */
+  function readStatuses(
     graph: Graph,
     stored: StoredBriefs,
     index: GraphIndex,
     readSource: ReadSource,
-    committed: ReadonlyMap<string, SourceFileHashes>
-  ): Record<string, NodeBrief> {
-    const marks: Array<[string, NodeBrief]> = []
+    old: OldVersions
+  ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace> } {
+    const briefs: Array<[string, NodeBrief]> = []
+    const places = new Map<string, MarkPlace>()
     for (const node of graph.nodes) {
       const path = node.file
       if (!path) {
         continue
       }
-      const brief = getBrief(storedDoc(stored, { kind: 'file', path }), node.symbol)
+      const target: BriefTarget = { kind: 'file', path }
+      const brief = getBrief(storedDoc(stored, target), node.symbol)
       const source: Source = brief ? readSource(path) : { status: 'missing' }
-      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () => {
-        const old = brief && committed.get(versionKey(path, brief.inputHash))
-        return !!old && source.status === 'ok' && sameCode(old, hashesOf(path, source.id, source.text), node.symbol)
+      const isSame = (version: SourceFileHashes | undefined): boolean =>
+        !!version &&
+        source.status === 'ok' &&
+        sameCode(version, hashesOf(path, source.id, source.text), node.symbol)
+      const key = brief ? versionKey(path, brief.inputHash) : ''
+      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () =>
+        isSame(old.committed.get(key))
+      )
+      let markStatus: MarkPlace['status'] = !brief && isBlocked(stored, target) ? 'unknown' : status
+      if (brief && status === 'stale' && old.unknown.has(key)) {
+        // Git failed, which does not prove that this code changed. A version seen before can still tell.
+        const version = knownHashes(key)
+        markStatus = !version ? 'unknown' : isSame(version) ? 'current' : 'stale'
+      }
+      if (source.status === 'unreadable') {
+        markStatus = 'unreadable'
+      }
+      briefs.push([node.id, { status, line: brief?.line ?? null }])
+      places.set(node.id, {
+        key: placeKey(path, node.symbol),
+        status: markStatus,
+        path,
+        version: ''
       })
-      marks.push([node.id, { status, line: brief?.line ?? null }])
     }
     for (const [id, inputHash] of index.groups) {
-      const brief = getBrief(storedDoc(stored, { kind: 'group', id }), null)
-      marks.push([id, { status: briefStatus(brief, inputHash), line: brief?.line ?? null }])
+      const target: BriefTarget = { kind: 'group', id }
+      const brief = getBrief(storedDoc(stored, target), null)
+      const status = briefStatus(brief, inputHash)
+      briefs.push([id, { status, line: brief?.line ?? null }])
+      places.set(id, {
+        key: id,
+        // Code that cannot be read can make this mark wrong for a while. That is accepted, it is only a hint.
+        status: !brief && isBlocked(stored, target) ? 'unknown' : status,
+        path: null,
+        version: inputHash
+      })
     }
-    return Object.fromEntries(marks.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+    briefs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    return { briefs: Object.fromEntries(briefs), places }
   }
 
   /**
@@ -489,10 +623,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const key = versionKey(path, id)
       let hashes: SourceFileHashes | undefined
       if (isCode(path)) {
-        const text = seen.get(id)
-        hashes =
-          old.committed.get(key) ??
-          (text === undefined ? open.find((file) => file.id === id)?.hashes : hashesOf(path, id, text))
+        hashes = old.committed.get(key) ?? seenHashes(key) ?? open.find((file) => file.id === id)?.hashes
         if (!hashes) {
           if (old.unknown.has(key)) {
             undecided.add(from)
@@ -509,7 +640,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       )
       const matches = places
         .filter(({ file }) => !file.blocked)
-        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, inputHash: file.id }))
+        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, to: file }))
       if (matches.length === 1) {
         moves.push(...matches)
       } else if (matches.length === 0 && places.length > 0) {
@@ -528,10 +659,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const placed: LostBrief[] = []
       const result = updateBriefDoc(root, { kind: 'file', path }, (current) => {
         const doc = copyDoc(current)
-        for (const { from, symbol, inputHash } of group) {
+        for (const { from, symbol, to } of group) {
           if (!getBrief(doc, symbol)) {
-            setBrief(doc, symbol, { ...from.brief, inputHash })
+            setBrief(doc, symbol, { ...from.brief, inputHash: to.id })
             placed.push(from)
+            if (to.hashes) {
+              // The code can change again before the next pass sees this version.
+              seen.set(versionKey(path, to.id), to.hashes)
+            }
           }
         }
         return doc
@@ -655,6 +790,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
   return {
     refresh,
+    sourcesChanged: marks.filesChanged,
     graphLoading: () => {
       graphLoaded = false
     },
@@ -664,6 +800,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       closed = true
       clearInterval(pollTimer)
       clearTimeout(cleanupTimer)
+      clearTimeout(markTimer)
     }
   }
 }

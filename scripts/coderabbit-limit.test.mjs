@@ -1522,6 +1522,9 @@ function workflowStepScript(stepName) {
     .map((line) => (line.startsWith('          ') ? line.slice(10) : line))
     .join('\n')
     .replaceAll('${{ steps.pause.outcome }}', 'success')
+    // A CI runner has /tmp to itself, but test runs on one computer share it.
+    // Without this, two runs at once read each other's CodeRabbit replies.
+    .replaceAll('/tmp/', '"$RUNNER_TEMP"/')
 }
 
 function runWorkflowStep(stepName, comments, options = {}) {

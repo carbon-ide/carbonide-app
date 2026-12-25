@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { BRIEFS_DIR, briefPath, fileInputHash, serializeBriefDoc, applyDrafts, type BriefDrafts } from './format'
 import { REPOSITORY_VARIABLES } from './git'
 
@@ -67,7 +69,14 @@ export const GREET_DRAFTS: BriefDrafts = {
   symbols: { greet: { line: 'Says hi' }, bye: { line: 'Says bye' } }
 }
 
-export async function waitFor(check: () => boolean, what = 'the briefs', timeoutMs = 6000): Promise<void> {
+/** The heap in use after a garbage collection, in bytes. */
+export function heapUsed(): number {
+  setFlagsFromString('--expose-gc')
+  runInNewContext('gc')()
+  return process.memoryUsage().heapUsed
+}
+
+export async function waitFor(check: () => boolean, what = 'the briefs', timeoutMs = 15_000): Promise<void> {
   const start = Date.now()
   while (!check()) {
     if (Date.now() - start > timeoutMs) {

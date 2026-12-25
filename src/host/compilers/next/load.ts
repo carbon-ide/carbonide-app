@@ -1,7 +1,8 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import { inventory, isCode, isStyle, probeReadable, readTextResult } from '../../graph/discover'
-import { collectSourceHashes } from '../../graph/sourceHash'
+import { isMissingError, probeContainedFile, readContainedFile } from '../../contained-file'
+import { inventory, isCode, isStyle } from '../../graph/discover'
+import { createSourceHasher } from '../../graph/sourceHash'
 import type { LoadResult } from '../types'
 import { assemble } from './assemble'
 import { inspectNextProject } from './project'
@@ -26,35 +27,27 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
     for (const path of listed.files) {
       const full = join(root, path)
       if (!isCode(path)) {
-        if (!isTextFile(path) || isOversized(full)) {
-          const probe = probeReadable(full)
-          if (probe.status === 'missing') {
-            continue
-          }
-          files.push(path)
-          if (probe.status === 'unreadable') {
-            unreadable.add(path)
-          }
-          continue
-        }
-        const read = readTextResult(full)
+        const read = isTextFile(path)
+          ? readContainedFile(root, full, { maxBytes: TEXT_FILE_LIMIT, refuseLink: true })
+          : probeContainedFile(root, full, { refuseLink: true })
         if (read.status === 'missing') {
           continue
         }
+        // An oversized stylesheet or MDX file stays in the graph without a doc or a source hash.
         files.push(path)
         if (read.status === 'unreadable') {
           unreadable.add(path)
-          continue
+        } else if (read.status === 'ok' && read.text !== undefined) {
+          texts.push([path, read.text])
         }
-        texts.push([path, read.text])
         continue
       }
-      const read = readTextResult(full)
+      const read = readContainedFile(root, full, { refuseLink: true })
       if (read.status === 'missing') {
         continue
       }
       files.push(path)
-      if (read.status === 'unreadable') {
+      if (read.status !== 'ok') {
         unreadable.add(path)
         sources.push([path, ''])
         continue
@@ -68,7 +61,7 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
       ok: true,
       graph,
       unreadable: [...unreadable].sort(),
-      hashes: () => collectSourceHashes(graph, new Map(texts))
+      ...createSourceHasher(graph, texts)
     }
   } catch (error) {
     return {
@@ -100,7 +93,7 @@ function readRegularText(root: string, name: string, unreadable: Set<string>): s
     unreadable.add(name)
     return null
   }
-  const read = readTextResult(path)
+  const read = readContainedFile(root, path, { refuseLink: true })
   if (read.status === 'ok') {
     return read.text
   }
@@ -112,22 +105,4 @@ function readRegularText(root: string, name: string, unreadable: Set<string>): s
 
 function isTextFile(path: string): boolean {
   return isStyle(path) || isMdx(path)
-}
-
-/** An oversized stylesheet or MDX file stays in the graph without a doc or a source hash. */
-function isOversized(path: string): boolean {
-  try {
-    return lstatSync(path).size > TEXT_FILE_LIMIT
-  } catch {
-    // The read that follows reports a missing or unreadable file.
-    return false
-  }
-}
-
-function isMissingError(error: unknown): boolean {
-  if (!error || typeof error !== 'object' || !('code' in error)) {
-    return false
-  }
-  const code = (error as { code: unknown }).code
-  return code === 'ENOENT' || code === 'ENOTDIR'
 }

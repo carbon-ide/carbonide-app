@@ -1,10 +1,12 @@
 import type {
   AdapterAttachment,
   AdapterCapabilities,
+  AdapterControl,
   AdapterEvent,
   AdapterLoginStatus,
   AdapterMcpServers,
   AdapterProvider,
+  AdapterRewindResult,
   InstructionFile,
   PermissionDecision,
   PermissionMode
@@ -15,10 +17,24 @@ export type AdapterSessionContext = {
   cwd: string
   prompt: string
   permissionMode: PermissionMode
+  /** Null when the request chose none, so the vendor's own configured model applies. */
   model: string | null
   instructions: InstructionFile[]
+  effort?: string
   attachments?: AdapterAttachment[]
+  plan?: boolean
+  goal?: string
   mcpServers?: AdapterMcpServers
+  trustProject?: boolean
+  /** Aborts when the session is cancelled, including while it is still starting. */
+  signal?: AbortSignal
+  emit: (event: AdapterEvent) => void
+}
+
+export type AdapterControlContext = {
+  sessionId: string
+  cwd: string
+  signal: AbortSignal
   emit: (event: AdapterEvent) => void
 }
 
@@ -29,19 +45,49 @@ export type AdapterSessionHandle = {
   cwd: string
   answerPermission: (requestId: string, decision: PermissionDecision) => void
   answerQuestion: (requestId: string, answer: string) => void
+  steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
+  setGoal?: (objective: string | null) => Promise<void>
   cancel: () => void
-  steer?: (text: string) => Promise<SteerResult>
+}
+
+export type AdapterRewindRequest = {
+  sessionId: string
+  cwd: string
+  checkpointId: string
+}
+
+export type AdapterProbe = {
+  available: boolean
+  capabilities: AdapterCapabilities
+  login: AdapterLoginStatus
 }
 
 export type AgentAdapter = {
   provider: AdapterProvider
+  /** What the adapter supports without asking the vendor. */
   capabilities: () => AdapterCapabilities
+  /**
+   * Asks the vendor for its models, its login, and the permission modes it allows. The session host
+   * then does not call `prepare`, `login`, or `refreshModels` to list the adapter.
+   */
+  probe?: () => Promise<AdapterProbe>
+  /**
+   * Asks the vendor what it supports, when `capabilities` is empty until this resolves. The session
+   * host also waits for it before each turn.
+   */
+  prepare?: (options: { refresh: boolean }) => Promise<void>
   /** Replaces the vendor command check when the adapter signs in another way. */
   login?: () => Promise<AdapterLoginStatus>
   /** Updates the models in `capabilities`. The session host calls it only when the login is ready. */
   refreshModels?: () => Promise<void>
   start: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   resume: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
+  /** Compacts with a turn of its own, which ends with `session.ended`. */
+  compact?: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
+  /** Restores the files of a checkpoint and drops the turns after it. */
+  rewind?: (request: AdapterRewindRequest) => Promise<AdapterRewindResult>
+  /** Works on a session that has no turn running. */
+  control?: (context: AdapterControlContext, control: AdapterControl) => Promise<void>
 }
 
 export type CommandResult = {

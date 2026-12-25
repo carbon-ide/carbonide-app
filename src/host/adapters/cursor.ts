@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { basename, extname } from 'node:path'
 import type {
   AgentOptions,
   SDKMessage,
@@ -8,13 +10,14 @@ import type {
   ToolApprovalHandler,
   ToolApprovalRequest
 } from '@cursor/sdk'
-import type {
-  AdapterAttachment,
-  AdapterLoginStatus,
-  AdapterModel,
-  InstructionFile,
-  PermissionDecision,
-  PermissionMode
+import {
+  isInlineAttachment,
+  type AdapterAttachment,
+  type AdapterLoginStatus,
+  type AdapterModel,
+  type InstructionFile,
+  type PermissionDecision,
+  type PermissionMode
 } from '../../shared/adapters'
 import {
   CURSOR_SDK_FEATURES,
@@ -145,18 +148,46 @@ function instructionText(files: InstructionFile[]): string {
   return files.map((file) => `<file path="${file.path}">\n${file.text}\n</file>`).join('\n')
 }
 
-function toImages(attachments: AdapterAttachment[]): NonNullable<SDKUserMessage['images']> {
-  return attachments.map((attachment) => {
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp'
+}
+
+function imagesOnly(name: string): Error {
+  return new Error(`Cursor accepts only image attachments. Remove ${name}, then try again.`)
+}
+
+async function toImage(
+  attachment: AdapterAttachment,
+  signal: AbortSignal | undefined
+): Promise<{ data: string; mimeType: string }> {
+  if (isInlineAttachment(attachment)) {
     if (!attachment.mimeType.startsWith('image/')) {
-      throw new Error(`Cursor accepts only image attachments. Remove ${attachment.name}, then try again.`)
+      throw imagesOnly(attachment.name)
     }
     return { data: attachment.data, mimeType: attachment.mimeType }
-  })
+  }
+  const mimeType = IMAGE_TYPES[extname(attachment.path).toLowerCase()]
+  if (attachment.kind !== 'image' || !mimeType) {
+    throw imagesOnly(basename(attachment.path))
+  }
+  return { data: await readFile(attachment.path, { encoding: 'base64', signal }), mimeType }
+}
+
+async function closeAgent(agent: CursorAgent): Promise<void> {
+  await withTimeout(
+    agent[Symbol.asyncDispose](),
+    DISPOSE_TIMEOUT_MS,
+    'Cursor did not close the agent in time.'
+  ).catch(() => undefined)
 }
 
 /**
- * Asks the user about one operation at a time. The session host tracks a single waiting request,
- * and Cursor can ask about several parallel tools or subagents at once.
+ * Asks the user about one operation at a time. A turn keeps a single waiting request, and Cursor
+ * can ask about several parallel tools or subagents at once.
  */
 function createApprovalHandler(context: AdapterSessionContext, turn: Turn): ToolApprovalHandler {
   let queue: Promise<unknown> = Promise.resolve()
@@ -345,11 +376,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       return turn.cancelled ? { reason: 'cancelled' } : { reason: 'error', error: errorText(error) }
     } finally {
       // Stops the commands the agent left running, so none outlives the run in its worktree.
-      await withTimeout(
-        agent[Symbol.asyncDispose](),
-        DISPOSE_TIMEOUT_MS,
-        'Cursor did not close the agent in time.'
-      ).catch(() => undefined)
+      await closeAgent(agent)
     }
   }
 
@@ -357,49 +384,9 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     context: AdapterSessionContext,
     previous: StoredConversation | undefined
   ): Promise<AdapterSessionHandle> {
-    const images = toImages(context.attachments ?? [])
-    const status = await login()
-    if (status.state !== 'ready') {
-      throw new Error(status.hint ?? CURSOR_LOGIN_HINT)
-    }
-
+    const { signal } = context
     const turn: Turn = { cancelled: false, abort: new AbortController(), run: null, permission: null }
-    const permission = permissionOptions(context.permissionMode, createApprovalHandler(context, turn))
-    const agentOptions: AgentOptions = {
-      apiKey: apiKey(),
-      model: { id: await chooseModel(context.model) },
-      mcpServers: context.mcpServers,
-      tools: permission.tools,
-      disallowedTools: permission.disallowedTools,
-      // Loading the "project" settings would also run the repository's own hooks and MCP servers
-      // without asking. Carbonide sends the instruction files in the prompt instead.
-      local: { ...permission.local, cwd: context.cwd, settingSources: [] }
-    }
-    const client = await sdk()
-    const agent = previous
-      ? await client.resumeAgent(previous.agentId, agentOptions)
-      : await client.createAgent(agentOptions)
-    const conversation = previous ?? { agentId: agent.agentId, instructions: null }
-    conversations.set(context.sessionId, conversation)
-
-    const instructions = instructionText(context.instructions)
-    const text =
-      instructions && instructions !== conversation.instructions
-        ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
-        : context.prompt
-
-    void runTurn(
-      context,
-      turn,
-      agent,
-      conversation,
-      images.length > 0 ? { text, images } : { text },
-      instructions
-    ).then((ended) => {
-      context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
-    })
-
-    return {
+    const handle: AdapterSessionHandle = {
       sessionId: context.sessionId,
       cwd: context.cwd,
       answerPermission: (requestId, decision) => {
@@ -416,7 +403,64 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         // The signal also stops the run. Its failure is reported through the stream.
         void turn.run?.cancel().catch(() => undefined)
       },
-      steer: (message) => steer(turn, message)
+      steer: (text, attachments) => steer(turn, text, attachments)
+    }
+
+    // The host can cancel only a session that has a handle, so until then the signal stops the start.
+    try {
+      signal?.throwIfAborted()
+      const images = await Promise.all((context.attachments ?? []).map((attachment) => toImage(attachment, signal)))
+      const status = await login()
+      if (status.state !== 'ready') {
+        throw new Error(status.hint ?? CURSOR_LOGIN_HINT)
+      }
+
+      const permission = permissionOptions(context.permissionMode, createApprovalHandler(context, turn))
+      const agentOptions: AgentOptions = {
+        apiKey: apiKey(),
+        model: { id: await chooseModel(context.model) },
+        mcpServers: context.mcpServers,
+        tools: permission.tools,
+        disallowedTools: permission.disallowedTools,
+        // Loading the "project" settings would also run the repository's own hooks and MCP servers
+        // without asking. Carbonide sends the instruction files in the prompt instead.
+        local: { ...permission.local, cwd: context.cwd, settingSources: [] }
+      }
+      const client = await sdk()
+      signal?.throwIfAborted()
+      const agent = previous
+        ? await client.resumeAgent(previous.agentId, agentOptions)
+        : await client.createAgent(agentOptions)
+      if (signal?.aborted) {
+        await closeAgent(agent)
+        signal.throwIfAborted()
+      }
+      const conversation = previous ?? { agentId: agent.agentId, instructions: null }
+      conversations.set(context.sessionId, conversation)
+
+      const instructions = instructionText(context.instructions)
+      const text =
+        instructions && instructions !== conversation.instructions
+          ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
+          : context.prompt
+
+      void runTurn(
+        context,
+        turn,
+        agent,
+        conversation,
+        images.length > 0 ? { text, images } : { text },
+        instructions
+      ).then((ended) => {
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
+      })
+      return handle
+    } catch (error) {
+      if (!signal?.aborted) {
+        throw error
+      }
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      return handle
     }
   }
 
@@ -441,7 +485,10 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
   }
 }
 
-async function steer(turn: Turn, text: string): Promise<SteerResult> {
+async function steer(turn: Turn, text: string, attachments: AdapterAttachment[]): Promise<SteerResult> {
+  if (attachments.length > 0) {
+    return { ok: false, error: 'Cursor takes only text while it runs. Send the attachments with a new message.' }
+  }
   if (!turn.run) {
     return { ok: false, error: 'The Cursor run has not started yet.' }
   }

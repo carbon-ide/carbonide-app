@@ -12,6 +12,8 @@ import {
 } from '../shared/ipc'
 import { FAKE_CAPABILITIES } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
+import { createClaudeAdapter } from './adapters/claude'
+import { createCodexAdapter } from './adapters/codex'
 import { createCursorAdapter } from './adapters/cursor'
 import { createFakeAdapter } from './adapters/fake'
 import { handleAdapterRequest } from './adapters/requests'
@@ -30,8 +32,8 @@ import {
   type SaveBriefsResult
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
-import type { SourceHashes } from './graph/sourceHash'
-import { isBriefsWatchPath } from './project'
+import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
+import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
@@ -58,6 +60,7 @@ export type HostRuntimeOptions = {
   runsDir?: string
   openCommitDeadlineMs?: number
   briefCleanupDelayMs?: number
+  briefMarkDelayMs?: number
   gitPollMs?: number
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
@@ -71,13 +74,16 @@ const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
 const SESSION_END_TIMEOUT_MS = 10000
 
+type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
+
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
   handleRequest(request: HostRequest, receivedAt?: number): Promise<void>
   notifyChanged(root: string, paths: string[]): void
   getSourceHashes(): SourceHashes | null
   saveBriefs(request: SaveBriefsRequest): Promise<SaveBriefsResult>
-  stop(): void
+  /** Resolves when the agent sessions have ended, so their processes do not outlive the host. */
+  stop(): Promise<void>
 } {
   const compilers = options.compilers
   const load =
@@ -105,7 +111,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let projectQueue: Promise<void> = Promise.resolve()
   let graphSnapshot: GraphSnapshot | null = null
   let sourceHashes: SourceHashes | null = null
-  let computeHashes: (() => SourceHashes) | null = null
+  /** Holds source text of the published graph until its hashes are ready. */
+  let pendingHashes: PendingHashes | null = null
   let briefIndex: BriefIndex | null = null
   let generation = 0
   let loadSeq = 0
@@ -131,6 +138,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             modulePath: harnessChildPath
           })
         : createFakeAdapter(),
+      createClaudeAdapter(),
+      createCodexAdapter(),
       createCursorAdapter()
     ]
   })
@@ -210,16 +219,32 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function clearGraph(): void {
     graphSnapshot = null
     sourceHashes = null
-    computeHashes = null
+    pendingHashes = null
   }
 
-  /** Hashes of the published graph. The first call after a publish computes them and releases the source text. */
+  /** Hashes of the published graph. A call before the background work is done finishes it at once. */
   function getSourceHashes(): SourceHashes | null {
-    if (computeHashes) {
-      sourceHashes = computeHashes()
-      computeHashes = null
+    if (pendingHashes) {
+      sourceHashes = pendingHashes.hashes()
+      pendingHashes = null
     }
     return sourceHashes
+  }
+
+  /** Hashes in short turns, so the source text is released even if nobody asks for a hash. */
+  function hashInBackground(pending: PendingHashes): void {
+    setImmediate(() => {
+      const turnEnd = performance.now() + HASH_TURN_MS
+      // A newer graph, a closed project or a call to getSourceHashes ends this work.
+      while (pendingHashes === pending) {
+        if (!pending.hashNext?.()) {
+          getSourceHashes()
+        } else if (performance.now() >= turnEnd) {
+          hashInBackground(pending)
+          return
+        }
+      }
+    })
   }
 
   function openBriefs(root: string): BriefIndex {
@@ -235,6 +260,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       },
       onGitMoved: reloadBriefs,
       cleanupDelayMs: options.briefCleanupDelayMs,
+      markDelayMs: options.briefMarkDelayMs,
       gitPollMs: options.gitPollMs
     })
     return briefIndex
@@ -323,13 +349,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     settledSeq = seq
     generation += 1
     sourceHashes = null
-    computeHashes = loaded.hashes ?? null
+    pendingHashes = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
     graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
     notePublished()
+    if (pendingHashes) {
+      hashInBackground(pendingHashes)
+    }
     // A newer load can be running already. Its own result decides then.
     void openBriefs(root).refresh(seq === loadSeq)
     return true
@@ -840,6 +869,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       event: { type: 'project.changed', payload: { root: path, paths: sources } }
     })
     if (live) {
+      briefIndex?.sourcesChanged(sources.flatMap((source) => projectRelativePath(path, source) ?? []))
       // The briefs of this batch are read after the new graph is published.
       scheduleReload(path)
       sessions.noteProjectChanged(sources)
@@ -978,6 +1008,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     stop: () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()
+      return sessions.close()
     }
   }
 }

@@ -14,11 +14,13 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { loadCompiledProject } from '../compilers'
 import { inventory } from '../graph/discover'
+import { HASH_TEXT_LIMIT, HASH_TURN_MS } from '../graph/sourceHash'
+import { gitHeadStamp } from './git'
 import { createBriefIndex, type BriefIndex } from './index'
 import {
   GREET,
@@ -26,11 +28,26 @@ import {
   briefFile,
   commitAll,
   git,
+  heapUsed,
   makeProject,
   put,
   waitFor,
   writeBriefs
 } from './testkit'
+
+/** Called with the path of each file the index hashes. A spy would keep the source text in memory. */
+const hashing = vi.hoisted((): { onFile: (path: string) => void } => ({ onFile: () => undefined }))
+
+vi.mock('../graph/sourceHash', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../graph/sourceHash')>()
+  return {
+    ...original,
+    hashSourceFile: (path: string, source: string) => {
+      hashing.onFile(path)
+      return original.hashSourceFile(path, source)
+    }
+  }
+})
 
 const GREET_PATH = 'lib/greet.ts'
 const FILE = `file:${GREET_PATH}`
@@ -47,6 +64,7 @@ type Opened = BriefIndex & {
 const indexes: BriefIndex[] = []
 
 afterEach(() => {
+  hashing.onFile = () => undefined
   for (const index of indexes.splice(0)) {
     index.close()
   }
@@ -55,7 +73,8 @@ afterEach(() => {
 async function open(
   root: string,
   cleanupDelayMs = 60000,
-  change: (graph: Graph) => Graph = (graph) => graph
+  change: (graph: Graph) => Graph = (graph) => graph,
+  markDelayMs?: number
 ): Promise<Opened> {
   let shown: { graph: Graph; unreadable: string[] } | null = null
   const updates: BriefSnapshot[] = []
@@ -66,6 +85,7 @@ async function open(
     publish: (snapshot) => updates.push(snapshot),
     onGitMoved: () => void index.refresh(),
     cleanupDelayMs,
+    markDelayMs,
     gitPollMs: 20
   })
   indexes.push(index)
@@ -74,7 +94,8 @@ async function open(
     if (!loaded.ok) {
       throw new Error(loaded.error)
     }
-    shown = { ...loaded, graph: change(loaded.graph) }
+    // The rest of the load is left out, because its hasher holds the source text.
+    shown = { graph: change(loaded.graph), unreadable: loaded.unreadable }
     await index.refresh(true)
   }
   await reload()
@@ -309,6 +330,44 @@ describe('marking briefs', () => {
     expect(index.status(FILE)).toBe('current')
   })
 
+  it('does not mark briefs as missing while their brief file is left alone', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 60000, undefined, 50)
+    const group = 'feat:shared:lib'
+    await index.save({ target: { kind: 'group', id: group }, drafts: { brief: { line: 'Shared' } } })
+    const groupFile = '.carbon/briefs/groups/feat/shared/lib.json'
+    const tooLong = 'x'.repeat(61)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', tooLong))
+    put(root, groupFile, read(root, groupFile).replace('Shared', tooLong))
+    index.sourcesChanged([GREET_PATH])
+    await index.refresh()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await index.refresh()
+    expect(index.snapshot()?.notices).toHaveLength(2)
+    expect(index.snapshot()?.marks).toEqual([])
+
+    rmSync(join(root, briefFile(GREET_PATH)))
+    rmSync(join(root, groupFile))
+    await index.refresh()
+    await waitFor(() => [FILE, HI, BYE, group].every((id) => index.snapshot()?.marks.includes(id)))
+  })
+
+  it('names a symlinked folder of briefs, and does not mark its briefs as missing', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const folder = join(root, '.carbon/briefs/files/lib')
+    const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'lib')
+    renameSync(folder, outside)
+    symlinkSync(outside, folder)
+    const index = await open(root, 60000, undefined, 50)
+    expect(index.snapshot()?.notices).toEqual(['.carbon/briefs/files/lib is a symlink. It was left alone.'])
+    index.sourcesChanged([GREET_PATH, 'app/page.tsx'])
+    await index.refresh()
+    await waitFor(() => index.snapshot()?.marks.includes('file:app/page.tsx') === true)
+    expect([FILE, HI, BYE].filter((id) => index.snapshot()?.marks.includes(id))).toEqual([])
+  })
+
   it('says when git ignores the briefs', async () => {
     const root = makeProject({ '.gitignore': '.carbon/\n' })
     commitAll(root)
@@ -356,6 +415,86 @@ describe('moving briefs', () => {
       expect(index.snapshot()?.briefs[renamed]).toEqual({ status: 'current', line: 'Says hi' })
       expect(read(root, briefFile(GREET_PATH))).not.toContain('"greet"')
     }
+  })
+
+  it('moves a brief again after its file changed extension before the first commit', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root)
+    renameSync(join(root, GREET_PATH), join(root, 'lib/greet.tsx'))
+    await index.reload()
+    expect(index.status('fn:lib/greet.tsx::greet:0')).toBe('current')
+
+    put(root, 'lib/greet.tsx', GREET.replace('greet', 'welcome'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/greet.tsx::welcome:0']).toEqual({ status: 'current', line: 'Says hi' })
+  })
+
+  it('releases the text of briefed files, and still moves their briefs before the first commit', async () => {
+    const files = 40
+    const padding = 500_000
+    const large = (name: string): string => `export function ${name}() { return null }\n/* ${'x'.repeat(padding)} */\n`
+    const root = makeProject()
+    for (let idx = 0; idx < files; idx += 1) {
+      put(root, `lib/part${idx}.ts`, large(`part${idx}`))
+      writeBriefs(root, `lib/part${idx}.ts`, { symbols: { [`part${idx}`]: { line: `Part ${idx}` } } })
+    }
+    const before = heapUsed()
+    const index = await open(root)
+    expect(index.status('fn:lib/part0.ts::part0:0')).toBe('current')
+    await waitFor(() => heapUsed() - before < (files * padding) / 2, 'the text to be released')
+
+    put(root, 'lib/part0.ts', large('renamed'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/part0.ts::renamed:0']).toEqual({ status: 'current', line: 'Part 0' })
+  }, 20000)
+
+  it('hashes an oversized briefed file only when its brief is lost, and still moves the brief', async () => {
+    const large = (name: string): string =>
+      `export function ${name}() { return null }\n/* ${'x'.repeat(HASH_TEXT_LIMIT)} */\n`
+    const root = makeProject({ 'lib/big.ts': large('big'), 'lib/small.ts': 'export function small() { return 1 }\n' })
+    writeBriefs(root, 'lib/big.ts', { symbols: { big: { line: 'Big' } } })
+    writeBriefs(root, 'lib/small.ts', { symbols: { small: { line: 'Small' } } })
+    const hashed: string[] = []
+    hashing.onFile = (path) => hashed.push(path)
+    const index = await open(root)
+    await waitFor(() => hashed.includes('lib/small.ts'), 'the small file to be hashed')
+    // Both files get their turn in here, whichever comes first.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(hashed).toEqual(['lib/small.ts'])
+
+    put(root, 'lib/big.ts', large('renamed'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/big.ts::renamed:0']).toEqual({ status: 'current', line: 'Big' })
+  }, 20000)
+
+  it('lets other work run between the briefed files it hashes, and stops when it is closed', async () => {
+    const files = 10
+    const root = makeProject()
+    for (let idx = 0; idx < files; idx += 1) {
+      put(root, `lib/part${idx}.ts`, `export function part${idx}() { return ${idx} }\n`)
+      writeBriefs(root, `lib/part${idx}.ts`, { symbols: { [`part${idx}`]: { line: `Part ${idx}` } } })
+    }
+    let hashed = 0
+    let hashedAtClose: number | undefined
+    hashing.onFile = () => {
+      hashed += 1
+      if (hashed === 1) {
+        setImmediate(() => {
+          hashedAtClose = hashed
+          indexes.at(-1)?.close()
+        })
+      }
+      const end = performance.now() + HASH_TURN_MS + 5
+      while (performance.now() < end) {
+        // Keeps the thread busy, like hashing a larger file does.
+      }
+    }
+    await open(root)
+    await waitFor(() => hashedAtClose !== undefined, 'other work to run')
+    expect(hashedAtClose).toBeLessThan(files)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(hashed).toBe(hashedAtClose)
   })
 
   it('follows a rename that only changes case on a disk that ignores case', async () => {
@@ -1010,6 +1149,230 @@ describe('git operations', () => {
     expect(index.snapshot()?.settled).toBe(false)
     git(root, 'cherry-pick', '--skip')
     await waitFor(() => index.snapshot()?.settled === true)
+  })
+
+  for (const format of ['files', 'reftable'] as const) {
+    it(`marks briefs that were missing all along only when HEAD really moves, with ${format} refs`, async (context) => {
+      const root = makeProject()
+      if (format === 'reftable') {
+        try {
+          git(root, 'init', '-q', '-b', 'main', '--ref-format=reftable')
+        } catch {
+          // Git before 2.45 does not know this format.
+          context.skip()
+        }
+      }
+      commitAll(root)
+      const gitDir = join(root, '.git')
+      const index = await open(root, 60000, undefined, 50)
+      const stamp = gitHeadStamp(gitDir)
+      // The first one is logged for HEAD. The second one rewrites the tables, as a fetch does.
+      git(root, 'reset', '-q', '--hard')
+      git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+      expect(gitHeadStamp(gitDir)).not.toBe(stamp)
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+
+      git(root, 'commit', '-q', '--allow-empty', '-m', 'Empty')
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+    })
+  }
+
+  for (const [place, format] of [
+    ['repository', 'files'],
+    ['worktree', 'files'],
+    ['worktree', 'reftable']
+  ] as const) {
+    it(`sees HEAD move in a ${place} without a reflog, with ${format} refs`, (context) => {
+      const main = makeProject()
+      if (format === 'reftable') {
+        try {
+          git(main, 'init', '-q', '-b', 'main', '--ref-format=reftable')
+        } catch {
+          // Git before 2.45 does not know this format.
+          context.skip()
+        }
+      }
+      commitAll(main)
+      git(main, 'config', 'core.logAllRefUpdates', 'false')
+      let root = main
+      if (place === 'worktree') {
+        root = join(mkdtempSync(join(tmpdir(), 'carbonide-tree-')), 'tree')
+        git(main, 'worktree', 'add', '-q', '-b', 'tree', root)
+      }
+      const gitDir = git(root, 'rev-parse', '--absolute-git-dir').trim()
+      // Git still adds to a log that exists.
+      rmSync(join(gitDir, 'logs'), { recursive: true, force: true })
+      const stamps = [gitHeadStamp(gitDir)]
+      for (const args of [
+        ['commit', '-q', '--allow-empty', '-m', 'Empty'],
+        ['switch', '-q', '-c', 'next'],
+        ['switch', '-q', '--detach'],
+        ['commit', '-q', '--allow-empty', '-m', 'Detached']
+      ]) {
+        git(root, ...args)
+        stamps.push(gitHeadStamp(gitDir))
+      }
+      expect(existsSync(join(gitDir, 'logs/HEAD'))).toBe(false)
+      expect(new Set(stamps).size).toBe(stamps.length)
+    })
+  }
+
+  for (const state of ['a detached HEAD', 'a branch without commits'] as const) {
+    it(`marks briefs that were missing all along after a commit on ${state}`, async () => {
+      const root = makeProject()
+      if (state === 'a detached HEAD') {
+        commitAll(root)
+        git(root, 'switch', '-q', '--detach')
+      } else {
+        git(root, 'init', '-q', '-b', 'main')
+      }
+      const index = await open(root, 60000, undefined, 50)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+
+      git(root, 'add', '-A')
+      git(root, 'commit', '-q', '--allow-empty', '-m', 'Next')
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+    })
+  }
+
+  it('marks an edited file when git cannot run, but not during an operation', async () => {
+    const root = conflicted()
+    put(root, GREET_PATH, GREET)
+    const path = process.env.PATH
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    try {
+      const index = await open(root, 60000, undefined, 100)
+      put(root, GREET_PATH, CHANGED)
+      index.sourcesChanged([GREET_PATH])
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+      expect(index.snapshot()?.marks).toEqual([FILE, HI])
+      expect(index.snapshot()?.settled).toBe(false)
+
+      put(root, '.git/MERGE_HEAD', '')
+      put(root, GREET_PATH, GREET.replace('"hi"', '"howdy"'))
+      index.sourcesChanged([GREET_PATH])
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+      rmSync(join(root, '.git/MERGE_HEAD'))
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+    } finally {
+      process.env.PATH = path
+    }
+  })
+
+  it('does not mark a brief as out of date while its code cannot be read', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 60000, undefined, 50)
+    const full = join(root, GREET_PATH)
+    const mode = statSync(full).mode
+    chmodSync(full, 0)
+    try {
+      index.sourcesChanged([GREET_PATH])
+      await index.reload()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.status(FILE)).toBe('stale')
+      expect(index.snapshot()?.marks).toEqual([])
+    } finally {
+      chmodSync(full, mode)
+    }
+    put(root, GREET_PATH, CHANGED)
+    await index.reload()
+    await waitFor(() => index.snapshot()?.marks.includes(FILE) === true)
+  })
+
+  it('reads code again on its own after it could not be read, and keeps a mark meanwhile', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 60000, undefined, 50)
+    const full = join(root, GREET_PATH)
+    const mode = statSync(full).mode
+    put(root, GREET_PATH, CHANGED)
+    chmodSync(full, 0)
+    try {
+      index.sourcesChanged([GREET_PATH])
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(index.snapshot()?.marks).toEqual([])
+      // Nothing tells the index about this, as when another program lets go of a file.
+      chmodSync(full, mode)
+      await waitFor(() => index.snapshot()?.marks.includes(FILE) === true)
+
+      chmodSync(full, 0)
+      await index.refresh()
+      expect(index.snapshot()?.marks).toContain(FILE)
+    } finally {
+      chmodSync(full, mode)
+    }
+  })
+
+  it('corrects the mark of a group once its code can be read again and the graph reloads', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const page = 'export default function Page() { return null }\n'
+    const root = makeProject({ 'app/blog/page.tsx': page, 'app/blog/new/page.tsx': page })
+    const group = 'feat:pages:blog'
+    const index = await open(root, 60000, undefined, 50)
+    await index.save({ target: { kind: 'group', id: group }, drafts: { brief: { line: 'The blog' } } })
+    expect(index.status(group)).toBe('current')
+    const folder = join(root, 'app/blog/new')
+    const mode = statSync(folder).mode
+    chmodSync(folder, 0)
+    try {
+      await index.reload()
+      expect(index.status(group)).toBe('stale')
+      await waitFor(() => index.snapshot()?.marks.includes(group) === true)
+    } finally {
+      chmodSync(folder, mode)
+    }
+    await index.reload()
+    expect(index.status(group)).toBe('current')
+    expect(index.snapshot()?.marks).not.toContain(group)
+  })
+
+  it('marks code that changed before the project opened only once git gives the old version', async () => {
+    const root = conflicted()
+    const path = process.env.PATH
+    const noGit = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    process.env.PATH = noGit
+    try {
+      const index = await open(root, 60000, undefined, 50)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+
+      process.env.PATH = path
+      await index.refresh()
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+      expect(index.snapshot()?.marks).toEqual([FILE, HI])
+
+      // The old version was read once, so another failure changes nothing.
+      process.env.PATH = noGit
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.snapshot()?.settled).toBe(false)
+      expect(index.snapshot()?.marks).toEqual([FILE, HI])
+    } finally {
+      process.env.PATH = path
+    }
   })
 
   it('still sees an operation when git cannot run', async () => {

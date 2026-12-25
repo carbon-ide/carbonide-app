@@ -10,8 +10,9 @@ import {
   type OnNodeDrag
 } from '@xyflow/react'
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
-import type { GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
+import type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
 import { CarbonNode, type CarbonFlowNode } from './CarbonNode'
+import { cardContent, sameContent } from './cardContent'
 import { Scene } from './scene'
 import { Breadcrumbs, Button } from './ui'
 import '@xyflow/react/dist/style.css'
@@ -22,6 +23,8 @@ const NODE_HEIGHT = 92
 
 type GraphCanvasProps = {
   snapshot: GraphSnapshot
+  /** The briefs of the project in `snapshot`, or null until they arrive. */
+  briefs?: BriefSnapshot | null
   layout: LayoutFile
   layoutEpoch?: number
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void | Promise<void>
@@ -29,11 +32,13 @@ type GraphCanvasProps = {
 
 function sceneNodes(
   scene: Scene,
+  briefs: BriefSnapshot | null,
   selectedId: string | null,
   onActivate: (id: string) => void
 ): CarbonFlowNode[] {
   const ids = scene.visibleIds()
   const ordered = [...ids.filter((id) => !scene.isMoved(id)), ...ids.filter((id) => scene.isMoved(id))]
+  const contentOf = cardContent(scene, briefs)
   return ordered.map((id) => {
     const group = scene.groupInfo(id)
     const node = scene.node(id)
@@ -49,9 +54,7 @@ function sceneNodes(
       data: {
         title: group?.label ?? node?.label ?? id,
         kind: group?.kind ?? node?.kind,
-        snippet: group
-          ? `${group.leafCount} ${group.leafCount === 1 ? 'item' : 'items'}`
-          : node?.snippet || node?.badges.join(' · ') || undefined,
+        content: contentOf(id),
         selected: selectedId === id,
         onActivate: () => onActivate(id)
       }
@@ -71,6 +74,7 @@ function sceneEdges(scene: Scene): Edge[] {
 
 function GraphCanvasInner({
   snapshot,
+  briefs = null,
   layout,
   layoutEpoch = 0,
   onLayoutChange
@@ -90,7 +94,9 @@ function GraphCanvasInner({
   const lastFit = useRef(-1)
   const selectedIdRef = useRef<string | null>(null)
   const canvasRevision = useRef<Record<string, number>>({})
+  const briefsRef = useRef<BriefSnapshot | null>(null)
   selectedIdRef.current = selectedId
+  briefsRef.current = briefs
 
   const activate = useCallback((id: string) => {
     const scene = sceneRef.current
@@ -109,7 +115,7 @@ function GraphCanvasInner({
   const syncFlow = useCallback(
     (selected: string | null) => {
       const scene = sceneRef.current
-      setNodes(sceneNodes(scene, selected, activate))
+      setNodes(sceneNodes(scene, briefsRef.current, selected, activate))
       setEdges(sceneEdges(scene))
     },
     [activate]
@@ -158,6 +164,17 @@ function GraphCanvasInner({
     snapshot.root,
     syncFlow
   ])
+
+  // Only the cards whose content differs are replaced, so nothing moves, also during a drag.
+  useEffect(() => {
+    const contentOf = cardContent(sceneRef.current, briefs)
+    setNodes((current) =>
+      current.map((node) => {
+        const content = contentOf(node.id)
+        return sameContent(node.data.content, content) ? node : { ...node, data: { ...node.data, content } }
+      })
+    )
+  }, [briefs])
 
   useEffect(() => {
     if (!nodesInitialized || fitToken === 0 || fitToken === lastFit.current) {

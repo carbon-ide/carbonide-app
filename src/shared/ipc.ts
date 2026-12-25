@@ -10,19 +10,24 @@ import type {
 } from './agent-runs'
 import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
 import type {
+  AdapterAttachment,
+  AdapterControl,
   AdapterDescriptor,
   AdapterEvent,
   AdapterProvider,
   AdapterResumeRequest,
+  AdapterRewindResult,
   AdapterStartRequest,
   PermissionDecision
 } from './adapters'
 import {
-  isAdapterAttachments,
+  isAdapterControl,
   isAdapterDescriptor,
+  isAdapterEffort,
   isAdapterEvent,
   isAdapterMcpServers,
   isAdapterProvider,
+  isAdapterTurnOptions,
   isPermissionDecision,
   isPermissionMode
 } from './adapters'
@@ -167,7 +172,9 @@ export type CarbonideApi = {
 export const HOST_MESSAGE = {
   request: 'carbonide.host.request',
   response: 'carbonide.host.response',
-  event: 'carbonide.host.event'
+  event: 'carbonide.host.event',
+  /** Sent to the host process itself, not over its port. */
+  shutdown: 'carbonide.host.shutdown'
 } as const
 
 export type HostRequest =
@@ -183,25 +190,18 @@ export type HostRequest =
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
   | { id: string; type: 'adapter.list' }
+  | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
+  | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
   | {
       id: string
-      type: 'adapter.start'
-      provider: AdapterProvider
-      cwd: string
-      prompt: string
-      permissionMode: AdapterStartRequest['permissionMode']
-      model?: string
-      attachments?: AdapterStartRequest['attachments']
-      mcpServers?: AdapterStartRequest['mcpServers']
-    }
-  | {
-      id: string
-      type: 'adapter.resume'
+      type: 'adapter.steer'
       sessionId: string
-      prompt: string
-      attachments?: AdapterResumeRequest['attachments']
+      text: string
+      attachments?: AdapterAttachment[]
     }
-  | { id: string; type: 'adapter.steer'; sessionId: string; text: string }
+  | { id: string; type: 'adapter.control'; sessionId: string; control: AdapterControl }
+  | { id: string; type: 'adapter.compact'; sessionId: string }
+  | { id: string; type: 'adapter.rewind'; sessionId: string; checkpointId: string }
   | { id: string; type: 'adapter.cancel'; sessionId: string }
   | {
       id: string
@@ -232,6 +232,8 @@ export type HostResponse =
   | { id: string; type: 'adapter.cancelled' }
   | { id: string; type: 'adapter.answered' }
   | { id: string; type: 'adapter.steered' }
+  | { id: string; type: 'adapter.controlled' }
+  | ({ id: string; type: 'adapter.rewound' } & AdapterRewindResult)
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
@@ -321,9 +323,11 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       request.cwd.length > 0 &&
       typeof request.prompt === 'string' &&
       isPermissionMode(request.permissionMode) &&
-      (request.model === undefined || typeof request.model === 'string') &&
-      (request.attachments === undefined || isAdapterAttachments(request.attachments)) &&
-      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers))
+      isAdapterTurnOptions(request) &&
+      // Claude has a fixed set of levels. The other vendors name their own.
+      (request.provider !== 'claude' || request.effort === undefined || isAdapterEffort(request.effort)) &&
+      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers)) &&
+      (request.trustProject === undefined || typeof request.trustProject === 'boolean')
     )
   }
   if (request.type === 'adapter.resume') {
@@ -331,14 +335,30 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 &&
       typeof request.prompt === 'string' &&
-      (request.attachments === undefined || isAdapterAttachments(request.attachments))
+      isAdapterTurnOptions(request)
     )
   }
   if (request.type === 'adapter.steer') {
-    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && typeof request.text === 'string'
+    return (
+      typeof request.sessionId === 'string' &&
+      request.sessionId.length > 0 &&
+      typeof request.text === 'string' &&
+      isAdapterTurnOptions({ attachments: request.attachments })
+    )
   }
-  if (request.type === 'adapter.cancel') {
+  if (request.type === 'adapter.control') {
+    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && isAdapterControl(request.control)
+  }
+  if (request.type === 'adapter.cancel' || request.type === 'adapter.compact') {
     return typeof request.sessionId === 'string' && request.sessionId.length > 0
+  }
+  if (request.type === 'adapter.rewind') {
+    return (
+      typeof request.sessionId === 'string' &&
+      request.sessionId.length > 0 &&
+      typeof request.checkpointId === 'string' &&
+      request.checkpointId.length > 0
+    )
   }
   if (request.type === 'adapter.permission') {
     return (
