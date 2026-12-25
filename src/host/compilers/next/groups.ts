@@ -1,3 +1,5 @@
+import { lstatSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   ROOT_FEATURE,
   type Graph,
@@ -48,6 +50,26 @@ export function applyNextGroups(graph: Graph): Graph {
   }
   graph.groups = groups
   return graph
+}
+
+/**
+ * Shared groups show only files that a page, layout or route imports. So such a group can leave the
+ * graph while its files are still in the project, and come back with the next import.
+ */
+export function sharedGroupHasFiles(root: string, graph: Graph, id: string): boolean {
+  if (id === 'cap:shared') {
+    return graph.nodes.some((node) => node.kind === 'module' && node.file !== null)
+  }
+  const key = /^feat:shared:(.+)$/s.exec(id)?.[1]
+  if (!key) {
+    return false
+  }
+  try {
+    const path = join(root, key)
+    return !lstatSync(path).isDirectory() || readdirSync(path).length > 0
+  } catch {
+    return false
+  }
 }
 
 function nodeCap(node: GraphNode): CapKey | undefined {

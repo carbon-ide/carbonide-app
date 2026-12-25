@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
+import { sharedGroupHasFiles } from '../compilers/next/groups'
 import { isCode } from '../graph/discover'
 import { groupMembers, hashSourceFile, type SourceFileHashes } from '../graph/sourceHash'
 import {
@@ -81,6 +82,8 @@ type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: s
 type GraphIndex = {
   files: Map<string, Set<string>>
   groups: Map<string, string>
+  /** Whether a group that is not in the graph still has files in the project. */
+  groupHasFiles: (id: string) => boolean
   unreadable: readonly string[]
 }
 
@@ -185,7 +188,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     await locateGit()
     await waitForIndexLock()
     const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
-    const graph = indexGraph(shown.graph, shown.unreadable)
+    const graph = indexGraph(root, shown.graph, shown.unreadable)
     const readSource = sourceReader(root)
     let stored = readAllBriefs(root)
     const committed = await loadOldVersions(stored, readSource)
@@ -315,7 +318,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const lost: LostBrief[] = []
     for (const { target, doc } of stored.docs.values()) {
       if (target.kind === 'group') {
-        if (doc.brief && !graph.groups.has(target.id)) {
+        // A file that cannot be read may belong to the group, or import the files that do.
+        const mayExist =
+          graph.groups.has(target.id) || graph.unreadable.length > 0 || graph.groupHasFiles(target.id)
+        if (doc.brief && !mayExist) {
           lost.push({ target, symbol: null, brief: doc.brief, fileGone: false })
         }
         continue
@@ -510,7 +516,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const source = sourceReader(root)(target.path)
       inputHash = source.status === 'ok' ? source.id : undefined
     } else {
-      inputHash = indexGraph(shown.graph, shown.unreadable).groups.get(target.id)
+      inputHash = indexGraph(root, shown.graph, shown.unreadable).groups.get(target.id)
     }
     if (!inputHash) {
       return { ok: false, error: `${targetName(target)} is not in the project.` }
@@ -543,7 +549,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 }
 
-function indexGraph(graph: Graph, unreadable: readonly string[]): GraphIndex {
+function indexGraph(root: string, graph: Graph, unreadable: readonly string[]): GraphIndex {
   const files = new Map<string, Set<string>>()
   for (const node of graph.nodes) {
     if (!node.file) {
@@ -556,7 +562,7 @@ function indexGraph(graph: Graph, unreadable: readonly string[]): GraphIndex {
     }
   }
   const groups = new Map([...groupMembers(graph)].map(([id, members]) => [id, groupInputHash(members)]))
-  return { files, groups, unreadable }
+  return { files, groups, groupHasFiles: (id) => sharedGroupHasFiles(root, graph, id), unreadable }
 }
 
 /** Reads each source file at most once, so one pass sees one version of it. */

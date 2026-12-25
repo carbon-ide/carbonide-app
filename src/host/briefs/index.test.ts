@@ -400,6 +400,50 @@ describe('removing briefs', () => {
     }
   })
 
+  it('keeps the brief of a shared group without imports, and removes it with its files', async () => {
+    const root = makeProject()
+    const index = await open(root, 0)
+    const groups = ['feat:shared:lib', 'cap:shared']
+    for (const id of groups) {
+      expect((await index.save({ target: { kind: 'group', id }, drafts: { brief: { line: 'Shared' } } })).ok).toBe(true)
+    }
+    const page = read(root, 'app/page.tsx')
+    put(root, 'app/page.tsx', 'export default function Page() { return null }\n')
+    await index.reload()
+    await index.refresh()
+    expect(index.snapshot()?.briefs['feat:shared:lib']).toBeUndefined()
+    put(root, 'app/page.tsx', page)
+    await index.reload()
+    expect(groups.map(index.status)).toEqual(['current', 'current'])
+
+    rmSync(join(root, GREET_PATH))
+    await index.reload()
+    await index.refresh()
+    expect(existsSync(join(root, '.carbon/briefs/groups/feat/shared/lib.json'))).toBe(false)
+  })
+
+  it('keeps the brief of a group while its files cannot be read, and removes it when they are gone', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const root = makeProject({ 'app/blog/page.tsx': 'export default function Blog() { return null }\n' })
+    const index = await open(root, 0)
+    const file = join(root, '.carbon/briefs/groups/feat/pages/blog.json')
+    await index.save({ target: { kind: 'group', id: 'feat:pages:blog' }, drafts: { brief: { line: 'The blog' } } })
+    chmodSync(join(root, 'app/blog'), 0)
+    try {
+      await index.reload()
+      await index.refresh()
+    } finally {
+      chmodSync(join(root, 'app/blog'), 0o755)
+    }
+    expect(existsSync(file)).toBe(true)
+    rmSync(join(root, 'app/blog'), { recursive: true })
+    await index.reload()
+    await index.refresh()
+    expect(existsSync(file)).toBe(false)
+  })
+
   it('keeps briefs when a branch is switched and switched back', async () => {
     const root = makeProject()
     commitAll(root)
