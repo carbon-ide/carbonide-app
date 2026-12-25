@@ -2,6 +2,7 @@ import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
+import harnessChildPath from '../host/adapters/harness-child?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
   isAllowedRendererUrl,
@@ -18,7 +19,11 @@ import { createMainWindowOptions } from './window'
 let mainWindow: BrowserWindow | null = null
 
 const host = createHostRuntime({
-  fork: () => forkUtilityHost(hostModulePath)
+  fork: () =>
+    forkUtilityHost(hostModulePath, {
+      ...process.env,
+      CARBONIDE_HARNESS_CHILD: harnessChildPath
+    })
 })
 
 function getDevRendererUrl(): string | undefined {

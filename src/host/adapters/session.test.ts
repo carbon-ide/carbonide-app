@@ -1,0 +1,542 @@
+import { mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
+import { createFakeAdapter } from './fake'
+import { handleAdapterRequest } from './requests'
+import { createSessionHost } from './session'
+
+function worktree(): string {
+  const cwd = mkdtempSync(join(tmpdir(), 'carbonide-adapter-'))
+  writeFileSync(join(cwd, 'AGENTS.md'), 'Stay in the worktree.')
+  return cwd
+}
+
+function collect(host: ReturnType<typeof createSessionHost>): AdapterEvent[] {
+  const events: AdapterEvent[] = []
+  host.onEvent((event) => {
+    events.push(event)
+  })
+  return events
+}
+
+async function waitFor(
+  events: AdapterEvent[],
+  predicate: (event: AdapterEvent) => boolean
+): Promise<AdapterEvent> {
+  const started = Date.now()
+  while (Date.now() - started < 1000) {
+    const match = events.find(predicate)
+    if (match) {
+      return match
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`Timed out waiting for an adapter event. Saw: ${events.map((event) => event.type).join(', ')}`)
+}
+
+describe('createSessionHost', () => {
+  it('starts a fake adapter, streams, waits for permission, asks a question, and finishes', async () => {
+    const host = createSessionHost({
+      adapters: [createFakeAdapter()],
+      env: {},
+      run: async () => ({ code: null, stdout: '', stderr: '', timedOut: false, missing: true })
+    })
+    const events = collect(host)
+    const cwd = worktree()
+
+    const started = await host.start({
+      provider: 'fake',
+      cwd,
+      prompt: 'Update the brief',
+      permissionMode: 'supervised'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+
+    await waitFor(events, (event) => event.type === 'text' && event.sessionId === started.sessionId)
+    await waitFor(events, (event) => event.type === 'tool')
+    const permission = await waitFor(events, (event) => event.type === 'permission')
+    expect(permission.type).toBe('permission')
+    if (permission.type !== 'permission') {
+      return
+    }
+    expect(host.answerPermission(started.sessionId, permission.requestId, 'allow')).toEqual({ ok: true })
+
+    const question = await waitFor(events, (event) => event.type === 'question')
+    expect(question.type).toBe('question')
+    if (question.type !== 'question') {
+      return
+    }
+    expect(host.answerQuestion(started.sessionId, question.requestId, 'AGENTS.md')).toEqual({ ok: true })
+
+    const ended = await waitFor(events, (event) => event.type === 'session.ended')
+    expect(ended).toMatchObject({ type: 'session.ended', reason: 'completed' })
+    expect(events.some((event) => event.type === 'session.started' && event.cwd === cwd)).toBe(true)
+    expect(
+      events.some((event) => event.type === 'text' && event.text.includes('Loaded AGENTS.md'))
+    ).toBe(true)
+  })
+
+  it('cancels while waiting for permission', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'Stop early',
+      permissionMode: 'supervised'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'permission')
+    expect(host.cancel(started.sessionId)).toEqual({ ok: true })
+    const ended = await waitFor(events, (event) => event.type === 'session.ended')
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('rejects a missing worktree, an unavailable vendor adapter, and a mode the adapter does not offer', async () => {
+    const host = createSessionHost({
+      adapters: [createFakeAdapter({ ...FAKE_CAPABILITIES, permissionModes: ['supervised'] })]
+    })
+    await expect(
+      host.start({
+        provider: 'fake',
+        cwd: '/tmp/carbonide-missing-worktree',
+        prompt: 'Nope',
+        permissionMode: 'supervised'
+      })
+    ).resolves.toMatchObject({ ok: false })
+    await expect(
+      host.start({
+        provider: 'claude',
+        cwd: worktree(),
+        prompt: 'Nope',
+        permissionMode: 'supervised'
+      })
+    ).resolves.toEqual({ ok: false, error: 'That adapter is not available yet.' })
+    await expect(
+      host.start({
+        provider: 'fake',
+        cwd: worktree(),
+        prompt: 'Nope',
+        permissionMode: 'full-access'
+      })
+    ).resolves.toEqual({
+      ok: false,
+      error: 'That permission mode is not available for this adapter.'
+    })
+  })
+
+  it('lists honest capabilities and does not start a session after a project change', async () => {
+    const host = createSessionHost({
+      adapters: [createFakeAdapter()],
+      env: {},
+      run: async () => ({ code: null, stdout: '', stderr: '', timedOut: false, missing: true })
+    })
+    const listed = await host.list()
+    const fake = listed.find((entry) => entry.provider === 'fake')
+    const claude = listed.find((entry) => entry.provider === 'claude')
+    expect(fake?.available).toBe(true)
+    expect(fake?.capabilities.steer).toBe(false)
+    expect(fake?.capabilities.rewind).toBe(false)
+    expect(fake?.capabilities.attachments).toBe(false)
+    expect(claude?.available).toBe(false)
+    expect(claude?.login?.state).toBe('unavailable')
+
+    host.noteProjectChanged(['.git/HEAD', 'app/page.tsx'])
+    expect(host.startedSessionCount()).toBe(0)
+  })
+
+  it('resumes a finished fake session in the same worktree', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const cwd = worktree()
+    const started = await host.start({
+      provider: 'fake',
+      cwd,
+      prompt: 'First turn',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const question = await waitFor(events, (event) => event.type === 'question')
+    if (question.type !== 'question') {
+      return
+    }
+    host.answerQuestion(started.sessionId, question.requestId, 'README.md')
+    await waitFor(events, (event) => event.type === 'session.ended')
+
+    const resumed = await host.resume({ sessionId: started.sessionId, prompt: 'Second turn' })
+    expect(resumed).toEqual({ ok: true, sessionId: started.sessionId })
+    await waitFor(
+      events,
+      (event) => event.type === 'text' && event.text.includes('Second turn') && event.text.includes(cwd)
+    )
+  })
+
+  it('rejects an answer for a request from an earlier turn', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'First turn',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const firstQuestion = await waitFor(events, (event) => event.type === 'question')
+    if (firstQuestion.type !== 'question') {
+      return
+    }
+    expect(host.answerQuestion(started.sessionId, firstQuestion.requestId, 'README.md')).toEqual({ ok: true })
+    await waitFor(events, (event) => event.type === 'session.ended')
+
+    const resumed = await host.resume({ sessionId: started.sessionId, prompt: 'Second turn' })
+    expect(resumed.ok).toBe(true)
+    const secondQuestion = await waitFor(
+      events,
+      (event) => event.type === 'question' && event.requestId !== firstQuestion.requestId
+    )
+    if (secondQuestion.type !== 'question') {
+      return
+    }
+    expect(host.answerQuestion(started.sessionId, firstQuestion.requestId, 'stale')).toEqual({
+      ok: false,
+      error: 'That question is not waiting for an answer.'
+    })
+    expect(host.answerQuestion(started.sessionId, secondQuestion.requestId, 'AGENTS.md')).toEqual({ ok: true })
+  })
+
+  it('keeps a finished startup from being stored as a running session', async () => {
+    const host = createSessionHost({
+      adapters: [
+        {
+          provider: 'fake',
+          capabilities: () => FAKE_CAPABILITIES,
+          start: async (context) => {
+            context.emit({
+              type: 'session.ended',
+              sessionId: context.sessionId,
+              reason: 'completed'
+            })
+            return {
+              sessionId: context.sessionId,
+              cwd: context.cwd,
+              answerPermission: () => undefined,
+              answerQuestion: () => undefined,
+              cancel: () => undefined
+            }
+          },
+          resume: async (context) => {
+            context.emit({
+              type: 'text',
+              sessionId: context.sessionId,
+              text: 'resumed'
+            })
+            return {
+              sessionId: context.sessionId,
+              cwd: context.cwd,
+              answerPermission: () => undefined,
+              answerQuestion: () => undefined,
+              cancel: () => undefined
+            }
+          }
+        }
+      ]
+    })
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'End immediately',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'Again' })).resolves.toEqual({
+      ok: true,
+      sessionId: started.sessionId
+    })
+  })
+
+  it('does not let a closed run clear a later run of the same session', async () => {
+    let finish: (() => void) | undefined
+    const host = createSessionHost({
+      adapters: [
+        {
+          provider: 'fake',
+          capabilities: () => FAKE_CAPABILITIES,
+          start: async (context) => ({
+            sessionId: context.sessionId,
+            cwd: context.cwd,
+            answerPermission: () => undefined,
+            answerQuestion: () => undefined,
+            cancel: () => {
+              finish = () => {
+                context.emit({
+                  type: 'session.ended',
+                  sessionId: context.sessionId,
+                  reason: 'cancelled'
+                })
+              }
+            }
+          }),
+          resume: async (context) => ({
+            sessionId: context.sessionId,
+            cwd: context.cwd,
+            answerPermission: () => undefined,
+            answerQuestion: () => undefined,
+            cancel: () => {
+              context.emit({
+                type: 'session.ended',
+                sessionId: context.sessionId,
+                reason: 'cancelled'
+              })
+            }
+          })
+        }
+      ]
+    })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'Hold',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    host.close()
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'Too soon' })).resolves.toEqual({
+      ok: false,
+      error: 'That session is already running.'
+    })
+    finish?.()
+    await waitFor(events, (event) => event.type === 'session.ended')
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'After stop' })).resolves.toEqual({
+      ok: true,
+      sessionId: started.sessionId
+    })
+    finish?.()
+    expect(host.cancel(started.sessionId)).toEqual({ ok: true })
+  })
+
+  it('refuses to resume after the saved worktree path points somewhere else', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const other = worktree()
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-adapter-resume-alias-')), 'project')
+    symlinkSync(project, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Finish this turn',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    const question = await waitFor(
+      events,
+      (event) => event.type === 'question' && event.sessionId === started.sessionId
+    )
+    expect(host.answerQuestion(started.sessionId, question.type === 'question' ? question.requestId : '', 'done')).toEqual({
+      ok: true
+    })
+    await waitFor(events, (event) => event.type === 'session.ended' && event.sessionId === started.sessionId)
+    unlinkSync(alias)
+    symlinkSync(other, alias)
+    await expect(host.resume({ sessionId: started.sessionId, prompt: 'Again' })).resolves.toEqual({
+      ok: false,
+      error: 'That session worktree changed.'
+    })
+  })
+
+  it('stops only the sessions that belong to the outgoing project', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const outgoing = worktree()
+    const other = worktree()
+    const kept = await host.start({
+      provider: 'fake',
+      cwd: other,
+      prompt: 'Stay',
+      permissionMode: 'auto'
+    })
+    const stopped = await host.start({
+      provider: 'fake',
+      cwd: outgoing,
+      prompt: 'Leave',
+      permissionMode: 'auto'
+    })
+    expect(kept.ok && stopped.ok).toBe(true)
+    if (!kept.ok || !stopped.ok) {
+      return
+    }
+    const keptQuestion = await waitFor(
+      events,
+      (event) => event.type === 'question' && event.sessionId === kept.sessionId
+    )
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === stopped.sessionId)
+    host.stopSessionsIn(outgoing)
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === stopped.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+    expect(keptQuestion.type).toBe('question')
+    expect(host.cancel(kept.sessionId)).toEqual({ ok: true })
+  })
+
+  it('stops a run whose directory resolves into the released project', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-adapter-alias-')), 'project')
+    symlinkSync(project, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Leave with the project',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
+    host.stopSessionsIn(project)
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('stops a run after the alias used to start it is removed', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-adapter-alias-gone-')), 'project')
+    symlinkSync(project, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Leave after the alias disappears',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
+    unlinkSync(alias)
+    host.stopSessionsIn(project)
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('keeps a run whose directory spelling sits under the project but resolves elsewhere', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const project = worktree()
+    const other = worktree()
+    const alias = join(project, 'linked-worktree')
+    symlinkSync(other, alias)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Stay in the other worktree',
+      permissionMode: 'auto'
+    })
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === started.sessionId)
+    host.stopSessionsIn(project)
+    expect(events.some((event) => event.type === 'session.ended' && event.sessionId === started.sessionId)).toBe(
+      false
+    )
+    expect(host.cancel(started.sessionId)).toEqual({ ok: true })
+  })
+
+  it('keeps host-wide cancellation separate from a project-scoped stop', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const first = worktree()
+    const second = worktree()
+    const kept = await host.start({
+      provider: 'fake',
+      cwd: first,
+      prompt: 'Stay until shutdown',
+      permissionMode: 'auto'
+    })
+    const other = await host.start({
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Also stay until shutdown',
+      permissionMode: 'auto'
+    })
+    expect(kept.ok && other.ok).toBe(true)
+    if (!kept.ok || !other.ok) {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === kept.sessionId)
+    await waitFor(events, (event) => event.type === 'question' && event.sessionId === other.sessionId)
+    host.stopSessionsIn(first)
+    await waitFor(events, (event) => event.type === 'session.ended' && event.sessionId === kept.sessionId)
+    expect(events.some((event) => event.type === 'session.ended' && event.sessionId === other.sessionId)).toBe(
+      false
+    )
+    host.close()
+    const ended = await waitFor(
+      events,
+      (event) => event.type === 'session.ended' && event.sessionId === other.sessionId
+    )
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+  })
+})
+
+describe('handleAdapterRequest', () => {
+  it('starts the fake adapter through protocol-agnostic host requests', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const cwd = worktree()
+    const response = await handleAdapterRequest(host, {
+      id: '1',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd,
+      prompt: 'From the host',
+      permissionMode: 'auto'
+    })
+    expect(response.type).toBe('adapter.started')
+    if (response.type !== 'adapter.started') {
+      return
+    }
+    await waitFor(events, (event) => event.type === 'question')
+    const listed = await handleAdapterRequest(host, { id: '2', type: 'adapter.list' })
+    expect(listed.type).toBe('adapter.listed')
+    expect(JSON.stringify(listed)).not.toMatch(/app-server|claude-agent-sdk|@cursor\/sdk/)
+  })
+})

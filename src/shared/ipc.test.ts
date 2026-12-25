@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { isGraphSnapshot } from './graph'
 import {
   isAbsoluteProjectPath,
+  isAdapterHostRequest,
   isHeartbeatPayload,
   isProjectChangedEvent,
   isThemeName,
@@ -34,6 +35,45 @@ describe('isProjectChangedEvent', () => {
     expect(isProjectChangedEvent({ root: '', paths: [] })).toBe(false)
     expect(isProjectChangedEvent({ root: '/tmp/app', paths: [1] })).toBe(false)
     expect(isProjectChangedEvent({ paths: [] })).toBe(false)
+  })
+})
+
+describe('isAdapterHostRequest', () => {
+  it('accepts protocol-agnostic adapter session requests', () => {
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.list' })).toBe(true)
+    expect(
+      isAdapterHostRequest({
+        id: '2',
+        type: 'adapter.start',
+        provider: 'fake',
+        cwd: '/tmp/worktree',
+        prompt: 'Go',
+        permissionMode: 'supervised'
+      })
+    ).toBe(true)
+    expect(
+      isAdapterHostRequest({
+        id: '3',
+        type: 'adapter.permission',
+        sessionId: 's1',
+        requestId: 'p1',
+        decision: 'allow'
+      })
+    ).toBe(true)
+  })
+
+  it('rejects adapter requests that name a vendor protocol or omit the worktree', () => {
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.start', provider: 'fake' })).toBe(false)
+    expect(
+      isAdapterHostRequest({
+        id: '2',
+        type: 'adapter.start',
+        provider: 'acp',
+        cwd: '/tmp/worktree',
+        prompt: 'Go',
+        permissionMode: 'supervised'
+      })
+    ).toBe(false)
   })
 })
 

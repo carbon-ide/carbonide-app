@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostResponse } from '../shared/ipc'
 import { loadCompiledProject } from './compilers'
 import { createHostRuntime, type HostPort } from './runtime'
@@ -56,12 +57,14 @@ function createRecorder(): {
   responses: HostResponse[]
   changes: Array<{ root: string; paths: string[] }>
   failures: Array<{ root: string; error: string }>
+  adapterEvents: AdapterEvent[]
   post: (request: { id: string; type: string; path?: string }) => void
 } {
   const snapshots: GraphSnapshot[] = []
   const responses: HostResponse[] = []
   const changes: Array<{ root: string; paths: string[] }> = []
   const failures: Array<{ root: string; error: string }> = []
+  const adapterEvents: AdapterEvent[] = []
   let listener: ((event: { data: unknown }) => void) | undefined
   const port: HostPort = {
     on(_event, next) {
@@ -83,6 +86,9 @@ function createRecorder(): {
       if (envelope.event?.type === 'project.changed') {
         changes.push(envelope.event.payload)
       }
+      if (envelope.event?.type === 'adapter.event') {
+        adapterEvents.push(envelope.event.payload)
+      }
     }
   }
   return {
@@ -91,6 +97,7 @@ function createRecorder(): {
     responses,
     changes,
     failures,
+    adapterEvents,
     post: (request) => {
       listener?.({ data: { type: HOST_MESSAGE.request, request } })
     }
@@ -770,6 +777,916 @@ describe('host graph loads', () => {
     await host.handleRequest({ id: 'project', type: 'project.get' })
     expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
     release?.()
+  })
+
+  it('stops only runs started in a project whose open was rejected', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let secondLoads = 0
+    const host = createHostRuntime({
+      openTimeoutMs: 80,
+      load: async (root) => {
+        if (root === second) {
+          secondLoads += 1
+          await gate
+        }
+        return loadCompiledProject(root)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({
+      id: 'kept-before',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Already running in the next project',
+      permissionMode: 'auto'
+    })
+    await host.handleRequest({
+      id: 'kept-open',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: first,
+      prompt: 'Stay with the open project',
+      permissionMode: 'auto'
+    })
+    const before = recorder.responses.filter((response) => response.type === 'adapter.started')
+    expect(before).toHaveLength(2)
+
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await waitFor(() => secondLoads > 0)
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Started while the open was pending',
+      permissionMode: 'auto'
+    })
+    const during = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    expect(during?.type).toBe('adapter.started')
+    await opening
+    release?.()
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project could not be opened in time.'
+    })
+    if (!during || during.type !== 'adapter.started') {
+      return
+    }
+    await waitFor(() =>
+      recorder.adapterEvents.some(
+        (event) => event.type === 'session.ended' && event.sessionId === during.sessionId
+      )
+    )
+    const keptIds = before
+      .filter((response) => response.type === 'adapter.started')
+      .map((response) => response.sessionId)
+    expect(
+      recorder.adapterEvents.some(
+        (event) => event.type === 'session.ended' && keptIds.includes(event.sessionId)
+      )
+    ).toBe(false)
+  })
+
+  it('keeps a same-root run when a reopen is rejected', async () => {
+    const root = writeNextApp('one')
+    let loads = 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      openTimeoutMs: 80,
+      load: async (path) => {
+        loads += 1
+        if (loads === 2) {
+          await gate
+        }
+        return loadCompiledProject(path)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: root })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: root })
+    await waitFor(() => loads > 1)
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Started during the same-root reopen',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    await opening
+    release?.()
+    await waitFor(() => loads > 2)
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
+      type: 'project.rejected'
+    })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      started &&
+        started.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('keeps a nested run when an ancestor open is rejected', async () => {
+    const parent = writeNextApp('parent')
+    const nested = join(parent, 'app')
+    let release: (() => void) | undefined
+    let parentLoads = 0
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detect: async () => ({ ok: true }),
+      openTimeoutMs: 80,
+      load: async (root) => {
+        if (root === parent) {
+          parentLoads += 1
+          await gate
+        }
+        return loadCompiledProject(root === nested ? parent : root)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: nested })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: parent })
+    await waitFor(() => parentLoads > 0)
+    await host.handleRequest({
+      id: 'nested-run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: nested,
+      prompt: 'Stay in the restored nested project',
+      permissionMode: 'auto'
+    })
+    await host.handleRequest({
+      id: 'parent-run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: parent,
+      prompt: 'Started in the rejected ancestor',
+      permissionMode: 'auto'
+    })
+    const nestedStarted = recorder.responses.find(
+      (response) => response.id === 'nested-run' && response.type === 'adapter.started'
+    )
+    const parentStarted = recorder.responses.find(
+      (response) => response.id === 'parent-run' && response.type === 'adapter.started'
+    )
+    await opening
+    release?.()
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
+      type: 'project.rejected'
+    })
+    if (parentStarted?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === parentStarted.sessionId
+        )
+      )
+    }
+    expect(
+      parentStarted &&
+        parentStarted.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === parentStarted.sessionId
+        )
+    ).toBe(true)
+    expect(
+      nestedStarted &&
+        nestedStarted.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === nestedStarted.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('stops a run started while a rejected watcher failed during load', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let failSecond: (() => void) | undefined
+    let secondLoads = 0
+    const host = createHostRuntime({
+      load: async (root) => {
+        if (root === second) {
+          secondLoads += 1
+          await gate
+        }
+        return loadCompiledProject(root)
+      },
+      watch: (root, onChange, debounceMs, onError) => {
+        const watched = watchProject(root, onChange, debounceMs, onError)
+        if (root !== second) {
+          return watched
+        }
+        let failed = false
+        failSecond = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+        return {
+          ready: watched.ready,
+          failed: () => failed || watched.failed(),
+          close: () => watched.close()
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await waitFor(() => secondLoads > 0 && failSecond !== undefined)
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Started while the watcher failed',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    failSecond?.()
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
+      type: 'project.rejected'
+    })
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(
+      started &&
+        started.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(true)
+  })
+
+  it('stops a run started while a rejected watch was starting', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      watch: (root) => {
+        if (root !== second) {
+          return silentWatch()
+        }
+        return {
+          ready: gate.then(() => {
+            throw new Error('The project could not be watched.')
+          }),
+          failed: () => false,
+          close: async () => undefined
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Started while the watch was starting',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
+      type: 'project.rejected'
+    })
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(
+      started &&
+        started.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(true)
+  })
+
+  it('stops a run started while detection of another project is rejected', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detect: async (root) => {
+        if (root === second) {
+          await gate
+          throw new Error('The compiler detector rejected.')
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({
+      id: 'kept',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Already running before detection',
+      permissionMode: 'auto'
+    })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: second,
+      prompt: 'Started while detection was pending',
+      permissionMode: 'auto'
+    })
+    const kept = recorder.responses.find(
+      (response) => response.id === 'kept' && response.type === 'adapter.started'
+    )
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
+      type: 'project.rejected'
+    })
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(
+      kept &&
+        kept.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === kept.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('keeps the open project run when an alias reopen is accepted', async () => {
+    const root = writeNextApp('alias-open')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-alias-')), 'project')
+    symlinkSync(root, alias)
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Stay through the alias reopen',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'run' && response.type === 'adapter.started'
+    )
+    await host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.opened',
+      root: alias
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      started &&
+        started.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('stops a run when the opened project alias is gone', async () => {
+    const root = writeNextApp('alias-close')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-close-alias-')), 'project')
+    symlinkSync(root, alias)
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: alias })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Leave when the alias is closed',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'run' && response.type === 'adapter.started'
+    )
+    unlinkSync(alias)
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(started?.type).toBe('adapter.started')
+  })
+
+  it('keeps a run started after a project close released the project', async () => {
+    const root = writeNextApp('one')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({ watch: () => ({ ...silentWatch(), close: () => gate }) })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const start = async (id: string): Promise<string> => {
+      await host.handleRequest({
+        id,
+        type: 'adapter.start',
+        provider: 'fake',
+        cwd: root,
+        prompt: 'Work in the project',
+        permissionMode: 'auto'
+      })
+      const response = recorder.responses.find((candidate) => candidate.id === id)
+      if (response?.type !== 'adapter.started') {
+        throw new Error('The fake run did not start.')
+      }
+      return response.sessionId
+    }
+    const hasEnded = (sessionId: string): boolean =>
+      recorder.adapterEvents.some((event) => event.type === 'session.ended' && event.sessionId === sessionId)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const before = await start('before')
+    const closing = host.handleRequest({ id: 'close', type: 'project.close' })
+    const after = await start('after')
+    release?.()
+    await closing
+
+    await waitFor(() => hasEnded(before))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(hasEnded(after)).toBe(false)
+  })
+
+  it('does not commit an open that finishes after the caller deadline', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      openCommitDeadlineMs: 40,
+      load: async (root) => {
+        if (root === second) {
+          await gate
+        }
+        return loadCompiledProject(root)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: first,
+      prompt: 'Stay if the later open is too late',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'run' && response.type === 'adapter.started'
+    )
+    const opening = host.handleRequest({
+      id: 'open-2',
+      type: 'project.open',
+      path: second,
+      deadline: Date.now() - 1
+    })
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project could not be opened in time.'
+    })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      started &&
+        started.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+    ).toBe(false)
+  })
+
+  it('stops a run started through an alias that disappears during detection', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-detect-alias-')), 'project')
+    symlinkSync(second, alias)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detect: async (root) => {
+        if (root === alias) {
+          await gate
+          throw new Error('The compiler detector rejected.')
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Started through the alias',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    unlinkSync(alias)
+    release?.()
+    await opening
+
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+    expect(started?.type).toBe('adapter.started')
+  })
+
+  it('rejects an open when the project alias changes during detection', async () => {
+    const first = writeNextApp('first')
+    const second = writeNextApp('second')
+    const third = writeNextApp('third')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-retarget-')), 'project')
+    symlinkSync(second, alias)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      detect: async (root) => {
+        if (root === alias) {
+          await gate
+        }
+        return { ok: true }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+    await host.handleRequest({
+      id: 'during',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: alias,
+      prompt: 'Started before the alias moved',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find(
+      (response) => response.id === 'during' && response.type === 'adapter.started'
+    )
+    unlinkSync(alias)
+    symlinkSync(third, alias)
+    release?.()
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project path changed while it was opening.'
+    })
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(started?.type).toBe('adapter.started')
+    if (started?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+        )
+      )
+    }
+  })
+
+  it('releases the project when its watch fails during a reopen whose alias moves', async () => {
+    const root = writeNextApp('first')
+    const other = writeNextApp('second')
+    const alias = join(mkdtempSync(join(tmpdir(), 'carbonide-host-fault-alias-')), 'project')
+    symlinkSync(root, alias)
+    let failWatch: (() => void) | undefined
+    let watchClosed = false
+    let aliasWatched = false
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const host = createHostRuntime({
+      watch: (watchedRoot, _onChange, _debounceMs, onError) => {
+        if (watchedRoot === alias) {
+          aliasWatched = true
+          return { ...silentWatch(), ready: gate }
+        }
+        let failed = false
+        failWatch = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+        return {
+          ready: Promise.resolve(),
+          failed: () => failed,
+          close: async () => {
+            watchClosed = true
+          }
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Running when the watch failed',
+      permissionMode: 'auto'
+    })
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
+    await waitFor(() => aliasWatched)
+    failWatch?.()
+    unlinkSync(alias)
+    symlinkSync(other, alias)
+    release?.()
+    await opening
+
+    expect(recorder.responses.at(-1)).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'The project path changed while it was opening.'
+    })
+    expect(watchClosed).toBe(true)
+    await waitFor(() => recorder.adapterEvents.some((event) => event.type === 'session.ended'))
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+  })
+
+  it('releases the project when its watch and the replacement watch both fail during a reopen', async () => {
+    const root = writeNextApp('shared-fault')
+    let failWatch: (() => void) | undefined
+    let watchClosed = false
+    let replacementWatched = false
+    let rejectReady: ((error: Error) => void) | undefined
+    const replacementReady = new Promise<void>((_, reject) => {
+      rejectReady = reject
+    })
+    const host = createHostRuntime({
+      watch: (_root, _onChange, _debounceMs, onError) => {
+        if (failWatch) {
+          replacementWatched = true
+          return { ...silentWatch(), ready: replacementReady }
+        }
+        let failed = false
+        failWatch = () => {
+          failed = true
+          onError?.(new Error('Project watch failed'))
+        }
+        return {
+          ready: Promise.resolve(),
+          failed: () => failed,
+          close: async () => {
+            watchClosed = true
+          }
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-1', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Running when both watches failed',
+      permissionMode: 'auto'
+    })
+    const started = recorder.responses.find((response) => response.id === 'run')
+    if (started?.type !== 'adapter.started') {
+      throw new Error('The fake run did not start.')
+    }
+    const opening = host.handleRequest({ id: 'open-2', type: 'project.open', path: root })
+    await waitFor(() => replacementWatched)
+    failWatch?.()
+    expect(watchClosed).toBe(false)
+    rejectReady?.(new Error('Project watch failed'))
+    await opening
+
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+      id: 'open-2',
+      type: 'project.rejected',
+      error: 'Project watch failed'
+    })
+    expect(watchClosed).toBe(true)
+    await waitFor(() =>
+      recorder.adapterEvents.some(
+        (event) => event.type === 'session.ended' && event.sessionId === started.sessionId
+      )
+    )
+    await host.handleRequest({ id: 'project', type: 'project.get' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+  })
+
+  it('does not let a delayed watch fault stop a run started after recovery', async () => {
+    const root = writeNextApp('watch-fault')
+    let failWatch: (() => void) | undefined
+    let releaseClose: (() => void) | undefined
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve
+    })
+    const host = createHostRuntime({
+      watch: (watchedRoot, _onChange, _debounceMs, onError) => {
+        if (watchedRoot !== root || failWatch) {
+          return silentWatch()
+        }
+        failWatch = () => onError?.(new Error('Project watch failed'))
+        return {
+          ready: Promise.resolve(),
+          failed: () => false,
+          close: () => closeGate
+        }
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await host.handleRequest({
+      id: 'before',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Running when the watch failed',
+      permissionMode: 'auto'
+    })
+    const before = recorder.responses.find(
+      (response) => response.id === 'before' && response.type === 'adapter.started'
+    )
+    expect(before?.type).toBe('adapter.started')
+    failWatch?.()
+    if (before?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === before.sessionId
+        )
+      )
+    }
+    await host.handleRequest({ id: 'reopen', type: 'project.open', path: root })
+    expect(recorder.responses.find((response) => response.id === 'reopen')).toEqual({
+      id: 'reopen',
+      type: 'project.opened',
+      root
+    })
+    await host.handleRequest({
+      id: 'after',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: root,
+      prompt: 'Started after recovery',
+      permissionMode: 'auto'
+    })
+    const after = recorder.responses.find(
+      (response) => response.id === 'after' && response.type === 'adapter.started'
+    )
+    releaseClose?.()
+
+    if (before?.type === 'adapter.started') {
+      await waitFor(() =>
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === before.sessionId
+        )
+      )
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(
+      after &&
+        after.type === 'adapter.started' &&
+        recorder.adapterEvents.some(
+          (event) => event.type === 'session.ended' && event.sessionId === after.sessionId
+        )
+    ).toBe(false)
   })
 
   it('records a retiring watcher flush without reloading the outgoing project', async () => {
