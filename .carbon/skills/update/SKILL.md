@@ -1,21 +1,23 @@
 ---
 name: update
-description: Update Carbonide briefs, the one-line descriptions of files, functions, classes and methods in .carbon/briefs. Use once after editing code or MDX files, right before the final reply, and when someone asks for briefs for code you just changed. Skip it when no code or MDX file changed.
+description: Update Carbonide briefs, the one-line descriptions of files, functions, classes and methods in .carbon/briefs. Use once after editing code, MDX files or stylesheets, right before the final reply, and when someone asks for briefs for code you just changed. Skip it when no such file changed.
 ---
 
 # Update briefs after an edit
 
-A brief is one short line that says what a piece of code is for. Carbonide shows it on a card. Do this once, after your last edit and before your final reply. If no code or MDX file changed, stop here.
+A brief is one short line that says what a piece of code is for. Carbonide shows it on a card. Do this once, after your last edit and before your final reply. If no code, MDX file or stylesheet changed, stop here.
 
 ## What to write
 
-For each code or MDX file you changed:
+For each code file, MDX file, or stylesheet that code imports, that you changed:
 
 1. Write or confirm the brief of the file itself.
-2. Write or confirm one brief for each top-level function, class or method whose code changed. Leave out functions inside other functions, constructors, and callbacks passed to other calls. MDX files have only the file's brief.
+2. Write or confirm one brief for each top-level function, class or method whose code changed. Leave out functions inside other functions, constructors, and callbacks passed to other calls. MDX files and stylesheets have only the file's brief.
 3. Confirm every other saved brief of the file that still holds. If one no longer holds, write a new line for it.
 
 Step 3 matters even though that code did not change. Without it, those briefs can show as out of date.
+
+Leave out code that you only renamed or moved, under both its old and its new name. The same goes for the brief of a file that you only renamed or moved. Carbonide moves those briefs itself, but only to a place that has none, so a new line there can delete one that a person wrote. If you also changed what the code does, write a line for it under its new name.
 
 Write briefs for capabilities and features only when Carbonide's request names them and lists their members. Only Carbonide knows the members.
 
@@ -55,7 +57,7 @@ Run these from the project root, the folder that holds `.carbon`. Write source p
 
 2. Read the code after `status`, not before, because someone else may have changed it since your edit.
 
-3. Write a draft to a new file in the system's temporary folder, not in the project. Give each file the `version` that `status` printed before you read it, so the script notices a later change. Give each brief either a `line` or `"confirm": true`:
+3. Write a draft to a new file in the system's temporary folder, not in the project. Put something random in its name, because other agents may save drafts there at the same time. Give each file the `version` that `status` printed before you read it, so the script notices a later change. Give each brief either a `line` or `"confirm": true`:
 
    ```json
    {
@@ -88,7 +90,7 @@ Run these from the project root, the folder that holds `.carbon`. Write source p
 4. Save it. The script deletes the draft once everything is saved, so do not delete it yourself:
 
    ```bash
-   node .carbon/skills/update/scripts/briefs.mjs write "/tmp/briefs-draft.json"
+   node .carbon/skills/update/scripts/briefs.mjs write "<path of your draft>"
    ```
 
 ## What the script answers
