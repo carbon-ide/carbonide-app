@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Agent, Cursor, InMemoryCredentialStore } from '@cursor/sdk'
 import config from '../../../electron.vite.config'
-import { UNGATED_TOOLS } from './cursor'
+import { SUPERVISED_EXCLUDED_TOOLS, SUPERVISED_TOOLS } from './cursor'
 import { resolveCursorPlatform } from './cursor-sdk'
 
 const root = resolve(__dirname, '../../..')
@@ -65,14 +65,17 @@ describe('@cursor/sdk', () => {
     })
   })
 
-  it('knows every tool name that Supervised turns off', async () => {
+  it.each([
+    { option: 'tools', names: SUPERVISED_TOOLS },
+    { option: 'disallowedTools', names: SUPERVISED_EXCLUDED_TOOLS }
+  ])('knows every tool name that Supervised passes in $option', async ({ option, names }) => {
     // The SDK names only the unknown tools, and refuses before it creates or contacts anything.
     await expect(
       Agent.create({
         model: { id: 'default' },
         local: { cwd: root, settingSources: [] },
-        disallowedTools: [...UNGATED_TOOLS, 'not-a-tool']
+        [option]: [...names, 'not-a-tool']
       })
-    ).rejects.toThrow('Unknown tool name(s) in `disallowedTools`: not-a-tool.')
+    ).rejects.toThrow(`Unknown tool name(s) in \`${option}\`: not-a-tool.`)
   })
 })

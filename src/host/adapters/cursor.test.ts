@@ -4,7 +4,13 @@ import { join } from 'node:path'
 import type { AgentOptions, SDKMessage, SDKUserMessage, ToolApprovalDecision, ToolApprovalRequest } from '@cursor/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import type { AdapterEvent, AdapterStartRequest } from '../../shared/adapters'
-import { CURSOR_LOGIN_HINT, createCursorAdapter, type CursorAdapterOptions } from './cursor'
+import {
+  CURSOR_LOGIN_HINT,
+  SUPERVISED_EXCLUDED_TOOLS,
+  SUPERVISED_TOOLS,
+  createCursorAdapter,
+  type CursorAdapterOptions
+} from './cursor'
 import { CURSOR_SDK_FEATURES, type CursorAgent, type CursorRun, type CursorSdk } from './cursor-sdk'
 import { createSessionHost } from './session'
 
@@ -195,7 +201,7 @@ describe('createCursorAdapter', () => {
     expect(decisions.map((decision) => decision.kind)).toEqual(['approved', 'rejected'])
   })
 
-  it('gives Supervised an approval handler and removes the tools Cursor cannot ask about', async () => {
+  it('gives Supervised an approval handler and only the tools that ask or change nothing', async () => {
     const fake = fakeSdk(async function* () {})
     const { start } = open(fake.sdk)
     await start({ permissionMode: 'supervised' })
@@ -204,7 +210,15 @@ describe('createCursorAdapter', () => {
     const [supervised, auto, full] = fake.created
     expect(supervised?.local?.onToolApproval).toBeTypeOf('function')
     expect(supervised?.local?.autoReview).toBeUndefined()
-    expect(supervised?.disallowedTools).toEqual(['webFetch', 'webSearch', 'generateImage'])
+    expect(supervised?.tools).toEqual(SUPERVISED_TOOLS)
+    for (const ungated of ['edit', 'applyAgentDiff', 'fetch', 'webFetch', 'webSearch', 'generateImage']) {
+      expect(supervised?.tools).not.toContain(ungated)
+    }
+    expect(supervised?.disallowedTools).toEqual(['writeShellStdin', 'listMcpResources', 'readMcpResource'])
+    // Without this, subagents would keep the tools the main agent lost.
+    expect(supervised?.local?.subagentInherit).toEqual({})
+    expect(auto?.tools).toBeUndefined()
+    expect(full?.tools).toBeUndefined()
     expect(auto?.local).toMatchObject({ autoReview: true })
     expect(auto?.local?.onToolApproval).toBeTypeOf('function')
     expect(full?.local?.onToolApproval).toBeUndefined()
@@ -306,6 +320,9 @@ describe('createCursorAdapter', () => {
     await next('session.ended', 1)
     expect(fake.resumed[0]?.agentId).toBe('agent-1')
     expect(fake.resumed[0]?.options.local?.onToolApproval).toBeTypeOf('function')
+    // The SDK does not keep tool limits on the agent, so resume must send them again.
+    expect(fake.resumed[0]?.options.tools).toEqual(SUPERVISED_TOOLS)
+    expect(fake.resumed[0]?.options.disallowedTools).toEqual(SUPERVISED_EXCLUDED_TOOLS)
     expect(fake.sent[1]?.text).toBe('Now the tests')
   })
 

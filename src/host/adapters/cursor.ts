@@ -33,8 +33,29 @@ export const CURSOR_LOGIN_HINT =
   'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
   'The Cursor SDK does not use the `agent login` sign-in.'
 
-/** The SDK approves these itself without calling the approval handler, so Supervised turns them off. */
-export const UNGATED_TOOLS =['webFetch', 'webSearch', 'generateImage']
+/**
+ * The only tools Supervised offers. Each one either asks through the approval handler or changes
+ * nothing in the project. `edit` is missing because the SDK writes files inside the workspace
+ * without asking, so the agent changes files with shell commands, which do ask. An allowlist also
+ * keeps out any tool that Cursor adds later.
+ */
+export const SUPERVISED_TOOLS = [
+  'shell',
+  'delete',
+  'mcp',
+  'task',
+  'read',
+  'grep',
+  'glob',
+  'ls',
+  'readLints',
+  'readTodos',
+  'updateTodos',
+  'await'
+]
+
+/** The `shell` and `mcp` names above also grant these tools, which the SDK runs without asking. */
+export const SUPERVISED_EXCLUDED_TOOLS = ['writeShellStdin', 'listMcpResources', 'readMcpResource']
 
 const TARGET_KEYS = ['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
 
@@ -165,10 +186,15 @@ function createApprovalHandler(context: AdapterSessionContext, turn: Turn): Tool
 function permissionOptions(
   mode: PermissionMode,
   onToolApproval: ToolApprovalHandler
-): { local: AgentOptions['local']; disallowedTools?: string[] } {
+): Pick<AgentOptions, 'local' | 'tools' | 'disallowedTools'> {
   if (mode === 'supervised') {
-    // With a handler and no sandbox or Auto-review, the SDK asks before every operation.
-    return { local: { onToolApproval }, disallowedTools: UNGATED_TOOLS }
+    // With a handler and no sandbox or Auto-review, the SDK asks before every command, deletion,
+    // and MCP call. Subagents get the same tool limits only when `subagentInherit` is set.
+    return {
+      local: { onToolApproval, subagentInherit: {} },
+      tools: SUPERVISED_TOOLS,
+      disallowedTools: SUPERVISED_EXCLUDED_TOOLS
+    }
   }
   if (mode === 'auto') {
     // Auto-review decides first. The handler receives only the calls it blocks.
@@ -329,6 +355,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       apiKey: apiKey(),
       model: { id: await chooseModel(context.model) },
       mcpServers: context.mcpServers,
+      tools: permission.tools,
       disallowedTools: permission.disallowedTools,
       // Loading the "project" settings would also run the repository's own hooks and MCP servers
       // without asking. Carbonide sends the instruction files in the prompt instead.
