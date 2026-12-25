@@ -89,7 +89,8 @@ export function createBriefMarks(quietMs: number): BriefMarks {
             if (before?.marked && before.status === 'stale') {
               marked.add(key)
             }
-            wait = Math.min(wait ?? Infinity, quietMs)
+            // Only a new graph can tell more about a group, and that comes with an update of its own.
+            wait = path === null ? wait : Math.min(wait ?? Infinity, quietMs)
           }
           continue
         }

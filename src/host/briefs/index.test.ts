@@ -1212,6 +1212,36 @@ describe('git operations', () => {
     }
   })
 
+  it('does not mark a group as out of date while some code cannot be read', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const page = 'export default function Page() { return null }\n'
+    const root = makeProject({ 'app/blog/page.tsx': page, 'app/blog/new/page.tsx': page })
+    const group = 'feat:pages:blog'
+    const index = await open(root, 60000, undefined, 50)
+    await index.save({ target: { kind: 'group', id: group }, drafts: { brief: { line: 'The blog' } } })
+    expect(index.status(group)).toBe('current')
+    const folder = join(root, 'app/blog/new')
+    const mode = statSync(folder).mode
+    chmodSync(folder, 0)
+    try {
+      await index.reload()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.status(group)).toBe('stale')
+      expect(index.snapshot()?.marks).not.toContain(group)
+    } finally {
+      chmodSync(folder, mode)
+    }
+    await index.reload()
+    expect(index.status(group)).toBe('current')
+
+    rmSync(folder, { recursive: true })
+    await index.reload()
+    await waitFor(() => index.snapshot()?.marks.includes(group) === true)
+  })
+
   it('marks code that changed before the project opened only once git gives the old version', async () => {
     const root = conflicted()
     const path = process.env.PATH

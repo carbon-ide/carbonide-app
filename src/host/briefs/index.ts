@@ -434,10 +434,15 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const target: BriefTarget = { kind: 'group', id }
       const brief = getBrief(storedDoc(stored, target), null)
       const status = briefStatus(brief, inputHash)
+      let markStatus: MarkPlace['status'] = !brief && isBlocked(stored, target) ? 'unknown' : status
+      if (status === 'stale' && index.unreadable.length > 0) {
+        // A file that cannot be read may belong to the group, or import the files that do.
+        markStatus = 'unreadable'
+      }
       briefs.push([id, { status, line: brief?.line ?? null }])
       places.set(id, {
         key: id,
-        status: !brief && isBlocked(stored, target) ? 'unknown' : status,
+        status: markStatus,
         path: null,
         version: inputHash
       })
