@@ -69,7 +69,8 @@ function mergeText(
     if (!agentChange || !currentChange || !overlaps(agentChange, currentChange)) {
       const useAgent = !currentChange || (agentChange !== undefined && comesFirst(agentChange, currentChange))
       const next = (useAgent ? agentChange : currentChange) as Change
-      result.push(...start.slice(position, next.start), ...next.lines)
+      append(result, start, position, next.start)
+      append(result, next.lines)
       position = next.end
       if (useAgent) {
         a += 1
@@ -101,13 +102,21 @@ function mergeText(
     const agentLines = applyChanges(start, agentChanges.slice(firstAgent, a), from, to)
     const currentLines = applyChanges(start, currentChanges.slice(firstCurrent, c), from, to)
     replaced ||= agentLines.join('') !== currentLines.join('')
-    result.push(...start.slice(position, from), ...agentLines)
+    append(result, start, position, from)
+    append(result, agentLines)
     position = to
   }
-  result.push(...start.slice(position))
+  append(result, start, position)
   // The last line of one version can lack a newline and still end up in the middle of the result.
   const text = result.map((line, index) => (index < result.length - 1 && !line.endsWith('\n') ? line + newline : line))
   return { text: text.join(''), replaced }
+}
+
+/** `push(...lines)` passes every line as an argument, which overflows the stack for a large file. */
+function append(target: string[], lines: string[], from = 0, to = lines.length): void {
+  for (let index = from; index < to; index += 1) {
+    target.push(lines[index]!)
+  }
 }
 
 function splitLines(text: string): string[] {
@@ -129,10 +138,11 @@ function applyChanges(start: string[], changes: Change[], from: number, to: numb
   const lines: string[] = []
   let position = from
   for (const change of changes) {
-    lines.push(...start.slice(position, change.start), ...change.lines)
+    append(lines, start, position, change.start)
+    append(lines, change.lines)
     position = change.end
   }
-  lines.push(...start.slice(position, to))
+  append(lines, start, position, to)
   return lines
 }
 

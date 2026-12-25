@@ -51,6 +51,33 @@ describe('mergeLines', () => {
     expect(merge(lines.join(''), agent.join(''), current.join(''))).toEqual({ text: both.join(''), replaced: false })
   })
 
+  // Passing this many lines as function arguments would overflow the stack.
+  it.each([
+    ['near the top', 1, 5],
+    ['near the end', 199_990, 199_995],
+    ['on the same line', 100_000, 100_000]
+  ])('combines edits %s of a file with very many lines', (_label, agentLine, otherLine) => {
+    const lines = Array.from({ length: 200_000 }, (_, index) => `${index}\n`)
+    const edit = (changes: Record<number, string>): string => Object.assign([...lines], changes).join('')
+    const { text, replaced } = merge(
+      lines.join(''),
+      edit({ [agentLine]: 'agent\n' }),
+      edit({ [otherLine]: 'other\n' })
+    )
+    expect(text === edit({ [otherLine]: 'other\n', [agentLine]: 'agent\n' })).toBe(true)
+    expect(replaced).toBe(agentLine === otherLine)
+  })
+
+  it('combines an insertion of very many lines', () => {
+    const added = Array.from({ length: 200_000 }, (_, index) => `${index}\n`).join('')
+    const separate = merge('a\nb\nc\n', `a\n${added}b\nc\n`, 'a\nb\nC\n')
+    expect(separate.text === `a\n${added}b\nC\n`).toBe(true)
+    expect(separate.replaced).toBe(false)
+    const same = merge('a\nb\n', `a\n${added}b\n`, 'a\nother\nb\n')
+    expect(same.text === `a\n${added}b\n`).toBe(true)
+    expect(same.replaced).toBe(true)
+  })
+
   it('uses the agent version when two files have almost nothing in common', () => {
     const side = (name: string): string => Array.from({ length: 4000 }, (_, index) => `${name} ${index}\n`).join('')
     expect(merge(side('start'), side('agent'), side('other'))).toEqual({ text: side('agent'), replaced: true })
