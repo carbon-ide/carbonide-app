@@ -25,7 +25,12 @@ let activeTurn = null
 let goal = null
 
 const log = (entry) => FAKE_CODEX_LOG && appendFileSync(FAKE_CODEX_LOG, `${JSON.stringify(entry)}\n`)
-const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
+let batch = null
+const send = (message) => {
+  const line = `${JSON.stringify(message)}\n`
+  if (batch) batch.push(line)
+  else process.stdout.write(line)
+}
 const notify = (method, params) => send({ method, params })
 const say = (delta, threadId = THREAD) =>
   notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId: `m-${threadId}`, delta })
@@ -276,6 +281,16 @@ function receive(message) {
     const reply = { id: message.id, result: { turn: { id } } }
     const ended = { method: 'turn/completed', params: { threadId: THREAD, turn: { id, status: 'completed' } } }
     process.stdout.write(`${JSON.stringify(reply)}\n${JSON.stringify(ended)}\n`)
+    return
+  }
+  if (message.method === 'thread/goal/set' && message.params.objective === 'instant') {
+    // One write, so the client reads the reply and the whole goal turn together.
+    goal = message.params.objective
+    batch = []
+    send({ id: message.id, result: { goal: { objective: goal, status: 'active' } } })
+    runGoal()
+    process.stdout.write(batch.join(''))
+    batch = null
     return
   }
   const method = methods[message.method]

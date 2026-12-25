@@ -354,6 +354,14 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.text()).toContain('goal work')
   })
 
+  it('ends without a delay when the goal finishes together with the reply that set it', async () => {
+    const codex = setup()
+    await codex.start('instant', { goal: 'instant' })
+    // Waits less time than the session stays open for an active goal.
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.text()).toContain('goal work')
+  })
+
   it('reports a goal Codex rejects as a failed goal', async () => {
     const codex = setup({ FAKE_CODEX_REJECT: 'thread/goal/set' })
     await codex.start('Go', { goal: 'Finish the page' })

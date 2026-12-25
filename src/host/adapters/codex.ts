@@ -413,12 +413,15 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       goalRequests += 1
       try {
+        // The goal can finish in messages that arrive with the reply, so the reply must not overwrite them.
         if (objective === null) {
-          await connection.request('thread/goal/clear', { threadId })
-          goalActive = false
+          await connection.request('thread/goal/clear', { threadId }, () => {
+            goalActive = false
+          })
         } else {
-          await connection.request('thread/goal/set', { threadId, objective, status: 'active' })
-          goalActive = true
+          await connection.request('thread/goal/set', { threadId, objective, status: 'active' }, () => {
+            goalActive = true
+          })
         }
       } catch (error) {
         onFailure(error)
