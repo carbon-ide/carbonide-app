@@ -17,6 +17,10 @@ describe('mergeLines', () => {
     ['both inserted at the same place', 'a\nb\n', 'a\nagent\nb\n', 'a\nother\nb\n', 'a\nagent\nb\n', true],
     ['the agent deleted lines that someone else changed', 'a\nb\nc\nd\n', 'a\nd\n', 'a\nb\nC\nd\n', 'a\nd\n', true],
     ['someone else deleted lines the agent changed', 'a\nb\nc\nd\n', 'a\nb\nC\nd\n', 'a\nd\n', 'a\nb\nC\nd\n', true],
+    ['someone else also changed the next line', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nX\nC\nd\n', 'a\nB\nC\nd\n', true],
+    ['both made one change and someone else the next', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nB\nC\nd\n', 'a\nB\nC\nd\n', false],
+    ['someone else changed the lines around an insertion', 'a\nb\nc\nd\n', 'a\nb\nnew\nc\nd\n', 'a\nB\nC\nd\n', 'a\nB\nnew\nC\nd\n', false],
+    ['someone else made one line out of two', 'a\nb\nc\nd\n', 'a\nB\nc\nd\n', 'a\nX\nd\n', 'a\nB\nc\nd\n', true],
     ['one change covers two changes on the other side', 'a\nb\nc\nd\n', 'w\nx\ny\nz\n', 'A\nb\nc\nD\n', 'w\nx\ny\nz\n', true],
     ['a same-line change sits beside separate ones', '1\n2\n3\n4\n5\n', '1\nA\n3\n4\n5\n', '0\n1\nB\n3\n4\n6\n', '0\n1\nA\n3\n4\n6\n', true]
   ])('combines when %s', (_label, start, agent, current, expected, replaced) => {

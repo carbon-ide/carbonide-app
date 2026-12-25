@@ -378,7 +378,7 @@ function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile):
     startHash !== undefined &&
     fromAgent.total === edit.total + fromStart.total &&
     !mayHoldAddedLines(start, agent, open) &&
-    !mergeLines(start, agent, open).replaced
+    !mergeLines(start, agent, open, true).replaced
   return wasPutBack ? 'open' : 'unclear'
 }
 

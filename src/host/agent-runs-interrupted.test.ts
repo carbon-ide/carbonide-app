@@ -310,6 +310,12 @@ describe('an interrupted accept', () => {
       later: text({ 1: 'one\nrewritten' })
     },
     {
+      label: 'the added line was rewritten together with the lines around it',
+      path: 'a.txt',
+      agent: text({ 2: 'two\nadded' }),
+      later: text({ 2: 'rewritten', 3: 'changed' })
+    },
+    {
       label: 'lines around the ones the agent moved were moved too',
       path: 'a.txt',
       agent: 'one\nfour\ntwo\nthree\nfive\nsix\n',
