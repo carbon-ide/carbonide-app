@@ -309,7 +309,7 @@ export function createSessionHost(
       mcpServers: record.mcpServers,
       trustProject: record.trustProject,
       permissionMode: record.permissionMode,
-      model: record.model ?? adapter.capabilities().models[0]?.id ?? null,
+      model: record.model ?? null,
       instructions: loadProjectInstructions(record.cwd),
       emit: emitRun
     }

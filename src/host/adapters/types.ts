@@ -17,6 +17,7 @@ export type AdapterSessionContext = {
   cwd: string
   prompt: string
   permissionMode: PermissionMode
+  /** Null when the request chose none, so the vendor's own configured model applies. */
   model: string | null
   effort?: AdapterEffort
   attachments?: AdapterAttachment[]

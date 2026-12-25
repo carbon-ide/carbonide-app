@@ -354,7 +354,7 @@ describe('createClaudeAdapter', () => {
     mkdirSync(join(cwd, '.claude/rules'), { recursive: true })
     writeFileSync(join(cwd, 'CLAUDE.md'), 'Claude reads this itself.')
     const mcpServers = { docs: { type: 'http' as const, url: 'https://example.com/mcp' } }
-    await start({ cwd, effort: 'high', mcpServers, trustProject: true })
+    await start({ cwd, model: 'default', effort: 'high', mcpServers, trustProject: true })
     await waitFor('session.ended')
 
     const options = calls.at(-1)
@@ -379,6 +379,8 @@ describe('createClaudeAdapter', () => {
     const sessionId = await start({ cwd })
     await waitFor('session.ended')
     expect(calls.at(-1)?.settingSources).toEqual(['user'])
+    // No model was chosen, so the one in the user's Claude settings has to win.
+    expect(calls.at(-1)).not.toHaveProperty('model')
     expect(JSON.stringify(calls.at(-1)?.systemPrompt)).toContain('Use tabs.')
     await host.resume({ sessionId, prompt: 'Again' })
     await waitFor('session.ended', 2)
