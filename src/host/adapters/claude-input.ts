@@ -97,13 +97,14 @@ export function userMessage(
   }
 }
 
-/** Claude reads CLAUDE.md and .claude/rules itself in a trusted project. This carries the instruction files it does not read. */
+/** Claude reads its own instruction files itself in a trusted project. This carries the ones it does not read. */
 export function extraInstructions(files: InstructionFile[], trustProject: boolean): string | undefined {
   const native = files.find((file) => file.path === 'CLAUDE.md')?.text ?? ''
   const extra = files.filter(
     (file) =>
       !trustProject ||
       (file.path !== 'CLAUDE.md' &&
+        file.path !== 'CLAUDE.local.md' &&
         !file.path.startsWith('.claude/') &&
         !native.includes(`@${file.path}`) &&
         !native.includes(`@./${file.path}`))
