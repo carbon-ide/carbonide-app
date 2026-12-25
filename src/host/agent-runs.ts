@@ -56,6 +56,7 @@ import {
   removeEmptyParents,
   removeFileOrLink,
   RUN_SKIP_DIRS,
+  sameDirectoryEntry,
   writeJson,
   type FolderIdentity
 } from './run-files'
@@ -1450,17 +1451,6 @@ function toSnapshot(record: RunRecord, backupRoot: string): AgentRunSnapshot {
     projectMissing
   }
 }
-
-function sameDirectoryEntry(left: string, right: string): boolean {
-  try {
-    const leftStat = lstatSync(left)
-    const rightStat = lstatSync(right)
-    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino
-  } catch {
-    return false
-  }
-}
-
 
 export function defaultAgentRunsDir(): string {
   return join(tmpdir(), 'carbonide-agent-runs')

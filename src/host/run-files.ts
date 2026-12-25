@@ -78,6 +78,17 @@ export function isSameFolder(path: string, saved: FolderIdentity | null): boolea
   }
 }
 
+/** True when two names lead to one file or folder. Windows file numbers are too large for a plain number. */
+export function sameDirectoryEntry(left: string, right: string): boolean {
+  try {
+    const leftStat = lstatSync(left, { bigint: true })
+    const rightStat = lstatSync(right, { bigint: true })
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino
+  } catch {
+    return false
+  }
+}
+
 export function isFolderIdentity(value: unknown): value is FolderIdentity {
   if (!value || typeof value !== 'object') {
     return false

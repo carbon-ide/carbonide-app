@@ -200,7 +200,7 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
     writeFileSync(join(cwd, 'Node_Modules/next/index.js'), 'planted\n')
     expect(host.stop(id).ok).toBe(true)
     const accepted = host.accept(id, project)
-    expect(accepted.ok ? '' : accepted.error).toContain('node_modules folder of the open project')
+    expect(accepted.ok ? '' : accepted.error).toContain('it would change node_modules in the open project')
     expect(readFileSync(join(project, 'node_modules/next/index.js'), 'utf8')).toBe('installed\n')
     expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('start\n')
   }, 30_000)
@@ -258,7 +258,7 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
       writeFileSync(join(cwd, planted), 'planted\n')
       expect(host.stop(id).ok).toBe(true)
       const accepted = host.accept(id, project)
-      expect(accepted.ok ? '' : accepted.error, planted).toContain('folder of the open project')
+      expect(accepted.ok ? '' : accepted.error, planted).toMatch(/it would change \S+ in the open project/)
       rmSync(join(cwd, folder), { recursive: true })
     }
     expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('start\n')

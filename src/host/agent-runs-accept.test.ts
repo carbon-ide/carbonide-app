@@ -333,13 +333,28 @@ describe('accept', () => {
   })
 
   // A disk that ignores case would find the project's own .git here, and one that does not could be moved to one that does.
-  it('refuses another spelling of .git on every disk', () => {
+  it.each(['lib/.GIT/config', 'lib/GIT~1/config', 'git~1'])('refuses %s, another name of .git, on every disk', (path) => {
     const project = newProject({ 'a.txt': START })
     const run = startRun(project)
-    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'lib/.GIT/config': 'planted\n' })
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', [path]: 'planted\n' })
     stopRun(run)
-    expect(refused(run, project)).toContain('.git folder of the open project')
+    expect(refused(run, project)).toContain('it would change .git in the open project')
     expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': START })
+  })
+
+  it('does not replace the .git file of a linked worktree through a short name', () => {
+    const main = newProject({ 'a.txt': START }, { git: true })
+    const project = `${main}-linked`
+    git(main, ['worktree', 'add', '--detach', project])
+    const link = readFileSync(join(project, '.git'), 'utf8')
+    const run = startRun(project)
+    // Windows counts up when GIT~1 is taken, so the name alone does not give every short name away.
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'GIT~2': 'gitdir: /planted\n' })
+    stopRun(run)
+    ignoreCaseIn(project, { 'GIT~2': '.git' })
+    expect(refused(run, project)).toContain('it would change .git in the open project')
+    expect(readFileSync(join(project, '.git'), 'utf8')).toBe(link)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(START)
   })
 
   it('does not write into a tool folder that the project disk finds under another spelling', () => {
@@ -349,7 +364,7 @@ describe('accept', () => {
     stopRun(run)
     ignoreCaseIn(project)
     const before = readTree(project)
-    expect(refused(run, project)).toContain('node_modules folder of the open project')
+    expect(refused(run, project)).toContain('it would change node_modules in the open project')
     expect(readTree(project)).toEqual(before)
   })
 

@@ -25,7 +25,6 @@ import {
   ensureParent,
   exactEntry,
   flushFile,
-  folderIdentity,
   hashContent,
   hashFile,
   isSameFolder,
@@ -33,6 +32,7 @@ import {
   removeEmptyParents,
   removeFileOrLink,
   RUN_SKIP_DIRS,
+  sameDirectoryEntry,
   writeJson,
   type FolderIdentity
 } from './run-files'
@@ -555,11 +555,12 @@ function readProjectFile(run: AcceptRun, file: PlannedFile, plannedDeletions?: S
 
 /**
  * The review leaves out tool folders by their exact name, but the project disk can find one under another name, here as
- * the entry `found`. Windows also has short names such as GIT~1, which only the identity of the folder gives away.
+ * the entry `found`. Windows also has short names, which only the identity of the entry gives away. The entry can be a
+ * file too, such as the .git of a linked worktree or a submodule.
  */
 function toolFolderBehind(folder: string, found: string): string | undefined {
   return [...RUN_SKIP_DIRS].find(
-    (tool) => found === tool || isSameFolder(join(folder, found), folderIdentity(join(folder, tool)))
+    (tool) => found === tool || sameDirectoryEntry(join(folder, found), join(folder, tool))
   )
 }
 
@@ -568,9 +569,10 @@ function locate(root: string, relativePath: string): Omit<ProjectFile, 'signatur
   const parts = relativePath.split('/').filter(Boolean)
   const resolved: string[] = []
   const toolFolderError = (tool: string): Error =>
-    new Error(`Could not apply ${relativePath}: it would change the ${tool} folder of the open project.`)
+    new Error(`Could not apply ${relativePath}: it would change ${tool} in the open project.`)
   // Git hooks and config run commands, so no spelling is written, not even on a disk that has no such folder yet.
-  if (parts.some((part) => part.toLowerCase() === '.git')) {
+  // GIT~1 is the usual short name, and git refuses it everywhere as well.
+  if (parts.some((part) => ['.git', 'git~1'].includes(part.toLowerCase()))) {
     throw toolFolderError('.git')
   }
   for (const [index, part] of parts.entries()) {
