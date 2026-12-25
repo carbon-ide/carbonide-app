@@ -278,13 +278,15 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
-        // Only an accepted run with backups stays listed on purpose.
-        return run.settled === 'accepted' && run.backups.length > 0
-          ? { ok: true, run }
-          : {
-              ok: false,
-              error: `${action === 'accept' ? 'The edits were applied' : 'This run was discarded'}, but the isolated copy could not be removed. Choose Remove copy to try again.`
-            }
+        if (!run.copyLeft) {
+          return { ok: true, run }
+        }
+        const done = action === 'accept' ? 'The edits were applied' : 'This run was discarded'
+        const retry =
+          action === 'accept' && run.backups.length > 0
+            ? 'Choose Dismiss to try again. This keeps the backups.'
+            : 'Choose Remove copy to try again.'
+        return { ok: false, error: `${done}, but the isolated copy could not be removed. ${retry}` }
       }
       return {
         ok: false,

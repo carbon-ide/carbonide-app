@@ -887,6 +887,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/plain',
           canonicalRoot: '/tmp/plain',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-1/workspace',
@@ -921,6 +922,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
@@ -935,6 +937,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/other',
           canonicalRoot: '/tmp/other',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-other/workspace',
@@ -973,6 +976,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
@@ -998,6 +1002,7 @@ describe('ProductWindow', () => {
             projectRoot: '/tmp/mini-next',
             canonicalRoot: '/tmp/mini-next',
             settled: null,
+            copyLeft: false,
             backups: [],
             projectMissing: false,
             cwd: '/tmp/carbonide-runs/run-running/workspace',
@@ -1035,6 +1040,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/plain',
           canonicalRoot: '/tmp/plain',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-1/workspace',
@@ -1082,6 +1088,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-running/workspace',
@@ -1114,6 +1121,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-a/tree',
@@ -1128,6 +1136,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-b/tree',
@@ -1172,6 +1181,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/linked-app',
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-link/tree',
@@ -1198,6 +1208,7 @@ describe('ProductWindow', () => {
           projectRoot: '/tmp/mini-next',
           canonicalRoot: '/tmp/mini-next',
           settled: 'discarded',
+          copyLeft: true,
           backups: [],
           projectMissing: false,
           cwd: '/tmp/carbonide-runs/run-settled/tree',
@@ -1227,6 +1238,7 @@ describe('ProductWindow', () => {
       projectRoot: '/tmp/mini-next',
       canonicalRoot: '/tmp/mini-next',
       settled: null as 'accepted' | null,
+      copyLeft: false,
       backups: [] as string[],
       projectMissing: false,
       cwd: '/tmp/carbonide-runs/run-1/tree',
@@ -1263,6 +1275,14 @@ describe('ProductWindow', () => {
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
       await userEvent.click(within(review).getByRole('button', { name: 'Dismiss' }))
       expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+    })
+
+    it('says that dismissing also removes an isolated copy that is still there', async () => {
+      await showRuns([{ ...run, settled: 'accepted', copyLeft: true, backups: ['a.txt'], changed: [], changes: [] }])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(run.cwd)
+      expect(review).toHaveTextContent('removes the isolated copy and keeps the backups')
+      expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
     })
 
     it('shows the kind of each change and drops an accept error once the run is finished', async () => {

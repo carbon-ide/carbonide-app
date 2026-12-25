@@ -1397,7 +1397,7 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
   rmSync(runDir, { recursive: true, force: true })
 }
 
-function toSnapshot(record: RunRecord, backupRoot: string): AgentRunSnapshot {
+function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
   let changes: AgentRunChange[] = []
   let ignored: string[] = []
   let warning = record.settled ? null : record.warning
@@ -1420,11 +1420,11 @@ function toSnapshot(record: RunRecord, backupRoot: string): AgentRunSnapshot {
     }
   }
   const backups = record.accept?.backups ?? []
-  const copyLeft = existsSync(record.cwd) ? ' The isolated copy still needs to be removed.' : ''
+  const copyText = copyLeft ? ' The isolated copy still needs to be removed.' : ''
   if (record.settled === 'accepted') {
-    warning = `The edits were applied.${copyLeft}`
+    warning = `The edits were applied.${copyText}`
   } else if (record.settled === 'discarded') {
-    warning = `This run was discarded.${copyLeft}`
+    warning = `This run was discarded.${copyText}`
   } else if (isAccepting(record)) {
     warning = mergeWarning(
       warning,
@@ -1461,6 +1461,7 @@ function toSnapshot(record: RunRecord, backupRoot: string): AgentRunSnapshot {
     changed: changes.map((change) => change.path),
     changes,
     settled: record.settled,
+    copyLeft,
     backups: [...new Set(backups.map((backup) => backup.path))].sort(),
     projectMissing
   }
@@ -1484,6 +1485,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   const askedFolders = new Map<string, FolderIdentity & { path: string }>()
   /** The backups a message has named. It is not saved, because the host can exit before that message arrives. */
   const toldBackups = new Set<string>()
+  /** Finished runs whose isolated copy could not be removed completely. */
+  const copiesLeft = new Set<string>()
 
   let unreadable: string[] | null = []
 
@@ -1616,7 +1619,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   function snapshotOf(record: RunRecord): AgentRunSnapshot {
-    return toSnapshot(record, backupRootFor(record))
+    return toSnapshot(record, backupRootFor(record), copiesLeft.has(record.id))
   }
 
   /** The saved state decides what the next launch does, so it is written before anything is removed. */
@@ -1635,6 +1638,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   /** Removes the isolated copy. An accepted run with backups stays listed until the user dismisses it. */
   function removeSettled(record: RunRecord, dismissed = false): void {
+    // This stays set when anything below throws.
+    copiesLeft.add(record.id)
     if (record.settled === 'discarded') {
       const backups = backupRootFor(record)
       if (existsSync(backups) && canonicalPath(backups) === backups) {
@@ -1643,6 +1648,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     }
     const keep = record.settled === 'accepted' && !dismissed && Boolean(record.accept?.backups.length)
     removeWorktree(runsDir, record, keep)
+    copiesLeft.delete(record.id)
     if (!keep) {
       runs.delete(record.id)
     }

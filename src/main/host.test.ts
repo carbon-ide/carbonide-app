@@ -388,6 +388,7 @@ describe('createHostRuntime', () => {
           changes: [],
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false
         }
@@ -441,6 +442,7 @@ describe('createHostRuntime', () => {
           changes: [{ path: 'app/page.tsx', kind: 'edited' }],
           canonicalRoot: '/tmp/mini-next',
           settled: null,
+          copyLeft: false,
           backups: [],
           projectMissing: false
         }
@@ -515,10 +517,21 @@ describe('createHostRuntime', () => {
       ['accept', [], ['run-2'], { ok: true, run: null }],
       ['accept', [], ['run-1'], { ok: false, error: expect.stringContaining('not known if the accept finished') }],
       ['accept', [], null, { ok: false, error: expect.stringContaining('not known if the accept finished') }],
-      ['accept', [{ id: 'run-1', settled: 'accepted', backups: ['a.txt'] }], [], { ok: true, run: { id: 'run-1' } }],
       [
         'accept',
-        [{ id: 'run-1', settled: 'accepted', backups: [] }],
+        [{ id: 'run-1', settled: 'accepted', copyLeft: false, backups: ['a.txt'] }],
+        [],
+        { ok: true, run: { id: 'run-1' } }
+      ],
+      [
+        'accept',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, backups: ['a.txt'] }],
+        [],
+        { ok: false, error: expect.stringMatching(/^The edits were applied, but the isolated copy .* Choose Dismiss/) }
+      ],
+      [
+        'accept',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, backups: [] }],
         [],
         { ok: false, error: expect.stringContaining('The edits were applied, but the isolated copy') }
       ],
@@ -527,7 +540,7 @@ describe('createHostRuntime', () => {
       ['discard', [], null, { ok: false, error: expect.stringContaining('not known if the discard finished') }],
       [
         'discard',
-        [{ id: 'run-1', settled: 'discarded', backups: [] }],
+        [{ id: 'run-1', settled: 'discarded', copyLeft: true, backups: [] }],
         [],
         { ok: false, error: expect.stringContaining('This run was discarded, but the isolated copy') }
       ],

@@ -218,6 +218,7 @@ describe('isGraphSnapshot', () => {
         changes: [{ path: 'app/page.tsx', kind: 'edited' }],
         canonicalRoot: '/tmp/app',
         settled: null,
+        copyLeft: false,
         backups: [],
         projectMissing: false
       })

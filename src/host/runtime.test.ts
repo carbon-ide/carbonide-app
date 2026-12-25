@@ -1906,6 +1906,7 @@ describe('agent run isolation', () => {
             changes: [],
             canonicalRoot: root,
             settled: null,
+            copyLeft: false,
             backups: [],
             projectMissing: false
           }

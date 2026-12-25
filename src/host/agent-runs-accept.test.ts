@@ -409,6 +409,35 @@ describe('accept', () => {
   })
 })
 
+describe('an accepted run whose isolated copy cannot be removed', () => {
+  // Other files of the run can be what is left, after the folder the agent edited is already gone.
+  it.each(['workspace', 'start'])('says so next to its backups, also after a restart, when %s is left', (left) => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    writeFileSync(join(project, 'a.txt'), 'other\n')
+    stopRun(run)
+    const kept = join(run.runsDir, run.id, left)
+    disk.before = (path, operation) => {
+      if (operation === 'rmSync' && path === kept) {
+        throw new Error('EBUSY')
+      }
+    }
+    expect(refused(run, project)).toContain('the isolated copy could not be removed')
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    disk.before = null
+    for (const listed of [run.host.list()[0], host.list()[0]]) {
+      expect(listed).toMatchObject({ settled: 'accepted', copyLeft: true, backups: ['a.txt'] })
+      expect(listed?.warning).toContain('The isolated copy still needs to be removed')
+    }
+
+    const next = createAgentRunHost({ runsDir: run.runsDir })
+    expect(next.list()).toMatchObject([{ settled: 'accepted', copyLeft: false, backups: ['a.txt'] }])
+    expect(existsSync(kept)).toBe(false)
+    expect(backupsOf(run)).toEqual(['other\n'])
+  })
+})
+
 describe('a file that changes while accept runs', () => {
   it.each([
     ['different lines', 'one\ntwo\nthree\nfour\nsaved\n', 'agent\ntwo\nthree\nfour\nsaved\n', []],

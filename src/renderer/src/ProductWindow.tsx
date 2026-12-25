@@ -551,12 +551,14 @@ export function ProductWindow(): ReactElement {
                       </p>
                     ) : null}
                     <p className="product-shell__run-project">{run.projectRoot}</p>
-                    {keptForBackups ? null : (
+                    {keptForBackups && !run.copyLeft ? null : (
                       <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>
                     )}
                     <p className="product-shell__run-copy">
                       {keptForBackups
-                        ? 'This run is finished. Dismissing this message keeps the backups.'
+                        ? run.copyLeft
+                          ? 'This run is finished. Dismissing this message removes the isolated copy and keeps the backups.'
+                          : 'This run is finished. Dismissing this message keeps the backups.'
                         : run.settled
                           ? 'This run is finished. Remove the isolated copy.'
                           : run.status === 'running'
