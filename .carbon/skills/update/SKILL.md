@@ -17,9 +17,7 @@ For each code file, MDX file, or stylesheet that code imports, that you changed:
 
 Step 3 matters even though that code did not change. Without it, those briefs can show as out of date.
 
-Leave out code that you only renamed or moved, under both its old and its new name, and the brief of a file that you only renamed or moved. Carbonide moves those briefs itself, and a new line could delete one that a person wrote. This also holds when the old name stays only as an alias, a wrapper or a re-export.
-
-If you also changed what the code does, write its brief under the new name. If the old name or path now holds different code, treat that like any other code you changed. If you are not sure, leave it out: the initialize skill fills in a missing brief later.
+Code that you renamed or moved counts as changed, so write its brief under the new name or path, or confirm it if `status` already lists one there. Do nothing for the old name or path if it is gone.
 
 Write briefs for capabilities and features only when Carbonide's request names them and lists their members. Only Carbonide knows the members.
 
