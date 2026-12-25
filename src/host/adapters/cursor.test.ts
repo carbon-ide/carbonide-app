@@ -365,8 +365,13 @@ describe('createCursorAdapter', () => {
     const path = join(worktree(), 'shot.PNG')
     writeFileSync(path, 'hi')
     await start({ attachments: [{ kind: 'image', path }] })
-    await vi.waitFor(() => expect(fake.sent).toHaveLength(1))
-    expect(fake.sent[0]?.images).toEqual([{ data: 'aGk=', mimeType: 'image/png' }])
+    // The request check accepts this shape as a path too.
+    const withEmptyData = { kind: 'image' as const, path, data: undefined }
+    await start({ attachments: [withEmptyData] })
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(2))
+    for (const message of fake.sent) {
+      expect(message.images).toEqual([{ data: 'aGk=', mimeType: 'image/png' }])
+    }
     await expect(start({ attachments: [{ kind: 'file', path: '/tmp/notes.md' }] })).rejects.toThrow(
       'Cursor accepts only image attachments. Remove notes.md'
     )

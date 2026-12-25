@@ -10,13 +10,14 @@ import type {
   ToolApprovalHandler,
   ToolApprovalRequest
 } from '@cursor/sdk'
-import type {
-  AdapterAttachment,
-  AdapterLoginStatus,
-  AdapterModel,
-  InstructionFile,
-  PermissionDecision,
-  PermissionMode
+import {
+  isInlineAttachment,
+  type AdapterAttachment,
+  type AdapterLoginStatus,
+  type AdapterModel,
+  type InstructionFile,
+  type PermissionDecision,
+  type PermissionMode
 } from '../../shared/adapters'
 import {
   CURSOR_SDK_FEATURES,
@@ -163,7 +164,7 @@ async function toImage(
   attachment: AdapterAttachment,
   signal: AbortSignal | undefined
 ): Promise<{ data: string; mimeType: string }> {
-  if ('data' in attachment) {
+  if (isInlineAttachment(attachment)) {
     if (!attachment.mimeType.startsWith('image/')) {
       throw imagesOnly(attachment.name)
     }

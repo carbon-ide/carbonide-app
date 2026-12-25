@@ -1,6 +1,7 @@
 import {
   PERMISSION_MODES,
   VENDOR_LOGIN_HINTS,
+  isInlineAttachment,
   type AdapterAttachment,
   type AdapterCapabilities,
   type AdapterControl,
@@ -191,7 +192,7 @@ function userInput(prompt: string, attachments: AdapterAttachment[] = []): unkno
   const lines = [prompt]
   const images: unknown[] = []
   for (const attachment of attachments) {
-    if ('data' in attachment) {
+    if (isInlineAttachment(attachment)) {
       if (!attachment.mimeType.startsWith('image/')) {
         throw new Error(`Codex accepts only images as attached data. Attach ${attachment.name} by its path instead.`)
       }

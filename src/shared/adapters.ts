@@ -46,6 +46,13 @@ export type AdapterAttachment =
     }
   | { kind: 'image' | 'file'; path: string }
 
+/** A path attachment can carry `data: undefined`, so checking only that the key exists is not enough. */
+export function isInlineAttachment(
+  attachment: AdapterAttachment
+): attachment is Extract<AdapterAttachment, { data: string }> {
+  return 'data' in attachment && attachment.data !== undefined
+}
+
 export type AdapterMcpServer =
   | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
   | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }

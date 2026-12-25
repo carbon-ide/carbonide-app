@@ -262,6 +262,19 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.sent().some((message) => message.method?.startsWith('config/'))).toBe(false)
   })
 
+  it('takes a path attachment whose data is undefined', async () => {
+    const codex = setup()
+    const attachment = { kind: 'image' as const, path: '/tmp/shot.png', data: undefined }
+    await codex.start('Go', { attachments: [attachment] })
+    await codex.waitFor('session.ended')
+    expect(codex.params('turn/start')).toMatchObject({
+      input: [
+        { type: 'text', text: 'Go' },
+        { type: 'localImage', path: '/tmp/shot.png' }
+      ]
+    })
+  })
+
   it('passes the model, effort, attachments, plan mode, and session MCP servers', async () => {
     const codex = setup()
     const sessionId = await codex.start('plan', {
