@@ -39,6 +39,8 @@ import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type Stored
 const CLEANUP_DELAY_MS = 30000
 /** Code can be written in its new place this long before the old code goes away. */
 const MOVE_WINDOW_MS = 10 * 60 * 1000
+/** A move made in two steps rarely takes longer, so older code in the window is more likely a copy. */
+const TWO_STEP_MOVE_MS = 30000
 const GIT_POLL_MS = 1000
 const LOCK_WAIT_MS = 50
 const LOCK_WAITS = 6
@@ -81,6 +83,9 @@ type ReadSource = (path: string) => Source
 type LostBrief = { target: BriefTarget; symbol: string | null; brief: Brief; fileGone: boolean }
 
 type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: string }
+
+/** A possible move, and how long the new place had the code before the old code went away. */
+type Match = Move & { age: number }
 
 type OldVersion = { id: string; hashes: SourceFileHashes | undefined }
 
@@ -488,23 +493,31 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 
   /**
-   * Code that was there next to the old code is a copy, not the result of a rename. A file that is
-   * written first and whose original is removed later still counts as moved for a while.
+   * How long the place had the code before the old code went away, or null when it holds a copy and
+   * not the result of a rename. A file that is written first and whose original is removed later
+   * still counts as moved for a while, unless git has a commit with both.
    */
-  async function isNewPlace(from: LostBrief, place: Place, now: number): Promise<boolean> {
+  async function ageOfPlace(from: LostBrief, place: Place, now: number): Promise<number | null> {
     const key = lostKey(from)
-    if (!seenWithCode.has(key)) {
-      return !(await wasThereBefore(from, place))
+    let age = 0
+    if (seenWithCode.has(key)) {
+      const known = files.get(place.file.path)
+      // Code that does not parse now can differ from what was noted.
+      if (!known || (known.id !== place.file.id && !holdsCode(versionOf(place.file.path, known), place))) {
+        return 0
+      }
+      const since = place.symbols
+        ? Math.max(...[...place.symbols.keys()].map((name) => known.symbols.get(name) ?? known.since))
+        : known.since
+      age = Math.max(0, (lostSince.get(key) ?? now) - since)
+      if (age === 0) {
+        return 0
+      }
+      if (age > MOVE_WINDOW_MS) {
+        return null
+      }
     }
-    const known = files.get(place.file.path)
-    // Code that does not parse now can differ from what was noted.
-    if (!known || (known.id !== place.file.id && !holdsCode(versionOf(place.file.path, known), place))) {
-      return true
-    }
-    const since = place.symbols
-      ? Math.max(...[...place.symbols.keys()].map((name) => known.symbols.get(name) ?? known.since))
-      : known.since
-    return since >= (lostSince.get(key) ?? now) - MOVE_WINDOW_MS
+    return (await wasThereBefore(from, place)) ? null : age
   }
 
   /**
@@ -543,35 +556,53 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return past
   }
 
-  /** The new places of the code that a brief had in one old version of its file. */
-  async function matchVersion(
+  /** The new places of a file that moved as a whole, so its symbols keep their names. */
+  async function matchFile(
     from: LostBrief,
     old: OldVersion,
     open: readonly OpenFile[],
     inputHash: (file: OpenFile) => string,
     now: number
-  ): Promise<Move[]> {
+  ): Promise<Match[]> {
     const { symbol } = from
-    const matches: Move[] = []
-    if (from.fileGone) {
-      // The whole file moved, so its symbols keep their names. The file it replaced may have had some
-      // of the same code, so only the file as a whole tells whether the place is new.
-      for (const file of open) {
-        const place: Place = { file, symbols: null }
-        if (sameFile(old, file) && file.free.has(symbol) && (await isNewPlace(from, place, now))) {
-          matches.push({ from, path: file.path, symbol, inputHash: inputHash(file) })
-        }
+    const matches: Match[] = []
+    if (!from.fileGone) {
+      return matches
+    }
+    for (const file of open) {
+      if (!sameFile(old, file) || !file.free.has(symbol)) {
+        continue
+      }
+      // The file it replaced may have had some of the same code, so the file is judged as a whole.
+      const age = await ageOfPlace(from, { file, symbols: null }, now)
+      if (age !== null) {
+        matches.push({ from, path: file.path, symbol, inputHash: inputHash(file), age })
       }
     }
-    const hash = symbol === null ? undefined : old.hashes?.symbols.get(symbol)
-    if (matches.length > 0 || !hash) {
+    return matches
+  }
+
+  /** The new places of the code that a symbol had in one old version of its file. */
+  async function matchSymbol(
+    from: LostBrief,
+    old: OldVersion,
+    open: readonly OpenFile[],
+    inputHash: (file: OpenFile) => string,
+    now: number
+  ): Promise<Match[]> {
+    const hash = from.symbol === null ? undefined : old.hashes?.symbols.get(from.symbol)
+    const matches: Match[] = []
+    if (!hash) {
       return matches
     }
     for (const file of open) {
       for (const [name, candidate] of file.hashes.symbols) {
-        const place: Place = { file, symbols: new Map([[name, candidate]]) }
-        if (candidate === hash && file.free.has(name) && (await isNewPlace(from, place, now))) {
-          matches.push({ from, path: file.path, symbol: name, inputHash: inputHash(file) })
+        if (candidate !== hash || !file.free.has(name)) {
+          continue
+        }
+        const age = await ageOfPlace(from, { file, symbols: new Map([[name, candidate]]) }, now)
+        if (age !== null) {
+          matches.push({ from, path: file.path, symbol: name, inputHash: inputHash(file), age })
         }
       }
     }
@@ -587,19 +618,44 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     old: OldVersion,
     open: readonly OpenFile[],
     now: number
-  ): Promise<Move[]> {
+  ): Promise<Match[]> {
     const symbols = old.hashes?.symbols
-    const matches: Move[] = []
-    if (!symbols?.size) {
+    const matches: Match[] = []
+    if (!from.fileGone || from.symbol !== null || !symbols?.size) {
       return matches
     }
     for (const file of open) {
       const place: Place = { file, symbols }
-      if (holdsCode(file, place) && file.free.has(null) && (await isNewPlace(from, place, now))) {
-        matches.push({ from, path: file.path, symbol: null, inputHash: from.brief.inputHash })
+      if (!holdsCode(file, place) || !file.free.has(null)) {
+        continue
+      }
+      const age = await ageOfPlace(from, place, now)
+      if (age !== null) {
+        matches.push({ from, path: file.path, symbol: null, inputHash: from.brief.inputHash, age })
       }
     }
     return matches
+  }
+
+  /** The ways to find where a brief belongs now, the most certain one first. */
+  async function* findPlaces(
+    from: LostBrief,
+    written: OldVersion,
+    open: readonly OpenFile[],
+    now: number
+  ): AsyncGenerator<Match[]> {
+    const current = (file: OpenFile): string => file.id
+    yield await matchFile(from, written, open, current, now)
+    yield await matchSymbol(from, written, open, current, now)
+    // The code changed after the brief was written. The line still belongs to it, but stays stale.
+    const stale = (): string => from.brief.inputHash
+    const last = await lastVersion(from)
+    if (last) {
+      yield await matchFile(from, last, open, stale, now)
+      yield await matchSymbol(from, last, open, stale, now)
+      yield await matchSymbols(from, last, open, now)
+    }
+    yield await matchSymbols(from, written, open, now)
   }
 
   /** The newest version of a file from before a brief lost its code. */
@@ -679,7 +735,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
     const moves: Move[] = []
     for (const from of fromFiles) {
-      const { symbol, brief } = from
+      const { brief } = from
       const path = targetName(from.target)
       const text = seen.get(brief.inputHash)
       const written: OldVersion = {
@@ -688,20 +744,15 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
           committed.get(versionKey(path, brief.inputHash)) ??
           (text === undefined ? undefined : hashesOf(path, brief.inputHash, text))
       }
-      let matches = await matchVersion(from, written, open, (file) => file.id, now)
-      if (matches.length === 0) {
-        // The code changed after the brief was written. The line still belongs to it, but stays stale.
-        const last = await lastVersion(from)
-        const versions = last ? [last, written] : [written]
-        if (last) {
-          matches = await matchVersion(from, last, open, () => brief.inputHash, now)
-        }
-        for (const version of versions) {
-          if (matches.length === 0 && from.fileGone && symbol === null) {
-            matches = await matchSymbols(from, version, open, now)
-          }
+      const found: Match[][] = []
+      for await (const matches of findPlaces(from, written, open, now)) {
+        found.push(matches)
+        // Nothing fits better than code that appeared when the old code went away.
+        if (matches.some(({ age }) => age === 0)) {
+          break
         }
       }
+      const matches = closest(found)
       if (matches.length === 1) {
         moves.push(...matches)
       }
@@ -902,6 +953,19 @@ function holdsCode(version: OldVersion, { file, symbols }: Place): boolean {
   return symbols
     ? [...symbols].every(([name, hash]) => version.hashes?.symbols.get(name) === hash)
     : sameFile(version, file)
+}
+
+/** A copy made some time before a rename must not compete with the new name. */
+function closest(found: readonly Match[][]): Match[] {
+  for (const limit of [0, TWO_STEP_MOVE_MS, MOVE_WINDOW_MS]) {
+    for (const matches of found) {
+      const near = matches.filter(({ age }) => age <= limit)
+      if (near.length > 0) {
+        return near
+      }
+    }
+  }
+  return []
 }
 
 function sameBrief(left: Brief, right: Brief): boolean {

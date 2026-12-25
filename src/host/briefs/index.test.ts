@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { loadCompiledProject } from '../compilers'
@@ -590,6 +590,64 @@ describe('moving briefs', () => {
     put(typing, GREET_PATH, welcome)
     await index.reload()
     expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::welcome:0`]).toEqual({ status: 'current', line: 'Says hi' })
+  })
+
+  describe('with a copy that is a few minutes old', () => {
+    const minutes = (count: number): void => void vi.setSystemTime(Date.now() + count * 60 * 1000)
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('prefers the place that appeared when the old code went away', async () => {
+      const root = makeProject()
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      commitAll(root)
+      const index = await open(root)
+      put(root, 'lib/copy.ts', GREET.replace('"bye"', '"see you"'))
+      await index.reload()
+      minutes(1)
+      // The brief of this one is stale by now, and the copy still has the code it was written for.
+      put(root, GREET_PATH, CHANGED)
+      await index.reload()
+      minutes(1)
+      put(root, GREET_PATH, CHANGED.replace('greet', 'welcome'))
+      await index.reload()
+      expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::welcome:0`]).toEqual({ status: 'stale', line: 'Says hi' })
+      expect(existsSync(join(root, briefFile('lib/copy.ts')))).toBe(false)
+
+      minutes(1)
+      put(root, 'lib/copy.ts', CHANGED)
+      await index.reload()
+      minutes(2)
+      put(root, GREET_PATH, CHANGED.replace('greet', 'welcome').replace('bye', 'leave'))
+      await index.reload()
+      expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::leave:0`]).toEqual({ status: 'current', line: 'Says bye' })
+      expect(existsSync(join(root, briefFile('lib/copy.ts')))).toBe(false)
+    })
+
+    it('follows it when the original goes, unless a commit has both', async () => {
+      for (const pulled of [false, true]) {
+        const root = makeProject()
+        writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+        commitAll(root)
+        const index = await open(root)
+        put(root, 'lib/copy.ts', GREET)
+        if (pulled) {
+          commitAll(root)
+        }
+        await index.reload()
+        minutes(5)
+        rmSync(join(root, GREET_PATH))
+        await index.reload()
+        expect(existsSync(join(root, briefFile('lib/copy.ts')))).toBe(!pulled)
+        expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(pulled)
+      }
+    })
   })
 
   it('does not take an older copy for new code when its file changes elsewhere', async () => {
