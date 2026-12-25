@@ -1082,6 +1082,26 @@ describe('git operations', () => {
     })
   }
 
+  for (const state of ['a detached HEAD', 'a branch without commits'] as const) {
+    it(`marks briefs that were missing all along after a commit on ${state}`, async () => {
+      const root = makeProject()
+      if (state === 'a detached HEAD') {
+        commitAll(root)
+        git(root, 'switch', '-q', '--detach')
+      } else {
+        git(root, 'init', '-q', '-b', 'main')
+      }
+      const index = await open(root, 60000, undefined, 50)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+
+      git(root, 'add', '-A')
+      git(root, 'commit', '-q', '--allow-empty', '-m', 'Next')
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+    })
+  }
+
   it('marks an edited file when git cannot run, but not during an operation', async () => {
     const root = conflicted()
     put(root, GREET_PATH, GREET)
