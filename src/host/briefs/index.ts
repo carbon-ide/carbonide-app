@@ -67,6 +67,8 @@ export type BriefIndexOptions = {
 export type BriefIndex = {
   /** `graphLoaded` says whether the newest load of the graph worked. Briefs only move or go after one that did. */
   refresh: (graphLoaded?: boolean) => Promise<void>
+  /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
+  graphLoading: () => void
   save: (request: SaveBriefsRequest) => Promise<SaveBriefsResult>
   snapshot: () => BriefSnapshot | null
   close: () => void
@@ -221,12 +223,24 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const lost = mayWrite ? findLost(stored, graph, readSource) : []
     if (lost.length > 0) {
       const { moves, undecided } = await findMoves(lost, stored, graph, readSource, old)
-      // Git can start an operation at any time, so look again right before writing.
-      if ((await gitBusy()) || closed) {
+      // Git or a load of the graph can start at any time, so look again right before writing.
+      if ((await gitBusy()) || closed || !graphLoaded || options.graph() !== shown) {
         lostSince.clear()
       } else {
-        const moved = applyMoves(moves, undecided, notices)
-        removeOld(lost.filter((item) => !moved.has(item)), undecided, notices, now)
+        // The sources were read before waiting for git, which can have put them back. Nothing waits from here on.
+        const readAgain = sourceReader(root)
+        const gone = new Set(findLost(stored, graph, readAgain).map(lostKey))
+        const stillLost = lost.filter((item) => gone.has(lostKey(item)))
+        const ready = moves.filter(({ from, path, inputHash }) => {
+          const place = readAgain(path)
+          if (place.status === 'ok' && place.id === inputHash) {
+            return gone.has(lostKey(from))
+          }
+          undecided.add(from)
+          return false
+        })
+        const moved = applyMoves(ready, undecided, notices)
+        removeOld(stillLost.filter((item) => !moved.has(item)), undecided, notices, now)
         stored = readAllBriefs(root)
       }
     } else {
@@ -627,6 +641,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
   return {
     refresh,
+    graphLoading: () => {
+      graphLoaded = false
+    },
     save,
     snapshot: () => latest,
     close: () => {

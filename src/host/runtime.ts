@@ -253,6 +253,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   ): Promise<boolean> {
     const seq = ++loadSeq
     const owner = watchSeq
+    briefIndex?.graphLoading()
     let loaded: LoadResult
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
@@ -316,7 +317,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
     notePublished()
-    void openBriefs(root).refresh(true)
+    // A newer load can be running already. Its own result decides then.
+    void openBriefs(root).refresh(seq === loadSeq)
     return true
   }
 

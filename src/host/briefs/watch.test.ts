@@ -1,12 +1,14 @@
-import { rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
 import { HOST_MESSAGE, type HostEvent, type HostResponse } from '../../shared/ipc'
-import { createHostRuntime } from '../runtime'
+import { loadCompiledProject } from '../compilers'
+import { createHostRuntime, type HostRuntimeOptions } from '../runtime'
 import {
   GREET,
   GREET_DRAFTS,
+  briefFile,
   commitAll,
   git,
   makeProject,
@@ -36,8 +38,8 @@ afterEach(() => {
   }
 })
 
-async function open(root: string): Promise<Opened> {
-  const host = createHostRuntime({ gitPollMs: 50 })
+async function open(root: string, options: HostRuntimeOptions = {}): Promise<Opened> {
+  const host = createHostRuntime({ gitPollMs: 50, ...options })
   hosts.push(host)
   const events: HostEvent[] = []
   const responses: HostResponse[] = []
@@ -127,6 +129,36 @@ describe('watching briefs', () => {
     expect(types).toEqual(['project.changed', 'graph.updated', 'briefs.updated'])
     const changed = project.events.find((event) => event.type === 'project.changed')
     expect(changed?.type === 'project.changed' && changed.payload.paths).toEqual([join(root, 'lib/extra.ts')])
+  })
+
+  it('keeps the brief of a file that comes back under a new name until the graph has loaded', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    let loads = 0
+    let gate = Promise.resolve()
+    const project = await open(root, {
+      briefCleanupDelayMs: 1000,
+      load: async (path) => {
+        loads += 1
+        await gate
+        return loadCompiledProject(path)
+      }
+    })
+    rmSync(join(root, GREET_PATH))
+    await waitFor(() => project.latest()?.briefs[HI] === undefined)
+
+    let finish = (): void => undefined
+    gate = new Promise((resolve) => {
+      finish = resolve
+    })
+    const before = loads
+    put(root, 'lib/hello.ts', GREET)
+    await waitFor(() => loads > before)
+    // The cleanup is due while the graph is still loading.
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(true)
+    finish()
+    await waitFor(() => project.latest()?.briefs['fn:lib/hello.ts::greet:0']?.line === 'Says hi')
   })
 
   it('ignores a nested .carbon folder', async () => {

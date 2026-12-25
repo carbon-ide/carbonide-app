@@ -679,6 +679,37 @@ describe('removing briefs', () => {
     await waitFor(() => !existsSync(join(root, briefFile(GREET_PATH))))
   })
 
+  it('keeps the brief of a file that comes back while git is asked', async (context) => {
+    if (process.platform === 'win32') {
+      context.skip()
+    }
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const before = read(root, briefFile(GREET_PATH))
+    const index = await open(root, 0)
+    const path = process.env.PATH ?? ''
+    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+    const [away, home] = [join(tools, 'away.ts'), join(root, GREET_PATH)]
+    // The conflict check comes after the sources were read, so the file is back only after that.
+    put(
+      tools,
+      'git',
+      `#!/bin/sh\ncase "$*" in *ls-files*) [ -f '${away}' ] && mv '${away}' '${home}';; esac\nexec '${real}' "$@"\n`
+    )
+    chmodSync(join(tools, 'git'), 0o755)
+    renameSync(home, away)
+    process.env.PATH = `${tools}${delimiter}${path}`
+    try {
+      await index.refresh()
+    } finally {
+      process.env.PATH = path
+    }
+    expect(existsSync(home)).toBe(true)
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+  })
+
   it('keeps briefs after a failed load and while the file has syntax errors', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
