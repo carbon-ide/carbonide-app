@@ -390,6 +390,33 @@ describe('accept', () => {
     expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': START })
   })
 
+  it.each([
+    { label: 'file', from: 'Button.tsx', to: 'button.tsx' },
+    { label: 'folder', from: 'Parts/Button.tsx', to: 'parts/Button.tsx' }
+  ])('brings a $label back whose new spelling was undone after a failed Accept', ({ from, to }) => {
+    const project = newProject({ [from]: START, 'z-last.txt': 'start\n' })
+    const run = startRun(project)
+    rmSync(join(run.cwd, from))
+    writeFiles(run.cwd, { [to]: START, 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    ignoreCaseIn(project)
+    disk.before = (path, operation) => {
+      if (operation === 'renameSync' && path === join(project, 'z-last.txt')) {
+        throw new Error('EBUSY: the file is locked')
+      }
+    }
+    expect(refused(run, project)).toContain('EBUSY')
+    disk.before = null
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', [to]: START, 'z-last.txt': 'start\n' })
+
+    rmSync(join(run.cwd, to))
+    writeFiles(run.cwd, { [from]: START })
+    expect(refused(run, project)).toContain('Check the updated list')
+    accept(run, project)
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', [from]: START, 'z-last.txt': 'agent\n' })
+    expect(backupsOf(run)).toEqual([])
+  })
+
   it('keeps a backup-only run listed until it is dismissed, also after a restart', () => {
     const project = newProject({ 'a.txt': START })
     const run = startRun(project)

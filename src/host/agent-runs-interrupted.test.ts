@@ -495,6 +495,29 @@ describe('an interrupted accept', () => {
       expect(backupsOf(run)).toEqual([mine])
     })
 
+    it.each([
+      { label: 'the new file in a folder that is still a file', start: 'swap', agent: 'swap/in.txt', later: 'swap/in.txt' },
+      { label: 'the new file in place of a folder that is still there', start: 'swap/in.txt', agent: 'swap', later: 'swap' },
+      { label: 'a file that was to become a folder', start: 'swap', agent: 'swap/in.txt', later: 'swap' },
+      { label: 'a folder that was to become a file', start: 'swap/in.txt', agent: 'swap', later: 'swap/in.txt' }
+    ])('includes a later edit of $label', ({ start, agent, later }) => {
+      const project = newProject({ 'locked-long-name.txt': 'start\n', [start]: 'start\n' })
+      const run = { ...startRun(project), project }
+      rmSync(join(run.cwd, 'locked-long-name.txt'))
+      rmSync(join(run.cwd, 'swap'), { recursive: true })
+      writeFiles(run.cwd, { [agent]: 'agent\n' })
+      stopRun(run)
+      // The longest name is deleted first, so the swap is not applied yet.
+      failAt(run, 'locked-long-name.txt', 'unlinkSync')
+      expect(readTree(project)).toMatchObject({ [start]: 'start\n' })
+      rmSync(join(run.cwd, 'swap'), { recursive: true })
+      writeFiles(run.cwd, { [later]: 'later\n' })
+      const host = refuse(run)
+      expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+      expect(readTree(project)).toEqual({ 'package.json': '{}\n', [later]: 'later\n' })
+      expect(backupsOf(run)).toEqual([])
+    })
+
     it('uses only the newest edit in a project folder that was replaced', () => {
       const run = prepareHalfApplied()
       writeFiles(run.cwd, { 'code.ts': CODE, 'last.txt': 'later\n' })

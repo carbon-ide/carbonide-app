@@ -335,6 +335,9 @@ export function planAccept(
   rmSync(agentRoot, { recursive: true, force: true })
   try {
     const earlier = new Map(previous?.files.map((file) => [file.path, file]))
+    // The project can still have a file under a spelling that only the earlier plan gave it.
+    const kept = (previous?.files ?? []).flatMap((file) => (file.agent === null ? [] : [[file.path, file.agent]]))
+    const earlierRun: AcceptRun = { ...run, reviewed: { ...run.reviewed, ...Object.fromEntries(kept) } }
     const deletions = changed.filter((path) => !run.reviewed[path]).sort((left, right) => right.length - left.length)
     const deleted = new Set(deletions)
     checkSpellings(run.root, changed.filter((path) => !deleted.has(path)))
@@ -346,7 +349,7 @@ export function planAccept(
         files.push(previous?.finished ? asItIs(run, known) : known)
         continue
       }
-      const base = known ? baseAfter(run, known) : null
+      const base = known ? baseAfter(earlierRun, known) : null
       if (base === null && agent === (run.started[path] ?? null)) {
         // The agent put this file back before its edit reached the project.
         continue
@@ -381,7 +384,7 @@ export function planAccept(
     // Files that are ignored by now are not part of the review any more. The project keeps what it already has of them.
     const listed = new Set(changed)
     for (const file of previous?.files ?? []) {
-      if (!listed.has(file.path) && baseAfter(run, file) !== null) {
+      if (!listed.has(file.path) && baseAfter(earlierRun, file) !== null) {
         files.push(asItIs(run, file))
       }
     }
@@ -409,7 +412,8 @@ export function planAccept(
 
 /** What a newer version of the agent is combined from, or null when the project file has no version of the agent yet. */
 function baseAfter(run: AcceptRun, file: PlannedFile): PlannedFile['base'] {
-  const progress = progressOf(run, file, readProjectFile(run, file), true)
+  // Nothing is written here, so a path that a file or folder still blocks is only empty. A deletion is read like that.
+  const progress = progressOf(run, file, readProjectFile(run, { ...file, agent: null }), true)
   if (progress === 'open') {
     return file.base
   }
