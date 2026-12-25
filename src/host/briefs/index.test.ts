@@ -1310,7 +1310,8 @@ describe('git operations', () => {
         // Nothing in the working tree changes here. The index has to notice git itself.
         await waitFor(() => index.snapshot()?.settled === true)
         expect(index.status(HI)).toBe('stale')
-        expect(read(root, briefFile(GREET_PATH))).not.toContain('Says bye')
+        // Git can finish in the middle of a pass. That pass is settled, but only the next one writes.
+        await waitFor(() => !read(root, briefFile(GREET_PATH)).includes('Says bye'))
       })
     }
   }
@@ -1339,7 +1340,7 @@ describe('git operations', () => {
 
       git(root, 'add', '-A')
       await waitFor(() => index.snapshot()?.settled === true)
-      expect(read(root, briefFile(GREET_PATH))).not.toContain('Says bye')
+      await waitFor(() => !read(root, briefFile(GREET_PATH)).includes('Says bye'))
     })
   }
 
