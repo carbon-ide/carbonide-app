@@ -387,7 +387,9 @@ describe('createHostRuntime', () => {
           changed: [],
           changes: [],
           canonicalRoot: '/tmp/mini-next',
-          settled: null
+          settled: null,
+          backups: [],
+          projectMissing: false
         }
       }
     })
@@ -438,7 +440,9 @@ describe('createHostRuntime', () => {
           changed: ['app/page.tsx'],
           changes: [{ path: 'app/page.tsx', kind: 'edited' }],
           canonicalRoot: '/tmp/mini-next',
-          settled: null
+          settled: null,
+          backups: [],
+          projectMissing: false
         }
       }
     })
@@ -447,7 +451,7 @@ describe('createHostRuntime', () => {
     const accepted = runtime.acceptAgentRun('run-1')
     const acceptRequest = port2.sent[1] as { request: { id: string } }
     port2.emit('message', {
-      data: { id: acceptRequest.request.id, type: 'agent-run.accepted', changed: ['app/page.tsx'] }
+      data: { id: acceptRequest.request.id, type: 'agent-run.accepted', run: null, changed: ['app/page.tsx'] }
     })
     await expect(accepted).resolves.toEqual({ ok: true, run: null })
 
@@ -464,5 +468,77 @@ describe('createHostRuntime', () => {
       data: { id: rejectRequest.request.id, type: 'agent-run.rejected', error: 'That agent run is not available.' }
     })
     await expect(rejected).resolves.toEqual({ ok: false, error: 'That agent run is not available.' })
+  })
+
+  describe('an accept or discard that takes long or loses its host', () => {
+    type Sent = { request: { id: string; type: string } }
+
+    function startHost(): { runtime: ReturnType<typeof createHostRuntime>; children: FakeChild[]; ports: FakePort[] } {
+      const children: FakeChild[] = []
+      const ports: FakePort[] = []
+      const runtime = createHostRuntime({
+        fork: () => {
+          children.push(new FakeChild())
+          return children.at(-1)!
+        },
+        createChannel: () => {
+          ports.push(new FakePort())
+          return { port1: new FakePort() as never, port2: ports.at(-1) as never }
+        }
+      })
+      runtime.start()
+      return { runtime, children, ports }
+    }
+
+    function reply(port: FakePort | undefined, body: Record<string, unknown>): void {
+      const { request } = port?.sent.at(-1) as Sent
+      port?.emit('message', { data: { id: request.id, ...body } })
+    }
+
+    it.each(['accept', 'discard'] as const)('waits for an %s for as long as the host works on it', async (action) => {
+      vi.useFakeTimers()
+      try {
+        const { runtime, ports } = startHost()
+        const settled = vi.fn()
+        const result = (action === 'accept' ? runtime.acceptAgentRun('run-1') : runtime.discardAgentRun('run-1')).finally(settled)
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+        expect(settled).not.toHaveBeenCalled()
+        reply(ports[0], action === 'accept' ? { type: 'agent-run.accepted', run: null, changed: [] } : { type: 'agent-run.discarded' })
+        await expect(result).resolves.toEqual({ ok: true, run: null })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each([
+      ['accept', [], { ok: true, run: null }],
+      ['accept', [{ id: 'run-1', settled: 'accepted' }], { ok: true, run: { id: 'run-1' } }],
+      ['accept', [{ id: 'run-1', settled: null }], { ok: false, error: expect.stringContaining('choose Accept again') }],
+      ['discard', [], { ok: true, run: null }],
+      ['discard', [{ id: 'run-1', settled: 'discarded' }], { ok: true, run: { id: 'run-1' } }],
+      ['discard', [{ id: 'run-1', settled: null }], { ok: false, error: expect.stringContaining('choose Discard again') }]
+    ])('asks the restarted host how the %s ended: %j', async (action, runs, expected) => {
+      const { runtime, children, ports } = startHost()
+      const result = action === 'accept' ? runtime.acceptAgentRun('run-1') : runtime.discardAgentRun('run-1')
+      children[0]?.emit('exit', 1)
+      await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+      expect((ports[1]?.sent[0] as Sent).request.type).toBe('agent-run.list')
+      reply(ports[1], { type: 'agent-run.state', runs })
+      await expect(result).resolves.toMatchObject(expected)
+    })
+
+    it('says that an accept can still finish when the host keeps exiting', async () => {
+      const { runtime, children, ports } = startHost()
+      const result = runtime.acceptAgentRun('run-1')
+      children[0]?.emit('exit', 1)
+      for (const index of [1, 2, 3]) {
+        await vi.waitFor(() => expect(ports[index]?.sent).toHaveLength(1))
+        children[index]?.emit('exit', 1)
+      }
+      await expect(result).resolves.toEqual({
+        ok: false,
+        error: expect.stringContaining('It continues when the host starts again')
+      })
+    })
   })
 })
