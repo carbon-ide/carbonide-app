@@ -26,6 +26,7 @@ import {
   briefFile,
   commitAll,
   git,
+  heapUsed,
   makeProject,
   put,
   waitFor,
@@ -74,7 +75,8 @@ async function open(
     if (!loaded.ok) {
       throw new Error(loaded.error)
     }
-    shown = { ...loaded, graph: change(loaded.graph) }
+    // The rest of the load is left out, because its hasher holds the source text.
+    shown = { graph: change(loaded.graph), unreadable: loaded.unreadable }
     await index.refresh(true)
   }
   await reload()
@@ -357,6 +359,25 @@ describe('moving briefs', () => {
       expect(read(root, briefFile(GREET_PATH))).not.toContain('"greet"')
     }
   })
+
+  it('releases the text of briefed files, and still moves their briefs before the first commit', async () => {
+    const files = 40
+    const padding = 500_000
+    const large = (name: string): string => `export function ${name}() { return null }\n/* ${'x'.repeat(padding)} */\n`
+    const root = makeProject()
+    for (let idx = 0; idx < files; idx += 1) {
+      put(root, `lib/part${idx}.ts`, large(`part${idx}`))
+      writeBriefs(root, `lib/part${idx}.ts`, { symbols: { [`part${idx}`]: { line: `Part ${idx}` } } })
+    }
+    const before = heapUsed()
+    const index = await open(root)
+    expect(index.status('fn:lib/part0.ts::part0:0')).toBe('current')
+    await waitFor(() => heapUsed() - before < (files * padding) / 2, 'the text to be released')
+
+    put(root, 'lib/part0.ts', large('renamed'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/part0.ts::renamed:0']).toEqual({ status: 'current', line: 'Part 0' })
+  }, 20000)
 
   it('follows a rename that only changes case on a disk that ignores case', async () => {
     const button = 'export function Button() { return null }\n'

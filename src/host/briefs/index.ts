@@ -4,7 +4,13 @@ import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { groupHasFiles } from '../compilers/next/groups'
 import { inventory, isCode, type Inventory } from '../graph/discover'
-import { groupMembers, hashSourceFile, type SourceFileHashes } from '../graph/sourceHash'
+import {
+  HASH_TEXT_LIMIT,
+  HASH_TURN_MS,
+  groupMembers,
+  hashSourceFile,
+  type SourceFileHashes
+} from '../graph/sourceHash'
 import {
   BRIEFS_DIR,
   CARBON_DIR,
@@ -106,8 +112,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const { root } = options
   const cleanupDelayMs = options.cleanupDelayMs ?? CLEANUP_DELAY_MS
   const history = createGitHistory(root)
-  /** Text of briefed versions seen while the project is open, so a rename before the first commit is found. */
-  const seen = new Map<string, string>()
+  /**
+   * Hashes of briefed versions seen while the project is open, by `versionKey`, so a rename before
+   * the first commit is found.
+   */
+  const seen = new Map<string, SourceFileHashes>()
+  /** Seen versions that are not hashed yet. Only a file above `HASH_TEXT_LIMIT` keeps its text here. */
+  const unhashed = new Map<string, { path: string; id: string; text: string }>()
+  let hashingSeen = false
   /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
   /** Where HEAD was when `lostSince` was last used. */
@@ -172,6 +184,40 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const hashed = hashes.get(key) ?? hashSourceFile(path, text)
     hashes.set(key, hashed)
     return hashed
+  }
+
+  function seenHashes(key: string): SourceFileHashes | undefined {
+    const version = unhashed.get(key)
+    if (version) {
+      seen.set(key, hashesOf(version.path, version.id, version.text))
+      unhashed.delete(key)
+    }
+    return seen.get(key)
+  }
+
+  /** Hashes seen versions in short turns, so their text does not stay in memory. */
+  function hashSeen(): void {
+    if (hashingSeen) {
+      return
+    }
+    hashingSeen = true
+    setImmediate(() => {
+      hashingSeen = false
+      const turnEnd = performance.now() + HASH_TURN_MS
+      for (const [key, { text }] of unhashed) {
+        if (closed) {
+          return
+        }
+        if (text.length > HASH_TEXT_LIMIT) {
+          continue
+        }
+        if (performance.now() >= turnEnd) {
+          hashSeen()
+          return
+        }
+        seenHashes(key)
+      }
+    })
   }
 
   function refresh(loaded?: boolean): Promise<void> {
@@ -303,19 +349,23 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         if (!brief) {
           continue
         }
-        referenced.add(brief.inputHash)
-        if (source.status === 'ok' && source.id === brief.inputHash) {
-          seen.set(source.id, source.text)
-        } else {
-          wanted.set(versionKey(target.path, brief.inputHash), { id: brief.inputHash, path: target.path })
+        const key = versionKey(target.path, brief.inputHash)
+        referenced.add(key)
+        if (source.status !== 'ok' || source.id !== brief.inputHash) {
+          wanted.set(key, { id: brief.inputHash, path: target.path })
+        } else if (!seen.has(key)) {
+          unhashed.set(key, { path: target.path, id: source.id, text: source.text })
         }
       }
     }
-    for (const id of seen.keys()) {
-      if (!referenced.has(id)) {
-        seen.delete(id)
+    for (const versions of [seen, unhashed]) {
+      for (const key of versions.keys()) {
+        if (!referenced.has(key)) {
+          versions.delete(key)
+        }
       }
     }
+    hashSeen()
 
     const committed = new Map<string, SourceFileHashes>()
     const unknown = new Set<string>()
@@ -489,10 +539,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const key = versionKey(path, id)
       let hashes: SourceFileHashes | undefined
       if (isCode(path)) {
-        const text = seen.get(id)
-        hashes =
-          old.committed.get(key) ??
-          (text === undefined ? open.find((file) => file.id === id)?.hashes : hashesOf(path, id, text))
+        hashes = old.committed.get(key) ?? seenHashes(key) ?? open.find((file) => file.id === id)?.hashes
         if (!hashes) {
           if (old.unknown.has(key)) {
             undecided.add(from)

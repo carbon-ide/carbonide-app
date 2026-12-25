@@ -31,7 +31,7 @@ import {
   type SaveBriefsResult
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
-import type { SourceHashes } from './graph/sourceHash'
+import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
@@ -68,8 +68,6 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
-/** How long background hashing runs before other host work gets a turn. A single large file can take longer. */
-const HASH_TURN_MS = 10
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 

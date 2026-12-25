@@ -2,11 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setFlagsFromString } from 'node:v8'
-import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostResponse } from '../shared/ipc'
+import { heapUsed } from './briefs/testkit'
 import { loadCompiledProject } from './compilers'
 import { sourceHash } from './graph/sourceHash'
 import { createHostRuntime, type HostPort } from './runtime'
@@ -56,12 +55,6 @@ function writeLargeApp(): string {
     `${styles.join('')}export default function Large() { return null }\n`
   )
   return root
-}
-
-function heapUsed(): number {
-  setFlagsFromString('--expose-gc')
-  runInNewContext('gc')()
-  return process.memoryUsage().heapUsed
 }
 
 /** Runs `onFirstGraph` while the host publishes its first graph, before any file is hashed. */

@@ -8,6 +8,8 @@ import type { Graph } from '../../shared/graph'
 
 /** Longest text that is hashed in the background. A file is hashed in one go, and a few MB would block for seconds. */
 export const HASH_TEXT_LIMIT = 1024 * 1024
+/** How long background hashing runs before other host work gets a turn. A single large file can take longer. */
+export const HASH_TURN_MS = 10
 
 /** A file whose text is longer than `HASH_TEXT_LIMIT` is left out, together with its symbols. */
 export type SourceHashes = {
