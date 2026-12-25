@@ -20,6 +20,8 @@ export async function bundleBriefsScript() {
       target: 'node18',
       minify: false,
       rollupOptions: {
+        // Without this, unused constants of imported files, such as `constants.O_RDONLY`, stay behind as bare statements.
+        treeshake: { propertyReadSideEffects: false },
         output: {
           format: 'es',
           banner: '// Built by `npm run build:skills` from src/host/briefs/script.ts in carbonide-app. Do not edit.'
