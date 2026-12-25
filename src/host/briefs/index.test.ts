@@ -725,9 +725,9 @@ describe('removing briefs', () => {
     expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
   })
 
-  it('never removes the brief of a file that cannot be read', async () => {
+  it('never removes the brief of a file that cannot be read', async (context) => {
     if (process.platform === 'win32' || process.getuid?.() === 0) {
-      return
+      context.skip()
     }
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)

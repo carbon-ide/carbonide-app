@@ -1,4 +1,5 @@
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
@@ -31,15 +32,22 @@ type Opened = {
 }
 
 const hosts: Host[] = []
+const runFolders: string[] = []
 
 afterEach(() => {
   for (const host of hosts.splice(0)) {
     host.stop()
   }
+  for (const folder of runFolders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true })
+  }
 })
 
 async function open(root: string, options: HostRuntimeOptions = {}): Promise<Opened> {
-  const host = createHostRuntime({ gitPollMs: 50, ...options })
+  // The default folder holds the runs of the developer's own app, and a new host cleans those up.
+  const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-watch-runs-'))
+  runFolders.push(runsDir)
+  const host = createHostRuntime({ gitPollMs: 50, runsDir, ...options })
   hosts.push(host)
   const events: HostEvent[] = []
   const responses: HostResponse[] = []
