@@ -21,11 +21,11 @@ Leave out code that you only renamed or moved, under both its old and its new na
 
 This holds only when all of these are true:
 
-- The old name or path no longer exists. If you renamed `Card` to `LegacyCard` and wrote a new `Card`, or left a re-export at a file's old path, nothing moves.
+- The old one is gone. A function, class or method is gone when its old file no longer declares that name, even if the file still exists or re-exports it (`export * from './date'`). If you renamed `Card` to `LegacyCard` and wrote a new `Card`, the old name is not gone, so its brief does not move. A file's own brief moves only when no file is left at the old path, not even one that only re-exports.
 - The new name or path has no saved brief.
 - Nothing but the name or place changed. Comments and formatting do not count as a change in code files, but they do in MDX files and stylesheets. An added or removed `export` counts on a `function` or `class` declaration, but not on a `const` that holds a function. For the brief of a code file, every `export` counts, and so does a changed import path or a renamed function inside it.
 
-In all other cases, write or confirm the brief under the new name or path. If the old name or path still exists, treat it like any other code you changed.
+In all other cases, write or confirm the brief under the new name or path. If the old one is not gone, treat what is there now like any other code you changed.
 
 Write briefs for capabilities and features only when Carbonide's request names them and lists their members. Only Carbonide knows the members.
 
