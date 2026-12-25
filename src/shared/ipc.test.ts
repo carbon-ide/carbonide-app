@@ -63,6 +63,32 @@ describe('isAdapterHostRequest', () => {
     ).toBe(true)
   })
 
+  it('checks steer, attachment, and session MCP server payloads', () => {
+    const start = {
+      id: '1',
+      type: 'adapter.start',
+      provider: 'cursor',
+      cwd: '/tmp/worktree',
+      prompt: 'Go',
+      permissionMode: 'supervised'
+    }
+    expect(isAdapterHostRequest({ id: '2', type: 'adapter.steer', sessionId: 's1', text: 'Also test it' })).toBe(true)
+    expect(isAdapterHostRequest({ id: '2', type: 'adapter.steer', sessionId: 's1' })).toBe(false)
+    expect(
+      isAdapterHostRequest({
+        ...start,
+        attachments: [{ name: 'shot.png', mimeType: 'image/png', data: 'aGk=' }],
+        mcpServers: {
+          docs: { type: 'http', url: 'https://example.com/mcp' },
+          files: { type: 'stdio', command: 'files-mcp', args: ['--read-only'], env: { ROOT: '/tmp' } }
+        }
+      })
+    ).toBe(true)
+    expect(isAdapterHostRequest({ ...start, attachments: [{ name: 'shot.png' }] })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: { docs: { type: 'http', url: 'file:///etc' } } })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: { files: { type: 'stdio' } } })).toBe(false)
+  })
+
   it('rejects adapter requests that name a vendor protocol or omit the worktree', () => {
     expect(isAdapterHostRequest({ id: '1', type: 'adapter.start', provider: 'fake' })).toBe(false)
     expect(

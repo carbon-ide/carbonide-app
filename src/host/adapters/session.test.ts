@@ -133,6 +133,34 @@ describe('createSessionHost', () => {
     })
   })
 
+  it('reports a capability the adapter does not declare as unsupported', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const request = {
+      provider: 'fake' as const,
+      cwd: worktree(),
+      prompt: 'Go',
+      permissionMode: 'supervised' as const
+    }
+    await expect(
+      host.start({ ...request, attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'aGk=' }] })
+    ).resolves.toEqual({ ok: false, error: 'This adapter does not support attachments.' })
+    await expect(
+      host.start({ ...request, mcpServers: { docs: { type: 'http', url: 'https://example.com/mcp' } } })
+    ).resolves.toEqual({ ok: false, error: 'This adapter does not support session MCP servers.' })
+    expect(host.startedSessionCount()).toBe(0)
+
+    const started = await host.start(request)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await expect(host.steer(started.sessionId, 'Also test it')).resolves.toEqual({
+      ok: false,
+      error: 'This adapter does not support steering a running session.'
+    })
+    host.cancel(started.sessionId)
+  })
+
   it('lists honest capabilities and does not start a session after a project change', async () => {
     const host = createSessionHost({
       adapters: [createFakeAdapter()],
