@@ -104,6 +104,36 @@ describe('createHostRuntime', () => {
     ])
   })
 
+  it('stops the starting and running turns when their window is gone, and no ended one', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    for (const chatId of ['starting', 'running', 'ended']) {
+      void runtime.sendChat({ chatId, root: '/tmp/mini-next', prompt: 'Go' }).catch(() => undefined)
+    }
+    const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
+    const emit = (chatId: string, event: object): void => {
+      port2.emit('message', {
+        data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId, event } } }
+      })
+    }
+    for (const [index, chatId] of [[1, 'running'], [2, 'ended']] as const) {
+      emit(chatId, { type: 'session.started', sessionId: chatId, provider: 'fake', cwd: '/tmp/run' })
+      port2.emit('message', { data: { id: requests()[index]?.id, type: 'chat.done', result: { ok: true } } })
+    }
+    emit('ended', { type: 'session.ended', sessionId: 'ended', reason: 'completed' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    runtime.stopAllChats()
+    expect(requests().slice(3)).toEqual([
+      expect.objectContaining({ type: 'chat.stop', chatId: 'starting' }),
+      expect.objectContaining({ type: 'chat.stop', chatId: 'running' })
+    ])
+  })
+
   it('asks the host to shut down, and kills it only when it does not exit in time', async () => {
     vi.useFakeTimers()
     try {

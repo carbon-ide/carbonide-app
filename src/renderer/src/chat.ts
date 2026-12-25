@@ -61,15 +61,25 @@ export type Chat = {
 export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const [state, setState] = useState<ChatState>(EMPTY_CHAT)
   const chatId = useRef('')
+  const used = useRef(false)
 
   useEffect(() => {
-    chatId.current = crypto.randomUUID()
+    const id = crypto.randomUUID()
+    chatId.current = id
+    used.current = false
     setState(EMPTY_CHAT)
-    return api?.onEvent((message) => {
+    const unsubscribe = api?.onEvent((message) => {
       if (message.chatId === chatId.current) {
         setState((current) => applyChatEvent(current, message.event))
       }
     })
+    return () => {
+      unsubscribe?.()
+      if (used.current) {
+        // The same folder can be opened by another path. The host then keeps the turn, but no rail could stop it.
+        api?.stop(id).catch(() => undefined)
+      }
+    }
   }, [api, root])
 
   /** Runs one request and gives its refusal to `refused`, unless the user has left this chat by then. */
@@ -98,6 +108,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       if (!api || !root) {
         return
       }
+      used.current = true
       setState((current) => ({ ...withItem(current, 'user', prompt), status: 'running' }))
       request(api.send({ chatId: chatId.current, root, prompt }), (current, error) =>
         // The end of the turn can arrive as an event first. It already said why.

@@ -48,6 +48,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       onAgentRunsUpdated: () => undefined,
       sendChat: async () => ({ ok: true }),
       stopChat: async () => ({ ok: true }),
+      stopAllChats: () => undefined,
       answerChat: async () => ({ ok: true }),
       onChatEvent: () => undefined
     }

@@ -58,6 +58,8 @@ export type HostRuntime = {
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   sendChat: (request: ChatSendRequest) => Promise<ChatResult>
   stopChat: (chatId: string) => Promise<ChatResult>
+  /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
+  stopAllChats: () => void
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
@@ -94,6 +96,8 @@ export function createHostRuntime(options: {
   const chatListeners = new Set<(event: ChatEvent) => void>()
   /** The session of each chat turn that is running, by chat id. */
   const chatTurns = new Map<string, string>()
+  /** Chats whose turn is still starting, for example while the login is checked. */
+  const startingChats = new Set<string>()
 
   const createChannel =
     options.createChannel ??
@@ -281,6 +285,10 @@ export function createHostRuntime(options: {
   async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
     const response = await request(payload)
     return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
+  }
+
+  function stopChat(chatId: string): Promise<ChatResult> {
+    return requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
   }
 
   async function listAgentRuns(): Promise<AgentRunList> {
@@ -487,8 +495,22 @@ export function createHostRuntime(options: {
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     },
-    sendChat: (chat) => requestChat({ ...chat, id: randomUUID(), type: 'chat.send' }),
-    stopChat: (chatId) => requestChat({ id: randomUUID(), type: 'chat.stop', chatId }),
+    sendChat: async (chat) => {
+      startingChats.add(chat.chatId)
+      try {
+        return await requestChat({ ...chat, id: randomUUID(), type: 'chat.send' })
+      } finally {
+        startingChats.delete(chat.chatId)
+      }
+    },
+    stopChat,
+    stopAllChats: () => {
+      for (const chatId of new Set([...startingChats, ...chatTurns.keys()])) {
+        stopChat(chatId).catch(() => {
+          // A host that is gone has no turn left to stop.
+        })
+      }
+    },
     answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
     onChatEvent: (listener) => {
       chatListeners.add(listener)

@@ -135,7 +135,12 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null
+    host.stopAllChats()
   })
+
+  // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
+  mainWindow.webContents.on('did-navigate', () => host.stopAllChats())
+  mainWindow.webContents.on('render-process-gone', () => host.stopAllChats())
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }

@@ -124,6 +124,7 @@ describe('the chat rail', () => {
     const first = await send('Work')
     emit(first, { type: 'text', text: 'Old answer' })
     open('/tmp/two')
+    expect(api.stop).toHaveBeenCalledExactlyOnceWith(first)
     expect(lines()).toEqual([])
     emit(first, { type: 'text', text: 'Late answer' })
     emit(first, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'ls' })
