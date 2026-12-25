@@ -278,6 +278,27 @@ describe('ProductWindow', () => {
     expect(screen.getByTestId('brief')).toHaveTextContent('Other')
   })
 
+  it('drops the briefs of a host that was restarted until the new one sends its own', async () => {
+    stubApi()
+    const lineOf = (hostId: string, line: string): BriefSnapshot =>
+      briefsOf('/tmp/mini-next', { hostId, briefs: { 'cap:pages': { status: 'current', line } } })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    expect(await screen.findByTestId('brief')).toHaveTextContent('none')
+    const sendBriefs = vi.mocked(window.carbonide.briefs.onUpdated).mock.calls[0]?.[0]
+    const sendGraph = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    act(() => sendBriefs?.(lineOf('host-a', 'Old')))
+    expect(screen.getByTestId('brief')).toHaveTextContent('Old')
+
+    const restarted = { ...SAMPLE_GRAPH, hostId: 'host-b' }
+    window.carbonide.graph.get = vi.fn().mockResolvedValue(restarted)
+    act(() => sendGraph?.(restarted))
+    await waitFor(() => expect(screen.getByTestId('brief')).toHaveTextContent('none'))
+    act(() => sendBriefs?.(lineOf('host-b', 'New')))
+    expect(screen.getByTestId('brief')).toHaveTextContent('New')
+  })
+
   it('reads all briefs when a project opens', async () => {
     stubApi()
     const user = userEvent.setup()

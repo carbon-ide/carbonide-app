@@ -494,7 +494,7 @@ export function ProductWindow(): ReactElement {
             graph && layoutRoot === graph.root && projectRoot === graph.root ? (
               <GraphCanvas
                 snapshot={graph}
-                briefs={briefs?.root === graph.root ? briefs : null}
+                briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
                 layout={layout}
                 layoutEpoch={layoutEpoch}
                 onLayoutChange={saveLayout}
