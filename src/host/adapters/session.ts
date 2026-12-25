@@ -11,13 +11,13 @@ import {
   isVendorProvider,
   mcpHeadersStayPrivate,
   type AdapterAttachment,
-  type AdapterCapabilities,
   type AdapterControl,
   type AdapterDescriptor,
   type AdapterEvent,
   type AdapterMcpServers,
   type AdapterProvider,
   type AdapterResumeRequest,
+  type AdapterRewindResult,
   type AdapterStartRequest,
   type AdapterTurnOptions,
   type PermissionDecision,
@@ -26,13 +26,29 @@ import {
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
-import type { AdapterSessionHandle, AgentAdapter, CommandRunner, SteerResult } from './types'
+import type {
+  AdapterSessionContext,
+  AdapterSessionHandle,
+  AgentAdapter,
+  CommandRunner,
+  SteerResult
+} from './types'
+
+/** Longer than an adapter's own cancel grace, and shorter than the time the app gives the host to stop. */
+const CLOSE_TIMEOUT_MS = 5000
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
   start: (request: AdapterStartRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
+  /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
+  compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /** Goes back to a checkpoint and restores its files. The rewind in `control` only drops turns. */
+  rewind: (
+    sessionId: string,
+    checkpointId: string
+  ) => Promise<({ ok: true } & AdapterRewindResult) | { ok: false; error: string }>
   cancel: (sessionId: string) => { ok: true } | { ok: false; error: string }
   answerPermission: (
     sessionId: string,
@@ -48,7 +64,8 @@ export type SessionHost = {
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
-  close: () => void
+  /** Cancels every session and lets a rewind finish. Resolves when all are done, or after a few seconds if one is not. */
+  close: () => Promise<void>
   stopSessionsIn: (root: string) => void
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
@@ -60,7 +77,14 @@ type SessionRecord = {
   canonicalCwd: string
   permissionMode: PermissionMode
   model: string | undefined
+  effort: string | undefined
   mcpServers: AdapterMcpServers | undefined
+  trustProject: boolean | undefined
+}
+
+type Turn = Pick<AdapterTurnOptions, 'attachments' | 'plan' | 'goal'> & {
+  prompt: string
+  compact?: boolean
 }
 
 type LiveSession = SessionRecord & {
@@ -122,13 +146,22 @@ function errorMessage(error: unknown, fallback: string): string {
 
 const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
 
-function unsupportedOption(
-  capabilities: AdapterCapabilities,
-  turn: AdapterTurnOptions,
-  mcpServers: AdapterMcpServers = {}
+/** The reason the adapter's own capabilities rule this turn out, or null when it may run. */
+function unsupported(
+  adapter: AgentAdapter,
+  record: SessionRecord,
+  turn: Turn,
+  resuming: boolean
 ): string | null {
-  if (turn.effort !== undefined && !capabilities.effort) {
-    return 'This adapter cannot change effort.'
+  const capabilities = adapter.capabilities()
+  if (!isPermissionMode(record.permissionMode) || !capabilityAllows(capabilities, record.permissionMode)) {
+    return 'That permission mode is not available for this adapter.'
+  }
+  if (resuming && !capabilities.resume) {
+    return 'This adapter cannot resume a session.'
+  }
+  if (turn.compact && (!capabilities.compact || !adapter.compact)) {
+    return 'This adapter cannot compact a session.'
   }
   if (turn.attachments?.length && !capabilities.attachments) {
     return ATTACHMENTS_UNSUPPORTED
@@ -139,7 +172,7 @@ function unsupportedOption(
   if (turn.goal !== undefined && !capabilities.goals) {
     return 'This adapter cannot follow a goal.'
   }
-  const servers = Object.entries(mcpServers)
+  const servers = Object.entries(record.mcpServers ?? {})
   if (servers.length > 0 && !capabilities.mcpServers) {
     return 'This adapter does not support session MCP servers.'
   }
@@ -147,7 +180,22 @@ function unsupportedOption(
   if (exposed) {
     return `The MCP server "${exposed[0]}" sends headers, so its URL must use https.`
   }
-  return null
+  const { effort, model } = record
+  if (effort === undefined) {
+    return null
+  }
+  if (!capabilities.models.some((entry) => entry.efforts?.length)) {
+    // The adapter may know its models only after it asks the vendor, which then checks the level itself.
+    return capabilities.effort ? null : 'This adapter cannot change effort.'
+  }
+  // With no model named, the vendor's own configuration picks one the host cannot see, so any model may match.
+  const candidates = model ? capabilities.models.filter((entry) => entry.id === model) : capabilities.models
+  if (candidates.some((entry) => entry.efforts?.includes(effort))) {
+    return null
+  }
+  return model
+    ? 'That effort level is not available for this model.'
+    : 'That effort level is not available for this adapter.'
 }
 
 function stopLiveSessions(
@@ -176,13 +224,42 @@ export function createSessionHost(
 
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
+  const rewinding = new Set<string>()
   const listeners = new Set<(event: AdapterEvent) => void>()
+  const idleWaiters = new Set<() => void>()
   let started = 0
   let nextRunId = 1
+
+  function isIdle(): boolean {
+    return sessions.size === 0 && rewinding.size === 0
+  }
+
+  function notifyIdle(): void {
+    if (isIdle()) {
+      for (const resolve of idleWaiters) {
+        resolve()
+      }
+      idleWaiters.clear()
+    }
+  }
+
+  function release(sessionId: string): void {
+    sessions.delete(sessionId)
+    notifyIdle()
+  }
 
   function publish(event: AdapterEvent): void {
     for (const listener of listeners) {
       listener(event)
+    }
+  }
+
+  async function prepare(adapter: AgentAdapter | undefined, refresh: boolean): Promise<string | null> {
+    try {
+      await adapter?.prepare?.({ refresh })
+      return null
+    } catch (error) {
+      return errorMessage(error, 'The adapter is not available.')
     }
   }
 
@@ -191,12 +268,15 @@ export function createSessionHost(
     if (adapter?.probe) {
       return { provider, ...(await adapter.probe()) }
     }
-    const login = adapter?.login
-      ? await adapter.login()
-      : isVendorProvider(provider)
-        ? await detectVendorLogin(provider, { env: options.env, run: options.run })
-        : null
-    if (!adapter) {
+    const [login, unavailable] = await Promise.all([
+      adapter?.login
+        ? adapter.login()
+        : isVendorProvider(provider)
+          ? detectVendorLogin(provider, { env: options.env, run: options.run })
+          : null,
+      prepare(adapter, true)
+    ])
+    if (!adapter || unavailable) {
       return {
         provider,
         available: false,
@@ -218,8 +298,7 @@ export function createSessionHost(
 
   async function begin(
     record: SessionRecord,
-    prompt: string,
-    turn: AdapterTurnOptions,
+    turn: Turn,
     resumeSessionId?: string
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (!isAdapterProvider(record.provider)) {
@@ -236,32 +315,37 @@ export function createSessionHost(
     if (resumeSessionId && record.canonicalCwd !== canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
-    if (
-      !isPermissionMode(record.permissionMode) ||
-      !capabilityAllows(adapter.capabilities(), record.permissionMode)
-    ) {
-      return { ok: false, error: 'That permission mode is not available for this adapter.' }
+    const resuming = resumeSessionId !== undefined
+    if (!adapter.prepare) {
+      const reason = unsupported(adapter, record, turn, resuming)
+      if (reason) {
+        return { ok: false, error: reason }
+      }
     }
-    if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+    if (typeof turn.prompt !== 'string' || turn.prompt.trim().length === 0) {
       return { ok: false, error: 'Send a prompt before starting the adapter.' }
-    }
-    if (resumeSessionId && !adapter.capabilities().resume) {
-      return { ok: false, error: 'This adapter cannot resume a session.' }
-    }
-    const unsupported = unsupportedOption(adapter.capabilities(), turn, record.mcpServers)
-    if (unsupported) {
-      return { ok: false, error: unsupported }
     }
 
     const sessionId = resumeSessionId ?? randomUUID()
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'That session is already running.' }
     }
+    if (rewinding.has(sessionId)) {
+      return { ok: false, error: 'That session is being rewound.' }
+    }
 
     const runId = nextRunId
     nextRunId += 1
     const live = liveSession({ ...record, canonicalCwd }, runId)
     sessions.set(sessionId, live)
+    if (adapter.prepare) {
+      // The run is already registered, so closing the project while the vendor answers still stops it.
+      const reason = (await prepare(adapter, false)) ?? unsupported(adapter, record, turn, resuming)
+      if (reason || live.cancelRequested) {
+        release(sessionId)
+        return { ok: false, error: reason ?? 'The session was cancelled before it started.' }
+      }
+    }
     records.set(sessionId, { ...record, canonicalCwd })
 
     const emitRun = (event: AdapterEvent): void => {
@@ -280,23 +364,24 @@ export function createSessionHost(
         current.pendingQuestions.delete(event.requestId)
       }
       if (event.type === 'session.ended') {
-        sessions.delete(event.sessionId)
+        release(event.sessionId)
       }
       publish(event)
     }
 
-    const context = {
+    const context: AdapterSessionContext = {
       sessionId,
       cwd: record.cwd,
-      prompt,
+      prompt: turn.prompt,
       permissionMode: record.permissionMode,
-      model: record.model ?? adapter.capabilities().models[0]?.id ?? null,
+      model: record.model ?? null,
       instructions: loadProjectInstructions(record.cwd),
-      effort: turn.effort,
+      effort: record.effort,
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
       mcpServers: record.mcpServers,
+      trustProject: record.trustProject,
       signal: live.controller.signal,
       emit: emitRun
     }
@@ -304,7 +389,12 @@ export function createSessionHost(
     try {
       started += 1
       emitRun({ type: 'session.started', sessionId, provider: record.provider, cwd: record.cwd })
-      const handle = resumeSessionId ? await adapter.resume(context) : await adapter.start(context)
+      const handle =
+        turn.compact && adapter.compact
+          ? await adapter.compact(context)
+          : resuming
+            ? await adapter.resume(context)
+            : await adapter.start(context)
       const current = sessions.get(sessionId)
       if (!current || current.runId !== runId) {
         handle.cancel()
@@ -316,21 +406,27 @@ export function createSessionHost(
       }
       return { ok: true, sessionId }
     } catch (error) {
+      const message = errorMessage(error, 'The adapter could not start.')
       const current = sessions.get(sessionId)
       if (current && current.runId === runId) {
-        sessions.delete(sessionId)
-        publish({
-          type: 'session.ended',
-          sessionId,
-          reason: 'error',
-          error: error instanceof Error ? error.message : 'The adapter could not start.'
-        })
+        release(sessionId)
+        publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
       }
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : 'The adapter could not start.'
-      }
+      return { ok: false, error: message }
     }
+  }
+
+  async function compact(
+    sessionId: string
+  ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
+    if (sessions.has(sessionId)) {
+      return { ok: false, error: 'Wait for the session to finish before compacting it.' }
+    }
+    const record = records.get(sessionId)
+    if (!record) {
+      return { ok: false, error: 'That session cannot be compacted.' }
+    }
+    return begin(record, { prompt: '/compact', compact: true }, sessionId)
   }
 
   async function runControl(
@@ -364,8 +460,15 @@ export function createSessionHost(
         return { ok: false, error: errorMessage(error, 'The goal could not be changed.') }
       }
     }
+    if (control.type === 'compact' && adapter.compact) {
+      const compacting = await compact(sessionId)
+      return compacting.ok ? { ok: true } : compacting
+    }
     if (!adapter.control) {
       return { ok: false, error: 'This adapter does not support that action.' }
+    }
+    if (rewinding.has(sessionId)) {
+      return { ok: false, error: 'That session is being rewound.' }
     }
     if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
@@ -384,7 +487,7 @@ export function createSessionHost(
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'The session could not be changed.') }
     } finally {
-      sessions.delete(sessionId)
+      release(sessionId)
     }
   }
 
@@ -401,9 +504,10 @@ export function createSessionHost(
           canonicalCwd: request.cwd,
           permissionMode: request.permissionMode,
           model: request.model,
-          mcpServers: request.mcpServers
+          effort: request.effort,
+          mcpServers: request.mcpServers,
+          trustProject: request.trustProject
         },
-        request.prompt,
         request
       ),
     resume: async (request) => {
@@ -414,14 +518,35 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      return begin(
-        { ...record, model: request.model ?? record.model },
-        request.prompt,
-        request,
-        request.sessionId
-      )
+      const model = request.model ?? record.model
+      // A new model may not take the effort that was chosen for the earlier one.
+      const effort = request.effort ?? (model === record.model ? record.effort : undefined)
+      return begin({ ...record, model, effort }, request, request.sessionId)
     },
     control: runControl,
+    compact,
+    rewind: async (sessionId, checkpointId) => {
+      if (sessions.has(sessionId) || rewinding.has(sessionId)) {
+        return { ok: false, error: 'Wait for the session to finish before rewinding it.' }
+      }
+      const record = records.get(sessionId)
+      const adapter = record && adapters.get(record.provider)
+      if (!record || !adapter?.rewind || !adapter.capabilities().rewind) {
+        return { ok: false, error: 'That session cannot be rewound.' }
+      }
+      if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
+        return { ok: false, error: 'That session worktree changed.' }
+      }
+      rewinding.add(sessionId)
+      try {
+        return { ok: true, ...(await adapter.rewind({ sessionId, cwd: record.cwd, checkpointId })) }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error, 'The session could not be rewound.') }
+      } finally {
+        rewinding.delete(sessionId)
+        notifyIdle()
+      }
+    },
     cancel: (sessionId) => {
       const live = sessions.get(sessionId)
       if (!live) {
@@ -462,7 +587,7 @@ export function createSessionHost(
     },
     steer: async (sessionId, text, attachments = []) => {
       const live = sessions.get(sessionId)
-      if (!live) {
+      if (!live || live.cancelRequested) {
         return { ok: false, error: 'That session is not running.' }
       }
       if (typeof text !== 'string' || text.trim().length === 0) {
@@ -491,8 +616,20 @@ export function createSessionHost(
       // After git or any other project change, Carbonide marks files and starts no session.
     },
     startedSessionCount: () => started,
-    close: () => {
+    close: async () => {
       stopLiveSessions(sessions, () => true)
+      if (isIdle()) {
+        return
+      }
+      await new Promise<void>((resolve) => {
+        const finish = (): void => {
+          clearTimeout(timer)
+          idleWaiters.delete(finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, CLOSE_TIMEOUT_MS)
+        idleWaiters.add(finish)
+      })
     },
     stopSessionsIn: (root) => {
       stopLiveSessions(sessions, (live) => cwdBelongsTo(root, live.canonicalCwd))

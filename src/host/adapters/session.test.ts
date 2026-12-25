@@ -133,6 +133,107 @@ describe('createSessionHost', () => {
     })
   })
 
+  it('checks an effort against the named model, or against every model when none is named', async () => {
+    const host = createSessionHost({
+      adapters: [
+        createFakeAdapter({
+          ...FAKE_CAPABILITIES,
+          models: [
+            { id: 'first', label: 'First', efforts: ['low'] },
+            { id: 'second', label: 'Second', efforts: ['low', 'high'] }
+          ]
+        })
+      ]
+    })
+    const request = {
+      provider: 'fake' as const,
+      cwd: worktree(),
+      prompt: 'Think',
+      permissionMode: 'supervised' as const
+    }
+    await expect(host.start({ ...request, effort: 'high' })).resolves.toMatchObject({ ok: true })
+    await expect(host.start({ ...request, effort: 'max' })).resolves.toEqual({
+      ok: false,
+      error: 'That effort level is not available for this adapter.'
+    })
+    await expect(host.start({ ...request, model: 'first', effort: 'high' })).resolves.toEqual({
+      ok: false,
+      error: 'That effort level is not available for this model.'
+    })
+    await host.close()
+  })
+
+  it('waits for a running rewind before it closes', async () => {
+    let finishRewind: () => void = () => undefined
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter({ ...FAKE_CAPABILITIES, rewind: true }),
+          rewind: () =>
+            new Promise((resolve) => {
+              finishRewind = () => resolve({ changed: ['app/page.tsx'], skipped: 0 })
+            })
+        }
+      ]
+    })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'Edit',
+      permissionMode: 'supervised'
+    })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.cancel(started.sessionId)
+    await waitFor(events, (event) => event.type === 'session.ended')
+
+    const rewound = host.rewind(started.sessionId, 'checkpoint')
+    let closed = false
+    const closing = host.close().then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(closed).toBe(false)
+    finishRewind()
+    await closing
+    await expect(rewound).resolves.toMatchObject({ ok: true, changed: ['app/page.tsx'] })
+  })
+
+  it('closes after five seconds when a session never ends', async () => {
+    const cancel = vi.fn()
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter(),
+          start: async (context) => ({
+            sessionId: context.sessionId,
+            cwd: context.cwd,
+            answerPermission: () => undefined,
+            answerQuestion: () => undefined,
+            cancel
+          })
+        }
+      ]
+    })
+    await host.start({ provider: 'fake', cwd: worktree(), prompt: 'Hang', permissionMode: 'supervised' })
+    vi.useFakeTimers()
+    try {
+      let closed = false
+      const closing = host.close().then(() => {
+        closed = true
+      })
+      expect(cancel).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(closed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await closing
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('refuses options and actions the adapter does not support', async () => {
     const host = createSessionHost({ adapters: [createFakeAdapter()] })
     const events = collect(host)
@@ -157,7 +258,7 @@ describe('createSessionHost', () => {
       ok: false,
       error: 'This adapter does not support that action.'
     })
-    host.close()
+    await host.close()
   })
 
   it('keeps every permission request answerable until the vendor withdraws it', async () => {
@@ -221,6 +322,60 @@ describe('createSessionHost', () => {
       error: 'This adapter does not support steering a running session.'
     })
     host.cancel(started.sessionId)
+  })
+
+  it('compacts through control with an adapter that compacts in a turn', async () => {
+    const compact = vi.fn(createFakeAdapter().resume)
+    const host = createSessionHost({
+      adapters: [{ ...createFakeAdapter({ ...FAKE_CAPABILITIES, compact: true }), compact }]
+    })
+    const events = collect(host)
+    const started = await host.start({ provider: 'fake', cwd: worktree(), prompt: 'Go', permissionMode: 'auto' })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.cancel(started.sessionId)
+    await waitFor(events, (event) => event.type === 'session.ended')
+    await expect(host.control(started.sessionId, { type: 'compact' })).resolves.toEqual({ ok: true })
+    expect(compact).toHaveBeenCalledOnce()
+    await host.close()
+  })
+
+  it('keeps the chosen effort on resume until the model changes', async () => {
+    const efforts: Array<string | undefined> = []
+    const fake = createFakeAdapter({ ...FAKE_CAPABILITIES, effort: true })
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...fake,
+          resume: (context) => {
+            efforts.push(context.effort)
+            return fake.resume(context)
+          }
+        }
+      ]
+    })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'Go',
+      permissionMode: 'auto',
+      effort: 'minimal'
+    })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { sessionId } = started
+    for (const [index, options] of [{}, { model: 'other' }, { effort: 'high' }].entries()) {
+      host.cancel(sessionId)
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'session.ended')).toHaveLength(index + 1)
+      )
+      await expect(host.resume({ sessionId, prompt: 'More', ...options })).resolves.toMatchObject({ ok: true })
+    }
+    expect(efforts).toEqual(['minimal', undefined, 'high'])
+    await host.close()
   })
 
   it('lists honest capabilities and does not start a session after a project change', async () => {
@@ -410,7 +565,7 @@ describe('createSessionHost', () => {
     if (!started.ok) {
       return
     }
-    host.close()
+    void host.close()
     await expect(host.resume({ sessionId: started.sessionId, prompt: 'Too soon' })).resolves.toEqual({
       ok: false,
       error: 'That session is already running.'
@@ -598,12 +753,13 @@ describe('createSessionHost', () => {
     expect(events.some((event) => event.type === 'session.ended' && event.sessionId === other.sessionId)).toBe(
       false
     )
-    host.close()
-    const ended = await waitFor(
-      events,
-      (event) => event.type === 'session.ended' && event.sessionId === other.sessionId
-    )
-    expect(ended).toMatchObject({ reason: 'cancelled' })
+    await host.close()
+    expect(events.at(-1)).toMatchObject({
+      type: 'session.ended',
+      sessionId: other.sessionId,
+      reason: 'cancelled'
+    })
+    await host.close()
   })
 })
 
@@ -628,6 +784,66 @@ describe('handleAdapterRequest', () => {
     const listed = await handleAdapterRequest(host, { id: '2', type: 'adapter.list' })
     expect(listed.type).toBe('adapter.listed')
     expect(JSON.stringify(listed)).not.toMatch(/app-server|claude-agent-sdk|@cursor\/sdk/)
+  })
+
+  it('forwards every field of a start request', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const start = vi.spyOn(host, 'start').mockResolvedValue({ ok: true, sessionId: 's' })
+    const fields = {
+      provider: 'claude' as const,
+      cwd: '/work',
+      prompt: 'Go',
+      permissionMode: 'supervised' as const,
+      model: 'small',
+      effort: 'high' as const,
+      attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'AAAA' }],
+      plan: true,
+      goal: 'Ship it',
+      mcpServers: { docs: { type: 'http' as const, url: 'https://example.com/mcp' } },
+      trustProject: true
+    }
+    await handleAdapterRequest(host, { id: '1', type: 'adapter.start', ...fields })
+    expect(start).toHaveBeenCalledWith(fields)
+  })
+
+  it('forwards a steered message with its attachments', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const steer = vi.spyOn(host, 'steer').mockResolvedValueOnce({ ok: true })
+    const attachments = [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }]
+    const request = { id: '1', type: 'adapter.steer', sessionId: 's', text: 'See this', attachments } as const
+    expect(await handleAdapterRequest(host, { ...request, attachments })).toEqual({ id: '1', type: 'adapter.steered' })
+    expect(steer).toHaveBeenCalledWith('s', 'See this', attachments)
+    steer.mockResolvedValueOnce({ ok: false, error: 'No.' })
+    expect(await handleAdapterRequest(host, { ...request, attachments })).toEqual({
+      id: '1',
+      type: 'adapter.rejected',
+      error: 'No.'
+    })
+  })
+
+  it('forwards a compact request', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const compact = vi.spyOn(host, 'compact').mockResolvedValueOnce({ ok: true, sessionId: 's' })
+    const request = { id: '1', type: 'adapter.compact', sessionId: 's' } as const
+    expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.started', sessionId: 's' })
+    expect(compact).toHaveBeenCalledWith('s')
+    compact.mockResolvedValueOnce({ ok: false, error: 'No.' })
+    expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rejected', error: 'No.' })
+  })
+
+  it('forwards a rewind request and returns what it restored', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const rewind = vi.spyOn(host, 'rewind').mockResolvedValueOnce({ ok: true, changed: ['a.ts'], skipped: 2 })
+    const request = { id: '1', type: 'adapter.rewind', sessionId: 's', checkpointId: 'c' } as const
+    expect(await handleAdapterRequest(host, request)).toEqual({
+      id: '1',
+      type: 'adapter.rewound',
+      changed: ['a.ts'],
+      skipped: 2
+    })
+    expect(rewind).toHaveBeenCalledWith('s', 'c')
+    rewind.mockResolvedValueOnce({ ok: false, error: 'No.' })
+    expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rejected', error: 'No.' })
   })
 
   it('forwards attachments and MCP servers on start and attachments on resume', async () => {

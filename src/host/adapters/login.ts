@@ -192,6 +192,8 @@ export async function detectVendorLogin(
   options: {
     env?: NodeJS.ProcessEnv
     run?: CommandRunner
+    /** Path of the vendor binary to ask, when it is not the one on PATH. */
+    command?: string
   } = {}
 ): Promise<AdapterLoginStatus> {
   const env = options.env ?? process.env
@@ -201,7 +203,7 @@ export async function detectVendorLogin(
 
   const run = options.run ?? runVendorCommand
   const spec = VENDOR_STATUS[provider]
-  const result = await run(spec.command, spec.args, {
+  const result = await run(options.command ?? spec.command, spec.args, {
     timeoutMs: STATUS_TIMEOUT_MS,
     env: envForVendor(provider, env)
   })

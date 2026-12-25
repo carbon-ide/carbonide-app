@@ -16,12 +16,14 @@ import type {
   AdapterEvent,
   AdapterProvider,
   AdapterResumeRequest,
+  AdapterRewindResult,
   AdapterStartRequest,
   PermissionDecision
 } from './adapters'
 import {
   isAdapterControl,
   isAdapterDescriptor,
+  isAdapterEffort,
   isAdapterEvent,
   isAdapterMcpServers,
   isAdapterProvider,
@@ -170,7 +172,9 @@ export type CarbonideApi = {
 export const HOST_MESSAGE = {
   request: 'carbonide.host.request',
   response: 'carbonide.host.response',
-  event: 'carbonide.host.event'
+  event: 'carbonide.host.event',
+  /** Sent to the host process itself, not over its port. */
+  shutdown: 'carbonide.host.shutdown'
 } as const
 
 export type HostRequest =
@@ -196,6 +200,8 @@ export type HostRequest =
       attachments?: AdapterAttachment[]
     }
   | { id: string; type: 'adapter.control'; sessionId: string; control: AdapterControl }
+  | { id: string; type: 'adapter.compact'; sessionId: string }
+  | { id: string; type: 'adapter.rewind'; sessionId: string; checkpointId: string }
   | { id: string; type: 'adapter.cancel'; sessionId: string }
   | {
       id: string
@@ -227,6 +233,7 @@ export type HostResponse =
   | { id: string; type: 'adapter.answered' }
   | { id: string; type: 'adapter.steered' }
   | { id: string; type: 'adapter.controlled' }
+  | ({ id: string; type: 'adapter.rewound' } & AdapterRewindResult)
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
@@ -317,7 +324,10 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       typeof request.prompt === 'string' &&
       isPermissionMode(request.permissionMode) &&
       isAdapterTurnOptions(request) &&
-      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers))
+      // Claude has a fixed set of levels. The other vendors name their own.
+      (request.provider !== 'claude' || request.effort === undefined || isAdapterEffort(request.effort)) &&
+      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers)) &&
+      (request.trustProject === undefined || typeof request.trustProject === 'boolean')
     )
   }
   if (request.type === 'adapter.resume') {
@@ -339,8 +349,16 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
   if (request.type === 'adapter.control') {
     return typeof request.sessionId === 'string' && request.sessionId.length > 0 && isAdapterControl(request.control)
   }
-  if (request.type === 'adapter.cancel') {
+  if (request.type === 'adapter.cancel' || request.type === 'adapter.compact') {
     return typeof request.sessionId === 'string' && request.sessionId.length > 0
+  }
+  if (request.type === 'adapter.rewind') {
+    return (
+      typeof request.sessionId === 'string' &&
+      request.sessionId.length > 0 &&
+      typeof request.checkpointId === 'string' &&
+      request.checkpointId.length > 0
+    )
   }
   if (request.type === 'adapter.permission') {
     return (
