@@ -33,7 +33,7 @@ import {
   gitSignature,
   type FileVersion
 } from './git'
-import { readAllBriefs, updateBriefDoc, type StoredBriefs } from './store'
+import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type StoredBriefs } from './store'
 
 const CLEANUP_DELAY_MS = 30000
 const GIT_POLL_MS = 1000
@@ -198,7 +198,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
     const notices: string[] = []
     clearTimeout(cleanupTimer)
-    const lost = graphLoaded && !(await gitBusy()) ? findLost(stored, graph, readSource) : []
+    const mayWrite = graphLoaded && !(await gitBusy()) && !closed
+    if (mayWrite && followCase(stored, graph, notices)) {
+      stored = readAllBriefs(root)
+    }
+    const lost = mayWrite ? findLost(stored, graph, readSource) : []
     if (lost.length > 0) {
       const moves = await findMoves(lost, stored, graph, readSource, committed)
       // Git can start an operation at any time, so look again right before writing.
@@ -311,6 +315,34 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       marks.push([id, { status: briefStatus(brief, inputHash), line: brief?.line ?? null }])
     }
     return Object.fromEntries(marks.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+  }
+
+  /**
+   * A disk that ignores case still finds a file by its old name after a rename that only changes
+   * case. Its briefs are not lost then, but the brief file needs the new name too.
+   */
+  function followCase(stored: StoredBriefs, graph: GraphIndex, notices: string[]): boolean {
+    const unlisted = [...stored.docs.values()].flatMap(({ target }) =>
+      target.kind === 'file' && !graph.files.has(target.path) ? [target] : []
+    )
+    if (unlisted.length === 0) {
+      return false
+    }
+    let renamed = false
+    const listed = new Map([...graph.files.keys()].map((path) => [path.toLowerCase(), path]))
+    for (const from of unlisted) {
+      const path = listed.get(from.path.toLowerCase())
+      if (!path || !isSameFile(join(root, from.path), join(root, path))) {
+        continue
+      }
+      const result = renameBriefCase(root, from, { kind: 'file', path })
+      if (result.ok) {
+        renamed = true
+      } else {
+        notices.push(result.error)
+      }
+    }
+    return renamed
   }
 
   /** Briefs whose file, symbol or group is really gone. The disk decides, because the graph can be older. */

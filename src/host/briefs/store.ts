@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -134,6 +135,47 @@ export function updateBriefDoc(
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'unknown error'
     return { ok: false, error: `${BRIEFS_DIR}/${path} could not be written: ${reason}` }
+  }
+}
+
+/** Renames a brief file whose new path differs only in case. A folder can differ too, so each part is renamed. */
+export function renameBriefCase(root: string, from: BriefTarget, to: BriefTarget): UpdateResult {
+  const [before, after] = [briefPath(from), briefPath(to)]
+  if (!before || !after || before.toLowerCase() !== after.toLowerCase()) {
+    return { ok: false, error: 'That path cannot have briefs.' }
+  }
+  const folder = checkFolders(root, `${BRIEFS_DIR}/${before}`.split('/').slice(0, -1))
+  if (folder.status === 'refused') {
+    return { ok: false, error: `${folder.path} ${folder.error}.` }
+  }
+  const names = after.split('/')
+  let parent = join(root, BRIEFS_DIR)
+  try {
+    for (const [depth, old] of before.split('/').entries()) {
+      const name = names[depth] ?? old
+      if (name !== old) {
+        // On a disk that knows case, the other name can be another file. That one must stay.
+        if (existsSync(join(parent, name)) && !isSameFile(join(parent, old), join(parent, name))) {
+          return { ok: false, error: `${BRIEFS_DIR}/${after} already exists.` }
+        }
+        renameSync(join(parent, old), join(parent, name))
+      }
+      parent = join(parent, name)
+    }
+    return { ok: true, changed: true }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error'
+    return { ok: false, error: `${BRIEFS_DIR}/${before} could not be renamed: ${reason}` }
+  }
+}
+
+/** Two paths that lead to one file, as names in other case do on a disk that ignores case. */
+export function isSameFile(left: string, right: string): boolean {
+  try {
+    const [first, second] = [left, right].map((path) => lstatSync(path, { bigint: true }))
+    return !!first && !!second && first.ino !== 0n && first.ino === second.ino && first.dev === second.dev
+  } catch {
+    return false
   }
 }
 

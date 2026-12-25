@@ -1,6 +1,8 @@
 import {
   chmodSync,
   existsSync,
+  linkSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -50,7 +52,11 @@ afterEach(() => {
   }
 })
 
-async function open(root: string, cleanupDelayMs = 60000): Promise<Opened> {
+async function open(
+  root: string,
+  cleanupDelayMs = 60000,
+  change: (graph: Graph) => Graph = (graph) => graph
+): Promise<Opened> {
   let shown: { graph: Graph; unreadable: string[] } | null = null
   const updates: BriefSnapshot[] = []
   const index = createBriefIndex({
@@ -68,7 +74,7 @@ async function open(root: string, cleanupDelayMs = 60000): Promise<Opened> {
     if (!loaded.ok) {
       throw new Error(loaded.error)
     }
-    shown = loaded
+    shown = { ...loaded, graph: change(loaded.graph) }
     await index.refresh(true)
   }
   await reload()
@@ -329,6 +335,47 @@ describe('moving briefs', () => {
       expect(index.snapshot()?.briefs[renamed]).toEqual({ status: 'current', line: 'Says hi' })
       expect(read(root, briefFile(GREET_PATH))).not.toContain('"greet"')
     }
+  })
+
+  it('follows a rename that only changes case on a disk that ignores case', async () => {
+    const button = 'export function Button() { return null }\n'
+    const root = makeProject({ 'components/button.tsx': button })
+    writeBriefs(root, 'components/button.tsx', { symbols: { Button: { line: 'A button' } } })
+    let renamed = false
+    // A second name for one file stands in for such a disk. The graph lists only the real name.
+    const index = await open(root, 0, (graph) => ({
+      ...graph,
+      nodes: graph.nodes.filter((node) => !renamed || node.file !== 'components/button.tsx')
+    }))
+    renamed = true
+    if (existsSync(join(root, 'Components'))) {
+      renameSync(join(root, 'components'), join(root, 'Components'))
+      renameSync(join(root, 'Components/button.tsx'), join(root, 'Components/Button.tsx'))
+    } else {
+      mkdirSync(join(root, 'Components'))
+      linkSync(join(root, 'components/button.tsx'), join(root, 'Components/Button.tsx'))
+    }
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:Components/Button.tsx::Button:0']).toEqual({
+      status: 'current',
+      line: 'A button'
+    })
+    expect(readdirSync(join(root, '.carbon/briefs/files'))).toEqual(['Components'])
+    expect(readdirSync(join(root, '.carbon/briefs/files/Components'))).toEqual(['Button.tsx.json'])
+  })
+
+  it('leaves two files alone whose names differ only in case', async (context) => {
+    const root = makeProject({ 'lib/Greet.ts': 'export function other() { return 1 }\n' })
+    if (read(root, GREET_PATH) !== GREET) {
+      // This disk ignores case, so there is only one file.
+      context.skip()
+    }
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root)
+    rmSync(join(root, GREET_PATH))
+    await index.reload()
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(true)
+    expect(index.status('file:lib/Greet.ts')).toBe('missing')
   })
 
   it('moves nothing when two places match', async () => {
