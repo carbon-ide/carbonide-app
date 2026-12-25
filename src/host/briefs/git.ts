@@ -193,7 +193,24 @@ export async function gitHead(root: string): Promise<string | null> {
  * a hard reset or, with the reftable format, a fetch. `gitHead` tells whether it really moved.
  */
 export function gitHeadStamp(gitDir: string): string {
-  return fileStamps(gitDir, ['logs/HEAD', 'reftable/tables.list'])
+  // `core.logAllRefUpdates` can turn the log off, so HEAD and the branch it names count as well.
+  const head = readText(join(gitDir, 'HEAD'))
+  const branch = /^ref: (refs\/.+)/.exec(head)?.[1]?.trim()
+  // The branches of a worktree are in the main git directory.
+  const commonDir = resolvePath(gitDir, readText(join(gitDir, 'commondir')).trim())
+  return [
+    fileStamps(gitDir, ['logs/HEAD', 'reftable/tables.list']),
+    head.trim(),
+    branch ? fileStamps(commonDir, [branch]) : ''
+  ].join('|')
+}
+
+function readText(file: string): string {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
 }
 
 function fileStamps(gitDir: string, names: readonly string[]): string {
@@ -202,7 +219,7 @@ function fileStamps(gitDir: string, names: readonly string[]): string {
       const stat = statSync(join(gitDir, name))
       return `${stat.mtimeMs}:${stat.size}`
     } catch {
-      // A repository without commits has no log yet, and only one ref format has tables.
+      // The log can be missing, a branch can be packed, and only one ref format has tables.
       return ''
     }
   })

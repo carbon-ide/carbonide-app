@@ -1082,6 +1082,34 @@ describe('git operations', () => {
     })
   }
 
+  for (const place of ['repository', 'worktree'] as const) {
+    it(`sees HEAD move in a ${place} without a reflog`, () => {
+      const main = makeProject()
+      commitAll(main)
+      git(main, 'config', 'core.logAllRefUpdates', 'false')
+      let root = main
+      if (place === 'worktree') {
+        root = join(mkdtempSync(join(tmpdir(), 'carbonide-tree-')), 'tree')
+        git(main, 'worktree', 'add', '-q', '-b', 'tree', root)
+      }
+      const gitDir = git(root, 'rev-parse', '--absolute-git-dir').trim()
+      // Git still adds to a log that exists.
+      rmSync(join(gitDir, 'logs'), { recursive: true, force: true })
+      const stamps = [gitHeadStamp(gitDir)]
+      for (const args of [
+        ['commit', '-q', '--allow-empty', '-m', 'Empty'],
+        ['switch', '-q', '-c', 'next'],
+        ['switch', '-q', '--detach'],
+        ['commit', '-q', '--allow-empty', '-m', 'Detached']
+      ]) {
+        git(root, ...args)
+        stamps.push(gitHeadStamp(gitDir))
+      }
+      expect(existsSync(join(gitDir, 'logs/HEAD'))).toBe(false)
+      expect(new Set(stamps).size).toBe(stamps.length)
+    })
+  }
+
   for (const state of ['a detached HEAD', 'a branch without commits'] as const) {
     it(`marks briefs that were missing all along after a commit on ${state}`, async () => {
       const root = makeProject()
