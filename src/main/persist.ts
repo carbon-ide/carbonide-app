@@ -59,3 +59,10 @@ export function rememberOpenedProject(userDataDir: string, path: string): Carbon
     recentProjects: rememberRecentProject(current.recentProjects, path)
   })
 }
+
+/** Clears the saved project only if it is still `path`. Nothing can be saved between the check and the write. */
+export function forgetLastProject(userDataDir: string, path: string): void {
+  if (readSettings(userDataDir).lastProjectPath === path) {
+    updateSettings(userDataDir, { lastProjectPath: null })
+  }
+}
