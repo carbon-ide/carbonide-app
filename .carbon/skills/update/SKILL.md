@@ -41,6 +41,8 @@ Use only these sources: the code and its comments, the nearest README, docs that
 
 Always use the script. Never edit the JSON in `.carbon/briefs` yourself, because the script works out the hashes and protects lines that a person edited.
 
+Run each command on its own, including git commands. Do not join commands with `&&`, `;` or `|`, because an agent that may run only this script gets the whole line refused.
+
 Run these from the project root, the folder that holds `.carbon`. Write source paths from that root too, in quotes, because names such as `[slug]` mean something to a shell.
 
 1. List the saved briefs:
