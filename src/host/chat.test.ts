@@ -346,9 +346,9 @@ describe('choosing the agent', () => {
     expect(await runs()).toEqual([])
   })
 
-  it('never chooses full access for the user', async () => {
+  it.each(['auto', 'full-access'] as const)('never chooses %s for the user', async (mode) => {
     const agent = scripted(() => undefined)
-    agent.capabilities = () => ({ ...EMPTY_CAPABILITIES, permissionModes: ['full-access'] })
+    agent.capabilities = () => ({ ...EMPTY_CAPABILITIES, permissionModes: [mode] })
     const { send } = await openChat([agent])
     await expect(send('Hello')).resolves.toMatchObject({ ok: false })
     expect(agent.turns).toEqual([])

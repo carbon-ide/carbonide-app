@@ -50,8 +50,11 @@ type Turn = {
 
 type Started = { sessionId: string; runId: string; resuming: boolean; starting: ReturnType<SessionHost['start']> }
 
-/** Edits stay in the run worktree, so the agent may make them unasked. Full access is never chosen for the user. */
-const DEFAULT_MODES: PermissionMode[] = ['accept-edits', 'supervised', 'auto']
+/**
+ * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
+ * the user, so neither it nor full access is chosen for them.
+ */
+const DEFAULT_MODES: PermissionMode[] = ['accept-edits', 'supervised']
 
 /** Events that arrive even when the agent has not answered. */
 const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
