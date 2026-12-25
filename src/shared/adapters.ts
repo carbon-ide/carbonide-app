@@ -230,6 +230,19 @@ export function isAdapterAttachment(value: unknown): value is AdapterAttachment 
   return (attachment.kind === 'image' || attachment.kind === 'file') && isAbsoluteAdapterCwd(attachment.path)
 }
 
+function isLoopbackUrl(value: string): boolean {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname)
+  } catch {
+    return false
+  }
+}
+
+/** Headers often carry credentials, so they may only leave this computer over https. */
+function headersStayPrivate(url: string, headers: Record<string, string>): boolean {
+  return Object.keys(headers).length === 0 || /^https:/i.test(url) || isLoopbackUrl(url)
+}
+
 export function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
   if (!value || typeof value !== 'object') {
     return false
@@ -249,7 +262,8 @@ export function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
   return (
     typeof server.url === 'string' &&
     /^https?:\/\//i.test(server.url) &&
-    (server.headers === undefined || isStringRecord(server.headers))
+    (server.headers === undefined ||
+      (isStringRecord(server.headers) && headersStayPrivate(server.url, server.headers)))
   )
 }
 
