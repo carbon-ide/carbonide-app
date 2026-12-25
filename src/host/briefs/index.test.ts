@@ -1224,7 +1224,7 @@ describe('git operations', () => {
     }
   })
 
-  it('does not mark a group as out of date while some code cannot be read', async (context) => {
+  it('corrects the mark of a group once its code can be read again and the graph reloads', async (context) => {
     if (process.platform === 'win32' || process.getuid?.() === 0) {
       context.skip()
     }
@@ -1239,19 +1239,14 @@ describe('git operations', () => {
     chmodSync(folder, 0)
     try {
       await index.reload()
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      await index.refresh()
       expect(index.status(group)).toBe('stale')
-      expect(index.snapshot()?.marks).not.toContain(group)
+      await waitFor(() => index.snapshot()?.marks.includes(group) === true)
     } finally {
       chmodSync(folder, mode)
     }
     await index.reload()
     expect(index.status(group)).toBe('current')
-
-    rmSync(folder, { recursive: true })
-    await index.reload()
-    await waitFor(() => index.snapshot()?.marks.includes(group) === true)
+    expect(index.snapshot()?.marks).not.toContain(group)
   })
 
   it('marks code that changed before the project opened only once git gives the old version', async () => {

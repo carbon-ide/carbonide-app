@@ -6,7 +6,7 @@ export type MarkPlace = {
   /**
    * `unknown` when the brief file was left alone, so nobody can tell whether there is a brief, or when
    * git failed to give the code the brief was written for, so nobody can tell whether it changed.
-   * `unreadable` when there is a brief, but its code cannot be read now.
+   * `unreadable` when there is a brief, but its file cannot be read now. Groups never have this status.
    */
   status: BriefStatus | 'unknown' | 'unreadable'
   /** The file that has to stay unchanged. A group has none. */
@@ -89,8 +89,7 @@ export function createBriefMarks(quietMs: number): BriefMarks {
             if (before?.marked && before.status === 'stale') {
               marked.add(key)
             }
-            // Only a new graph can tell more about a group, and that comes with an update of its own.
-            wait = path === null ? wait : Math.min(wait ?? Infinity, quietMs)
+            wait = Math.min(wait ?? Infinity, quietMs)
           }
           continue
         }
