@@ -39,6 +39,14 @@ function stubApi(): void {
       }),
       set: vi.fn()
     },
+    agentRun: {
+      start: vi.fn(),
+      stop: vi.fn(),
+      list: vi.fn().mockResolvedValue({ runs: [] }),
+      accept: vi.fn(),
+      discard: vi.fn(),
+      onUpdated: vi.fn().mockReturnValue(() => undefined)
+    },
     app: {
       about: vi.fn()
     }

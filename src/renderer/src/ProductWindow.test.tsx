@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GraphSnapshot } from '../../shared/ipc'
@@ -169,6 +169,14 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         recentProjects: [],
         windowBounds: null
       }))
+    },
+    agentRun: {
+      start: vi.fn(),
+      stop: vi.fn().mockResolvedValue({ ok: true, run: null }),
+      list: vi.fn().mockResolvedValue({ runs: [] }),
+      accept: vi.fn().mockResolvedValue({ ok: true, run: null }),
+      discard: vi.fn().mockResolvedValue({ ok: true, run: null }),
+      onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     app: {
       about: vi.fn()
@@ -868,5 +876,326 @@ describe('ProductWindow', () => {
         screen.getByText('project.changed /tmp/mini-next /tmp/mini-next/app/page.tsx')
       ).toBeInTheDocument()
     })
+  })
+
+  it('shows a non-git warning and accept or discard for a finished run', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          projectRoot: '/tmp/plain',
+          canonicalRoot: '/tmp/plain',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-1/workspace',
+          isolation: 'copy',
+          warning:
+            'This folder is not a git repository. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.',
+          status: 'review',
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('not a git repository')
+    expect(screen.getByText('/tmp/plain')).toBeInTheDocument()
+    expect(screen.getByText('Isolated copy: /tmp/carbonide-runs/run-1/workspace')).toBeInTheDocument()
+    expect(screen.getByText('app/page.tsx')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+  })
+
+  it('hides Accept until a run is ready for review and filters other projects', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-running',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-running/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'running',
+          changed: [],
+          changes: []
+        },
+        {
+          id: 'run-other',
+          projectRoot: '/tmp/other',
+          canonicalRoot: '/tmp/other',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-other/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    expect(review).toHaveTextContent('/tmp/mini-next')
+    expect(review).toHaveTextContent('Stop')
+    expect(review).not.toHaveTextContent('Accept')
+    expect(screen.queryByText('/tmp/other')).not.toBeInTheDocument()
+    await user.click(within(review).getByRole('button', { name: 'Stop' }))
+    expect(window.carbonide.agentRun.stop).toHaveBeenCalledWith('run-running')
+  })
+
+  it('shows Accept when the host publishes a run that is ready for review', async () => {
+    stubApi()
+    let publish: ((list: { runs: Array<Record<string, unknown>> }) => void) | undefined
+    window.carbonide.agentRun.onUpdated = vi.fn().mockImplementation((listener) => {
+      publish = listener
+      return () => undefined
+    })
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-running',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-running/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'running',
+          changed: [],
+          changes: []
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    expect(review).toHaveTextContent('Stop')
+    expect(review).not.toHaveTextContent('Accept')
+    act(() => {
+      publish?.({
+        runs: [
+          {
+            id: 'run-running',
+            projectRoot: '/tmp/mini-next',
+            canonicalRoot: '/tmp/mini-next',
+            settled: null,
+            cwd: '/tmp/carbonide-runs/run-running/workspace',
+            isolation: 'worktree',
+            warning: null,
+            status: 'review',
+            changed: ['app/page.tsx'],
+            changes: [{ path: 'app/page.tsx', kind: 'edited' }]
+          }
+        ]
+      })
+    })
+    expect(await screen.findByRole('button', { name: 'Accept' })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Agent run review' })).queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+  })
+
+  it('does not list agent runs again on each heartbeat', async () => {
+    const api = stubApi()
+    render(<ProductWindow />)
+    await waitFor(() => {
+      expect(window.carbonide.agentRun.list).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      api.emitHeartbeat(3)
+    })
+    expect(window.carbonide.agentRun.list).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a refused stop, accept, or discard error and ignores a second accept click', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          projectRoot: '/tmp/plain',
+          canonicalRoot: '/tmp/plain',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-1/workspace',
+          isolation: 'copy',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'deleted' }]
+        }
+      ]
+    })
+    let finishAccept: ((result: { ok: false; error: string }) => void) | undefined
+    window.carbonide.agentRun.accept = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishAccept = resolve
+        })
+    )
+    window.carbonide.agentRun.discard = vi.fn().mockResolvedValue({
+      ok: false,
+      error: 'That agent run is not available.'
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+
+    expect(await screen.findByText('deleted app/page.tsx')).toBeInTheDocument()
+    const accept = await screen.findByRole('button', { name: 'Accept' })
+    await user.click(accept)
+    expect(accept).toBeDisabled()
+    await user.click(accept)
+    expect(window.carbonide.agentRun.accept).toHaveBeenCalledTimes(1)
+    finishAccept?.({ ok: false, error: 'The open project changed app/page.tsx while this run was isolated.' })
+    expect(await screen.findByText('The open project changed app/page.tsx while this run was isolated.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(await screen.findByText('That agent run is not available.')).toBeInTheDocument()
+  })
+
+  it('shows a refused stop error', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-running',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-running/workspace',
+          isolation: 'worktree',
+          warning: null,
+          status: 'running',
+          changed: [],
+          changes: []
+        }
+      ]
+    })
+    window.carbonide.agentRun.stop = vi.fn().mockResolvedValue({
+      ok: false,
+      error: 'The isolated copy could not be read.'
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    await user.click(within(review).getByRole('button', { name: 'Stop' }))
+    expect(await screen.findByText('The isolated copy could not be read.')).toBeInTheDocument()
+  })
+
+  it('keeps each run busy on its own and clears a stop error after a later success', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-a',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-a/tree',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
+        },
+        {
+          id: 'run-b',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-b/tree',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/other.tsx'],
+          changes: [{ path: 'app/other.tsx', kind: 'edited' }]
+        }
+      ]
+    })
+    let finishAccept: ((result: { ok: true; run: null }) => void) | undefined
+    window.carbonide.agentRun.accept = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishAccept = resolve
+        })
+    )
+    window.carbonide.agentRun.discard = vi.fn().mockResolvedValue({ ok: true, run: null })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+
+    const reviews = await screen.findAllByRole('region', { name: 'Agent run review' })
+    const acceptA = within(reviews[0]!).getByRole('button', { name: 'Accept' })
+    await user.click(acceptA)
+    expect(acceptA).toBeDisabled()
+    await user.click(within(reviews[1]!).getByRole('button', { name: 'Discard' }))
+    expect(acceptA).toBeDisabled()
+    finishAccept?.({ ok: true, run: null })
+    await waitFor(() => {
+      expect(acceptA).not.toBeDisabled()
+    })
+  })
+
+  it('shows a run whose canonical path matches the open project', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-link',
+          projectRoot: '/tmp/linked-app',
+          canonicalRoot: '/tmp/mini-next',
+          settled: null,
+          cwd: '/tmp/carbonide-runs/run-link/tree',
+          isolation: 'worktree',
+          warning: null,
+          status: 'review',
+          changed: ['app/page.tsx'],
+          changes: [{ path: 'app/page.tsx', kind: 'edited' }]
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    expect(await screen.findByRole('region', { name: 'Agent run review' })).toHaveTextContent('/tmp/linked-app')
+  })
+
+  it('offers only removing the copy after a discard could not delete it', async () => {
+    stubApi()
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-settled',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          settled: 'discarded',
+          cwd: '/tmp/carbonide-runs/run-settled/tree',
+          isolation: 'worktree',
+          warning: 'This run was discarded. The isolated copy still needs to be removed.',
+          status: 'review',
+          changed: [],
+          changes: []
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    const review = await screen.findByRole('region', { name: 'Agent run review' })
+    expect(review).toHaveTextContent('Remove copy')
+    expect(review).not.toHaveTextContent('Accept')
+    expect(review).not.toHaveTextContent('Stop')
+    expect(review).not.toHaveTextContent('Discard')
+    await user.click(screen.getByRole('button', { name: 'Remove copy' }))
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled')
   })
 })

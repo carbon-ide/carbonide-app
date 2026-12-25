@@ -14,13 +14,28 @@ import {
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
 import { readSettings, updateSettings } from './persist'
+import { reopenWindowOnSecondInstance } from './second-instance'
 import { createMainWindowOptions } from './window'
 
 let mainWindow: BrowserWindow | null = null
+const singleInstance = app.requestSingleInstanceLock()
+
+if (!singleInstance) {
+  app.quit()
+}
+
+app.on('second-instance', () => {
+  void app.whenReady().then(() => {
+    reopenWindowOnSecondInstance({
+      getWindow: () => mainWindow,
+      createWindow
+    })
+  })
+})
 
 const host = createHostRuntime({
   fork: () =>
-    forkUtilityHost(hostModulePath, {
+    forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath
     })
@@ -130,6 +145,9 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  if (!singleInstance) {
+    return
+  }
   host.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
@@ -145,6 +163,9 @@ app.whenReady().then(() => {
   })
   host.onBriefsUpdated((snapshot) => {
     broadcastToWindows(IPC_CHANNELS.briefsUpdated, snapshot)
+  })
+  host.onAgentRunsUpdated((list) => {
+    broadcastToWindows(IPC_CHANNELS.agentRunUpdated, list)
   })
 
   registerIpc({

@@ -39,7 +39,13 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       onGraphUpdated: () => undefined,
       onGraphFailed: () => undefined,
       getBriefs: async () => null,
-      onBriefsUpdated: () => undefined
+      onBriefsUpdated: () => undefined,
+      startAgentRun: async () => ({ ok: false, error: 'Open a project before starting an agent run.' }),
+      stopAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
+      listAgentRuns: async () => ({ runs: [] }),
+      acceptAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
+      discardAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
+      onAgentRunsUpdated: () => undefined
     }
   }
 }
@@ -175,6 +181,53 @@ describe('layout IPC', () => {
     })
     await expect(layoutGet?.({}, root)).resolves.toMatchObject({
       canvases: { app: { 'cap:pages': [4, 5] } }
+    })
+  })
+})
+
+describe('agent run IPC', () => {
+  it('rejects an empty run id and returns a host failure instead of throwing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-agent-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    const stopAgentRun = vi.fn()
+    const acceptAgentRun = vi.fn()
+    const discardAgentRun = vi.fn()
+    context.host.stopAgentRun = stopAgentRun
+    context.host.acceptAgentRun = acceptAgentRun
+    context.host.discardAgentRun = discardAgentRun
+    context.host.listAgentRuns = async () => {
+      throw new Error('The host exited')
+    }
+    handlers.clear()
+    registerIpc(context)
+
+    await expect(handlers.get(IPC_CHANNELS.agentRunStop)?.({}, '')).resolves.toEqual({
+      ok: false,
+      error: 'That agent run is not available.'
+    })
+    await expect(handlers.get(IPC_CHANNELS.agentRunAccept)?.({}, 12)).resolves.toEqual({
+      ok: false,
+      error: 'That agent run is not available.'
+    })
+    expect(stopAgentRun).not.toHaveBeenCalled()
+    expect(acceptAgentRun).not.toHaveBeenCalled()
+
+    context.host.stopAgentRun = async () => {
+      throw new Error('The host exited')
+    }
+    context.host.discardAgentRun = async () => {
+      throw new Error('The host exited')
+    }
+    handlers.clear()
+    registerIpc(context)
+    await expect(handlers.get(IPC_CHANNELS.agentRunStop)?.({}, 'run-1')).resolves.toEqual({
+      ok: false,
+      error: 'The host exited'
+    })
+    await expect(handlers.get(IPC_CHANNELS.agentRunList)?.({})).resolves.toEqual({ runs: [] })
+    await expect(handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1')).resolves.toEqual({
+      ok: false,
+      error: 'The host exited'
     })
   })
 })

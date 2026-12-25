@@ -3,6 +3,13 @@ import { isBriefSnapshot, type BriefSnapshot } from './briefs'
 import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
+  AgentRunActionResult,
+  AgentRunList,
+  AgentRunSnapshot,
+  AgentRunStartResult
+} from './agent-runs'
+import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
+import type {
   AdapterDescriptor,
   AdapterEvent,
   AdapterProvider,
@@ -19,6 +26,8 @@ import {
 } from './adapters'
 
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
+export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
+export { isAgentRunList, isAgentRunSnapshot }
 export type {
   AdapterDescriptor,
   AdapterEvent,
@@ -52,7 +61,13 @@ export const IPC_CHANNELS = {
   recentsGet: 'carbonide:recents:get',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
-  appAbout: 'carbonide:app:about'
+  appAbout: 'carbonide:app:about',
+  agentRunStart: 'carbonide:agent-run:start',
+  agentRunStop: 'carbonide:agent-run:stop',
+  agentRunList: 'carbonide:agent-run:list',
+  agentRunAccept: 'carbonide:agent-run:accept',
+  agentRunDiscard: 'carbonide:agent-run:discard',
+  agentRunUpdated: 'carbonide:agent-run:updated'
 } as const
 
 export type ThemeName = 'graphite' | 'docs'
@@ -134,6 +149,14 @@ export type CarbonideApi = {
     get: () => Promise<CarbonideSettings>
     set: (patch: SettingsPatch) => Promise<CarbonideSettings>
   }
+  agentRun: {
+    start: () => Promise<AgentRunStartResult>
+    stop: (runId: string) => Promise<AgentRunActionResult>
+    list: () => Promise<AgentRunList>
+    accept: (runId: string) => Promise<AgentRunActionResult>
+    discard: (runId: string) => Promise<AgentRunActionResult>
+    onUpdated: (listener: (list: AgentRunList) => void) => () => void
+  }
   app: {
     about: () => Promise<void>
   }
@@ -152,6 +175,11 @@ export type HostRequest =
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
   | { id: string; type: 'briefs.get' }
+  | { id: string; type: 'agent-run.start' }
+  | { id: string; type: 'agent-run.stop'; runId: string }
+  | { id: string; type: 'agent-run.list' }
+  | { id: string; type: 'agent-run.accept'; runId: string }
+  | { id: string; type: 'agent-run.discard'; runId: string }
   | { id: string; type: 'adapter.list' }
   | {
       id: string
@@ -181,6 +209,12 @@ export type HostResponse =
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
+  | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
+  | { id: string; type: 'agent-run.rejected'; error: string }
+  | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[] }
+  | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
+  | { id: string; type: 'agent-run.accepted'; changed: string[] }
+  | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -193,6 +227,7 @@ export type HostEvent =
   | { type: 'graph.updated'; payload: GraphSnapshot }
   | { type: 'graph.failed'; payload: GraphFailedEvent }
   | { type: 'briefs.updated'; payload: BriefSnapshot }
+  | { type: 'agent-run.updated'; payload: AgentRunList }
   | { type: 'adapter.event'; payload: AdapterEvent }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
@@ -244,6 +279,10 @@ export function isGraphFailedEvent(value: unknown): value is GraphFailedEvent {
 }
 
 export { isBriefSnapshot, isGraphSnapshot, isLayoutPositions }
+
+export function isAgentRunId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
 
 export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')

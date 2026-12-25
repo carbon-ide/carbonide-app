@@ -3,11 +3,15 @@ import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
   isBriefSnapshot,
+  isAgentRunList,
   isGraphFailedEvent,
   isGraphSnapshot,
   isHeartbeatPayload,
   isProjectChangedEvent,
   type BriefSnapshot,
+  type AgentRunActionResult,
+  type AgentRunList,
+  type AgentRunStartResult,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -40,6 +44,12 @@ export type HostRuntime = {
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
+  startAgentRun: () => Promise<AgentRunStartResult>
+  stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
+  listAgentRuns: () => Promise<AgentRunList>
+  acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
+  discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
+  onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
 }
 
 type Pending = {
@@ -49,6 +59,7 @@ type Pending = {
 
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
+const AGENT_RUN_TIMEOUT_MS = 240000
 
 export function createHostRuntime(options: {
   fork: () => HostChild
@@ -66,6 +77,7 @@ export function createHostRuntime(options: {
   const graphUpdatedListeners = new Set<(snapshot: GraphSnapshot) => void>()
   const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
   const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
+  const agentRunListeners = new Set<(list: AgentRunList) => void>()
 
   const createChannel =
     options.createChannel ??
@@ -112,6 +124,11 @@ export function createHostRuntime(options: {
       }
       if (event?.type === 'briefs.updated' && isBriefSnapshot(event.payload)) {
         for (const listener of briefsUpdatedListeners) {
+          listener(event.payload)
+        }
+      }
+      if (event?.type === 'agent-run.updated' && isAgentRunList(event.payload)) {
+        for (const listener of agentRunListeners) {
           listener(event.payload)
         }
       }
@@ -167,6 +184,15 @@ export function createHostRuntime(options: {
   function timeoutFor(type: HostRequest['type']): number {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
+    }
+    if (
+      type === 'agent-run.start' ||
+      type === 'agent-run.list' ||
+      type === 'agent-run.accept' ||
+      type === 'agent-run.discard' ||
+      type === 'agent-run.stop'
+    ) {
+      return AGENT_RUN_TIMEOUT_MS
     }
     return REQUEST_TIMEOUT_MS
   }
@@ -288,14 +314,68 @@ export function createHostRuntime(options: {
     },
     onBriefsUpdated: (listener) => {
       briefsUpdatedListeners.add(listener)
+    },
+    startAgentRun: async () => {
+      const response = await request({ id: randomUUID(), type: 'agent-run.start' })
+      if (response.type === 'agent-run.started') {
+        return { ok: true, run: response.run }
+      }
+      if (response.type === 'agent-run.rejected') {
+        return { ok: false, error: response.error }
+      }
+      return { ok: false, error: 'The host could not start the agent run.' }
+    },
+    stopAgentRun: async (runId) => {
+      const response = await request({ id: randomUUID(), type: 'agent-run.stop', runId })
+      if (response.type === 'agent-run.updated') {
+        return { ok: true, run: response.run }
+      }
+      if (response.type === 'agent-run.rejected') {
+        return { ok: false, error: response.error }
+      }
+      return { ok: false, error: 'The host could not stop the agent run.' }
+    },
+    listAgentRuns: async () => {
+      const response = await request({ id: randomUUID(), type: 'agent-run.list' })
+      if (response.type === 'agent-run.state') {
+        return { runs: response.runs }
+      }
+      return { runs: [] }
+    },
+    acceptAgentRun: async (runId) => {
+      const response = await request({ id: randomUUID(), type: 'agent-run.accept', runId })
+      if (response.type === 'agent-run.accepted') {
+        return { ok: true, run: null }
+      }
+      if (response.type === 'agent-run.rejected') {
+        return { ok: false, error: response.error }
+      }
+      return { ok: false, error: 'The host could not accept the agent run.' }
+    },
+    discardAgentRun: async (runId) => {
+      const response = await request({ id: randomUUID(), type: 'agent-run.discard', runId })
+      if (response.type === 'agent-run.discarded') {
+        return { ok: true, run: null }
+      }
+      if (response.type === 'agent-run.rejected') {
+        return { ok: false, error: response.error }
+      }
+      return { ok: false, error: 'The host could not discard the agent run.' }
+    },
+    onAgentRunsUpdated: (listener) => {
+      agentRunListeners.add(listener)
     }
   }
 }
 
-export function forkUtilityHost(modulePath: string, env: NodeJS.ProcessEnv = process.env): UtilityProcess {
+export function forkUtilityHost(
+  modulePath: string,
+  runsDir?: string,
+  env: NodeJS.ProcessEnv = process.env
+): UtilityProcess {
   return utilityProcess.fork(modulePath, [], {
     serviceName: 'Carbonide Host',
     stdio: 'pipe',
-    env
+    env: runsDir ? { ...env, CARBONIDE_AGENT_RUNS_DIR: runsDir } : env
   })
 }

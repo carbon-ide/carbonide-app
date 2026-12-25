@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostResponse } from '../shared/ipc'
 import { loadCompiledProject } from './compilers'
@@ -57,6 +58,7 @@ function createRecorder(): {
   responses: HostResponse[]
   changes: Array<{ root: string; paths: string[] }>
   failures: Array<{ root: string; error: string }>
+  runUpdates: Array<{ runs: Array<{ id: string; status: string; projectRoot: string }> }>
   adapterEvents: AdapterEvent[]
   post: (request: { id: string; type: string; path?: string }) => void
 } {
@@ -64,6 +66,7 @@ function createRecorder(): {
   const responses: HostResponse[] = []
   const changes: Array<{ root: string; paths: string[] }> = []
   const failures: Array<{ root: string; error: string }> = []
+  const runUpdates: Array<{ runs: Array<{ id: string; status: string; projectRoot: string }> }> = []
   const adapterEvents: AdapterEvent[] = []
   let listener: ((event: { data: unknown }) => void) | undefined
   const port: HostPort = {
@@ -86,6 +89,9 @@ function createRecorder(): {
       if (envelope.event?.type === 'project.changed') {
         changes.push(envelope.event.payload)
       }
+      if (envelope.event?.type === 'agent-run.updated') {
+        runUpdates.push(envelope.event.payload)
+      }
       if (envelope.event?.type === 'adapter.event') {
         adapterEvents.push(envelope.event.payload)
       }
@@ -97,6 +103,7 @@ function createRecorder(): {
     responses,
     changes,
     failures,
+    runUpdates,
     adapterEvents,
     post: (request) => {
       listener?.({ data: { type: HOST_MESSAGE.request, request } })
@@ -1814,6 +1821,256 @@ describe('host graph loads', () => {
     expect(recorder.snapshots.at(-1)?.root).toBe(second)
   })
 })
+
+describe('agent run isolation', () => {
+  it('keeps the open project graph unchanged until accept', async () => {
+    const root = writeNextApp('one')
+    execFileSync('git', ['init'], { cwd: root })
+    execFileSync('git', ['config', 'user.email', 'carbonide@example.com'], { cwd: root })
+    execFileSync('git', ['config', 'user.name', 'Carbonide'], { cwd: root })
+    execFileSync('git', ['add', '.'], { cwd: root })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root })
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    expect(recorder.runUpdates.length).toBeGreaterThan(0)
+    const updatesBeforeOpen = recorder.runUpdates.length
+    await host.handleRequest({ id: 'open-run', type: 'project.open', path: root })
+    expect(recorder.runUpdates.length).toBeGreaterThan(updatesBeforeOpen)
+    const before = recorder.snapshots.at(-1)?.generation
+    await host.handleRequest({ id: 'start-run', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.type === 'agent-run.started')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    expect(recorder.runUpdates.at(-1)?.runs).toContainEqual(
+      expect.objectContaining({ id: started.run.id, status: 'running' })
+    )
+    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function two() { return null }\n')
+    expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('one')
+    expect(recorder.snapshots.at(-1)?.generation).toBe(before)
+
+    await host.handleRequest({ id: 'stop-run', type: 'agent-run.stop', runId: started.run.id })
+    expect(recorder.responses).toContainEqual(expect.objectContaining({ id: 'stop-run', type: 'agent-run.updated' }))
+    expect(recorder.runUpdates.at(-1)?.runs).toContainEqual(
+      expect.objectContaining({ id: started.run.id, status: 'review' })
+    )
+    await host.handleRequest({ id: 'accept-run', type: 'agent-run.accept', runId: started.run.id })
+    expect(recorder.responses).toContainEqual({
+      id: 'accept-run',
+      type: 'agent-run.accepted',
+      changed: ['app/page.tsx']
+    })
+    expect(readFileSync(join(root, 'app/page.tsx'), 'utf8')).toContain('two')
+    expect(recorder.runUpdates.at(-1)?.runs ?? []).toEqual([])
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() =>
+      Boolean(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'two'))
+    )
+  })
+
+  it('replies with agent-run.rejected when accept throws', async () => {
+    const root = writeNextApp('throw')
+    const host = createHostRuntime({
+      watch: silentWatch,
+      agentRuns: {
+        start: () => ({
+          ok: true,
+          run: {
+            id: 'run-throw',
+            projectRoot: root,
+            cwd: root,
+            isolation: 'copy',
+            warning: null,
+            status: 'review',
+            changed: [],
+            changes: [],
+            canonicalRoot: root,
+            settled: null
+          }
+        }),
+        stop: () => ({ ok: false, error: 'unused' }),
+        list: () => [],
+        accept: () => {
+          throw new Error('The isolated edits could not be applied.')
+        },
+        discard: () => ({ ok: false, error: 'unused' })
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open-throw', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'accept-throw', type: 'agent-run.accept', runId: 'run-throw' })
+    expect(recorder.responses).toContainEqual({
+      id: 'accept-throw',
+      type: 'agent-run.rejected',
+      error: 'The isolated edits could not be applied.'
+    })
+  })
+
+  it('lists and discards a run, and refuses start when no project is open', async () => {
+    const root = writeNextApp('list')
+    execFileSync('git', ['init'], { cwd: root })
+    execFileSync('git', ['config', 'user.email', 'carbonide@example.com'], { cwd: root })
+    execFileSync('git', ['config', 'user.name', 'Carbonide'], { cwd: root })
+    execFileSync('git', ['add', '.'], { cwd: root })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root })
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'start-closed', type: 'agent-run.start' })
+    expect(recorder.responses).toContainEqual({
+      id: 'start-closed',
+      type: 'agent-run.rejected',
+      error: 'Open a project before starting an agent run.'
+    })
+
+    await host.handleRequest({ id: 'open-list', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'start-list', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-list')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    await host.handleRequest({ id: 'list-runs', type: 'agent-run.list' })
+    const listed = recorder.responses.find((response) => response.id === 'list-runs')
+    expect(listed?.type).toBe('agent-run.state')
+    if (listed?.type === 'agent-run.state') {
+      expect(listed.runs.map((run) => run.id)).toContain(started.run.id)
+    }
+    expect(recorder.runUpdates.at(-1)?.runs).toContainEqual(
+      expect.objectContaining({ id: started.run.id, status: 'running' })
+    )
+    await host.handleRequest({ id: 'discard-list', type: 'agent-run.discard', runId: started.run.id })
+    expect(recorder.responses).toContainEqual({ id: 'discard-list', type: 'agent-run.discarded' })
+    expect(recorder.runUpdates.at(-1)?.runs ?? []).toEqual([])
+    await host.handleRequest({ id: 'list-empty', type: 'agent-run.list' })
+    const empty = recorder.responses.find((response) => response.id === 'list-empty')
+    expect(empty?.type).toBe('agent-run.state')
+    if (empty?.type === 'agent-run.state') {
+      expect(empty.runs).toEqual([])
+    }
+  })
+
+  it('refuses to stop or discard a run while another project is open', async () => {
+    const root = writeNextApp('run-owner')
+    const other = writeNextApp('run-other')
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open-owner', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'start-owner', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-owner')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    const runId = started.run.id
+    await host.handleRequest({ id: 'open-other', type: 'project.open', path: other })
+    await host.handleRequest({ id: 'stop-other', type: 'agent-run.stop', runId })
+    await host.handleRequest({ id: 'discard-other', type: 'agent-run.discard', runId })
+    for (const id of ['stop-other', 'discard-other']) {
+      expect(recorder.responses).toContainEqual(expect.objectContaining({ id, type: 'agent-run.rejected' }))
+    }
+    expect(readFileSync(join(started.run.cwd, 'app/page.tsx'), 'utf8')).toContain('run-owner')
+
+    await host.handleRequest({ id: 'close-other', type: 'project.close' })
+    await host.handleRequest({ id: 'discard-closed', type: 'agent-run.discard', runId })
+    expect(recorder.responses).toContainEqual({ id: 'discard-closed', type: 'agent-run.discarded' })
+  })
+
+  it('keeps a run on the open project when that project is opened through a symlink', async (context) => {
+    const root = writeNextApp('symlink-run')
+    execFileSync('git', ['init'], { cwd: root })
+    execFileSync('git', ['config', 'user.email', 'carbonide@example.com'], { cwd: root })
+    execFileSync('git', ['config', 'user.name', 'Carbonide'], { cwd: root })
+    execFileSync('git', ['add', '.'], { cwd: root })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: root })
+    const linkParent = mkdtempSync(join(tmpdir(), 'carbonide-host-link-'))
+    const link = join(linkParent, 'project')
+    try {
+      symlinkSync(root, link)
+    } catch (error) {
+      skipWithoutSymlinks(context, error)
+    }
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open-real', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'start-link', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-link')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    expect(started.run.projectRoot).toBe(root)
+    await host.handleRequest({ id: 'open-link', type: 'project.open', path: link })
+    const published = recorder.runUpdates.at(-1)?.runs.find((run) => run.id === started.run.id)
+    expect(published?.projectRoot).toBe(link)
+    expect(realpathSync(published?.projectRoot ?? '')).toBe(realpathSync(root))
+    await host.handleRequest({ id: 'discard-link', type: 'agent-run.discard', runId: started.run.id })
+  })
+
+  it('refuses to stop or discard a run after its link is pointed at another project', async (context) => {
+    const first = writeNextApp('retarget-first')
+    const second = writeNextApp('retarget-second')
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')
+    try {
+      symlinkSync(first, link)
+    } catch (error) {
+      skipWithoutSymlinks(context, error)
+    }
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: silentWatch, runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open-first', type: 'project.open', path: link })
+    await host.handleRequest({ id: 'start-first', type: 'agent-run.start' })
+    const started = recorder.responses.find((response) => response.id === 'start-first')
+    expect(started?.type).toBe('agent-run.started')
+    if (started?.type !== 'agent-run.started') {
+      return
+    }
+    const runId = started.run.id
+    unlinkSync(link)
+    symlinkSync(second, link)
+    await host.handleRequest({ id: 'open-second', type: 'project.open', path: link })
+    const published = recorder.runUpdates.at(-1)?.runs.find((run) => run.id === runId)
+    expect(published?.projectRoot).toBe(realpathSync(first))
+    await host.handleRequest({ id: 'stop-second', type: 'agent-run.stop', runId })
+    await host.handleRequest({ id: 'discard-second', type: 'agent-run.discard', runId })
+    for (const id of ['stop-second', 'discard-second']) {
+      expect(recorder.responses).toContainEqual(expect.objectContaining({ id, type: 'agent-run.rejected' }))
+    }
+    expect(readFileSync(join(started.run.cwd, 'app/page.tsx'), 'utf8')).toContain('retarget-first')
+    await host.handleRequest({ id: 'open-owner', type: 'project.open', path: first })
+    await host.handleRequest({ id: 'discard-owner', type: 'agent-run.discard', runId })
+    expect(recorder.responses).toContainEqual({ id: 'discard-owner', type: 'agent-run.discarded' })
+  })
+})
+
+// Windows refuses links without Developer Mode, and some filesystems do not support them.
+function skipWithoutSymlinks(context: TestContext, error: unknown): never {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+  if (['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(code)) {
+    context.skip('This system cannot create symbolic links.')
+  }
+  throw error
+}
 
 async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
   const start = Date.now()
