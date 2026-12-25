@@ -237,13 +237,18 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+/** Also takes a Windows network path, such as `\\server\share\shot.png`. */
+function isAbsoluteAttachmentPath(value: unknown): boolean {
+  return isAbsoluteAdapterCwd(value) || (typeof value === 'string' && /^\\\\[^\\/]+[\\/][^\\/]+/.test(value))
+}
+
 export function isAdapterAttachment(value: unknown): value is AdapterAttachment {
   if (!value || typeof value !== 'object') {
     return false
   }
   const attachment = value as Record<string, unknown>
   if (attachment.data === undefined) {
-    return (attachment.kind === 'image' || attachment.kind === 'file') && isAbsoluteAdapterCwd(attachment.path)
+    return (attachment.kind === 'image' || attachment.kind === 'file') && isAbsoluteAttachmentPath(attachment.path)
   }
   return (
     typeof attachment.name === 'string' &&

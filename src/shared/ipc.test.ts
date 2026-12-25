@@ -85,7 +85,13 @@ describe('isAdapterHostRequest', () => {
         }
       })
     ).toBe(true)
-    expect(isAdapterHostRequest({ ...start, attachments: [{ kind: 'image', path: 'a.png' }] })).toBe(false)
+    const accepts = (path: string): boolean =>
+      isAdapterHostRequest({ ...start, attachments: [{ kind: 'image', path }] })
+    expect(accepts('a.png')).toBe(false)
+    expect(accepts('C:\\shots\\a.png')).toBe(true)
+    expect(accepts('\\\\server\\share\\a.png')).toBe(true)
+    expect(accepts('\\shots\\a.png')).toBe(false)
+    expect(accepts('\\\\server')).toBe(false)
     expect(isAdapterHostRequest({ ...start, mcpServers: { '': { type: 'stdio', command: 'x' } } })).toBe(false)
     expect(isAdapterHostRequest({ ...start, mcpServers: { a: { type: 'http', url: 'file:///x' } } })).toBe(false)
     const steer = { id: '1', type: 'adapter.steer', sessionId: 's', text: 'Also' }
