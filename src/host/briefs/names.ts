@@ -1,0 +1,64 @@
+/**
+ * Checks symbol names for the agents' script, which has no parser. It finds declarations by their
+ * text, so it catches typos, variables and callbacks, but not every nested function. Carbonide's
+ * own names come from `graph/symbols.ts`.
+ */
+
+/** Space and comments. Every part starts differently, so this cannot backtrack for long. */
+const GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n)*`
+const NAME = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*`
+const FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|\(|<|${NAME}${GAP}=>)`
+
+/** Whether the source declares `greet`, `Button.render`, or for `greet#2` at least two of them. */
+export function declaresSymbol(source: string, symbol: string): boolean {
+  const numbered = /^(.+)#([2-9]|[1-9]\d+)$/s.exec(symbol)
+  const base = numbered?.[1] ?? symbol
+  const needed = Number(numbered?.[2] ?? 1)
+  const dot = base.indexOf('.')
+  if (dot === -1) {
+    return isName(base) && count(source, topLevelPatterns(base)) >= needed
+  }
+  const [className, member] = [base.slice(0, dot), base.slice(dot + 1)]
+  return (
+    isName(className) &&
+    member !== '' &&
+    // Carbonide shows no card for a constructor.
+    member !== 'constructor' &&
+    count(source, [classPattern(className)]) > 0 &&
+    count(source, [String.raw`(?<![\p{ID_Continue}$.#])${escape(member)}${GAP}\??${GAP}[<(]`]) >= needed
+  )
+}
+
+function topLevelPatterns(name: string): string[] {
+  const text = exactly(name)
+  const patterns = [
+    String.raw`\bfunction\b${GAP}\*?${GAP}${text}`,
+    classPattern(name),
+    String.raw`\b(?:const|let|var)\b${GAP}${text}${GAP}(?::|${FUNCTION_VALUE})`,
+    String.raw`,${GAP}${text}${GAP}${FUNCTION_VALUE}`
+  ]
+  if (name === 'default') {
+    patterns.push(String.raw`\bexport\b${GAP}default\b${GAP}(?:async\b${GAP})?function\b${GAP}\*?${GAP}[<(]`)
+  }
+  return patterns
+}
+
+function classPattern(name: string): string {
+  return String.raw`\bclass\b${GAP}${exactly(name)}`
+}
+
+function exactly(name: string): string {
+  return String.raw`(?<![\p{ID_Continue}$])${escape(name)}(?![\p{ID_Continue}$])`
+}
+
+function isName(name: string): boolean {
+  return new RegExp(`^${NAME}$`, 'u').test(name)
+}
+
+function count(source: string, patterns: readonly string[]): number {
+  return patterns.reduce((total, pattern) => total + [...source.matchAll(new RegExp(pattern, 'gu'))].length, 0)
+}
+
+function escape(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')
+}

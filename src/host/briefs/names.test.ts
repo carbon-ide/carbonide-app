@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest'
+import { parseFile } from '../graph/parse'
+import { listBriefSymbols } from '../graph/symbols'
+import { declaresSymbol } from './names'
+
+const SOURCE = `
+export default async function () {}
+function greet(name: string): string
+function greet(name: string) { return name }
+export const wave = async (hand: Hand) => hand, nod = function () {}
+const typed: Handler = (event) => event
+let generic = <T,>(value: T) => value
+const /* why */ $odd_1 = one => one
+function* été() {}
+export class Button extends Base {
+  constructor() { super(); this.render() }
+  static render() {}
+  async render<T>(value: T) {}
+  #load() {}
+  'quoted name'() {}
+  [Symbol.iterator]() {}
+  onClick = () => {}
+}
+abstract class Shape { abstract area?(): number }
+class greet {}
+const limit = 5
+const Memo = memo(() => null)
+`
+
+describe('symbol names in the script', () => {
+  it('accepts every name Carbonide gives', () => {
+    const names = listBriefSymbols(parseFile('a.ts', SOURCE)).map(({ symbol }) => symbol)
+    expect(names).toEqual(
+      expect.arrayContaining(['default', 'greet', 'greet#2', 'Button.render#2', 'Button.#load', 'été', '$odd_1'])
+    )
+    expect(names.filter((name) => !declaresSymbol(SOURCE, name))).toEqual([])
+  })
+
+  it('refuses names the file does not declare as code', () => {
+    const wrong = ['gree', 'greet#1', 'wave#2', 'limit', 'Memo', 'Card.render', 'Button.', '']
+    wrong.push('Button.onClick', 'Button.constructor', 'Button.render#4')
+    expect(wrong.filter((name) => declaresSymbol(SOURCE, name))).toEqual([])
+  })
+
+  it('stays fast on long comments', () => {
+    const source = `const a ${'/* x */ '.repeat(5000)}`
+    const start = Date.now()
+    expect(declaresSymbol(source, 'greet')).toBe(false)
+    expect(Date.now() - start).toBeLessThan(2000)
+  })
+})

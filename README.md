@@ -47,6 +47,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run launch` | Detect the OS, prepare Electron, and launch the app. On WSL, choose Linux or Windows |
 | `./scripts/run-wsl.sh` | Same launcher as `npm run launch` |
 | `npm run build` | Compile main, host, preload, and renderer to `out/` |
+| `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests |
 | `npm run preview` | Launch the production build |
@@ -70,3 +71,5 @@ Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/st
 Briefs are one-line descriptions of files, symbols and groups. They live in the opened project under `.carbon/briefs` and should be committed. Coding agents write them. Carbonide reads them, marks each one `missing`, `current` or `stale`, moves them when code is renamed, and removes them 30 seconds after their code is gone. A commit or checkout starts that delay again. It writes nothing during a merge, rebase or cherry-pick or while git has unresolved conflicts or cannot check for them, and never overwrites a line a person wrote.
 
 `src/host/briefs/format.ts` holds the file format, the hashes and the rules. It must stay free of Electron and TypeScript parser imports, because the agents' script is built from it.
+
+Two skills tell coding agents how to write briefs. `.carbon/skills/update` is for after an edit, and `.carbon/skills/initialize` fills missing and stale briefs. Both save through `.carbon/skills/update/scripts/briefs.mjs`, which has no dependencies. `briefs.mjs status <files>` lists the saved briefs, and `briefs.mjs write <draft.json>` checks a draft and saves it. Carbonide never runs this script. It is built from `src/host/briefs/script.ts`, so run `npm run build:skills` and commit the result after changing the brief code. A test fails when it is out of date.
