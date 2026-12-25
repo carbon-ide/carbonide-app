@@ -861,6 +861,62 @@ describe('an interrupted accept', () => {
     expect(readTree(run.project)).toEqual(project)
   })
 
+  it('says that the run was discarded when only the record of its Accept cannot be deleted', () => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    disk.before = (path, operation) => {
+      if (operation === 'writeFileSync' || (operation === 'rmSync' && path.endsWith('accept.json'))) {
+        throw new Error('EBUSY: resource busy or locked')
+      }
+    }
+    const discarded = run.host.discard(run.id)
+    disk.before = null
+    expect(discarded.ok ? '' : discarded.error).toContain('This run was discarded, but the isolated copy could not be removed')
+    expect(run.host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toEqual([])
+    expect(host.unreadable()).toEqual([])
+    expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+  })
+
+  it.each([false, true])('removes the copy after a restart when it was discarded without its record (git: %s)', (useGit) => {
+    const run = prepareHalfApplied(useGit)
+    const runDir = join(run.runsDir, run.id)
+    const accepted = 'backups/22222222-2222-4222-8222-222222222222/1/kept.txt'
+    writeFiles(run.runsDir, { [accepted]: 'kept\n' })
+    disk.before = (path, operation) => {
+      if (operation === 'writeFileSync' || (operation === 'rmSync' && path.startsWith(runDir) && !path.endsWith('run.json'))) {
+        throw new Error('EBUSY: resource busy or locked')
+      }
+    }
+    const discarded = run.host.discard(run.id)
+    expect(discarded.ok ? '' : discarded.error).toContain('This run was discarded, but the isolated copy could not be removed')
+    // A launch that cannot remove it either leaves it for the next one.
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(existsSync(runDir)).toBe(true)
+    disk.before = null
+
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toEqual([])
+    expect(host.unreadable()).toEqual([])
+    expect(readTree(run.runsDir)).toEqual({ [accepted]: 'kept\n' })
+    expect(existsSync(runDir)).toBe(false)
+    if (useGit) {
+      expect(git(run.project, ['worktree', 'list'])).not.toContain(run.runsDir)
+    }
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  it('removes the worktree of a run that has no record at the next launch', () => {
+    const run = prepareHalfApplied(true)
+    rmSync(join(run.runsDir, run.id, 'run.json'))
+    expect(git(run.project, ['worktree', 'list'])).toContain(run.id)
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(git(run.project, ['worktree', 'list'])).not.toContain(run.id)
+    expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
   it.each([false, true])('discards a run whose whole folder is gone, in a git project: %s', (useGit) => {
     const run = startRun(newProject({ 'a.txt': 'a\n' }, { git: useGit }))
     writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')

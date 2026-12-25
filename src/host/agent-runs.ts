@@ -135,6 +135,7 @@ type TreeWalk = {
 
 const META_NAME = 'run.json'
 const BACKUPS_NAME = 'backups'
+const RUN_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const ACCEPT_UNREADABLE = {
   damaged:
     'The saved state of the Accept for this run cannot be read, so the open project can have some of the edits already. Check the project, then discard the run.',
@@ -1387,6 +1388,25 @@ function removeRegisteredWorktree(gitRoot: string, worktreeRoot: string): void {
   }
 }
 
+/** Removes the rest of a run whose record is already deleted. Only a folder with the name of a run can be one. */
+function removeLeftover(runsDir: string, name: string): void {
+  const runDir = join(runsDir, name)
+  try {
+    if (!RUN_ID.test(name) || !lstatSync(runDir).isDirectory()) {
+      return
+    }
+    const tree = join(runDir, 'tree')
+    const entry = worktreeEntry(tree)
+    if (entry !== null && entryBelongsTo(entry, tree)) {
+      // The entry is in the `worktrees` folder of the repository's own git folder.
+      removeRegisteredWorktree(dirname(dirname(entry)), tree)
+    }
+    rmSync(runDir, { recursive: true, force: true })
+  } catch {
+    // The next launch tries again.
+  }
+}
+
 /** Removes the isolated copy and everything else of the run. `keepRecord` leaves what is needed to list it. */
 function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false): void {
   const runDir = runDirFor(runsDir, record)
@@ -1522,6 +1542,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         if (mayHaveRecord(join(runsDir, name))) {
           unreadable?.push(name)
+        } else {
+          removeLeftover(runsDir, name)
         }
         continue
       }
@@ -2121,11 +2143,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
         const failed = markSettled(record, 'discarded')
         if (failed !== null) {
-          // Deleting needs no free space. The next launch ignores a run without run.json, so that one goes first.
+          // Deleting needs no free space. The next launch does not list a run without run.json, and removes the rest of it.
           try {
-            for (const name of [META_NAME, ACCEPT_STATE_NAME]) {
-              rmSync(join(runDirFor(runsDir, record), name), { force: true })
-            }
+            rmSync(join(runDirFor(runsDir, record), META_NAME), { force: true })
           } catch {
             return {
               ok: false,
