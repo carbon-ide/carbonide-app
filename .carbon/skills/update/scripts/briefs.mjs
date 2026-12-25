@@ -641,7 +641,7 @@ function errorCode(error) {
 * `.carbon/skills/update/scripts/briefs.mjs`, so everything it imports must work in plain Node.
 */
 var USAGE = `Usage:
-  node briefs.mjs status <files>       List the saved briefs of source files.
+  node briefs.mjs status <files>       List the version and saved briefs of source files.
   node briefs.mjs write <draft.json>   Check a draft, save its briefs, and delete the draft.
 Write source paths from the project root, and put them in quotes.`;
 var SCRIPT_FOLDER = `${CARBON_DIR}/skills/update/scripts`;
@@ -669,6 +669,7 @@ function status(root, paths) {
 			fail(!source.ok ? source.error : read.ok ? "" : read.error);
 			continue;
 		}
+		print(`${path}: version ${source.hash}`);
 		if (!read.doc || isEmptyDoc(read.doc)) {
 			print(`${path}: no saved briefs`);
 			continue;
@@ -766,18 +767,23 @@ function readJobs(root, draft) {
 	const jobs = [];
 	for (const [path, entry] of entriesOf(draft.files, "files", problems)) {
 		const source = readSource(root, path);
-		const problem = source.ok ? entryProblem(entry, ["brief", "symbols"]) : source.error;
+		const problem = source.ok ? entryProblem(entry, [
+			"version",
+			"brief",
+			"symbols"
+		]) ?? versionProblem(entry, source.hash) : source.error;
 		if (problem !== null || !source.ok) {
 			problems.push(source.ok ? `${path}: ${problem}` : source.error);
 			continue;
 		}
+		const { version: _version, ...drafts } = entry;
 		const hasSymbol = (symbol) => isCode(path) && declaresSymbol(source.text, symbol);
 		jobs.push({
 			target: {
 				kind: "file",
 				path
 			},
-			drafts: entry,
+			drafts,
 			inputHash: source.hash,
 			hasSymbol
 		});
@@ -819,6 +825,11 @@ function entryProblem(entry, allowed) {
 	if (unknown.length > 0) return `has fields that drafts do not use: ${unknown.join(", ")}.`;
 	const symbols = isRecord(entry.symbols) ? Object.keys(entry.symbols).length : entry.symbols;
 	return entry.brief === void 0 && !symbols ? "has no briefs." : null;
+}
+/** The version is what `status` printed before the agent read the code, so any edit since then shows. */
+function versionProblem(entry, hash) {
+	const version = isRecord(entry) ? entry.version : void 0;
+	return version === void 0 || version === hash ? null : "is not at the version in the draft. Run status, read the code again, and correct the lines.";
 }
 function membersProblem(root, entry) {
 	const members = isRecord(entry) ? entry.members : void 0;

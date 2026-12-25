@@ -25,7 +25,7 @@ Write briefs for capabilities and features only when Carbonide's request names t
    node .carbon/skills/update/scripts/briefs.mjs status "lib/greet.ts" "app/blog/[slug]/page.tsx"
    ```
 
-   It lists only saved briefs. `no saved briefs` means that the whole file is missing them. For other files, compare the list with the top-level functions, classes and methods in the code, because a new one is not listed.
+   It prints the version of each file, which the draft needs, and lists only saved briefs. `no saved briefs` means that the whole file is missing them. For other files, compare the list with the top-level functions, classes and methods in the code, because a new one is not listed.
 
 2. Read the code of each file that has a missing or out of date brief.
 3. Draft an entry for the file and for each of its top-level functions, classes and methods that is missing or out of date:

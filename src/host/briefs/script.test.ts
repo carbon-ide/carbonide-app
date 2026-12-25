@@ -16,7 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { loadCompiledProject } from '../compilers'
 import { groupMembers } from '../graph/sourceHash'
-import type { BriefDrafts } from './format'
+import { fileInputHash, type BriefDrafts } from './format'
 import { createBriefIndex, type BriefIndex } from './index'
 import { GREET, GREET_DRAFTS, briefFile, commitAll, git, makeProject, put, writeBriefs } from './testkit'
 
@@ -195,9 +195,11 @@ describe('status', () => {
     expect(run(root, ['status', GREET_PATH, './app/page.tsx'])).toEqual({
       code: 0,
       out: [
+        `lib/greet.ts: version ${fileInputHash(readFileSync(join(root, GREET_PATH)))}`,
         'lib/greet.ts: current - Greeting helpers',
         'lib/greet.ts bye: current - Says bye',
         'lib/greet.ts greet: current - Says hi',
+        `app/page.tsx: version ${fileInputHash(readFileSync(join(root, 'app/page.tsx')))}`,
         'app/page.tsx: no saved briefs',
         ''
       ].join('\n'),
@@ -343,6 +345,23 @@ describe('refused drafts', () => {
     expect(ran.code).toBe(1)
     expect(ran.err).toContain('has conflict markers')
     expect(saved(root)).toEqual({ [briefFile(GREET_PATH)]: conflict })
+  })
+
+  it('does not stamp a file that changed after the version in the draft', () => {
+    const root = makeAgentProject()
+    const draft = (): unknown => {
+      const version = /^lib\/greet\.ts: version (\S+)$/m.exec(run(root, ['status', GREET_PATH]).out)?.[1]
+      expect(version).toBeDefined()
+      return { files: { [GREET_PATH]: { version, ...GREET_DRAFTS } } }
+    }
+    const early = draft()
+    put(root, GREET_PATH, CHANGED)
+    const ran = write(root, early)
+    expect(ran).toMatchObject({ code: 1, out: '' })
+    expect(ran.err).toContain('lib/greet.ts: is not at the version in the draft.')
+    expect(saved(root)).toEqual({})
+    expect(write(root, draft())).toMatchObject({ code: 0, err: '' })
+    expect(run(root, ['status', GREET_PATH]).out).toContain('greet: current - Says hi')
   })
 
   it('does not stamp a file that changes during the write', () => {

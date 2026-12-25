@@ -28,7 +28,7 @@ import { declaresSymbol } from './names'
 import { checkFolders, readBriefDoc, updateBriefDoc, type UpdateResult } from './store'
 
 const USAGE = `Usage:
-  node briefs.mjs status <files>       List the saved briefs of source files.
+  node briefs.mjs status <files>       List the version and saved briefs of source files.
   node briefs.mjs write <draft.json>   Check a draft, save its briefs, and delete the draft.
 Write source paths from the project root, and put them in quotes.`
 
@@ -70,6 +70,7 @@ function status(root: string, paths: readonly string[]): void {
       fail(!source.ok ? source.error : read.ok ? '' : read.error)
       continue
     }
+    print(`${path}: version ${source.hash}`)
     if (!read.doc || isEmptyDoc(read.doc)) {
       print(`${path}: no saved briefs`)
       continue
@@ -207,13 +208,16 @@ function readJobs(root: string, draft: Record<string, unknown>): { jobs: Job[]; 
   const jobs: Job[] = []
   for (const [path, entry] of entriesOf(draft.files, 'files', problems)) {
     const source = readSource(root, path)
-    const problem = source.ok ? entryProblem(entry, ['brief', 'symbols']) : source.error
+    const problem = source.ok
+      ? (entryProblem(entry, ['version', 'brief', 'symbols']) ?? versionProblem(entry, source.hash))
+      : source.error
     if (problem !== null || !source.ok) {
       problems.push(source.ok ? `${path}: ${problem}` : source.error)
       continue
     }
+    const { version: _version, ...drafts } = entry as BriefDrafts & { version?: string }
     const hasSymbol = (symbol: string): boolean => isCode(path) && declaresSymbol(source.text, symbol)
-    jobs.push({ target: { kind: 'file', path }, drafts: entry as BriefDrafts, inputHash: source.hash, hasSymbol })
+    jobs.push({ target: { kind: 'file', path }, drafts, inputHash: source.hash, hasSymbol })
   }
   for (const [id, entry] of entriesOf(draft.groups, 'groups', problems)) {
     const problem = /^(?:cap|feat):./s.test(id)
@@ -253,6 +257,14 @@ function entryProblem(entry: unknown, allowed: readonly string[]): string | null
   }
   const symbols = isRecord(entry.symbols) ? Object.keys(entry.symbols).length : entry.symbols
   return entry.brief === undefined && !symbols ? 'has no briefs.' : null
+}
+
+/** The version is what `status` printed before the agent read the code, so any edit since then shows. */
+function versionProblem(entry: unknown, hash: string): string | null {
+  const version = isRecord(entry) ? entry.version : undefined
+  return version === undefined || version === hash
+    ? null
+    : 'is not at the version in the draft. Run status, read the code again, and correct the lines.'
 }
 
 function membersProblem(root: string, entry: unknown): string | null {

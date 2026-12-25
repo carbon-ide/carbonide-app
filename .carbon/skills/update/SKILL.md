@@ -45,20 +45,23 @@ Run each command on its own, including git commands. Do not join commands with `
 
 Run these from the project root, the folder that holds `.carbon`. Write source paths from that root too, in quotes, because names such as `[slug]` mean something to a shell.
 
-1. List the saved briefs:
+1. List the version and the saved briefs of each file:
 
    ```bash
    node .carbon/skills/update/scripts/briefs.mjs status "lib/greet.ts" "app/blog/[slug]/page.tsx"
    ```
 
-   Each one is `current` or `out of date`, and may be `edited by a person`. The script compares whole files, so after an edit every brief of that file is listed as out of date until you write or confirm it.
+   Each brief is `current` or `out of date`, and may be `edited by a person`. The script compares whole files, so after an edit every brief of that file is listed as out of date until you write or confirm it.
 
-2. Write a draft to a new file in the system's temporary folder, not in the project. Give each entry either a `line` or `"confirm": true`:
+2. Read the code after `status`, not before, because someone else may have changed it since your edit.
+
+3. Write a draft to a new file in the system's temporary folder, not in the project. Give each file the `version` that `status` printed before you read it, so the script notices a later change. Give each brief either a `line` or `"confirm": true`:
 
    ```json
    {
      "files": {
        "lib/greet.ts": {
+         "version": "<version from status>",
          "brief": { "confirm": true },
          "symbols": {
            "greet": { "line": "Builds the greeting for a visitor" },
@@ -82,7 +85,7 @@ Run these from the project root, the folder that holds `.carbon`. Write source p
    }
    ```
 
-3. Save it. The script deletes the draft once everything is saved, so do not delete it yourself:
+4. Save it. The script deletes the draft once everything is saved, so do not delete it yourself:
 
    ```bash
    node .carbon/skills/update/scripts/briefs.mjs write "/tmp/briefs-draft.json"
@@ -91,7 +94,7 @@ Run these from the project root, the folder that holds `.carbon`. Write source p
 ## What the script answers
 
 - `Nothing was saved`: the draft was refused. There is one line for each problem. Fix those entries and run `write` again. The draft is still there.
-- `changed while its briefs were checked`: read the file again, correct the lines, and run `write` again.
+- `is not at the version in the draft` or `changed while its briefs were checked`: the code changed. Run `status` again, read the file again, correct the version and the lines, and run `write` again. Never change only the version.
 - `A git operation, such as a merge or rebase, is not finished` or `Git could not check the project for conflicts`: do not try again now, and do not finish or abort the git operation for this. Tell the user that the briefs still need an update afterwards.
 - `Kept ...: a person edited this line`: that line stays as it is. Do not try to replace it. If it still holds, confirm it. If it is wrong, tell the user.
 - `has conflict markers`: git has not finished merging that brief file. Tell the user, and do not repair the JSON yourself.
