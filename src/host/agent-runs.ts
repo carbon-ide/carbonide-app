@@ -1537,7 +1537,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (saved === 'unreadable') {
         record.acceptUnreadable = true
         try {
-          record.accept = { files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null }
+          record.accept = { finished: false, files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null }
         } catch {
           // Discard could not name the backups before it deletes them, so the run is not offered.
           unreadable?.push(name)
@@ -1733,6 +1733,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     askedFolders.delete(record.id)
     if (relation !== 'moved' && record.accept) {
       // Nothing was applied to this folder yet, even if an unfinished Accept already changed the old one.
+      record.accept.finished = false
       for (const file of record.accept.files) {
         file.applied = null
         file.writing = null

@@ -81,6 +81,8 @@ export type AcceptBackup = {
 
 /** The saved record of an Accept. It is on the disk before the first project file changes. */
 export type AcceptState = {
+  /** Every file was applied, so only the run itself still has to be saved as accepted. */
+  finished: boolean
   files: PlannedFile[]
   backups: AcceptBackup[]
   left: string[]
@@ -135,6 +137,7 @@ export function readAcceptState(runDir: string): AcceptState | 'unreadable' | nu
       return 'unreadable'
     }
     return {
+      finished: raw.finished === true,
       files: (raw.files as PlannedFile[]).map((file) => ({
         ...file,
         applied: file.applied && isHash(file.applied.before) ? { before: file.applied.before } : null,
@@ -220,7 +223,7 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
       }
       files.push(file)
     }
-    const state: AcceptState = { files, backups: [], left: [], problem: null }
+    const state: AcceptState = { finished: false, files, backups: [], left: [], problem: null }
     saveAcceptState(run.runDir, state)
     return state
   } catch (error) {
@@ -270,6 +273,10 @@ export function finishAccept(
   state: AcceptState,
   confirmed: boolean
 ): { ok: true } | { ok: false; error: string } {
+  if (state.finished) {
+    // The user can have changed the project since then, and that must stay.
+    return { ok: true }
+  }
   try {
     checkRoot(run)
     clearUnwritten(run, state)
@@ -283,6 +290,12 @@ export function finishAccept(
       throw new Error(
         `The project changed after the edits were applied, and it is not clear if they are still in ${paths}. Check these files, because the next Accept keeps them as they are. The agent's versions are in ${agentCopyRoot(run.runDir)}.`
       )
+    }
+    state.finished = true
+    try {
+      saveAcceptState(run.runDir, state)
+    } catch {
+      // The files are applied either way. Saving the run as accepted is tried next.
     }
     return { ok: true }
   } catch (error) {

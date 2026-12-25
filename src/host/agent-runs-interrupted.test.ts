@@ -133,6 +133,7 @@ describe('an interrupted accept', () => {
     let edited = 0
     let keptLater = 0
     let writtenOnly = 0
+    let finished = 0
     for (let change = 0; change < 1000; change += 3) {
       const run = prepare()
       if (!crashAt(change, () => run.host.accept(run.id, run.project))) {
@@ -145,11 +146,12 @@ describe('an interrupted accept', () => {
       }
       edited += 1
       const statePath = join(run.runsDir, run.id, 'accept.json')
-      const planned: { path: string; temp: string; applied: object | null; writing: object | null }[] = existsSync(
-        statePath
-      )
-        ? JSON.parse(readFileSync(statePath, 'utf8')).files
-        : []
+      const saved: {
+        finished: boolean
+        files: { path: string; temp: string; applied: object | null; writing: object | null }[]
+      } = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { finished: false, files: [] }
+      finished += saved.finished ? 1 : 0
+      const planned = saved.files
       // Without its temporary file, a file that was about to be written can be finished, so it is not replaced again.
       const kept = planned.filter(
         (file) => file.applied || (file.writing && !existsSync(join(run.project, dirname(file.path), file.temp)))
@@ -165,8 +167,11 @@ describe('an interrupted accept', () => {
       if (host.list().some((entry) => !entry.settled)) {
         expect(host.accept(run.id, run.project)).toMatchObject({ ok: true })
       }
+      const { 'new/deep/file.txt': added, ...others } = FINISHED
       expect(readTree(run.project), `stopped at change ${change}`).toEqual({
-        ...FINISHED,
+        ...others,
+        // A deleted file comes back, unless it is recorded that every file was applied.
+        ...(saved.finished ? {} : { 'new/deep/file.txt': added }),
         'app/parts.txt': text({ 1: 'agent', 4: 'other', 6: 'later' }),
         // An edit made after the agent's version was written stays. An earlier one is replaced, with a backup.
         ...(applied('app/same.txt') ? { 'app/same.txt': text({ 2: 'later' }) } : {}),
@@ -180,6 +185,7 @@ describe('an interrupted accept', () => {
     expect(edited).toBeGreaterThan(15)
     expect(keptLater).toBeGreaterThan(10)
     expect(writtenOnly).toBeGreaterThan(0)
+    expect(finished).toBeGreaterThan(0)
   }, 60_000)
 
   /** Stops the app right before or right after `path` in the project is replaced, before that is recorded. */
@@ -589,6 +595,28 @@ describe('an interrupted accept', () => {
     }
     expect(host.list()).toMatchObject([{ settled: 'accepted', copyLeft: false }])
     expect(readTree(run.project)).toEqual(FINISHED)
+    expect(backupsOf(run).sort()).toEqual(REPLACED)
+  })
+
+  it.each(['Accept', 'launch'])('writes no project file on the next %s when only saving the run failed', (next) => {
+    const run = prepare()
+    failRecord(run)
+    expect(run.host.accept(run.id, run.project).ok).toBe(false)
+    disk.before = null
+    expect(readTree(run.project)).toEqual(FINISHED)
+
+    // Both are the content from before the Accept, which would otherwise look like files that are still to be applied.
+    rmSync(join(run.project, 'new'), { recursive: true })
+    writeFiles(run.project, { 'app/same.txt': text({ 2: 'other' }) })
+    const edited = readTree(run.project)
+    let host = run.host
+    if (next === 'Accept') {
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    } else {
+      host = createAgentRunHost({ runsDir: run.runsDir })
+    }
+    expect(host.list()).toMatchObject([{ settled: 'accepted', copyLeft: false }])
+    expect(readTree(run.project)).toEqual(edited)
     expect(backupsOf(run).sort()).toEqual(REPLACED)
   })
 
