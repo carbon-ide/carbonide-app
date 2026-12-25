@@ -26,7 +26,7 @@ import {
   type BriefTarget
 } from './format'
 
-const MAX_BRIEF_BYTES = 1024 * 1024
+const MAX_FILE_BYTES =1024 * 1024
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 
 export type StoredDoc = { target: BriefTarget; doc: BriefDoc }
@@ -127,7 +127,7 @@ export function updateBriefDoc(
     return { ok: true, changed: false }
   }
   // A larger file would be written but never read again.
-  if (Buffer.byteLength(text) > MAX_BRIEF_BYTES) {
+  if (Buffer.byteLength(text) > MAX_FILE_BYTES) {
     return { ok: false, error: `${BRIEFS_DIR}/${path} would be too large.` }
   }
   const full = join(root, BRIEFS_DIR, path)
@@ -188,7 +188,22 @@ export function isSameFile(left: string, right: string): boolean {
 }
 
 function readDoc(root: string, path: string, target: BriefTarget): ReadResult {
-  const full = join(root, BRIEFS_DIR, path)
+  const read = readSmallFile(join(root, BRIEFS_DIR, path))
+  if (!read.ok) {
+    return read
+  }
+  if (read.text === null) {
+    return { ok: true, doc: null }
+  }
+  const parsed = parseBriefDoc(read.text, target)
+  return parsed.ok ? { ok: true, doc: parsed.doc } : { ok: false, error: parsed.detail }
+}
+
+/**
+ * Reads a file that the opened project controls. A symlink, a pipe, a device or a large file is
+ * refused, so the read cannot block the host or fill its memory. The text is null without a file.
+ */
+export function readSmallFile(full: string): { ok: true; text: string | null } | { ok: false; error: string } {
   let fd: number | undefined
   try {
     if (lstatSync(full).isSymbolicLink()) {
@@ -196,13 +211,12 @@ function readDoc(root: string, path: string, target: BriefTarget): ReadResult {
     }
     fd = openSync(full, READ_FLAGS)
     const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.size > MAX_BRIEF_BYTES) {
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
       return { ok: false, error: stat.isFile() ? 'is too large' : 'is not a file' }
     }
-    const parsed = parseBriefDoc(readFileSync(fd, 'utf8'), target)
-    return parsed.ok ? { ok: true, doc: parsed.doc } : { ok: false, error: parsed.detail }
+    return { ok: true, text: readFileSync(fd, 'utf8') }
   } catch (error) {
-    return isMissing(error) ? { ok: true, doc: null } : { ok: false, error: 'could not be read' }
+    return isMissing(error) ? { ok: true, text: null } : { ok: false, error: 'could not be read' }
   } finally {
     if (fd !== undefined) {
       closeSync(fd)

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR, fileInputHash } from './format'
+import { readSmallFile } from './store'
 
 const GIT_TIMEOUT_MS = 30000
 /** Windows limits the length of a command line. */
@@ -205,16 +206,15 @@ export function gitHeadStamp(gitDir: string): string {
     head.trim(),
     readText(join(gitDir, tables)),
     readText(join(commonDir, tables)),
-    branch ? readText(join(commonDir, branch)) : ''
+    // Git allows no `..` in a name. Here it would lead out of the git directory.
+    branch && !branch.includes('..') ? readText(join(commonDir, branch)) : ''
   ].join('|')
 }
 
+/** Empty when there is no such file, or when it is not one that is safe to read. */
 function readText(file: string): string {
-  try {
-    return readFileSync(file, 'utf8')
-  } catch {
-    return ''
-  }
+  const read = readSmallFile(file)
+  return read.ok ? (read.text ?? '') : ''
 }
 
 function fileStamps(gitDir: string, names: readonly string[]): string {

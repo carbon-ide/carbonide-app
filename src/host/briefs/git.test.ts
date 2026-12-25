@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -32,6 +33,34 @@ describe('noticing that HEAD moved', () => {
     const second = gitHeadStamp(gitDir)
     put(gitDir, 'reftable/tables.list', '0x01-0x02-cccccccc.ref\n')
     expect(new Set([first, second, gitHeadStamp(gitDir)]).size).toBe(3)
+  })
+
+  it('reads the branch that HEAD names, but never a file outside the git directory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-escape-'))
+    const gitDir = join(root, '.git')
+    put(gitDir, 'refs/heads/main', 'inside')
+    put(root, 'outside', 'outside')
+    put(gitDir, 'HEAD', 'ref: refs/heads/main\n')
+    expect(gitHeadStamp(gitDir)).toMatch(/\|inside$/)
+    put(gitDir, 'HEAD', 'ref: refs/../../outside\n')
+    expect(gitHeadStamp(gitDir)).toMatch(/\|$/)
+  })
+
+  it('does not read a branch that is too large', () => {
+    const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-large-'))
+    put(gitDir, 'HEAD', 'ref: refs/heads/main\n')
+    put(gitDir, 'refs/heads/main', 'a'.repeat(1024 * 1024 + 1))
+    expect(gitHeadStamp(gitDir)).toMatch(/\|$/)
+  })
+
+  it.skipIf(process.platform === 'win32')('does not wait for a file that is not a regular one', () => {
+    const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-pipe-'))
+    put(gitDir, 'HEAD', 'ref: refs/heads/main\n')
+    put(gitDir, 'refs/heads/other', '')
+    put(gitDir, 'reftable/other', '')
+    // A blocking read of a pipe that nobody writes to would never return.
+    execFileSync('mkfifo', [join(gitDir, 'refs/heads/main'), join(gitDir, 'reftable/tables.list')])
+    expect(gitHeadStamp(gitDir)).toBe('|ref: refs/heads/main|||')
   })
 })
 
