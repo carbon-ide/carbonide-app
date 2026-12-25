@@ -1,9 +1,14 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { projectRestrictions, rulePath } from './claude-rules'
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, openSync: vi.fn(actual.openSync) }
+})
 
 function folder(): string {
   return realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-rules-')))
@@ -102,6 +107,20 @@ describe('projectRestrictions', () => {
     }
     // Claude leaves the local file next to the shared one on Windows.
     expect(projectRestrictions(tree, 'win32')).toEqual({ rules: {}, unusable: [] })
+  })
+
+  it('does not follow the git file of a worktree on Windows', () => {
+    const tree = folder()
+    const worktreeDir = folder()
+    writeFileSync(join(tree, '.git'), `gitdir: ${worktreeDir}\n`)
+    const commonPath = join(worktreeDir, 'commondir')
+    const opened = (): unknown[] => vi.mocked(openSync).mock.calls.map(([path]) => path)
+
+    vi.mocked(openSync).mockClear()
+    projectRestrictions(tree, 'win32')
+    expect(opened()).not.toContain(commonPath)
+    projectRestrictions(tree, 'linux')
+    expect(opened()).toContain(commonPath)
   })
 
   it('does not wait for a writer when a git file is a FIFO', () => {

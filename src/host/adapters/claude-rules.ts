@@ -65,8 +65,8 @@ function mainCheckoutRoot(root: string): string {
 }
 
 /** Whether Claude keeps the local settings file at this root of the main checkout, instead of next to the shared file. */
-function holdsLocalSettings(root: string, platform: NodeJS.Platform): boolean {
-  if (platform === 'win32' || root === realHome()) {
+function holdsLocalSettings(root: string): boolean {
+  if (root === realHome()) {
     return false
   }
   const user = process.getuid?.()
@@ -91,9 +91,11 @@ function realHome(): string | null {
 function settingsFiles(folder: string, platform: NodeJS.Platform): Array<{ root: string; path: string }> {
   const root = checkoutRoot(folder)
   const files = SETTINGS_FILES.map((file) => ({ root: root ?? folder, path: join(folder, file) }))
-  if (root) {
+  // Claude does not use the main checkout on Windows. The lookup is skipped there, because a `.git` file can point to a
+  // network share, and opening that would block the host.
+  if (root && platform !== 'win32') {
     const main = mainCheckoutRoot(root)
-    if (main !== folder && holdsLocalSettings(main, platform)) {
+    if (main !== folder && holdsLocalSettings(main)) {
       files.push({ root: main, path: join(main, LOCAL_SETTINGS) })
     }
   }
