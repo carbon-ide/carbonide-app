@@ -62,6 +62,43 @@ describe('createCodexPrompts', () => {
     expect(responses).toEqual([{ action: 'decline', content: null, _meta: null }])
   })
 
+  it('declines an integer that a number cannot hold exactly', () => {
+    const { responses, prompts, answer } = setup()
+    const requestedSchema = { properties: { count: { type: 'integer' } } }
+    prompts.receive(1, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
+    answer('9007199254740993')
+    prompts.receive(2, 'mcpServer/elicitation/request', { ...FORM, requestedSchema })
+    answer('9007199254740991')
+    expect(responses).toEqual([
+      { action: 'decline', content: null, _meta: null },
+      { action: 'accept', content: { count: 9007199254740991 }, _meta: null }
+    ])
+  })
+
+  it.each([
+    [' A ', ' A '],
+    ['A', 'A'],
+    [' B ', 'B']
+  ])('matches the form choice "%s" exactly before trimming it', (given, expected) => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: { properties: { pick: { type: 'string', enum: ['A', ' A ', 'B'] } } }
+    })
+    answer(given)
+    expect(responses).toEqual([{ action: 'accept', content: { pick: expected }, _meta: null }])
+  })
+
+  it('keeps the answer to a form field named __proto__', () => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: JSON.parse('{"properties":{"__proto__":{"type":"string"}},"required":["__proto__"]}')
+    })
+    answer('kept')
+    expect(JSON.stringify(responses[0])).toBe('{"action":"accept","content":{"__proto__":"kept"},"_meta":null}')
+  })
+
   it('grants extra permissions only when allowed, and only for the turn', () => {
     const { responses, prompts, answer } = setup()
     const permissions = { network: { enabled: true } }

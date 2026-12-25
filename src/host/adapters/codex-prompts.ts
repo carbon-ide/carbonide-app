@@ -50,12 +50,13 @@ function fieldValue(field: FormField, answer: string): string | number | boolean
   }
   if (field.type === 'number' || field.type === 'integer') {
     const value = Number(text)
-    return text === '' || !Number.isFinite(value) || (field.type === 'integer' && !Number.isInteger(value))
+    return text === '' || !Number.isFinite(value) || (field.type === 'integer' && !Number.isSafeInteger(value))
       ? undefined
       : value
   }
   if (field.enum) {
-    return field.enum.includes(text) ? text : undefined
+    // An option can have spaces around it, so the exact answer is tried before the trimmed one.
+    return [answer, text].find((option) => field.enum?.includes(option))
   }
   return field.type === 'string' && text ? answer : undefined
 }
@@ -136,19 +137,20 @@ export function createCodexPrompts(options: {
       options: field.enum?.map((label) => ({ label, description: '' }))
     }))
     askQuestions(rpcId, questions, (answers) => {
-      const content: Record<string, unknown> = {}
+      // A field can be named `__proto__`, which an assignment to a plain object would lose.
+      const content = new Map<string, unknown>()
       for (const [id, field] of fields) {
         const answer = answers.get(id) ?? ''
         const value = fieldValue(field, answer)
         if (value !== undefined) {
-          content[id] = value
+          content.set(id, value)
         } else if (answer.trim() || params.requestedSchema?.required?.includes(id)) {
           emit({ type: 'text', sessionId, text: `${tool} was not answered: ${field.title ?? id} is not valid.` })
           reply('decline')
           return
         }
       }
-      reply('accept', content)
+      reply('accept', Object.fromEntries(content))
     })
   }
 
