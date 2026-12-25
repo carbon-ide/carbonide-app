@@ -1037,6 +1037,33 @@ describe('git operations', () => {
     await waitFor(() => index.snapshot()?.settled === true)
   })
 
+  it('marks an edited file when git cannot run, but not during an operation', async () => {
+    const root = conflicted()
+    const path = process.env.PATH
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    try {
+      const index = await open(root, 60000, undefined, 100)
+      put(root, GREET_PATH, CHANGED)
+      index.sourcesChanged([GREET_PATH])
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+      expect(index.snapshot()?.settled).toBe(false)
+
+      put(root, '.git/MERGE_HEAD', '')
+      put(root, GREET_PATH, GREET.replace('"hi"', '"howdy"'))
+      index.sourcesChanged([GREET_PATH])
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+      rmSync(join(root, '.git/MERGE_HEAD'))
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+    } finally {
+      process.env.PATH = path
+    }
+  })
+
   it('still sees an operation when git cannot run', async () => {
     const root = conflicted()
     expect(() => git(root, 'merge', 'other')).toThrow()

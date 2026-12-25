@@ -160,15 +160,25 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     signature = gitDir ? gitSignature(gitDir, conflicts !== false) : ''
   }
 
-  async function gitBusy(): Promise<boolean> {
+  /** `unknown` means that no update was seen, but git could not check for conflicts. */
+  async function gitActivity(): Promise<'idle' | 'updating' | 'unknown'> {
     if (!gitDir) {
-      return false
+      return 'idle'
     }
     const dir = gitDir
-    conflicts = await gitHasConflicts(root)
+    const found = await gitHasConflicts(root)
+    conflicts = found
     const picking = await gitPickInProgress(root, dir)
     // The checks of files come last, so they are as fresh as they can be when the caller writes.
-    return conflicts !== false || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)
+    if (found || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)) {
+      return 'updating'
+    }
+    return found === null ? 'unknown' : 'idle'
+  }
+
+  /** Whether writing has to wait. That is also so when git cannot tell. */
+  async function gitBusy(): Promise<boolean> {
+    return (await gitActivity()) !== 'idle'
   }
 
   /** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
@@ -275,12 +285,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (ignored) {
       notices.push(`Git ignores ${CARBON_DIR}/ in this project, so teammates will not get its briefs.`)
     }
-    const settled = !(await gitBusy())
+    const activity = await gitActivity()
+    const settled = activity === 'idle'
     if (closed) {
       return
     }
     const { marked, wait } = marks.update([...places.values()], {
-      settled,
+      // Marks write nothing, so they only wait for an update that was really seen. Git may never run here.
+      settled: activity !== 'updating',
       head: gitDir ? gitHeadStamp(gitDir) : null
     })
     clearTimeout(markTimer)
