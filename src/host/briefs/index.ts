@@ -21,6 +21,7 @@ import {
   fileInputHash,
   getBrief,
   groupInputHash,
+  isHumanBrief,
   setBrief,
   targetName,
   type AppliedDrafts,
@@ -98,8 +99,15 @@ type Version = { id: string; hashes: SourceFileHashes | undefined }
 /** `to` is the version of the file at `path` that the brief moves to. */
 type Move = { from: LostBrief; path: string; symbol: string | null; to: Version }
 
-/** A file and its places that have no brief yet. `blocked` says that its brief file was left alone. */
-type OpenFile = Version & { path: string; free: ReadonlySet<string | null>; blocked: boolean }
+/** A file a brief can move to. `blocked` says that its brief file was left alone. */
+type OpenFile = Version & {
+  path: string
+  /** Places without a brief. */
+  free: ReadonlySet<string | null>
+  /** Places with a line that an agent wrote. */
+  byAgent: ReadonlySet<string | null>
+  blocked: boolean
+}
 
 /** Versions that briefs in changed files were written for, by `versionKey`. */
 type OldVersions = {
@@ -595,6 +603,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    * could match, nothing moves. Same code means the source hash of the version the brief was written
    * for, which is found from the brief's own `inputHash`, in memory or as a git blob.
    *
+   * Agents describe renamed code under its new name right away. So when every match has a brief, a line
+   * that a person wrote still moves to the only one with an agent's line, and replaces that line.
+   *
    * Two limits are accepted on purpose, to keep this simple:
    * - A brief may move to an identical copy that already existed, because its text still fits.
    * - A brief whose code was moved and changed at the same time is removed after the cleanup delay.
@@ -615,21 +626,30 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (fromFiles.length === 0) {
       return { moves: [], undecided }
     }
-    /** Files with at least one place that has no brief yet. */
+    /** Files with at least one place that has no brief yet, or only an agent's. */
     const open: OpenFile[] = []
     let turn = 0
     for (const [path, symbols] of graph.files) {
       const target: BriefTarget = { kind: 'file', path }
       const doc = storedDoc(stored, target)
-      const free = new Set<string | null>([null, ...symbols].filter((symbol) => !getBrief(doc, symbol)))
-      if (free.size === 0) {
+      const free = new Set<string | null>()
+      const byAgent = new Set<string | null>()
+      for (const symbol of [null, ...symbols]) {
+        const brief = getBrief(doc, symbol)
+        if (!brief) {
+          free.add(symbol)
+        } else if (!isHumanBrief(brief)) {
+          byAgent.add(symbol)
+        }
+      }
+      if (free.size === 0 && byAgent.size === 0) {
         continue
       }
       const source = readSource(path)
       if (source.status === 'ok') {
         const { id, text } = source
         const hashes = isCode(path) ? hashesOf(path, id, text) : undefined
-        open.push({ path, id, hashes, free, blocked: isBlocked(stored, target) })
+        open.push({ path, id, hashes, free, byAgent, blocked: isBlocked(stored, target) })
       }
       turn += 1
       if (turn % FILES_PER_TURN === 0) {
@@ -653,12 +673,17 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
       }
       const code = codeOf({ id, hashes }, from.symbol)
-      const places = open.flatMap((file) =>
-        [...file.free]
-          .filter((symbol) => (symbol === null) === (from.symbol === null))
-          .filter((symbol) => code !== undefined && codeOf(file, symbol) === code)
-          .map((symbol) => ({ file, symbol }))
-      )
+      const placesIn = (kind: 'free' | 'byAgent'): Array<{ file: OpenFile; symbol: string | null }> =>
+        open.flatMap((file) =>
+          [...file[kind]]
+            .filter((symbol) => (symbol === null) === (from.symbol === null))
+            .filter((symbol) => code !== undefined && codeOf(file, symbol) === code)
+            .map((symbol) => ({ file, symbol }))
+        )
+      let places = placesIn('free')
+      if (places.length === 0 && isHumanBrief(from.brief)) {
+        places = placesIn('byAgent')
+      }
       const matches = places
         .filter(({ file }) => !file.blocked)
         .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, to: file }))
@@ -681,7 +706,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const result = updateBriefDoc(root, { kind: 'file', path }, (current) => {
         const doc = copyDoc(current)
         for (const { from, symbol, to } of group) {
-          if (!getBrief(doc, symbol)) {
+          const existing = getBrief(doc, symbol)
+          if (!existing || (isHumanBrief(from.brief) && !isHumanBrief(existing))) {
             setBrief(doc, symbol, { ...from.brief, inputHash: to.id })
             placed.push(from)
             if (to.hashes) {

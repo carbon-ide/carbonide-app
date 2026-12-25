@@ -865,6 +865,33 @@ describe('moving briefs', () => {
     }
   })
 
+  for (const edited of [false, true]) {
+    it(`moves a line a person wrote to renamed code, where ${edited ? "a person's line stays" : "it replaces an agent's line"}`, async () => {
+      const root = makeProject()
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      commitAll(root)
+      put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
+      const index = await open(root)
+      renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+      const symbols = { greet: { line: 'Returns hi' }, bye: { line: 'Returns bye' } }
+      writeBriefs(root, 'lib/hello.ts', { brief: { line: 'Hello helpers' }, symbols })
+      const file = briefFile('lib/hello.ts')
+      if (edited) {
+        put(root, file, read(root, file).replace('Returns hi', 'Their own words'))
+      }
+      await index.reload()
+      const line = (id: string): unknown => index.snapshot()?.briefs[id]
+      expect(line('fn:lib/hello.ts::greet:0')).toEqual({
+        status: 'current',
+        line: edited ? 'Their own words' : 'My own words'
+      })
+      // An agent's line never replaces another one.
+      expect(line('file:lib/hello.ts')).toEqual({ status: 'current', line: 'Hello helpers' })
+      expect(line('fn:lib/hello.ts::bye:0')).toEqual({ status: 'current', line: 'Returns bye' })
+      expect(read(root, briefFile(GREET_PATH)).includes('My own words')).toBe(edited)
+    })
+  }
+
   it.skipIf(process.platform === 'win32')('leaves a brief with its file when the code returns while its move waits for git', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
