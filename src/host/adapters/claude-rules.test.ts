@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { projectRestrictions, rulePath } from './claude-rules'
 
 function folder(): string {
@@ -29,6 +29,33 @@ describe('rulePath', () => {
 })
 
 describe('projectRestrictions', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it('leaves out the local settings of a home folder or of a root that belongs to another user', () => {
+    const root = folder()
+    const cwd = join(root, 'runs/workspace')
+    mkdirSync(join(root, '.git'))
+    mkdirSync(cwd, { recursive: true })
+    writeRules(root, 'settings.local.json', { deny: ['WebFetch'] })
+    const applied = { rules: { deny: ['WebFetch'] }, unusable: [] }
+    const none = { rules: {}, unusable: [] }
+    expect(projectRestrictions(cwd, 'linux')).toEqual(applied)
+
+    const home = join(folder(), 'home')
+    symlinkSync(root, home)
+    vi.stubEnv('HOME', home)
+    expect(projectRestrictions(cwd, 'linux')).toEqual(none)
+    // A session started in the home folder itself reads the file next to the shared one.
+    expect(projectRestrictions(root, 'linux')).toEqual(applied)
+    vi.unstubAllEnvs()
+
+    vi.spyOn(process, 'getuid').mockReturnValue(process.getuid!() + 1)
+    expect(projectRestrictions(cwd, 'linux')).toEqual(none)
+  })
+
   it('reads a settings file that starts with a byte order mark', () => {
     const cwd = folder()
     writeRules(cwd, 'settings.json', { deny: ['Bash(git push *)'] }, '\uFEFF')

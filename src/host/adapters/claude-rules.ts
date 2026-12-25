@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { readBoundedFile } from './instructions'
 
@@ -63,16 +64,36 @@ function mainCheckoutRoot(root: string): string {
   }
 }
 
+/** Whether Claude keeps the local settings file at this root of the main checkout, instead of next to the shared file. */
+function holdsLocalSettings(root: string, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32' || root === realHome()) {
+    return false
+  }
+  const user = process.getuid?.()
+  return [root, join(root, '.git'), join(root, '.claude')].every((path) => {
+    const owner = lstatSync(path, { throwIfNoEntry: false })?.uid
+    return user === undefined || owner === undefined || owner === user
+  })
+}
+
+function realHome(): string | null {
+  try {
+    return realpathSync(homedir())
+  } catch {
+    return null
+  }
+}
+
 /**
- * The project's settings files, each with the folder its links may not leave. Claude keeps the local file at the root of
- * the main checkout, except on Windows, and still reads one next to the shared file.
+ * The project's settings files, each with the folder its links may not leave. Claude usually keeps the local file at the
+ * root of the main checkout, and still reads one next to the shared file.
  */
 function settingsFiles(folder: string, platform: NodeJS.Platform): Array<{ root: string; path: string }> {
   const root = checkoutRoot(folder)
   const files = SETTINGS_FILES.map((file) => ({ root: root ?? folder, path: join(folder, file) }))
-  if (root && platform !== 'win32') {
+  if (root) {
     const main = mainCheckoutRoot(root)
-    if (main !== folder) {
+    if (main !== folder && holdsLocalSettings(main, platform)) {
       files.push({ root: main, path: join(main, LOCAL_SETTINGS) })
     }
   }
