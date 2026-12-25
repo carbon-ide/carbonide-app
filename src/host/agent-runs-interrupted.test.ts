@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
-import { canCreateSymlink } from './agent-runs.fixtures'
+import { canCreateSymlink, git } from './agent-runs.fixtures'
 import { disk } from './disk.fixtures'
 
 vi.mock('node:fs', async (original) => (await import('./disk.fixtures')).watchDisk(await original()))
@@ -153,7 +153,10 @@ describe('an interrupted accept', () => {
       writeFileSync(join(run.project, 'app/same.txt'), text({ 2: 'later' }))
       writeFiles(run.project, { 'gone.txt': 'created again\n' })
       rmSync(join(run.project, 'new'), { recursive: true, force: true })
-      finish(run, readTree(run.project))
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      if (host.list().some((entry) => !entry.settled)) {
+        expect(host.accept(run.id, run.project)).toMatchObject({ ok: true })
+      }
       expect(readTree(run.project), `stopped at change ${change}`).toEqual({
         ...FINISHED,
         'app/parts.txt': text({ 1: 'agent', 4: 'other', 6: 'later' }),
@@ -208,6 +211,75 @@ describe('an interrupted accept', () => {
     writeFileSync(join(run.project, 'code.ts'), CODE)
     expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
     expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  it('combines a file again that was put back and then edited', () => {
+    const run = prepareHalfApplied()
+    writeFileSync(join(run.project, 'code.ts'), CODE.replace('import x', 'import y'))
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED.replace('import x', 'import y'))
+  })
+
+  it('combines a file again that git put back to a version from before the uncommitted changes', () => {
+    const project = newProject({ 'code.ts': CODE, 'last.txt': 'start\n' }, { git: true })
+    writeFileSync(join(project, 'code.ts'), CODE.replace('import x', 'import uncommitted'))
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'code.ts': WITH_ADDED.replace('import x', 'import uncommitted'), 'last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'last.txt')
+    git(project, ['checkout', '.'])
+    expect(readFileSync(join(project, 'code.ts'), 'utf8')).toBe(CODE)
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  function change(root: string, files: Record<string, string | null>): void {
+    for (const [path, content] of Object.entries(files)) {
+      if (content === null) {
+        rmSync(join(root, path))
+      } else {
+        writeFiles(root, { [path]: content })
+      }
+    }
+  }
+
+  it.each<{ label: string; path: string; agent: string | null; later: string | null }>([
+    { label: 'the agent line was changed again', path: 'a.txt', agent: text({ 2: 'agent' }), later: text({ 2: 'later' }) },
+    {
+      label: 'half of the edit was put back',
+      path: 'a.txt',
+      agent: text({ 2: 'agent', 5: 'agent' }),
+      later: text({ 2: 'agent' })
+    },
+    { label: 'an image was replaced', path: 'a.txt', agent: 'agent\0', later: 'later\0' },
+    { label: 'a new file was written again', path: 'new.txt', agent: 'agent\n', later: 'later\n' },
+    { label: 'the file was deleted', path: 'a.txt', agent: text({ 2: 'agent' }), later: null },
+    { label: 'a deleted file is there again', path: 'a.txt', agent: null, later: text({ 2: 'later' }) }
+  ])('keeps the run and asks when $label', ({ path, agent, later }) => {
+    const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
+    const run = { ...startRun(project), project }
+    change(run.cwd, { [path]: agent, 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'z-last.txt')
+    change(project, { [path]: later })
+    const expected = { ...readTree(project), 'z-last.txt': 'agent\n' }
+
+    // A launch finishes the other files. It is not an answer, however often it happens.
+    createAgentRunHost({ runsDir: run.runsDir })
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(readTree(project)).toEqual(expected)
+    expect(host.list()[0]).toMatchObject({ settled: null })
+    expect(host.list()[0]?.warning).toContain(`still in ${path}`)
+    expect(existsSync(run.cwd)).toBe(true)
+
+    // Content that the user was not asked about needs another question.
+    change(project, { [path]: 'later still\0' })
+    const asked = host.accept(run.id, project)
+    expect(asked.ok ? '' : asked.error).toContain(`still in ${path}`)
+    expect(asked.ok ? '' : asked.error).not.toContain('Still to apply')
+    expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    expect(readTree(project)).toEqual({ ...expected, [path]: 'later still\0' })
+    expect(backupsOf(run)).toEqual([])
   })
 
   it('applies every file again when the project was replaced after the first try', () => {

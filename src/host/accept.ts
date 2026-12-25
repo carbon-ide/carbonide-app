@@ -17,7 +17,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
-import { canMergeLines, mergeLines } from './merge'
+import { canMergeLines, countChangedLines, mergeLines } from './merge'
 import {
   canonicalPath,
   caseInsensitiveMatch,
@@ -61,6 +61,8 @@ type PlannedFile = {
    * lines, so combining it with the starting file again could insert those lines twice.
    */
   applied: { before: string | null } | null
+  /** The content the user was told about, when it was unclear if the agent's edit is still in it. */
+  asked: { signature: string | null } | null
   /** Name of the temporary file next to the project file. Cleanup removes only this name. */
   temp: string
 }
@@ -127,7 +129,8 @@ export function readAcceptState(runDir: string): AcceptState | null {
     return {
       files: (raw.files as PlannedFile[]).map((file) => ({
         ...file,
-        applied: file.applied && isHash(file.applied.before) ? { before: file.applied.before } : null
+        applied: file.applied && isHash(file.applied.before) ? { before: file.applied.before } : null,
+        asked: file.asked && isHash(file.asked.signature) ? { signature: file.asked.signature } : null
       })),
       backups: (raw.backups as AcceptBackup[]).map((backup) => ({ ...backup, told: backup.told === true })),
       left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
@@ -171,6 +174,7 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
         agent,
         result: null,
         applied: null,
+        asked: null,
         temp: `.carbonide-accept-${randomUUID()}`
       }
       const current = readProjectFile(run, file, deleted)
@@ -223,15 +227,27 @@ function ignoresCase(root: string, folder: string): boolean {
   return folder !== '.' && ignoresCase(root, dirname(folder))
 }
 
-/** Applies the plan. It can be called again after any interruption, and files that were already applied stay as they are. */
-export function finishAccept(run: AcceptRun, state: AcceptState): { ok: true } | { ok: false; error: string } {
-  let position = 0
+/**
+ * Applies the plan. It can be called again after any interruption, and files that were already applied stay as they are.
+ * `confirmed` means that the user chose Accept, which keeps the files they were asked about.
+ */
+export function finishAccept(
+  run: AcceptRun,
+  state: AcceptState,
+  confirmed: boolean
+): { ok: true } | { ok: false; error: string } {
   try {
     checkRoot(run)
     removeTemps(run, state)
-    for (const file of state.files) {
-      applyFile(run, state, file)
-      position += 1
+    const unclear = state.files.filter((file) => !applyFile(run, state, file, confirmed))
+    if (unclear.length > 0) {
+      for (const file of unclear) {
+        file.asked = { signature: readProjectFile(run, file).signature }
+      }
+      const paths = unclear.map((file) => file.path).join(', ')
+      throw new Error(
+        `The project changed after the edits were applied, and it is not clear if they are still in ${paths}. Check these files, because the next Accept keeps them as they are. The agent's versions are in ${agentCopyRoot(run.runDir)}.`
+      )
     }
     return { ok: true }
   } catch (error) {
@@ -239,7 +255,6 @@ export function finishAccept(run: AcceptRun, state: AcceptState): { ok: true } |
     const problem = message.endsWith('.') ? message : `${message}.`
     state.problem = problem
     state.left = state.files
-      .slice(position)
       .filter((file) => !isDone(run, file))
       .map((file) => file.path)
     try {
@@ -286,28 +301,82 @@ function checkRoot(run: AcceptRun): void {
   }
 }
 
+/** Also true for a file the user was just asked about, because the next Accept keeps it. */
 function isDone(run: AcceptRun, file: PlannedFile): boolean {
   try {
-    return rootIsSame(run) && isApplied(run, file, readProjectFile(run, file))
+    return rootIsSame(run) && progressOf(run, file, readProjectFile(run, file), true) === 'applied'
   } catch {
     return false
   }
 }
 
-/** True for the result itself, and for what someone else made of it later. A file that was put back is applied again. */
-function isApplied(run: AcceptRun, file: PlannedFile, current: ProjectFile): boolean {
+type Progress = 'applied' | 'open' | 'unclear'
+
+/** Applied is the result itself, and what someone else made of it later. A file that was put back is open again. */
+function progressOf(run: AcceptRun, file: PlannedFile, current: ProjectFile, confirmed: boolean): Progress {
   if (current.signature === file.result) {
-    return true
+    return 'applied'
   }
-  return (
-    file.applied !== null &&
-    current.signature !== file.applied.before &&
-    current.signature !== run.started[file.path]
-  )
+  if (
+    file.applied === null ||
+    current.signature === file.applied.before ||
+    current.signature === run.started[file.path]
+  ) {
+    return 'open'
+  }
+  // `asked` is only set together with the message that names the file.
+  if (confirmed && file.asked !== null && file.asked.signature === current.signature) {
+    return 'applied'
+  }
+  return findAgentEdit(run, file, current)
+}
+
+/**
+ * Compares a file that changed after it was applied with the starting file and the agent's version. Other edits count
+ * the same against both, so the difference shows how much of the agent's edit is left.
+ */
+function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile): Progress {
+  if (file.agent === null || current.kind !== 'file') {
+    return 'unclear'
+  }
+  const startHash = run.started[file.path]
+  const startPath = join(startCopyRoot(run.runDir), file.path)
+  const agentPath = join(agentCopyRoot(run.runDir), file.path)
+  const currentPath = join(run.root, current.path)
+  if (hashFile(agentPath) !== file.agent || (startHash !== undefined && hashFile(startPath) !== startHash)) {
+    return 'unclear'
+  }
+  const paths = startHash === undefined ? [agentPath, currentPath] : [agentPath, currentPath, startPath]
+  if (paths.some((path) => lstatSync(path).size > MAX_MERGE_BYTES)) {
+    return 'unclear'
+  }
+  const agent = readFileSync(agentPath)
+  const open = readFileSync(currentPath)
+  const start = startHash === undefined ? Buffer.alloc(0) : readFileSync(startPath)
+  if (startHash !== undefined && agent.equals(start)) {
+    // The agent changed only the mode.
+    return ((lstatSync(currentPath).mode ^ lstatSync(agentPath).mode) & 0o777) === 0 ? 'applied' : 'open'
+  }
+  if (![start, agent, open].every(canMergeLines)) {
+    return 'unclear'
+  }
+  const edit = countChangedLines(start, agent)
+  const fromStart = countChangedLines(start, open)
+  const fromAgent = countChangedLines(agent, open)
+  if (edit === null || fromStart === null || fromAgent === null) {
+    return 'unclear'
+  }
+  const left = fromStart - fromAgent
+  if (left > 0) {
+    return 'applied'
+  }
+  // Only a file without any of the agent's edit can be combined again without inserting some of it twice.
+  return left === -edit && startHash !== undefined ? 'open' : 'unclear'
 }
 
 function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, before: string | null): void {
   file.applied = { before }
+  file.asked = null
   try {
     saveAcceptState(run.runDir, state)
   } catch {
@@ -315,17 +384,22 @@ function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, befo
   }
 }
 
-function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile): void {
+/** Returns false, with the file untouched, when it is unclear if the agent's edit is still in it. */
+function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confirmed: boolean): boolean {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     checkRoot(run)
     const current = readProjectFile(run, file)
-    if (isApplied(run, file, current)) {
+    const progress = progressOf(run, file, current, confirmed)
+    if (progress === 'unclear') {
+      return false
+    }
+    if (progress === 'applied') {
       if (file.result === null && current.kind === 'absent') {
         // An interruption can come between deleting the file and removing the folder it emptied.
         removeEmptyParents(run.root, current.path)
       }
       file.applied ??= { before: current.signature }
-      return
+      return true
     }
     const target = join(run.root, current.path)
     const temp = join(dirname(target), file.temp)
@@ -338,7 +412,7 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile): void 
       if (outcome.result !== null && outcome.result === current.signature) {
         file.result = outcome.result
         file.applied = { before: current.signature }
-        return
+        return true
       }
       const backedUp = outcome.replaced ? backUp(run, state, file, current) : 'known'
       if (backedUp === 'changed') {
@@ -362,14 +436,14 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile): void 
         removeFileOrLink(target)
         removeEmptyParents(run.root, current.path)
         saveApplied(run, state, file, current.signature)
-        return
+        return true
       }
       if (current.kind === 'folder') {
         removeEmptyFolders(target)
       }
       renameSync(temp, target)
       saveApplied(run, state, file, current.signature)
-      return
+      return true
     } catch (error) {
       // The file can also disappear while it is being read or copied.
       if (!rootIsSame(run) || !hasChanged()) {

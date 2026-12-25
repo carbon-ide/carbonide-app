@@ -1496,7 +1496,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         continue
       }
       record.accept = readAcceptState(runDirFor(runsDir, record))
-      if (!record.settled && isAccepting(record) && finishAccept(acceptRun(record), record.accept).ok) {
+      if (!record.settled && isAccepting(record) && finishAccept(acceptRun(record), record.accept, false).ok) {
         markSettled(record, 'accepted')
       }
       if (record.settled) {
@@ -1669,7 +1669,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   function completeAccept(record: RunRecord, state: AcceptState): AgentRunAcceptResult {
-    const finished = finishAccept(acceptRun(record), state)
+    const finished = finishAccept(acceptRun(record), state, true)
     if (!finished.ok) {
       return {
         ok: false,

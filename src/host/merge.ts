@@ -112,6 +112,14 @@ function mergeText(
   return { text: text.join(''), replaced }
 }
 
+/** How many lines differ between two texts, or null when they differ too much to count. */
+export function countChangedLines(from: Buffer, to: Buffer): number | null {
+  const changes = findChanges(splitLines(from.toString('utf8')), splitLines(to.toString('utf8')))
+  const count = changes.reduce((total, change) => total + change.end - change.start + change.lines.length, 0)
+  const onlyOneSide = changes.every((change) => change.start === change.end || change.lines.length === 0)
+  return count > MAX_EDITS && !onlyOneSide ? null : count
+}
+
 /** `push(...lines)` passes every line as an argument, which overflows the stack for a large file. */
 function append(target: string[], lines: string[], from = 0, to = lines.length): void {
   for (let index = from; index < to; index += 1) {
