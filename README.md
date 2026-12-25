@@ -6,7 +6,7 @@ This is the Stage 2 product window: a branded Carbonide app that talks to a loca
 
 ## Requirements
 
-- Node.js `^22.12.0`, `^24.0.0`, or `>=26.0.0` (odd-numbered releases such as 23 and 25 are unsupported)
+- Node.js `^22.13.0`, `^24.0.0`, or `>=26.0.0` (odd-numbered releases such as 23 and 25 are unsupported)
 - npm
 
 ## Install
@@ -34,6 +34,8 @@ On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--l
 The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Default card positions come from the graph. Cards you drag are stored in Carbonide's app data, one file per project.
 
 An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. The open project, map, and briefs stay unchanged until you accept or discard. Accept copies the isolated files onto the open project. Ignored files created by the run stay out of that copy. Discard removes the isolated copy. Carbonide does not commit.
+
+The host can run Cursor through `@cursor/sdk`. Set `CURSOR_API_KEY`, or sign in with the SDK's `Cursor.auth.login()`. The SDK does not use the `agent login` sign-in. Supervised asks before each command, deletion, and MCP call, with one exception: MCP tools that your Cursor team admin put on the team allowlist run without asking. The allowlist matches a server by its name in the session's MCP servers, and can cover all of its tools. The SDK does not ask about file edits, web requests, or image generation, so Supervised turns those tools off, and the agent changes files only through commands you approve. Auto uses Cursor's Auto-review. If your Cursor team admin turned Auto-review off, Auto follows the team's Auto-run setting instead, which can run everything without review or a prompt. Choose Supervised if you need to be asked, and leave out any MCP server on the team allowlist. The Cursor binaries come from the `@cursor/sdk-<platform>-<arch>` package that `npm install` adds, and must ship next to the app outside the JS bundle. On WSL, `npm install` adds only the Linux package, so choose the WSL Linux launch target to use Cursor. It does not start in the native Windows target.
 
 The Stage 0 component galleries stay available in development at `?gallery=1`.
 

@@ -9,8 +9,10 @@ import {
   isPermissionDecision,
   isPermissionMode,
   isVendorProvider,
+  type AdapterAttachment,
   type AdapterDescriptor,
   type AdapterEvent,
+  type AdapterMcpServers,
   type AdapterProvider,
   type AdapterResumeRequest,
   type AdapterStartRequest,
@@ -20,7 +22,7 @@ import {
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
-import type { AdapterSessionHandle, AgentAdapter, CommandRunner } from './types'
+import type { AdapterSessionHandle, AgentAdapter, CommandRunner, SteerResult } from './types'
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
@@ -37,6 +39,7 @@ export type SessionHost = {
     requestId: string,
     answer: string
   ) => { ok: true } | { ok: false; error: string }
+  steer: (sessionId: string, text: string) => Promise<SteerResult>
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
@@ -52,6 +55,7 @@ type SessionRecord = {
   canonicalCwd: string
   permissionMode: PermissionMode
   model: string | undefined
+  mcpServers: AdapterMcpServers | undefined
 }
 
 type LiveSession = SessionRecord & {
@@ -127,9 +131,11 @@ export function createSessionHost(
 
   async function describe(provider: AdapterProvider): Promise<AdapterDescriptor> {
     const adapter = adapters.get(provider)
-    const login = isVendorProvider(provider)
-      ? await detectVendorLogin(provider, { env: options.env, run: options.run })
-      : null
+    const login = adapter?.login
+      ? await adapter.login()
+      : isVendorProvider(provider)
+        ? await detectVendorLogin(provider, { env: options.env, run: options.run })
+        : null
     if (!adapter) {
       return {
         provider,
@@ -137,6 +143,10 @@ export function createSessionHost(
         capabilities: EMPTY_CAPABILITIES,
         login
       }
+    }
+    if (login?.state === 'ready') {
+      // A failed model lookup must not hide the adapter. It keeps the models it already knew.
+      await adapter.refreshModels?.().catch(() => undefined)
     }
     return {
       provider,
@@ -149,6 +159,7 @@ export function createSessionHost(
   async function begin(
     record: SessionRecord,
     prompt: string,
+    attachments: AdapterAttachment[] | undefined,
     resumeSessionId?: string
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (!isAdapterProvider(record.provider)) {
@@ -176,6 +187,12 @@ export function createSessionHost(
     }
     if (resumeSessionId && !adapter.capabilities().resume) {
       return { ok: false, error: 'This adapter cannot resume a session.' }
+    }
+    if (attachments?.length && !adapter.capabilities().attachments) {
+      return { ok: false, error: 'This adapter does not support attachments.' }
+    }
+    if (Object.keys(record.mcpServers ?? {}).length > 0 && !adapter.capabilities().mcpServers) {
+      return { ok: false, error: 'This adapter does not support session MCP servers.' }
     }
 
     const sessionId = resumeSessionId ?? randomUUID()
@@ -221,6 +238,8 @@ export function createSessionHost(
       permissionMode: record.permissionMode,
       model: record.model ?? adapter.capabilities().models[0]?.id ?? null,
       instructions: loadProjectInstructions(record.cwd),
+      attachments,
+      mcpServers: record.mcpServers,
       emit: emitRun
     }
 
@@ -268,9 +287,11 @@ export function createSessionHost(
           cwd: request.cwd,
           canonicalCwd: request.cwd,
           permissionMode: request.permissionMode,
-          model: request.model
+          model: request.model,
+          mcpServers: request.mcpServers
         },
-        request.prompt
+        request.prompt,
+        request.attachments
       ),
     resume: async (request) => {
       if (sessions.has(request.sessionId)) {
@@ -280,7 +301,7 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      return begin(record, request.prompt, request.sessionId)
+      return begin(record, request.prompt, request.attachments, request.sessionId)
     },
     cancel: (sessionId) => {
       const live = sessions.get(sessionId)
@@ -320,6 +341,22 @@ export function createSessionHost(
       live.pendingQuestion = null
       live.handle.answerQuestion(requestId, answer)
       return { ok: true }
+    },
+    steer: async (sessionId, text) => {
+      const live = sessions.get(sessionId)
+      if (!live) {
+        return { ok: false, error: 'That session is not running.' }
+      }
+      if (typeof text !== 'string' || text.trim().length === 0) {
+        return { ok: false, error: 'Send a message to steer the session.' }
+      }
+      if (!adapters.get(live.provider)?.capabilities().steer) {
+        return { ok: false, error: 'This adapter does not support steering a running session.' }
+      }
+      if (!live.handle?.steer) {
+        return { ok: false, error: 'That session cannot be steered yet.' }
+      }
+      return live.handle.steer(text)
     },
     onEvent: (listener) => {
       listeners.add(listener)
