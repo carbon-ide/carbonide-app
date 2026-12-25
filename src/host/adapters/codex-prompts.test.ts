@@ -52,6 +52,16 @@ describe('createCodexPrompts', () => {
     expect(responses).toEqual([{ action: 'decline', content: null, _meta: null }])
   })
 
+  it.each(['Infinity', '-Infinity', '1e999'])('declines the number %s, which JSON cannot carry', (value) => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: { properties: { ratio: { type: 'number' } } }
+    })
+    answer(value)
+    expect(responses).toEqual([{ action: 'decline', content: null, _meta: null }])
+  })
+
   it('grants extra permissions only when allowed, and only for the turn', () => {
     const { responses, prompts, answer } = setup()
     const permissions = { network: { enabled: true } }

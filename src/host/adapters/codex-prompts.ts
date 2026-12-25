@@ -49,7 +49,7 @@ function fieldValue(field: FormField, answer: string): string | number | boolean
   }
   if (field.type === 'number' || field.type === 'integer') {
     const value = Number(text)
-    return text === '' || Number.isNaN(value) || (field.type === 'integer' && !Number.isInteger(value))
+    return text === '' || !Number.isFinite(value) || (field.type === 'integer' && !Number.isInteger(value))
       ? undefined
       : value
   }
