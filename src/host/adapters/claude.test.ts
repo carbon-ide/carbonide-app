@@ -25,6 +25,8 @@ type FakeSdkOptions = {
   agents?: string[]
   methods?: { streamInput?: boolean; rewindFiles?: boolean; setMcpServers?: boolean }
   initMode?: string
+  /** The turns in which Claude exits with a startup error before it reports `init`. */
+  failedStarts?: number[]
   script?: (turn: Turn, index: number) => Promise<void> | void
 }
 
@@ -92,6 +94,17 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         prompts.push(message)
         if (prompts.length === 1) {
           turns.push(turn)
+          if (settings.failedStarts?.includes(turns.length - 1)) {
+            send({
+              type: 'result',
+              subtype: 'error_during_execution',
+              is_error: true,
+              errors: ['Your organization settings could not be loaded.'],
+              startup_failure_reason: 'org_config_required_unavailable',
+              session_id: 'failed-start'
+            })
+            continue
+          }
           send({ type: 'system', subtype: 'init', permissionMode: settings.initMode ?? options.permissionMode })
           send({ ...message, isReplay: true })
           void settings.script?.(turn, turns.length - 1)
@@ -809,6 +822,24 @@ describe('createClaudeAdapter', () => {
       ok: false,
       error: 'That checkpoint is no longer available.'
     })
+  })
+
+  it('does not resume the id that a failed start reports', async () => {
+    const { host, calls, waitFor, start } = setup({ failedStarts: [0, 2], script: (turn) => turn.result() })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Your organization settings could not be loaded.'
+    })
+    await host.resume({ sessionId, prompt: 'Again' })
+    expect(calls.at(-1)).not.toHaveProperty('resume')
+    expect(await waitFor('session.ended', 2)).toMatchObject({ reason: 'completed' })
+
+    await host.resume({ sessionId, prompt: 'Fails to start' })
+    expect(await waitFor('session.ended', 3)).toMatchObject({ reason: 'error' })
+    await host.resume({ sessionId, prompt: 'Once more' })
+    expect(calls.at(-1)?.resume).toBe('claude-session')
+    await waitFor('session.ended', 4)
   })
 
   it('fails a compact request when compaction fails, but not an ordinary turn', async () => {

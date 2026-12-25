@@ -350,6 +350,7 @@ export function createClaudeAdapter(
     let cancelled = false
     let ended = false
     let cancelTimer: ReturnType<typeof setTimeout> | undefined
+    let initialized = false
     let modeChecked = false
     let checkpointed = false
     let streamedText = false
@@ -601,7 +602,11 @@ export function createClaudeAdapter(
     }
 
     function onMessage(message: SDKMessage): void {
-      if (typeof message.session_id === 'string' && message.session_id) {
+      if (message.type === 'system' && message.subtype === 'init') {
+        initialized = true
+      }
+      // A Claude that fails to start still reports an id, but it saves no conversation under it.
+      if (initialized && typeof message.session_id === 'string' && message.session_id) {
         conversation.claudeSessionId = message.session_id
       }
       if (
