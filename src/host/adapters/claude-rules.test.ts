@@ -1,13 +1,23 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { projectRestrictions, rulePath } from './claude-rules'
 
+/** A path that `lstatSync` reports as owned by another user. */
+const foreign = vi.hoisted(() => ({ path: '' }))
+
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
-  return { ...actual, openSync: vi.fn(actual.openSync) }
+  return {
+    ...actual,
+    openSync: vi.fn(actual.openSync),
+    lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+      const stat = actual.lstatSync(...args)
+      return stat && args[0] === foreign.path ? Object.assign(stat, { uid: Number(stat.uid) + 1 }) : stat
+    }) as typeof actual.lstatSync
+  }
 })
 
 function folder(): string {
@@ -35,6 +45,7 @@ describe('rulePath', () => {
 
 describe('projectRestrictions', () => {
   afterEach(() => {
+    foreign.path = ''
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
   })
@@ -59,6 +70,19 @@ describe('projectRestrictions', () => {
 
     vi.spyOn(process, 'getuid').mockReturnValue(process.getuid!() + 1)
     expect(projectRestrictions(cwd, 'linux')).toEqual(none)
+  })
+
+  it.each(['.', '.git', '.claude'])('leaves out the local settings when only %s belongs to another user', (entry) => {
+    const root = folder()
+    const cwd = join(root, 'runs/workspace')
+    mkdirSync(join(root, '.git'))
+    mkdirSync(cwd, { recursive: true })
+    writeRules(root, 'settings.local.json', { deny: ['WebFetch'] })
+    expect(projectRestrictions(cwd, 'linux').rules).toEqual({ deny: ['WebFetch'] })
+
+    foreign.path = join(root, entry)
+    expect(lstatSync(foreign.path).uid).not.toBe(process.getuid!())
+    expect(projectRestrictions(cwd, 'linux')).toEqual({ rules: {}, unusable: [] })
   })
 
   it('reads a settings file that starts with a byte order mark', () => {
