@@ -5,7 +5,8 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
-  writeFileSync
+  writeFileSync,
+  type BigIntStats
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -15,7 +16,8 @@ import { loadProject } from './load'
 const hooks = vi.hoisted(() => ({
   afterListing: undefined as (() => void) | undefined,
   beforeRead: undefined as (() => void) | undefined,
-  hideDescriptorPaths: false
+  hideDescriptorPaths: false,
+  hideFileIds: false
 }))
 
 vi.mock('../../graph/discover', async (importOriginal) => {
@@ -32,8 +34,18 @@ vi.mock('../../graph/discover', async (importOriginal) => {
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
+  function withoutFileId<T>(stat: T): T {
+    if (hooks.hideFileIds && typeof (stat as BigIntStats).ino === 'bigint') {
+      ;(stat as BigIntStats).ino = 0n
+    }
+    return stat
+  }
   return {
     ...actual,
+    fstatSync: ((...args: Parameters<typeof actual.fstatSync>) =>
+      withoutFileId(actual.fstatSync(...args))) as typeof actual.fstatSync,
+    lstatSync: ((...args: Parameters<typeof actual.lstatSync>) =>
+      withoutFileId(actual.lstatSync(...args))) as typeof actual.lstatSync,
     readSync: ((...args: Parameters<typeof actual.readSync>) => {
       hooks.beforeRead?.()
       return actual.readSync(...args)
@@ -51,6 +63,7 @@ afterEach(() => {
   hooks.afterListing = undefined
   hooks.beforeRead = undefined
   hooks.hideDescriptorPaths = false
+  hooks.hideFileIds = false
 })
 
 function makeProject(files: Record<string, string>): string {
@@ -97,11 +110,15 @@ const MDX = {
   text: (word: string) => `{/* ${word} words. */}\n# ${word}\n`
 }
 
+const DRIVES = [
+  { how: '', hideDescriptorPaths: false, hideFileIds: false },
+  { how: ' without descriptor paths', hideDescriptorPaths: true, hideFileIds: false },
+  { how: ' without file IDs', hideDescriptorPaths: true, hideFileIds: true }
+]
+
 describe('loadProject with files that change between listing and reading', () => {
   for (const { kind, path, text } of [CODE, STYLE, MDX]) {
-    for (const hideDescriptorPaths of [false, true]) {
-      const how = hideDescriptorPaths ? ' without descriptor paths' : ''
-
+    for (const { how, hideDescriptorPaths, hideFileIds } of DRIVES) {
       it(`does not read a ${kind} swapped for an outside link${how}`, async () => {
         const root = makeProject({ [path]: text('original') })
         // Its text reaches the graph when nothing is swapped.
@@ -110,6 +127,7 @@ describe('loadProject with files that change between listing and reading', () =>
         const secret = join(mkdtempSync(join(tmpdir(), 'carbonide-away-')), 'secret.txt')
         writeFileSync(secret, text('leaked'))
         hooks.hideDescriptorPaths = hideDescriptorPaths
+        hooks.hideFileIds = hideFileIds
         hooks.afterListing = () => swapForLink(join(root, path), secret)
         const loaded = await load(root)
         expect(JSON.stringify(loaded.graph)).not.toContain('leaked')
@@ -124,6 +142,7 @@ describe('loadProject with files that change between listing and reading', () =>
         const away = mkdtempSync(join(tmpdir(), 'carbonide-away-'))
         writeFileSync(join(away, basename(path)), text('leaked'))
         hooks.hideDescriptorPaths = hideDescriptorPaths
+        hooks.hideFileIds = hideFileIds
         hooks.afterListing = () => {
           renameSync(folder, `${folder}-moved`)
           symlinkSync(away, folder)
@@ -155,21 +174,40 @@ describe('loadProject with files that change between listing and reading', () =>
     })
   }
 
-  it('reads the new file when an editor replaces a file during the read', async () => {
-    const root = makeProject({ [CODE.path]: CODE.text('original') })
-    const target = join(root, CODE.path)
-    hooks.afterListing = () => {
-      // The code file is the first one that is read after the listing.
-      hooks.beforeRead = () => {
-        hooks.beforeRead = undefined
-        writeFileSync(`${target}.tmp`, CODE.text('saved'))
-        renameSync(`${target}.tmp`, target)
-      }
-    }
+  it('opens a project on a drive that reports no file IDs', async () => {
+    const root = makeProject({
+      [CODE.path]: CODE.text('code'),
+      [STYLE.path]: STYLE.text('style'),
+      [MDX.path]: MDX.text('mdx')
+    })
+    hooks.hideDescriptorPaths = true
+    hooks.hideFileIds = true
     const loaded = await load(root)
-    expect(hooks.beforeRead).toBeUndefined()
     expect(loaded.unreadable).toEqual([])
-    expect(JSON.stringify(loaded.graph)).toContain('saved words')
-    expect(JSON.stringify(loaded.graph)).not.toContain('original words')
+    for (const word of ['code', 'style', 'mdx']) {
+      expect(JSON.stringify(loaded.graph)).toContain(`${word} words`)
+    }
   })
+
+  for (const { how, hideDescriptorPaths, hideFileIds } of DRIVES) {
+    it(`reads the new file when an editor replaces a file during the read${how}`, async () => {
+      const root = makeProject({ [CODE.path]: CODE.text('original') })
+      const target = join(root, CODE.path)
+      hooks.hideDescriptorPaths = hideDescriptorPaths
+      hooks.hideFileIds = hideFileIds
+      hooks.afterListing = () => {
+        // The code file is the first one that is read after the listing.
+        hooks.beforeRead = () => {
+          hooks.beforeRead = undefined
+          writeFileSync(`${target}.tmp`, CODE.text('saved'))
+          renameSync(`${target}.tmp`, target)
+        }
+      }
+      const loaded = await load(root)
+      expect(hooks.beforeRead).toBeUndefined()
+      expect(loaded.unreadable).toEqual([])
+      expect(JSON.stringify(loaded.graph)).toContain('saved words')
+      expect(JSON.stringify(loaded.graph)).not.toContain('original words')
+    })
+  }
 })

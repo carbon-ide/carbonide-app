@@ -140,7 +140,11 @@ function descriptorRealPath(fd: number): string | null {
 }
 
 function sameFile(left: BigIntStats, right: BigIntStats): boolean {
-  if (left.ino === 0n || right.ino === 0n || left.ino !== right.ino) {
+  // Some Windows network and virtual drives report no file ID.
+  if (left.ino === 0n || right.ino === 0n) {
+    return left.size === right.size && left.mtimeNs === right.mtimeNs && left.birthtimeNs === right.birthtimeNs
+  }
+  if (left.ino !== right.ino) {
     return false
   }
   if (left.dev !== 0n && right.dev !== 0n && left.dev !== right.dev) {
