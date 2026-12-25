@@ -89,9 +89,14 @@ export function endProcess(child: ChildProcess, signal: NodeJS.Signals): void {
     return
   }
   const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
-  spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () =>
+  try {
+    spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () =>
+      child.kill(signal)
+    )
+  } catch {
+    // Node reports only some launch failures through the event. A blocked taskkill makes spawn itself throw.
     child.kill(signal)
-  )
+  }
 }
 
 /** Starts `codex app-server` and finishes the initialize handshake. Traffic is one JSON message per line on stdio. */

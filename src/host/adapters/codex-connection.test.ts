@@ -52,4 +52,14 @@ describe.skipIf(platform === 'win32')('endProcess', () => {
     await vi.waitFor(() => expect(running.kill).toHaveBeenCalledWith('SIGTERM'))
     expect(exited.kill).not.toHaveBeenCalled()
   })
+
+  it('falls back to the signal when starting taskkill throws', () => {
+    const file = join(pretendWindows(), 'file')
+    writeFileSync(file, '')
+    // A path below a regular file makes spawn throw ENOTDIR instead of emitting an error.
+    vi.stubEnv('SystemRoot', file)
+    const { child, kill } = fakeChild()
+    expect(() => endProcess(child, 'SIGTERM')).not.toThrow()
+    expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+  })
 })
