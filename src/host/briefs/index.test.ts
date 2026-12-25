@@ -1084,6 +1084,7 @@ describe('git operations', () => {
 
   it('marks an edited file when git cannot run, but not during an operation', async () => {
     const root = conflicted()
+    put(root, GREET_PATH, GREET)
     const path = process.env.PATH
     process.env.PATH = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
     try {
@@ -1093,6 +1094,7 @@ describe('git operations', () => {
       await index.refresh()
       expect(index.snapshot()?.marks).toEqual([])
       await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+      expect(index.snapshot()?.marks).toEqual([FILE, HI])
       expect(index.snapshot()?.settled).toBe(false)
 
       put(root, '.git/MERGE_HEAD', '')
@@ -1104,6 +1106,34 @@ describe('git operations', () => {
       expect(index.snapshot()?.marks).toEqual([])
       rmSync(join(root, '.git/MERGE_HEAD'))
       await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+    } finally {
+      process.env.PATH = path
+    }
+  })
+
+  it('marks code that changed before the project opened only once git gives the old version', async () => {
+    const root = conflicted()
+    const path = process.env.PATH
+    const noGit = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    process.env.PATH = noGit
+    try {
+      const index = await open(root, 60000, undefined, 50)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+
+      process.env.PATH = path
+      await index.refresh()
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+      expect(index.snapshot()?.marks).toEqual([FILE, HI])
+
+      // The old version was read once, so another failure changes nothing.
+      process.env.PATH = noGit
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.snapshot()?.settled).toBe(false)
+      expect(index.snapshot()?.marks).toEqual([FILE, HI])
     } finally {
       process.env.PATH = path
     }

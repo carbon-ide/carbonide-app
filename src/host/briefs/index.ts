@@ -196,6 +196,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return hashed
   }
 
+  /** Hashes of a version that was read while the project is open, from git or from disk. */
+  function knownHashes(path: string, id: string): SourceFileHashes | undefined {
+    const text = seen.get(id)
+    return hashes.get(versionKey(path, id)) ?? (text === undefined ? undefined : hashesOf(path, id, text))
+  }
+
   function refresh(loaded?: boolean): Promise<void> {
     graphLoaded = loaded ?? graphLoaded
     if (closed) {
@@ -279,7 +285,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
 
-    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old.committed)
+    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old)
     for (const [path, problem] of stored.problems) {
       notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
     }
@@ -387,7 +393,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     stored: StoredBriefs,
     index: GraphIndex,
     readSource: ReadSource,
-    committed: ReadonlyMap<string, SourceFileHashes>
+    old: OldVersions
   ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace> } {
     const briefs: Array<[string, NodeBrief]> = []
     const places = new Map<string, MarkPlace>()
@@ -399,14 +405,24 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const target: BriefTarget = { kind: 'file', path }
       const brief = getBrief(storedDoc(stored, target), node.symbol)
       const source: Source = brief ? readSource(path) : { status: 'missing' }
-      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () => {
-        const old = brief && committed.get(versionKey(path, brief.inputHash))
-        return !!old && source.status === 'ok' && sameCode(old, hashesOf(path, source.id, source.text), node.symbol)
-      })
+      const isSame = (version: SourceFileHashes | undefined): boolean =>
+        !!version &&
+        source.status === 'ok' &&
+        sameCode(version, hashesOf(path, source.id, source.text), node.symbol)
+      const key = brief ? versionKey(path, brief.inputHash) : ''
+      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () =>
+        isSame(old.committed.get(key))
+      )
+      let markStatus: MarkPlace['status'] = !brief && isBlocked(stored, target) ? 'unknown' : status
+      if (brief && status === 'stale' && old.unknown.has(key)) {
+        // Git failed, which does not prove that this code changed. A version seen before can still tell.
+        const version = knownHashes(path, brief.inputHash)
+        markStatus = !version ? 'unknown' : isSame(version) ? 'current' : 'stale'
+      }
       briefs.push([node.id, { status, line: brief?.line ?? null }])
       places.set(node.id, {
         key: placeKey(path, node.symbol),
-        status: !brief && isBlocked(stored, target) ? 'unknown' : status,
+        status: markStatus,
         path,
         version: ''
       })
