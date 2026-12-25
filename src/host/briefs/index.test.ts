@@ -746,6 +746,26 @@ describe('moving briefs', () => {
     expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
   })
 
+  it("keeps a person's line that is merged in after its code was renamed and described again", async () => {
+    const root = makeProject()
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'teammate')
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'Their own words'))
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    writeBriefs(root, 'lib/hello.ts', { symbols: { greet: { line: 'Returns hi' } } })
+    commitAll(root)
+    const index = await open(root, 0)
+    git(root, 'merge', '-q', '--no-edit', 'teammate')
+    await index.reload()
+    await index.refresh()
+    expect(index.snapshot()?.settled).toBe(true)
+    expect(read(root, briefFile(GREET_PATH))).toContain('Their own words')
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Returns hi' })
+  })
+
   for (const ending of ['\n', '\r\n']) {
     it(`finds moved code in git after a rename while closed, with ${ending === '\n' ? 'plain' : 'Windows'} line endings`, async () => {
       const text = (source: string): string => source.replaceAll('\n', ending)
@@ -1422,6 +1442,16 @@ describe('git operations', () => {
     } finally {
       process.env.PATH = path
     }
+  })
+
+  it.skipIf(process.platform === 'win32')('names an unfinished merge when the check for conflicts fails too', async () => {
+    const root = makeProject()
+    commitAll(root)
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000 })
+    put(root, '.git/MERGE_HEAD', '')
+    interruptGit('*ls-files*', 1, 'exit 128')
+    const saved = await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
+    expect(saved).toEqual({ ok: false, error: 'Finish the git operation before saving briefs.' })
   })
 
   it('saves, moves and removes briefs when git may not look in the repository above the project', async () => {
