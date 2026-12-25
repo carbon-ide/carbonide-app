@@ -493,7 +493,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'agent-run.list') {
       try {
-        send({ id: request.id, type: 'agent-run.state', runs: runsForOpenProject() })
+        send({
+          id: request.id,
+          type: 'agent-run.state',
+          runs: runsForOpenProject(),
+          unreadable: agentRuns.unreadable()
+        })
       } catch (error) {
         send({
           id: request.id,

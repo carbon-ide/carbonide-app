@@ -268,8 +268,23 @@ export function createHostRuntime(options: {
         break
       }
       const run = response.runs.find((entry) => entry.id === runId)
-      if (!run || run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
-        return { ok: true, run: run ?? null }
+      if (!run && (response.unreadable === null || response.unreadable.includes(runId))) {
+        return {
+          ok: false,
+          error: `The host restarted and could not read this run, so it is not known if the ${action} finished. Check the project, and restart Carbonide to try again.`
+        }
+      }
+      if (!run) {
+        return { ok: true, run: null }
+      }
+      if (run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
+        // Only an accepted run with backups stays listed on purpose.
+        return run.settled === 'accepted' && run.backups.length > 0
+          ? { ok: true, run }
+          : {
+              ok: false,
+              error: `${action === 'accept' ? 'The edits were applied' : 'This run was discarded'}, but the isolated copy could not be removed. Choose Remove copy to try again.`
+            }
       }
       return {
         ok: false,

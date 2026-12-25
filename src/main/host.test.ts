@@ -511,19 +511,34 @@ describe('createHostRuntime', () => {
     })
 
     it.each([
-      ['accept', [], { ok: true, run: null }],
-      ['accept', [{ id: 'run-1', settled: 'accepted' }], { ok: true, run: { id: 'run-1' } }],
-      ['accept', [{ id: 'run-1', settled: null }], { ok: false, error: expect.stringContaining('choose Accept again') }],
-      ['discard', [], { ok: true, run: null }],
-      ['discard', [{ id: 'run-1', settled: 'discarded' }], { ok: true, run: { id: 'run-1' } }],
-      ['discard', [{ id: 'run-1', settled: null }], { ok: false, error: expect.stringContaining('choose Discard again') }]
-    ])('asks the restarted host how the %s ended: %j', async (action, runs, expected) => {
+      ['accept', [], [], { ok: true, run: null }],
+      ['accept', [], ['run-2'], { ok: true, run: null }],
+      ['accept', [], ['run-1'], { ok: false, error: expect.stringContaining('not known if the accept finished') }],
+      ['accept', [], null, { ok: false, error: expect.stringContaining('not known if the accept finished') }],
+      ['accept', [{ id: 'run-1', settled: 'accepted', backups: ['a.txt'] }], [], { ok: true, run: { id: 'run-1' } }],
+      [
+        'accept',
+        [{ id: 'run-1', settled: 'accepted', backups: [] }],
+        [],
+        { ok: false, error: expect.stringContaining('The edits were applied, but the isolated copy') }
+      ],
+      ['accept', [{ id: 'run-1', settled: null }], [], { ok: false, error: expect.stringContaining('choose Accept again') }],
+      ['discard', [], [], { ok: true, run: null }],
+      ['discard', [], null, { ok: false, error: expect.stringContaining('not known if the discard finished') }],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'discarded', backups: [] }],
+        [],
+        { ok: false, error: expect.stringContaining('This run was discarded, but the isolated copy') }
+      ],
+      ['discard', [{ id: 'run-1', settled: null }], [], { ok: false, error: expect.stringContaining('choose Discard again') }]
+    ])('asks the restarted host how the %s ended: %j, unreadable: %j', async (action, runs, unreadable, expected) => {
       const { runtime, children, ports } = startHost()
       const result = action === 'accept' ? runtime.acceptAgentRun('run-1') : runtime.discardAgentRun('run-1')
       children[0]?.emit('exit', 1)
       await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
       expect((ports[1]?.sent[0] as Sent).request.type).toBe('agent-run.list')
-      reply(ports[1], { type: 'agent-run.state', runs })
+      reply(ports[1], { type: 'agent-run.state', runs, unreadable })
       await expect(result).resolves.toMatchObject(expected)
     })
 
