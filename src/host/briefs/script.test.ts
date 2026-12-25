@@ -31,8 +31,12 @@ type Groups = Record<string, { members: string[]; brief: { line: string } | { co
 type Ran = { code: number | null; out: string; err: string }
 
 const indexes: BriefIndex[] = []
+const draftFolders: string[] = []
 
 afterEach(() => {
+  for (const folder of draftFolders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true })
+  }
   for (const index of indexes.splice(0)) {
     index.close()
   }
@@ -57,7 +61,9 @@ function run(root: string, args: string[], options: { cwd?: string; preload?: st
 }
 
 function draftFile(text: string): string {
-  const path = join(mkdtempSync(join(tmpdir(), 'carbonide-draft-')), 'draft.json')
+  const folder = mkdtempSync(join(tmpdir(), 'carbonide-draft-'))
+  draftFolders.push(folder)
+  const path = join(folder, 'draft.json')
   writeFileSync(path, text)
   return path
 }
@@ -208,6 +214,41 @@ describe('status', () => {
     const root = makeAgentProject()
     expect(run(root, ['status', 'lib/no.ts'])).toMatchObject({ code: 1, err: `lib/no.ts does not exist in ${root}.\n` })
     expect(run(root, []).err).toContain('write <draft.json>')
+  })
+})
+
+describe('the draft file', () => {
+  it('is deleted once its briefs are saved, and kept when the draft is refused', () => {
+    const root = makeAgentProject()
+    const good = draftFile(JSON.stringify({ files: { [GREET_PATH]: GREET_DRAFTS } }))
+    expect(run(root, ['write', good])).toMatchObject({ code: 0, err: '' })
+    expect(existsSync(good)).toBe(false)
+
+    const refused = draftFile(JSON.stringify({ files: { 'lib/missing.ts': GREET_DRAFTS } }))
+    expect(run(root, ['write', refused]).code).toBe(1)
+    expect(existsSync(refused)).toBe(true)
+  })
+
+  it('is kept when only some of its briefs could be saved', () => {
+    const root = makeAgentProject({ [POST]: 'export default function Post() { return null }\n' })
+    const draft = draftFile(
+      JSON.stringify({ files: { [GREET_PATH]: GREET_DRAFTS, [POST]: { brief: { line: 'Shows a post' } } } })
+    )
+    // Puts a folder where the second brief file goes, right after the first one is in place.
+    const preload = `
+      import fs from 'node:fs'
+      import { syncBuiltinESMExports } from 'node:module'
+      const { renameSync } = fs
+      fs.renameSync = (from, to) => {
+        renameSync(from, to)
+        fs.mkdirSync(${JSON.stringify(join(root, briefFile(POST)))}, { recursive: true })
+      }
+      syncBuiltinESMExports()
+    `
+    const ran = run(root, ['write', draft], { preload })
+    expect(ran.code).toBe(1)
+    expect(ran.out).toContain(`Saved ${briefFile(GREET_PATH)}`)
+    expect(existsSync(draft)).toBe(true)
   })
 })
 

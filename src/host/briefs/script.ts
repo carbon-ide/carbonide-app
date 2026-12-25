@@ -2,7 +2,7 @@
  * The script that coding agents run to read and write briefs. `npm run build:skills` bundles it to
  * `.carbon/skills/update/scripts/briefs.mjs`, so everything it imports must work in plain Node.
  */
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isCode, shouldSkipDirectory } from '../graph/discover'
@@ -28,7 +28,7 @@ import { checkFolders, readBriefDoc, updateBriefDoc, type UpdateResult } from '.
 
 const USAGE = `Usage:
   node briefs.mjs status <files>       List the saved briefs of source files.
-  node briefs.mjs write <draft.json>   Check a draft and save its briefs.
+  node briefs.mjs write <draft.json>   Check a draft, save its briefs, and delete the draft.
 Write source paths from the project root, and put them in quotes.`
 
 const SCRIPT_FOLDER = `${CARBON_DIR}/skills/update/scripts`
@@ -115,11 +115,13 @@ function write(root: string, draftPath: string): void {
     throw new Refused(['Nothing was saved. Read the code again, then run this again:', ...changed])
   }
 
+  let allSaved = true
   for (const job of jobs) {
     const { applied, result } = save(root, job)
     const file = `${BRIEFS_DIR}/${briefPath(job.target)}`
     if (!result.ok || !applied.ok) {
       fail(result.ok ? `${file} changed while it was saved. Run this again.` : result.error)
+      allSaved = false
       continue
     }
     print(`${result.changed ? 'Saved' : 'Already up to date:'} ${file}`)
@@ -127,6 +129,18 @@ function write(root: string, draftPath: string): void {
       const place = name === targetName(job.target) ? name : `${targetName(job.target)} ${name}`
       print(`Kept ${place}: a person edited this line, so it was not replaced. If it still holds, confirm it.`)
     }
+  }
+  if (allSaved) {
+    deleteDraft(draftPath)
+  }
+}
+
+/** Agents often may run only this script, so it cleans up for them. The briefs are saved either way. */
+function deleteDraft(path: string): void {
+  try {
+    rmSync(path)
+  } catch {
+    print(`The draft ${path} could not be deleted. The briefs are saved.`)
   }
 }
 

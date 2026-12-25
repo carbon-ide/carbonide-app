@@ -23,6 +23,7 @@ Write briefs for capabilities and features only when Carbonide's request names t
 
 - Use at most 60 characters, on one line.
 - Say what the code is for, not what each line does.
+- Read the body before you write. Describe what the code does now, not what its name suggests.
 - Keep the old line if it is still true. Confirm it instead of rewording it.
 - Do not write a fuller explanation anywhere. There is only `line`.
 - Never put a secret in a brief, such as a key, token or password.
@@ -79,7 +80,7 @@ Run these from the project root, the folder that holds `.carbon`. Write source p
    }
    ```
 
-3. Save it, then delete the draft:
+3. Save it. The script deletes the draft once everything is saved, so do not delete it yourself:
 
    ```bash
    node .carbon/skills/update/scripts/briefs.mjs write "/tmp/briefs-draft.json"
@@ -87,7 +88,7 @@ Run these from the project root, the folder that holds `.carbon`. Write source p
 
 ## What the script answers
 
-- `Nothing was saved`: the draft was refused. There is one line for each problem. Fix those entries and run `write` again.
+- `Nothing was saved`: the draft was refused. There is one line for each problem. Fix those entries and run `write` again. The draft is still there.
 - `changed while its briefs were checked`: read the file again, correct the lines, and run `write` again.
 - `Kept ...: a person edited this line`: that line stays as it is. Do not try to replace it. If it still holds, confirm it. If it is wrong, tell the user.
 - `has conflict markers`: git has not finished merging that brief file. Tell the user, and do not repair the JSON yourself.

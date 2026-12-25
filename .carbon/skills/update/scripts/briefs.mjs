@@ -488,7 +488,7 @@ function errorCode(error) {
 */
 var USAGE = `Usage:
   node briefs.mjs status <files>       List the saved briefs of source files.
-  node briefs.mjs write <draft.json>   Check a draft and save its briefs.
+  node briefs.mjs write <draft.json>   Check a draft, save its briefs, and delete the draft.
 Write source paths from the project root, and put them in quotes.`;
 var SCRIPT_FOLDER = `${CARBON_DIR}/skills/update/scripts`;
 var Refused = class extends Error {
@@ -544,15 +544,26 @@ function write(root, draftPath) {
 		return source.ok && source.hash === inputHash ? [] : [`${target.path} changed while its briefs were checked.`];
 	});
 	if (changed.length > 0) throw new Refused(["Nothing was saved. Read the code again, then run this again:", ...changed]);
+	let allSaved = true;
 	for (const job of jobs) {
 		const { applied, result } = save(root, job);
 		const file = `${BRIEFS_DIR}/${briefPath(job.target)}`;
 		if (!result.ok || !applied.ok) {
 			fail(result.ok ? `${file} changed while it was saved. Run this again.` : result.error);
+			allSaved = false;
 			continue;
 		}
 		print(`${result.changed ? "Saved" : "Already up to date:"} ${file}`);
 		for (const name of applied.kept) print(`Kept ${name === targetName(job.target) ? name : `${targetName(job.target)} ${name}`}: a person edited this line, so it was not replaced. If it still holds, confirm it.`);
+	}
+	if (allSaved) deleteDraft(draftPath);
+}
+/** Agents often may run only this script, so it cleans up for them. The briefs are saved either way. */
+function deleteDraft(path) {
+	try {
+		rmSync(path);
+	} catch {
+		print(`The draft ${path} could not be deleted. The briefs are saved.`);
 	}
 }
 function save(root, job, dryRun = false) {
