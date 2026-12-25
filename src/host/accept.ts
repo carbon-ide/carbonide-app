@@ -87,6 +87,8 @@ export type AcceptState = {
   backups: AcceptBackup[]
   left: string[]
   problem: string | null
+  /** New with every save of the whole record. Lines of the progress file with another value are older than the record. */
+  progress: string | null
 }
 
 type ProjectFile = {
@@ -107,6 +109,8 @@ type Outcome = {
 }
 
 export const ACCEPT_STATE_NAME = 'accept.json'
+/** One line for each step of a file, so that a step does not rewrite the whole record. */
+export const ACCEPT_PROGRESS_NAME = 'accept-progress.jsonl'
 const TEMP_NAME = /^\.carbonide-accept-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 /** Larger files are not combined line by line. The agent's version is used, with a backup. */
 const MAX_MERGE_BYTES = 16 * 1024 * 1024
@@ -127,38 +131,88 @@ function agentCopyRoot(runDir: string): string {
  */
 export function readAcceptState(runDir: string): AcceptState | 'damaged' | 'unreadable' | null {
   let content: string
+  let progress = ''
   try {
     content = readFileSync(join(runDir, ACCEPT_STATE_NAME), 'utf8')
   } catch (error) {
     return isMissing(error) ? null : 'unreadable'
   }
   try {
+    progress = readFileSync(join(runDir, ACCEPT_PROGRESS_NAME), 'utf8')
+  } catch (error) {
+    // Without this file no step was taken since the last save of the whole record.
+    if (!isMissing(error)) {
+      return 'unreadable'
+    }
+  }
+  try {
     const raw = JSON.parse(content) as Partial<AcceptState>
-    const isHash = (value: unknown): boolean => value === null || typeof value === 'string'
     const valid =
       Array.isArray(raw.files) &&
       raw.files.every(
         (file) => isSafePath(file.path) && isHash(file.agent) && isHash(file.result) && TEMP_NAME.test(file.temp)
       ) &&
       Array.isArray(raw.backups) &&
-      raw.backups.every((backup) => isSafePath(backup.path) && isSafePath(backup.file))
+      raw.backups.every(isBackup)
     if (!valid) {
       return 'damaged'
     }
-    return {
+    const state: AcceptState = {
       finished: raw.finished === true,
-      files: (raw.files as PlannedFile[]).map((file) => ({
-        ...file,
-        applied: file.applied && isHash(file.applied.before) ? { before: file.applied.before } : null,
-        writing: file.writing && isHash(file.writing.before) ? { before: file.writing.before } : null,
-        asked: file.asked && isHash(file.asked.signature) ? { signature: file.asked.signature } : null
-      })),
+      files: (raw.files as PlannedFile[]).map((file) => ({ ...file, ...stepOf(file) })),
       backups: (raw.backups as AcceptBackup[]).map(({ path, file }) => ({ path, file })),
       left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
-      problem: typeof raw.problem === 'string' ? raw.problem : null
+      problem: typeof raw.problem === 'string' ? raw.problem : null,
+      progress: typeof raw.progress === 'string' ? raw.progress : null
     }
+    addProgress(state, progress)
+    return state
   } catch {
     return 'damaged'
+  }
+}
+
+function isHash(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isBackup(backup: Partial<AcceptBackup> | null): backup is AcceptBackup {
+  return isSafePath(backup?.path) && isSafePath(backup?.file)
+}
+
+function stepOf(file: Partial<PlannedFile>): Pick<PlannedFile, 'applied' | 'writing' | 'asked'> {
+  return {
+    applied: file.applied && isHash(file.applied.before) ? { before: file.applied.before } : null,
+    writing: file.writing && isHash(file.writing.before) ? { before: file.writing.before } : null,
+    asked: file.asked && isHash(file.asked.signature) ? { signature: file.asked.signature } : null
+  }
+}
+
+type ProgressLine = Pick<PlannedFile, 'path' | 'result' | 'applied' | 'writing' | 'asked'> & {
+  progress: string | null
+  backups: AcceptBackup[]
+}
+
+function addProgress(state: AcceptState, content: string): void {
+  const files = new Map(state.files.map((file) => [file.path, file]))
+  for (const text of content.split('\n').filter(Boolean)) {
+    let line: Partial<ProgressLine> | null
+    try {
+      line = JSON.parse(text) as Partial<ProgressLine> | null
+    } catch {
+      // The disk was full, or the app stopped, while this line was written. Its step was not taken then.
+      continue
+    }
+    const file = files.get(line?.path ?? '')
+    if (!line || !file || line.progress !== state.progress || !isHash(line.result)) {
+      continue
+    }
+    Object.assign(file, { result: line.result, ...stepOf(line) })
+    for (const backup of Array.isArray(line.backups) ? line.backups.filter(isBackup) : []) {
+      if (!state.backups.some((known) => known.file === backup.file)) {
+        state.backups.push({ path: backup.path, file: backup.file })
+      }
+    }
   }
 }
 
@@ -192,7 +246,36 @@ function isSafePath(path: unknown): path is string {
 }
 
 export function saveAcceptState(runDir: string, state: AcceptState): void {
-  writeJson(join(runDir, ACCEPT_STATE_NAME), state)
+  const progress = randomUUID()
+  writeJson(join(runDir, ACCEPT_STATE_NAME), { ...state, progress })
+  state.progress = progress
+  try {
+    rmSync(join(runDir, ACCEPT_PROGRESS_NAME), { force: true })
+  } catch {
+    // Its lines name the earlier record, so they are ignored.
+  }
+}
+
+/** Adds the state of one file to the progress file. */
+function saveProgress(run: AcceptRun, state: AcceptState, file: PlannedFile): void {
+  const { path, result, applied, writing, asked } = file
+  const backups = state.backups.filter((backup) => backup.path === path)
+  const line: ProgressLine = { progress: state.progress, path, result, applied, writing, asked, backups }
+  // It starts on a new line, because an earlier write can have stopped halfway.
+  writeFileSync(join(run.runDir, ACCEPT_PROGRESS_NAME), `\n${JSON.stringify(line)}\n`, { flag: 'a' })
+}
+
+/** Flushes every folder between `root` and the paths once, so the names of the files in them are on the disk. */
+function flushFolders(root: string, paths: string[]): void {
+  const folders = new Set(['.'])
+  for (const path of paths) {
+    for (let folder = dirname(path); !folders.has(folder); folder = dirname(folder)) {
+      folders.add(folder)
+    }
+  }
+  for (const folder of folders) {
+    flushFolder(join(root, folder))
+  }
 }
 
 /**
@@ -214,6 +297,7 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
         if (hashFile(join(agentRoot, path)) !== agent) {
           throw new Error(`${path} changed after it was reviewed.`)
         }
+        flushFile(join(agentRoot, path))
       }
       const file: PlannedFile = {
         path,
@@ -233,7 +317,9 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
       }
       files.push(file)
     }
-    const state: AcceptState = { finished: false, files, backups: [], left: [], problem: null }
+    const state: AcceptState = { finished: false, files, backups: [], left: [], problem: null, progress: null }
+    // The record depends on these copies, so they reach the disk before it does.
+    flushFolders(agentRoot, files.filter((file) => file.agent !== null).map((file) => file.path))
     saveAcceptState(run.runDir, state)
     return state
   } catch (error) {
@@ -301,6 +387,8 @@ export function finishAccept(
         `The project changed after the edits were applied, and it is not clear if they are still in ${paths}. Check these files, because the next Accept keeps them as they are. The agent's versions are in ${agentCopyRoot(run.runDir)}.`
       )
     }
+    // After this the isolated copy can be deleted, so a power cut must not take back the new names in the project.
+    flushFolders(run.root, state.files.map((file) => file.path))
     state.finished = true
     try {
       saveAcceptState(run.runDir, state)
@@ -463,14 +551,25 @@ function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile):
   return wasPutBack ? 'open' : 'unclear'
 }
 
+/** This is on the disk before the project file changes, so it throws when that is not certain. */
+function saveWriting(run: AcceptRun, state: AcceptState, file: PlannedFile): void {
+  const log = join(run.runDir, ACCEPT_PROGRESS_NAME)
+  const isNew = !existsSync(log)
+  saveProgress(run, state, file)
+  flushFile(log)
+  if (isNew) {
+    flushFolder(run.runDir)
+  }
+}
+
 function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, before: string | null): void {
   file.applied = { before }
   file.writing = null
-  file.asked = null
   try {
-    saveAcceptState(run.runDir, state)
+    // This is not flushed. Without this line the earlier one still says that the file was about to be written.
+    saveProgress(run, state, file)
   } catch {
-    // The project file is finished either way, and the next save of this record includes it.
+    // The project file is finished either way, and the next save of the whole record includes it.
   }
 }
 
@@ -488,7 +587,9 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
         // An interruption can come between deleting the file and removing the folder it emptied.
         removeEmptyParents(run.root, current.path)
       }
-      file.applied ??= file.writing ?? { before: current.signature }
+      if (file.applied === null) {
+        saveApplied(run, state, file, (file.writing ?? { before: current.signature }).before)
+      }
       file.writing = null
       return true
     }
@@ -502,7 +603,7 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
       const outcome = combine(run, file, current)
       if (outcome.result !== null && outcome.result === current.signature) {
         file.result = outcome.result
-        file.applied = { before: current.signature }
+        saveApplied(run, state, file, current.signature)
         return true
       }
       if (outcome.replaced && !backUp(run, state, file, current)) {
@@ -515,7 +616,8 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
       }
       file.result = outcome.result
       file.writing = { before: current.signature }
-      saveAcceptState(run.runDir, state)
+      file.asked = null
+      saveWriting(run, state, file)
       checkRoot(run)
       // The project file is read again right before it is replaced.
       if (hasChanged()) {

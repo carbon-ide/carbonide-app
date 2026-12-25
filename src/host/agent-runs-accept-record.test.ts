@@ -1,0 +1,112 @@
+import { appendFileSync, existsSync, readFileSync, readlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readAcceptState } from './accept'
+import { newProject, readTree, startRun, stopRun, writeFiles, type Files, type StartedRun } from './accept.fixtures'
+import { createAgentRunHost } from './agent-runs'
+import { disk } from './disk.fixtures'
+
+vi.mock('node:fs', async (original) => (await import('./disk.fixtures')).watchDisk(await original()))
+
+afterEach(() => {
+  disk.before = null
+  disk.resolve = null
+})
+
+function prepare(start: Files, agent: Files): StartedRun & { project: string } {
+  const project = newProject(start)
+  const run = startRun(project)
+  writeFiles(run.cwd, agent)
+  stopRun(run)
+  return { ...run, project }
+}
+
+describe('the saved record of an accept', () => {
+  /** What the run folder takes between one project file and the next. */
+  function writesPerFile(count: number): { bytes: number; flushes: number }[] {
+    const files = (content: string): Files =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`file-${String(index).padStart(3, '0')}.txt`, content]))
+    const run = prepare(files('start\n'), files('agent\n'))
+    const steps: { bytes: number; flushes: number }[] = []
+    disk.before = (path, operation, args) => {
+      const step = steps.at(-1)
+      if (operation === 'renameSync' && path.startsWith(run.project)) {
+        steps.push({ bytes: 0, flushes: 0 })
+      } else if (step && operation === 'writeFileSync' && path.startsWith(run.runsDir)) {
+        step.bytes += Buffer.byteLength(args[1] as string)
+      } else if (step && operation === 'fsyncSync') {
+        step.flushes += 1
+      }
+    }
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    disk.before = null
+    expect(steps).toHaveLength(count)
+    // The last step also saves the whole record once.
+    return steps.slice(0, -1)
+  }
+
+  it('takes the same bytes and flushes for each file with 10 and with 200 files', () => {
+    const [few, many] = [writesPerFile(10), writesPerFile(200)]
+    expect(few[0]?.bytes).toBeGreaterThan(0)
+    expect(new Set([...few, ...many].map((step) => JSON.stringify(step))).size).toBe(1)
+  })
+
+  it('is still read when a line of the progress was written only halfway', () => {
+    const run = prepare({ 'a.txt': 'a\n', 'b.txt': 'b\n' }, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    let stopped = false
+    disk.before = (path, operation) => {
+      stopped ||= operation === 'renameSync' && path === join(run.project, 'b.txt')
+      if (stopped) {
+        throw new Error('The app stopped.')
+      }
+    }
+    run.host.accept(run.id, run.project)
+    disk.before = null
+    const runDir = join(run.runsDir, run.id)
+    const before = readAcceptState(runDir)
+    expect(before).toMatchObject({ files: [{ applied: { before: expect.any(String) } }, { writing: { before: expect.any(String) } }] })
+    appendFileSync(join(runDir, 'accept-progress.jsonl'), '\n{"progress":"')
+    expect(readAcceptState(runDir)).toEqual(before)
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+  })
+
+  // Only Linux can say which file or folder a descriptor belongs to.
+  it.runIf(process.platform === 'linux')('is on the disk after the files it depends on', () => {
+    const run = prepare({ 'lib/old/gone.txt': 'start\n' }, { 'lib/a.txt': 'agent\n', 'new/deep/b.txt': 'agent\n' })
+    const copies = join(run.runsDir, run.id, 'accept-agent')
+    const record = join(run.runsDir, run.id, 'accept.json')
+    const flushed = new Set<string>()
+    const checked: boolean[] = []
+    disk.before = (path, operation) => {
+      if (operation === 'fsyncSync') {
+        flushed.add(readlinkSync(`/proc/self/fd/${path}`))
+      } else if (operation === 'renameSync' && path === record) {
+        // The first save is the plan. The last one says that every project file is finished.
+        const finished = checked.length > 0
+        const names = ['', 'lib', 'new', 'new/deep', ...(finished ? [] : ['lib/a.txt', 'new/deep/b.txt'])]
+        const missing = names.map((name) => join(finished ? run.project : copies, name)).filter((name) => !flushed.has(name))
+        expect(missing).toEqual([])
+        checked.push(finished)
+        flushed.clear()
+      }
+    }
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    expect(checked).toEqual([false, true])
+  })
+
+  it.runIf(process.platform === 'linux')('keeps the run when a project folder cannot be flushed', () => {
+    const run = prepare({ 'lib/a.txt': 'start\n' }, { 'lib/a.txt': 'agent\n' })
+    disk.before = (path, operation) => {
+      if (operation === 'fsyncSync' && readlinkSync(`/proc/self/fd/${path}`) === join(run.project, 'lib')) {
+        throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
+      }
+    }
+    const failed = run.host.accept(run.id, run.project)
+    disk.before = null
+    expect(failed.ok ? '' : failed.error).toContain('EIO')
+    expect(existsSync(run.cwd)).toBe(true)
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(run.project, 'lib/a.txt'), 'utf8')).toBe('agent\n')
+  })
+})

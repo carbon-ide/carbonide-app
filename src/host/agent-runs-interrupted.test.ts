@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readAcceptState } from './accept'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { canCreateSymlink, git } from './agent-runs.fixtures'
@@ -146,11 +147,10 @@ describe('an interrupted accept', () => {
         continue
       }
       edited += 1
-      const statePath = join(run.runsDir, run.id, 'accept.json')
-      const saved: {
-        finished: boolean
-        files: { path: string; temp: string; applied: object | null; writing: object | null }[]
-      } = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { finished: false, files: [] }
+      const saved = readAcceptState(join(run.runsDir, run.id)) ?? { finished: false, files: [] }
+      if (typeof saved === 'string') {
+        throw new Error(`The saved Accept is ${saved} at change ${change}.`)
+      }
       finished += saved.finished ? 1 : 0
       const planned = saved.files
       // Without its temporary file, a file that was about to be written can be finished, so it is not replaced again.

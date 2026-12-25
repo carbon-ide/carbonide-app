@@ -1541,7 +1541,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (typeof saved === 'string') {
         record.acceptUnreadable = saved
         try {
-          record.accept = { finished: false, files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null }
+          record.accept = { finished: false, files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null, progress: null }
         } catch {
           // Discard could not name the backups before it deletes them, so the run is not offered.
           unreadable?.push(name)
