@@ -397,17 +397,41 @@ describe('createClaudeAdapter', () => {
 
   it('cancels while waiting for permission', async () => {
     let answer: unknown
-    const { host, interrupt, waitFor, start } = setup({
+    const { host, events, interrupt, waitFor, start } = setup({
       script: async (turn) => {
         answer = await turn.ask('Write', { file_path: 'a.ts' })
       }
     })
     const sessionId = await start()
-    await waitFor('permission')
+    const { requestId } = await waitFor('permission')
     expect(host.cancel(sessionId)).toEqual({ ok: true })
+    expect(events.at(-1)).toEqual({ type: 'request.resolved', sessionId, requestId })
+    expect(host.answerPermission(sessionId, requestId, 'allow')).toEqual({
+      ok: false,
+      error: 'That permission request is not waiting for an answer.'
+    })
     expect(await waitFor('session.ended')).toMatchObject({ reason: 'cancelled' })
     expect(interrupt).toHaveBeenCalledTimes(1)
     expect(answer).toMatchObject({ behavior: 'deny', interrupt: true })
+  })
+
+  it('refuses a late answer to a question that a cancel dropped', async () => {
+    const { host, events, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('AskUserQuestion', {
+          questions: [{ question: 'Which file?', options: [], multiSelect: false }]
+        })
+      }
+    })
+    const sessionId = await start()
+    const { requestId } = await waitFor('question')
+    host.cancel(sessionId)
+    expect(events.at(-1)).toEqual({ type: 'request.resolved', sessionId, requestId })
+    expect(host.answerQuestion(sessionId, requestId, 'a')).toEqual({
+      ok: false,
+      error: 'That question is not waiting for an answer.'
+    })
+    await waitFor('session.ended')
   })
 
   it('passes the worktree, project settings, instructions, and session options to the SDK', async () => {

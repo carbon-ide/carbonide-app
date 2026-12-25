@@ -682,7 +682,11 @@ export function createClaudeAdapter(
           return
         }
         cancelled = true
-        pending?.settle(null)
+        if (pending) {
+          const { requestId, settle } = pending
+          settle(null)
+          emit({ type: 'request.resolved', sessionId, requestId })
+        }
         // Let Claude stop its tools before the session is reported as ended.
         cancelTimer = setTimeout(() => finish(null), cancelGraceMs)
         query.interrupt().catch(() => undefined)
