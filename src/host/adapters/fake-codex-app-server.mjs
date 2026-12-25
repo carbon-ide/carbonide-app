@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG } = process.env
+const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG, FAKE_CODEX_REJECT } = process.env
 const THREAD = 'thread-1'
 const CHILD = 'thread-child'
 const waiting = new Map()
@@ -101,15 +101,18 @@ async function runTurn(text) {
   }
   setTimeout(() => {
     endTurn()
-    if (goal) {
-      const { id } = beginTurn()
-      notify('turn/started', { threadId: THREAD, turn: { id } })
-      say('goal work')
-      notify('thread/goal/updated', { threadId: THREAD, goal: { objective: goal, status: 'complete' } })
-      goal = null
-      endTurn()
-    }
+    runGoal()
   }, 30)
+}
+
+function runGoal() {
+  if (!goal || activeTurn) return
+  const { id } = beginTurn()
+  notify('turn/started', { threadId: THREAD, turn: { id } })
+  say('goal work')
+  notify('thread/goal/updated', { threadId: THREAD, goal: { objective: goal, status: 'complete' } })
+  goal = null
+  endTurn()
 }
 
 function opened(params) {
@@ -158,6 +161,7 @@ const methods = {
   'thread/rollback': () => ({ thread: { id: THREAD } }),
   'thread/goal/set': ({ objective }) => {
     goal = objective
+    setTimeout(runGoal, 0)
     return { goal: { objective, status: 'active' } }
   },
   'thread/goal/clear': () => {
@@ -176,8 +180,10 @@ const methods = {
     return { turn }
   },
   'turn/steer': ({ input, expectedTurnId }) => {
+    const turnId = activeTurn
     say(`steered:${input[0].text}:${expectedTurnId === activeTurn}`)
-    return { turnId: activeTurn }
+    if (input[0].text === 'finish') endTurn()
+    return { turnId }
   },
   'turn/interrupt': () => {
     setTimeout(() => endTurn('interrupted'), 0)
@@ -206,6 +212,19 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
+  if (message.method === FAKE_CODEX_REJECT) {
+    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
+    return
+  }
+  if (message.method === 'turn/start' && message.params.input[0].text === 'instant') {
+    // One write, so the client reads the reply and the end of the turn together.
+    const { id } = beginTurn()
+    activeTurn = null
+    const reply = { id: message.id, result: { turn: { id } } }
+    const ended = { method: 'turn/completed', params: { threadId: THREAD, turn: { id, status: 'completed' } } }
+    process.stdout.write(`${JSON.stringify(reply)}\n${JSON.stringify(ended)}\n`)
+    return
+  }
   const method = methods[message.method]
   send(
     method

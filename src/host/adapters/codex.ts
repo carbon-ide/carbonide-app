@@ -251,7 +251,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     let threadId: string | null = null
     let activeTurn: string | null = null
     let goalActive = false
-    let goalPending = false
+    /** Goal changes Codex has not answered yet. The session stays open until there are none. */
+    let goalRequests = 0
     let cancelling = false
     let ended = false
     let turnStarted = false
@@ -283,7 +284,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     })
 
     function finishWhenIdle(): void {
-      if (ended || activeTurn || goalPending || !turnStarted) {
+      if (ended || activeTurn || goalRequests > 0 || !turnStarted) {
         return
       }
       if (cancelling) {
@@ -296,7 +297,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       // Codex starts the next turn of an active goal itself. End here if it does not.
       clearTimeout(waitTimer)
-      waitTimer = setTimeout(() => finish('completed'), GOAL_GRACE_MS)
+      waitTimer = setTimeout(() => {
+        // A goal change still in flight checks again when it settles.
+        if (goalRequests === 0) {
+          finish('completed')
+        }
+      }, GOAL_GRACE_MS)
     }
 
     function turnCompleted(turn: TurnRef): void {
@@ -399,7 +405,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       if (!connection || !threadId || ended) {
         throw new Error('That session is not running.')
       }
-      goalPending = true
+      goalRequests += 1
       try {
         if (objective === null) {
           await connection.request('thread/goal/clear', { threadId })
@@ -411,7 +417,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       } catch (error) {
         onFailure(error)
       } finally {
-        goalPending = false
+        goalRequests -= 1
         finishWhenIdle()
       }
     }
@@ -511,6 +517,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           })
       }
 
+      if (context.goal) {
+        // The first turn can finish before its start request returns. Hold the session open for the goal.
+        goalRequests += 1
+      }
       const startedTurn = await connection.request<{ turn: TurnRef }>('turn/start', {
         threadId,
         input: userInput(context.prompt, context.attachments),
@@ -541,12 +551,15 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       if (context.goal && !ended) {
         // The goal follows the turn so that Codex does not begin a goal turn before the user's message.
         void setGoal(context.goal, (error) => {
+          emit({ type: 'goal', sessionId, objective: context.goal ?? null, status: 'failed' })
           emit({
             type: 'text',
             sessionId,
             text: `Codex did not set the goal: ${error instanceof Error ? error.message : 'unknown error'}`
           })
         })
+        // setGoal counts its own request from here.
+        goalRequests -= 1
       }
       return handle
     } catch (error) {

@@ -313,6 +313,34 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.text()).toContain('goal work')
   })
 
+  it('sends the goal when the first turn ends together with the reply that started it', async () => {
+    const codex = setup()
+    await codex.start('instant', { goal: 'Finish the page' })
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.params('thread/goal/set')).toMatchObject({ objective: 'Finish the page' })
+    expect(codex.text()).toContain('goal work')
+  })
+
+  it('reports a goal Codex rejects as a failed goal', async () => {
+    const codex = setup({ FAKE_CODEX_REJECT: 'thread/goal/set' })
+    await codex.start('Go', { goal: 'Finish the page' })
+    await expect(codex.waitFor('goal')).resolves.toMatchObject({ objective: 'Finish the page', status: 'failed' })
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.text()).toContain('Codex did not set the goal: Rejected')
+  })
+
+  it('stays open while one of two overlapping goal changes is unanswered', async () => {
+    const codex = setup({ FAKE_CODEX_HANG: 'thread/goal/set' })
+    const sessionId = await codex.start('hold')
+    const unanswered = codex.host.control(sessionId, { type: 'goal', objective: 'Finish the page' })
+    await expect(codex.host.control(sessionId, { type: 'goal', objective: null })).resolves.toEqual({ ok: true })
+    await codex.host.steer(sessionId, 'finish', [])
+    await new Promise((done) => setTimeout(done, 100))
+    expect(codex.events.some((event) => event.type === 'session.ended')).toBe(false)
+    codex.host.cancel(sessionId)
+    await expect(unanswered).resolves.toMatchObject({ ok: false })
+  })
+
   it('compacts, rewinds, and clears the goal of an idle session', async () => {
     const codex = setup()
     const sessionId = await codex.start('Go')
