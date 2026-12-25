@@ -179,6 +179,9 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
 export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   committed: (versions: Iterable<FileVersion>) => Promise<ReadonlySet<string>>
   read: (ids: Iterable<string>) => Promise<Map<string, string>>
+  /** The last commit before the newest change of a file, or null when git never had the file. */
+  before: (path: string) => Promise<string | null>
+  readAt: (commit: string, paths: readonly string[]) => Promise<Map<string, string>>
 } {
   /** The blobs of versions that git stores under another id than the brief has. */
   const blobs = new Map<string, string>()
@@ -234,6 +237,25 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
         list.flatMap((id): Array<[string, string]> => {
           const content = contents.get(blobs.get(id) ?? id)
           return content ? [[id, content.toString('utf8')]] : []
+        })
+      )
+    },
+    before: async (path) => {
+      const last = await readLine(root, ['--literal-pathspecs', 'log', '-1', '--format=%H', 'HEAD', '--', path])
+      if (!last) {
+        return null
+      }
+      const diff = ['diff', '--quiet', '--no-ext-diff', '--no-textconv', 'HEAD', '--', path]
+      const { code } = await runGit(root, ['--literal-pathspecs', ...diff])
+      // The newest change is either not committed yet, or it is the last commit of the file.
+      return code === 1 ? 'HEAD' : `${last}^`
+    },
+    readAt: async (commit, paths) => {
+      const contents = await readBlobs(root, paths.map((path) => `${commit}:./${path}`))
+      return new Map(
+        paths.flatMap((path): Array<[string, string]> => {
+          const content = contents.get(`${commit}:./${path}`)
+          return content ? [[path, content.toString('utf8')]] : []
         })
       )
     }

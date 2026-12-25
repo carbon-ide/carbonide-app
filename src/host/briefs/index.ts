@@ -95,6 +95,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const seen = new Map<string, string>()
   /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
+  /** When each file and symbol was first seen. Zero means it was there when the project was opened. */
+  const places = new Map<string, number>()
+  /** Briefs that had already lost their code when the project was opened. */
+  let lostBeforeOpen: ReadonlySet<string> | null = null
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
   let conflicts = false
@@ -202,15 +206,21 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (mayWrite && followCase(stored, graph, notices)) {
       stored = readAllBriefs(root)
     }
+    const now = Date.now()
     const lost = mayWrite ? findLost(stored, graph, readSource) : []
+    if (mayWrite) {
+      notePlaces(graph, readSource, lostBeforeOpen ? now : 0)
+      const before = lostBeforeOpen
+      lostBeforeOpen = new Set(lost.map(lostKey).filter((key) => !before || before.has(key)))
+    }
     if (lost.length > 0) {
-      const moves = await findMoves(lost, stored, graph, readSource, committed)
+      const moves = await findMoves(lost, stored, graph, readSource, committed, now)
       // Git can start an operation at any time, so look again right before writing.
       if ((await gitBusy()) || closed) {
         lostSince.clear()
       } else {
         const moved = applyMoves(moves, notices)
-        removeOld(lost.filter((item) => !moved.has(item)), notices)
+        removeOld(lost.filter((item) => !moved.has(item)), notices, now)
         stored = readAllBriefs(root)
       }
     } else {
@@ -383,12 +393,79 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return lost
   }
 
+  function notePlaces(graph: GraphIndex, readSource: ReadSource, now: number): void {
+    const listed = new Set<string>()
+    for (const [path, symbols] of graph.files) {
+      for (const symbol of [null, ...symbols]) {
+        const key = placeKey(path, symbol)
+        listed.add(key)
+        if (!places.has(key)) {
+          places.set(key, now)
+        }
+      }
+    }
+    // A place that is really gone is new when it comes back, so a rename can be undone.
+    for (const key of places.keys()) {
+      if (listed.has(key)) {
+        continue
+      }
+      const split = key.indexOf('\0')
+      const [path, symbol] = [key.slice(0, split), key.slice(split + 1)]
+      const source = readSource(path)
+      if (source.status === 'ok' && symbol) {
+        const current = hashesOf(path, source.id, source.text)
+        if (!current.broken && !current.symbols.has(symbol)) {
+          places.delete(key)
+        }
+      } else if (source.status === 'missing') {
+        places.delete(key)
+      }
+    }
+  }
+
+  /**
+   * Code that was there next to the old code is a copy, not the result of a rename. A file that is
+   * written first and whose original is removed a moment later still counts as moved.
+   */
+  async function isNewPlace(move: Move, old: SourceFileHashes | undefined, now: number): Promise<boolean> {
+    const key = lostKey(move.from)
+    const since = places.get(placeKey(move.path, move.symbol)) ?? now
+    if (since === 0 && lostBeforeOpen?.has(key)) {
+      return !(await wasThereBefore(move, old))
+    }
+    return since >= (lostSince.get(key) ?? now) - cleanupDelayMs
+  }
+
+  /** Asks git about code that changed while the project was closed. */
+  async function wasThereBefore(move: Move, old: SourceFileHashes | undefined): Promise<boolean> {
+    const { from, path, symbol } = move
+    const oldPath = targetName(from.target)
+    if (path === oldPath) {
+      return symbol !== null && !!old?.symbols.has(symbol)
+    }
+    const commit = await history.before(oldPath)
+    if (!commit) {
+      return false
+    }
+    const texts = await history.readAt(commit, [oldPath, path])
+    const [oldText, text] = [texts.get(oldPath), texts.get(path)]
+    const hasSymbol = (file: string, content: string, name: string | null): boolean =>
+      name === null || hashSourceFile(file, content).symbols.has(name)
+    return (
+      oldText !== undefined &&
+      text !== undefined &&
+      hasSymbol(oldPath, oldText, from.symbol) &&
+      hasSymbol(path, text, symbol)
+    )
+  }
+
   async function findMoves(
     lost: readonly LostBrief[],
     stored: StoredBriefs,
     graph: GraphIndex,
     readSource: ReadSource,
-    committed: ReadonlyMap<string, SourceFileHashes>
+    committed: ReadonlyMap<string, SourceFileHashes>,
+    now: number
   ): Promise<Move[]> {
     const fromFiles = lost.filter((item) => item.target.kind === 'file')
     if (fromFiles.length === 0) {
@@ -423,12 +500,17 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         committed.get(versionKey(path, brief.inputHash)) ??
         (text === undefined ? undefined : hashesOf(path, brief.inputHash, text))
       const matches: Move[] = []
+      const addIfNew = async (move: Move): Promise<void> => {
+        if (await isNewPlace(move, old, now)) {
+          matches.push(move)
+        }
+      }
       if (from.fileGone) {
         // The whole file moved, so its symbols keep their names.
         for (const file of open) {
           const same = file.id === brief.inputHash || (!!old && sameCode(old, file.hashes, null))
           if (same && file.free.has(symbol)) {
-            matches.push({ from, path: file.path, symbol, inputHash: file.id })
+            await addIfNew({ from, path: file.path, symbol, inputHash: file.id })
           }
         }
       }
@@ -437,7 +519,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         for (const file of open) {
           for (const [name, candidate] of file.hashes.symbols) {
             if (candidate === hash && file.free.has(name)) {
-              matches.push({ from, path: file.path, symbol: name, inputHash: file.id })
+              await addIfNew({ from, path: file.path, symbol: name, inputHash: file.id })
             }
           }
         }
@@ -447,8 +529,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       }
     }
     // Two briefs that fit the same place are as unclear as one brief that fits two.
-    const places = groupBy(moves, (move) => `${move.path}\0${move.symbol ?? ''}`)
-    return [...places.values()].flatMap((group) => (group.length === 1 ? group : []))
+    const byPlace = groupBy(moves, (move) => placeKey(move.path, move.symbol))
+    return [...byPlace.values()].flatMap((group) => (group.length === 1 ? group : []))
   }
 
   function applyMoves(moves: readonly Move[], notices: string[]): Set<LostBrief> {
@@ -477,8 +559,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return moved
   }
 
-  function removeOld(lost: readonly LostBrief[], notices: string[]): void {
-    const now = Date.now()
+  function removeOld(lost: readonly LostBrief[], notices: string[], now: number): void {
     const keys = new Set(lost.map(lostKey))
     for (const key of lostSince.keys()) {
       if (!keys.has(key)) {
@@ -658,6 +739,10 @@ function isUnreadable(path: string, unreadable: readonly string[]): boolean {
 
 function lostKey(item: LostBrief): string {
   return `${briefPath(item.target)}\0${item.symbol ?? ''}`
+}
+
+function placeKey(path: string, symbol: string | null): string {
+  return `${path}\0${symbol ?? ''}`
 }
 
 function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {

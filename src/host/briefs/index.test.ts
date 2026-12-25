@@ -378,6 +378,77 @@ describe('moving briefs', () => {
     expect(index.status('file:lib/Greet.ts')).toBe('missing')
   })
 
+  describe('with a copy that was already there', () => {
+    const modal = 'app/@modal/default.tsx'
+    const team = 'app/@team/default.tsx'
+    const empty = 'export default function Default() { return null }\n'
+    const drafts = { brief: { line: 'Empty modal' }, symbols: { Default: { line: 'Keeps the modal empty' } } }
+
+    function twins(): string {
+      const root = makeProject({ [modal]: empty, [team]: empty })
+      writeBriefs(root, modal, drafts)
+      commitAll(root)
+      return root
+    }
+
+    it('does not hand the brief to the copy', async () => {
+      const root = twins()
+      const index = await open(root)
+      const before = read(root, briefFile(modal))
+      rmSync(join(root, modal))
+      await index.reload()
+      expect(existsSync(join(root, briefFile(team)))).toBe(false)
+      put(root, modal, empty)
+      await index.reload()
+      expect(read(root, briefFile(modal))).toBe(before)
+      expect(index.status(`fn:${modal}::Default:0`)).toBe('current')
+    })
+
+    for (const commit of [true, false]) {
+      it(`does not hand it over when the code was deleted while closed, ${commit ? '' : 'not '}committed`, async () => {
+        const root = twins()
+        rmSync(join(root, modal))
+        if (commit) {
+          commitAll(root)
+        }
+        const index = await open(root)
+        expect(existsSync(join(root, briefFile(team)))).toBe(false)
+        expect(existsSync(join(root, briefFile(modal)))).toBe(true)
+        index.close()
+      })
+
+      it(`still follows a rename made while closed, ${commit ? '' : 'not '}committed`, async () => {
+        const root = twins()
+        put(root, 'app/@side/default.tsx', empty)
+        rmSync(join(root, modal))
+        if (commit) {
+          commitAll(root)
+        }
+        await open(root)
+        expect(read(root, briefFile('app/@side/default.tsx'))).toContain('Keeps the modal empty')
+        expect(existsSync(join(root, briefFile(modal)))).toBe(false)
+      })
+    }
+  })
+
+  it('moves briefs back when a rename is undone, and follows a copy whose original goes a moment later', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const index = await open(root)
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    await index.reload()
+    renameSync(join(root, 'lib/hello.ts'), join(root, GREET_PATH))
+    await index.reload()
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
+
+    put(root, 'lib/copy.ts', GREET)
+    await index.reload()
+    rmSync(join(root, GREET_PATH))
+    await index.reload()
+    expect(index.status('fn:lib/copy.ts::greet:0')).toBe('current')
+  })
+
   it('moves nothing when two places match', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
