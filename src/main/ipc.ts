@@ -108,7 +108,15 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.layoutGet, async (_event, root: unknown): Promise<LayoutLoad> => {
+  ipcMain.handle(IPC_CHANNELS.briefsGet, async () => {
+    try {
+      return await context.host.getBriefs()
+    } catch {
+      return null
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.layoutGet,async (_event, root: unknown): Promise<LayoutLoad> => {
     if (typeof root !== 'string' || root.length === 0) {
       throw new Error('Layout reads must name the project.')
     }

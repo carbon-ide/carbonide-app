@@ -10,7 +10,7 @@ describe('itemEvents', () => {
   ])('reports %s subagent activity as %s', (kind, status) => {
     const item = { id: 'i', type: 'subAgentActivity', kind, agentThreadId: 'child' }
     expect(itemEvents('s', item, 'completed')).toEqual([
-      { type: 'subagent', sessionId: 's', agentId: 'child', status, detail: null }
+      { type: 'subagent', sessionId: 's', subagentId: 'child', status, description: null }
     ])
   })
 })

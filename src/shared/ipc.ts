@@ -1,4 +1,5 @@
 import { APP_NAME } from './shell'
+import { isBriefSnapshot, type BriefSnapshot } from './briefs'
 import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
@@ -22,14 +23,14 @@ import {
   isAdapterControl,
   isAdapterDescriptor,
   isAdapterEvent,
-  isAdapterMcpServer,
+  isAdapterMcpServers,
   isAdapterProvider,
   isAdapterTurnOptions,
   isPermissionDecision,
   isPermissionMode
 } from './adapters'
 
-export type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
+export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
 export type {
@@ -58,6 +59,8 @@ export const IPC_CHANNELS = {
   graphGet: 'carbonide:graph:get',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
+  briefsGet: 'carbonide:briefs:get',
+  briefsUpdated: 'carbonide:briefs:updated',
   layoutGet: 'carbonide:layout:get',
   layoutSet: 'carbonide:layout:set',
   recentsGet: 'carbonide:recents:get',
@@ -139,6 +142,10 @@ export type CarbonideApi = {
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
   }
+  briefs: {
+    get: () => Promise<BriefSnapshot | null>
+    onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
+  }
   layout: {
     get: (root: string) => Promise<LayoutLoad>
     set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
@@ -172,6 +179,7 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
+  | { id: string; type: 'briefs.get' }
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
@@ -184,7 +192,7 @@ export type HostRequest =
       id: string
       type: 'adapter.steer'
       sessionId: string
-      prompt: string
+      text: string
       attachments?: AdapterAttachment[]
     }
   | { id: string; type: 'adapter.control'; sessionId: string; control: AdapterControl }
@@ -205,6 +213,7 @@ export type HostResponse =
   | { id: string; type: 'project.state'; root: string | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
+  | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.rejected'; error: string }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[] }
@@ -224,6 +233,7 @@ export type HostEvent =
   | { type: 'project.changed'; payload: ProjectChangedEvent }
   | { type: 'graph.updated'; payload: GraphSnapshot }
   | { type: 'graph.failed'; payload: GraphFailedEvent }
+  | { type: 'briefs.updated'; payload: BriefSnapshot }
   | { type: 'agent-run.updated'; payload: AgentRunList }
   | { type: 'adapter.event'; payload: AdapterEvent }
 
@@ -275,7 +285,7 @@ export function isGraphFailedEvent(value: unknown): value is GraphFailedEvent {
   return typeof event.root === 'string' && event.root.length > 0 && typeof event.error === 'string'
 }
 
-export { isGraphSnapshot, isLayoutPositions }
+export { isBriefSnapshot, isGraphSnapshot, isLayoutPositions }
 
 export function isAgentRunId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
@@ -307,8 +317,7 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       typeof request.prompt === 'string' &&
       isPermissionMode(request.permissionMode) &&
       isAdapterTurnOptions(request) &&
-      (request.mcpServers === undefined ||
-        (Array.isArray(request.mcpServers) && request.mcpServers.every(isAdapterMcpServer)))
+      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers))
     )
   }
   if (request.type === 'adapter.resume') {
@@ -323,7 +332,7 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
     return (
       typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 &&
-      typeof request.prompt === 'string' &&
+      typeof request.text === 'string' &&
       isAdapterTurnOptions({ attachments: request.attachments })
     )
   }

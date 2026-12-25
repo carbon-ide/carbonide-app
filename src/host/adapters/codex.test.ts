@@ -261,12 +261,13 @@ describe('createCodexAdapter capabilities', () => {
       plan: true,
       attachments: [
         { kind: 'image', path: '/tmp/shot.png' },
-        { kind: 'file', path: '/tmp/notes.md' }
+        { kind: 'file', path: '/tmp/notes.md' },
+        { name: 'b.png', mimeType: 'image/png', data: 'aGk=' }
       ],
-      mcpServers: [
-        { name: 'docs', command: 'docs-mcp', env: { TOKEN: 'x' } },
-        { name: 'web', command: undefined, url: 'https://example.com/mcp' }
-      ]
+      mcpServers: {
+        docs: { type: 'stdio', command: 'docs-mcp', env: { TOKEN: 'x' } },
+        web: { type: 'http', url: 'https://example.com/mcp' }
+      }
     })
     await expect(codex.waitFor('plan')).resolves.toMatchObject({
       explanation: 'Two steps',
@@ -289,7 +290,8 @@ describe('createCodexAdapter capabilities', () => {
       effort: 'high',
       input: [
         { type: 'text', text: 'plan\nAttached file: /tmp/notes.md' },
-        { type: 'localImage', path: '/tmp/shot.png' }
+        { type: 'localImage', path: '/tmp/shot.png' },
+        { type: 'image', url: 'data:image/png;base64,aGk=' }
       ],
       collaborationMode: { mode: 'plan', settings: { model: 'gpt-other', reasoning_effort: 'high' } }
     })
@@ -308,22 +310,36 @@ describe('createCodexAdapter capabilities', () => {
       'http://localhost.example.com/mcp',
       'http://localhost@example.com/mcp'
     ]) {
-      await expect(codex.start('Go', { mcpServers: [{ name: 'team', url, headers }] })).rejects.toThrow(
+      await expect(codex.start('Go', { mcpServers: { team: { type: 'http', url, headers } } })).rejects.toThrow(
         'The MCP server "team" sends headers, so its URL must use https.'
       )
     }
     expect(codex.sent()).toEqual([])
 
     await codex.start('Go', {
-      mcpServers: [
-        { name: 'secure', url: 'https://example.com/mcp', headers },
-        { name: 'local', url: 'http://localhost:3000/mcp', headers },
-        { name: 'ipv4', url: 'http://127.0.0.1:3000/mcp', headers },
-        { name: 'ipv6', url: 'http://[::1]:3000/mcp', headers },
-        { name: 'open', url: 'http://example.com/mcp' }
-      ]
+      mcpServers: {
+        secure: { type: 'http', url: 'https://example.com/mcp', headers },
+        local: { type: 'http', url: 'http://localhost:3000/mcp', headers },
+        ipv4: { type: 'http', url: 'http://127.0.0.1:3000/mcp', headers },
+        ipv6: { type: 'http', url: 'http://[::1]:3000/mcp', headers },
+        open: { type: 'http', url: 'http://example.com/mcp' }
+      }
     })
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+  })
+
+  it('refuses MCP servers and attached data Codex cannot take before it starts Codex', async () => {
+    const codex = setup()
+    await expect(codex.start('Go', { mcpServers: { 'a.b': { type: 'stdio', command: 'x' } } })).rejects.toThrow(
+      'Codex cannot use the MCP server name "a.b".'
+    )
+    await expect(
+      codex.start('Go', { mcpServers: { old: { type: 'sse', url: 'https://example.com/sse' } } })
+    ).rejects.toThrow('Codex does not support SSE.')
+    await expect(
+      codex.start('Go', { attachments: [{ name: 'a.pdf', mimeType: 'application/pdf', data: 'aGk=' }] })
+    ).rejects.toThrow('Codex accepts only images as attached data.')
+    expect(codex.sent()).toEqual([])
   })
 
   it('steers the running turn', async () => {
@@ -516,8 +532,8 @@ describe('createCodexAdapter capabilities', () => {
     await codex.start('subagent')
     await codex.waitFor('session.ended')
     expect(codex.events.filter((event) => event.type === 'subagent')).toMatchObject([
-      { agentId: 'thread-child', status: 'running', detail: 'Look' },
-      { agentId: 'thread-child', status: 'completed', detail: 'Found it' }
+      { subagentId: 'thread-child', status: 'running', description: 'Look' },
+      { subagentId: 'thread-child', status: 'completed', description: 'Found it' }
     ])
     expect(codex.text()).toBe('Hello café after subagent')
   })

@@ -15,7 +15,7 @@ import {
   type AdapterControl,
   type AdapterDescriptor,
   type AdapterEvent,
-  type AdapterMcpServer,
+  type AdapterMcpServers,
   type AdapterProvider,
   type AdapterResumeRequest,
   type AdapterStartRequest,
@@ -26,17 +26,12 @@ import {
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
-import type { AdapterSessionHandle, AgentAdapter, CommandRunner } from './types'
+import type { AdapterSessionHandle, AgentAdapter, CommandRunner, SteerResult } from './types'
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
   start: (request: AdapterStartRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  steer: (
-    sessionId: string,
-    prompt: string,
-    attachments: AdapterAttachment[]
-  ) => Promise<{ ok: true } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   cancel: (sessionId: string) => { ok: true } | { ok: false; error: string }
   answerPermission: (
@@ -49,6 +44,7 @@ export type SessionHost = {
     requestId: string,
     answer: string
   ) => { ok: true } | { ok: false; error: string }
+  steer: (sessionId: string, text: string, attachments?: AdapterAttachment[]) => Promise<SteerResult>
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
@@ -64,7 +60,7 @@ type SessionRecord = {
   canonicalCwd: string
   permissionMode: PermissionMode
   model: string | undefined
-  mcpServers: AdapterMcpServer[] | undefined
+  mcpServers: AdapterMcpServers | undefined
 }
 
 type LiveSession = SessionRecord & {
@@ -124,16 +120,18 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
+const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
+
 function unsupportedOption(
   capabilities: AdapterCapabilities,
   turn: AdapterTurnOptions,
-  mcpServers: AdapterMcpServer[] | undefined
+  mcpServers: AdapterMcpServers = {}
 ): string | null {
   if (turn.effort !== undefined && !capabilities.effort) {
     return 'This adapter cannot change effort.'
   }
   if (turn.attachments?.length && !capabilities.attachments) {
-    return 'This adapter cannot take attachments.'
+    return ATTACHMENTS_UNSUPPORTED
   }
   if (turn.plan && !capabilities.plans) {
     return 'This adapter cannot plan.'
@@ -141,12 +139,13 @@ function unsupportedOption(
   if (turn.goal !== undefined && !capabilities.goals) {
     return 'This adapter cannot follow a goal.'
   }
-  if (mcpServers?.length && !capabilities.mcpServers) {
-    return 'This adapter cannot take MCP servers.'
+  const servers = Object.entries(mcpServers)
+  if (servers.length > 0 && !capabilities.mcpServers) {
+    return 'This adapter does not support session MCP servers.'
   }
-  const exposed = mcpServers?.find((server) => !mcpHeadersStayPrivate(server))
+  const exposed = servers.find(([, server]) => !mcpHeadersStayPrivate(server))
   if (exposed) {
-    return `The MCP server "${exposed.name}" sends headers, so its URL must use https.`
+    return `The MCP server "${exposed[0]}" sends headers, so its URL must use https.`
   }
   return null
 }
@@ -192,9 +191,11 @@ export function createSessionHost(
     if (adapter?.probe) {
       return { provider, ...(await adapter.probe()) }
     }
-    const login = isVendorProvider(provider)
-      ? await detectVendorLogin(provider, { env: options.env, run: options.run })
-      : null
+    const login = adapter?.login
+      ? await adapter.login()
+      : isVendorProvider(provider)
+        ? await detectVendorLogin(provider, { env: options.env, run: options.run })
+        : null
     if (!adapter) {
       return {
         provider,
@@ -202,6 +203,10 @@ export function createSessionHost(
         capabilities: EMPTY_CAPABILITIES,
         login
       }
+    }
+    if (login?.state === 'ready') {
+      // A failed model lookup must not hide the adapter. It keeps the models it already knew.
+      await adapter.refreshModels?.().catch(() => undefined)
     }
     return {
       provider,
@@ -416,28 +421,6 @@ export function createSessionHost(
         request.sessionId
       )
     },
-    steer: async (sessionId, prompt, attachments) => {
-      const live = sessions.get(sessionId)
-      if (!live?.handle) {
-        return { ok: false, error: 'That session is not running.' }
-      }
-      const capabilities = adapters.get(live.provider)?.capabilities()
-      if (!live.handle.steer || !capabilities?.steer) {
-        return { ok: false, error: 'This adapter cannot steer a running turn.' }
-      }
-      if (attachments.length > 0 && !capabilities.attachments) {
-        return { ok: false, error: 'This adapter cannot take attachments.' }
-      }
-      if (prompt.trim().length === 0) {
-        return { ok: false, error: 'Write a message before steering the adapter.' }
-      }
-      try {
-        await live.handle.steer(prompt, attachments)
-        return { ok: true }
-      } catch (error) {
-        return { ok: false, error: errorMessage(error, 'The adapter could not be steered.') }
-      }
-    },
     control: runControl,
     cancel: (sessionId) => {
       const live = sessions.get(sessionId)
@@ -476,6 +459,30 @@ export function createSessionHost(
       live.pendingQuestions.delete(requestId)
       live.handle.answerQuestion(requestId, answer)
       return { ok: true }
+    },
+    steer: async (sessionId, text, attachments = []) => {
+      const live = sessions.get(sessionId)
+      if (!live) {
+        return { ok: false, error: 'That session is not running.' }
+      }
+      if (typeof text !== 'string' || text.trim().length === 0) {
+        return { ok: false, error: 'Send a message to steer the session.' }
+      }
+      const capabilities = adapters.get(live.provider)?.capabilities()
+      if (!capabilities?.steer) {
+        return { ok: false, error: 'This adapter does not support steering a running session.' }
+      }
+      if (attachments.length > 0 && !capabilities.attachments) {
+        return { ok: false, error: ATTACHMENTS_UNSUPPORTED }
+      }
+      if (!live.handle?.steer) {
+        return { ok: false, error: 'That session cannot be steered yet.' }
+      }
+      try {
+        return await live.handle.steer(text, attachments)
+      } catch (error) {
+        return { ok: false, error: errorMessage(error, 'The adapter could not be steered.') }
+      }
     },
     onEvent: (listener) => {
       listeners.add(listener)

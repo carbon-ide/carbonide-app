@@ -1,4 +1,4 @@
-import type { AdapterEvent, AdapterPlanStep, AdapterUsageWindow } from '../../shared/adapters'
+import type { AdapterEvent, AdapterPlanStep, AdapterUsageWindow, SubagentStatus } from '../../shared/adapters'
 
 export type CodexItem = {
   id: string
@@ -24,14 +24,12 @@ export type CodexRateLimits = {
   secondary?: CodexWindow | null
 }
 
-type SubagentStatus = Extract<AdapterEvent, { type: 'subagent' }>['status']
-
 const AGENT_STATUS: Record<string, SubagentStatus> = {
   pendingInit: 'running',
   running: 'running',
   completed: 'completed',
-  errored: 'failed',
-  notFound: 'failed',
+  errored: 'error',
+  notFound: 'error',
   interrupted: 'stopped',
   shutdown: 'stopped'
 }
@@ -52,22 +50,22 @@ function subagentEvents(sessionId: string, item: CodexItem): AdapterEvent[] {
           {
             type: 'subagent',
             sessionId,
-            agentId: item.agentThreadId,
+            subagentId: item.agentThreadId,
             status: ACTIVITY_STATUS[item.kind ?? ''] ?? 'running',
-            detail: null
+            description: null
           }
         ]
       : []
   }
   const agents = new Set([...(item.receiverThreadIds ?? []), ...Object.keys(item.agentsStates ?? {})])
-  return [...agents].map((agentId) => {
-    const state = item.agentsStates?.[agentId]
+  return [...agents].map((subagentId) => {
+    const state = item.agentsStates?.[subagentId]
     return {
       type: 'subagent',
       sessionId,
-      agentId,
+      subagentId,
       status: AGENT_STATUS[state?.status ?? 'running'] ?? 'running',
-      detail: state?.message ?? item.prompt ?? null
+      description: state?.message ?? item.prompt ?? null
     }
   })
 }

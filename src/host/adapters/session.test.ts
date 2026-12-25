@@ -1,11 +1,11 @@
 import { mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
 import { createFakeAdapter } from './fake'
 import { handleAdapterRequest } from './requests'
-import { createSessionHost } from './session'
+import { createSessionHost, type SessionHost } from './session'
 
 function worktree(): string {
   const cwd = mkdtempSync(join(tmpdir(), 'carbonide-adapter-'))
@@ -141,9 +141,11 @@ describe('createSessionHost', () => {
       ok: false,
       error: 'This adapter cannot plan.'
     })
-    await expect(host.start({ ...request, mcpServers: [{ name: 'docs', command: 'docs' }] })).resolves.toEqual({
+    await expect(
+      host.start({ ...request, mcpServers: { docs: { type: 'stdio', command: 'docs' } } })
+    ).resolves.toEqual({
       ok: false,
-      error: 'This adapter cannot take MCP servers.'
+      error: 'This adapter does not support session MCP servers.'
     })
     const started = await host.start(request)
     if (!started.ok) {
@@ -191,6 +193,34 @@ describe('createSessionHost', () => {
     expect(host.answerPermission(started.sessionId, 'b', 'deny')).toEqual({ ok: true })
     expect(host.answerPermission(started.sessionId, 'c', 'allow')).toMatchObject({ ok: false })
     expect(answered).toEqual(['a', 'b'])
+  })
+
+  it('reports a capability the adapter does not declare as unsupported', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const request = {
+      provider: 'fake' as const,
+      cwd: worktree(),
+      prompt: 'Go',
+      permissionMode: 'supervised' as const
+    }
+    await expect(
+      host.start({ ...request, attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'aGk=' }] })
+    ).resolves.toEqual({ ok: false, error: 'This adapter does not support attachments.' })
+    await expect(
+      host.start({ ...request, mcpServers: { docs: { type: 'http', url: 'https://example.com/mcp' } } })
+    ).resolves.toEqual({ ok: false, error: 'This adapter does not support session MCP servers.' })
+    expect(host.startedSessionCount()).toBe(0)
+
+    const started = await host.start(request)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await expect(host.steer(started.sessionId, 'Also test it')).resolves.toEqual({
+      ok: false,
+      error: 'This adapter does not support steering a running session.'
+    })
+    host.cancel(started.sessionId)
   })
 
   it('lists honest capabilities and does not start a session after a project change', async () => {
@@ -598,5 +628,59 @@ describe('handleAdapterRequest', () => {
     const listed = await handleAdapterRequest(host, { id: '2', type: 'adapter.list' })
     expect(listed.type).toBe('adapter.listed')
     expect(JSON.stringify(listed)).not.toMatch(/app-server|claude-agent-sdk|@cursor\/sdk/)
+  })
+
+  it('forwards attachments and MCP servers on start and attachments on resume', async () => {
+    const start = vi.fn<SessionHost['start']>(async () => ({ ok: true, sessionId: 's1' }))
+    const resume = vi.fn<SessionHost['resume']>(async () => ({ ok: true, sessionId: 's1' }))
+    const host: SessionHost = { ...createSessionHost(), start, resume }
+    const attachments = [{ name: 'a.png', mimeType: 'image/png', data: 'aGk=' }]
+    const started = {
+      provider: 'cursor' as const,
+      cwd: '/worktree',
+      prompt: 'Look at this',
+      permissionMode: 'supervised' as const,
+      model: 'composer-2',
+      attachments,
+      mcpServers: { docs: { type: 'http' as const, url: 'https://example.com/mcp' } }
+    }
+    await expect(handleAdapterRequest(host, { id: '1', type: 'adapter.start', ...started })).resolves.toEqual({
+      id: '1',
+      type: 'adapter.started',
+      sessionId: 's1'
+    })
+    expect(start).toHaveBeenCalledWith(started)
+
+    const resumed = { sessionId: 's1', prompt: 'And this', attachments }
+    await expect(handleAdapterRequest(host, { id: '2', type: 'adapter.resume', ...resumed })).resolves.toEqual({
+      id: '2',
+      type: 'adapter.started',
+      sessionId: 's1'
+    })
+    expect(resume).toHaveBeenCalledWith(resumed)
+  })
+
+  it('reports whether a session took a steering message', async () => {
+    const steer = vi
+      .fn<SessionHost['steer']>()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, error: 'Too late.' })
+    const host: SessionHost = { ...createSessionHost(), steer }
+    const request = { type: 'adapter.steer' as const, sessionId: 's1', text: 'Cover errors' }
+    await expect(handleAdapterRequest(host, { id: '1', ...request })).resolves.toEqual({
+      id: '1',
+      type: 'adapter.steered'
+    })
+    await expect(handleAdapterRequest(host, { id: '2', ...request })).resolves.toEqual({
+      id: '2',
+      type: 'adapter.rejected',
+      error: 'Too late.'
+    })
+    expect(steer).toHaveBeenCalledWith('s1', 'Cover errors', undefined)
+
+    const attachments = [{ kind: 'file' as const, path: '/tmp/notes.md' }]
+    steer.mockResolvedValueOnce({ ok: true })
+    await handleAdapterRequest(host, { id: '3', ...request, attachments })
+    expect(steer).toHaveBeenLastCalledWith('s1', 'Cover errors', attachments)
   })
 })

@@ -5,7 +5,7 @@ import {
   type AdapterCapabilities,
   type AdapterControl,
   type AdapterEvent,
-  type AdapterMcpServer,
+  type AdapterMcpServers,
   type AdapterModel,
   type PermissionMode
 } from '../../shared/adapters'
@@ -188,29 +188,45 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
 }
 
 function userInput(prompt: string, attachments: AdapterAttachment[] = []): unknown[] {
-  const files = attachments.filter((attachment) => attachment.kind === 'file')
-  const text = [prompt, ...files.map((file) => `Attached file: ${file.path}`)].join('\n')
-  return [
-    { type: 'text', text, text_elements: [] },
-    ...attachments
-      .filter((attachment) => attachment.kind === 'image')
-      .map((image) => ({ type: 'localImage', path: image.path }))
-  ]
+  const lines = [prompt]
+  const images: unknown[] = []
+  for (const attachment of attachments) {
+    if ('data' in attachment) {
+      if (!attachment.mimeType.startsWith('image/')) {
+        throw new Error(`Codex accepts only images as attached data. Attach ${attachment.name} by its path instead.`)
+      }
+      images.push({ type: 'image', url: `data:${attachment.mimeType};base64,${attachment.data}` })
+    } else if (attachment.kind === 'image') {
+      images.push({ type: 'localImage', path: attachment.path })
+    } else {
+      lines.push(`Attached file: ${attachment.path}`)
+    }
+  }
+  return [{ type: 'text', text: lines.join('\n'), text_elements: [] }, ...images]
 }
 
 /** Session overrides only. Codex merges them over the user's own config without writing it. */
-function sessionConfig(servers: AdapterMcpServer[] | undefined): Record<string, unknown> | undefined {
-  if (!servers?.length) {
+function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown> | undefined {
+  const entries = Object.entries(servers)
+  if (entries.length === 0) {
     return undefined
   }
   return {
     mcp_servers: Object.fromEntries(
-      servers.map((server) => [
-        server.name,
-        server.command !== undefined
-          ? { command: server.command, args: server.args ?? [], env: server.env ?? {} }
-          : { url: server.url, http_headers: server.headers ?? {} }
-      ])
+      entries.map(([name, server]) => {
+        if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+          throw new Error(`Codex cannot use the MCP server name "${name}". Use only letters, digits, "_", and "-".`)
+        }
+        if (server.type === 'sse') {
+          throw new Error(`Codex cannot use the MCP server "${name}" because Codex does not support SSE.`)
+        }
+        return [
+          name,
+          server.type === 'stdio'
+            ? { command: server.command, args: server.args ?? [], env: server.env ?? {} }
+            : { url: server.url, http_headers: server.headers ?? {} }
+        ]
+      })
     )
   }
 }
@@ -443,15 +459,16 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       cwd,
       answerPermission: prompts.answerPermission,
       answerQuestion: prompts.answerQuestion,
-      steer: async (prompt, attachments) => {
+      steer: async (text, attachments) => {
         if (!connection || !threadId || !activeTurn) {
-          throw new Error('Codex has no turn running to steer.')
+          return { ok: false, error: 'Codex has no turn running to steer.' }
         }
         await connection.request('turn/steer', {
           threadId,
-          input: userInput(prompt, attachments),
+          input: userInput(text, attachments),
           expectedTurnId: activeTurn
         })
+        return { ok: true }
       },
       setGoal,
       cancel: () => {
@@ -479,7 +496,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
 
     try {
       context.signal?.throwIfAborted()
-      connection = await connectCodex(
+      // These throw for anything Codex cannot take, so they run before the process starts.
+      const input = userInput(context.prompt, context.attachments)
+      const config = sessionConfig(context.mcpServers)
+      connection =await connectCodex(
         launch,
         {
           onNotification,
@@ -513,7 +533,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         approvalPolicy: settings.approvalPolicy,
         approvalsReviewer: settings.reviewer,
         sandbox: 'read-only',
-        config: sessionConfig(context.mcpServers)
+        config
       }
       const opened = stored
         ? await connection.request<ThreadOpened>('thread/resume', { ...overrides, threadId: stored.threadId })
@@ -539,7 +559,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       const startedTurn = await connection.request<{ turn: TurnRef }>('turn/start', {
         threadId,
-        input: userInput(context.prompt, context.attachments),
+        input,
         cwd,
         approvalPolicy: settings.approvalPolicy,
         approvalsReviewer: settings.reviewer,

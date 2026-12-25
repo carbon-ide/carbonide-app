@@ -22,6 +22,10 @@ function stubApi(): void {
       onUpdated: vi.fn().mockReturnValue(() => undefined),
       onFailed: vi.fn().mockReturnValue(() => undefined)
     },
+    briefs: {
+      get: vi.fn().mockResolvedValue(null),
+      onUpdated: vi.fn().mockReturnValue(() => undefined)
+    },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })

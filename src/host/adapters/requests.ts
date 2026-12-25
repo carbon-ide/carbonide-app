@@ -40,7 +40,7 @@ export async function handleAdapterRequest(
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.steer') {
-    const result = await sessions.steer(request.sessionId, request.prompt, request.attachments ?? [])
+    const result = await sessions.steer(request.sessionId, request.text, request.attachments)
     return result.ok
       ? { id: request.id, type: 'adapter.steered' }
       : { id: request.id, type: 'adapter.rejected', error: result.error }

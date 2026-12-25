@@ -4,7 +4,7 @@ import type {
   AdapterControl,
   AdapterEvent,
   AdapterLoginStatus,
-  AdapterMcpServer,
+  AdapterMcpServers,
   AdapterProvider,
   InstructionFile,
   PermissionDecision,
@@ -22,7 +22,7 @@ export type AdapterSessionContext = {
   attachments?: AdapterAttachment[]
   plan?: boolean
   goal?: string
-  mcpServers?: AdapterMcpServer[]
+  mcpServers?: AdapterMcpServers
   /** Aborts when the session is cancelled, including while it is still starting. */
   signal?: AbortSignal
   emit: (event: AdapterEvent) => void
@@ -35,12 +35,14 @@ export type AdapterControlContext = {
   emit: (event: AdapterEvent) => void
 }
 
+export type SteerResult = { ok: true } | { ok: false; error: string }
+
 export type AdapterSessionHandle = {
   sessionId: string
   cwd: string
   answerPermission: (requestId: string, decision: PermissionDecision) => void
   answerQuestion: (requestId: string, answer: string) => void
-  steer?: (prompt: string, attachments: AdapterAttachment[]) => Promise<void>
+  steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
   setGoal?: (objective: string | null) => Promise<void>
   cancel: () => void
 }
@@ -55,8 +57,15 @@ export type AgentAdapter = {
   provider: AdapterProvider
   /** What the adapter supports without asking the vendor. */
   capabilities: () => AdapterCapabilities
-  /** Asks the vendor for its models, its login, and the permission modes it allows. */
+  /**
+   * Asks the vendor for its models, its login, and the permission modes it allows. The session host
+   * then does not call `login` or `refreshModels`.
+   */
   probe?: () => Promise<AdapterProbe>
+  /** Replaces the vendor command check when the adapter signs in another way. */
+  login?: () => Promise<AdapterLoginStatus>
+  /** Updates the models in `capabilities`. The session host calls it only when the login is ready. */
+  refreshModels?: () => Promise<void>
   start: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   resume: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   /** Works on a session that has no turn running. */
