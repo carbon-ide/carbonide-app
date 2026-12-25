@@ -76,6 +76,8 @@ export type AgentRunHost = {
   /** With the open folder, a run whose project was moved there can still read its git data. */
   stop: (runId: string, openRoot?: string | null) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
   list: () => AgentRunSnapshot[]
+  /** Runs from before this launch that could not be read, so they are not listed. Null when none could be read. */
+  unreadable: () => string[] | null
   relation: (runId: string, openRoot: string) => AgentRunRelation | null
   /** The folder the run's agent works in, including the rest of a monorepo. */
   folder: (runId: string) => string | null
@@ -113,6 +115,8 @@ type RunRecord = {
   settled: 'accepted' | 'discarded' | null
   trackedIgnoredAtStart: string[]
   keptDeletedPaths: string[] | null
+  /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
+  applying: boolean
   accept: AcceptState | null
 }
 
@@ -1339,10 +1343,20 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       keptDeletedPaths: Array.isArray(raw.keptDeletedPaths) && raw.keptDeletedPaths.every((path) => typeof path === 'string')
         ? raw.keptDeletedPaths
         : null,
+      applying: raw.applying === true,
       accept: null
     }
   } catch {
     return null
+  }
+}
+
+/** A run that is finished loses its record first, so a folder without one is only left over. */
+function mayHaveRecord(runDir: string): boolean {
+  try {
+    return lstatSync(join(runDir, META_NAME), { throwIfNoEntry: false }) !== undefined
+  } catch {
+    return true
   }
 }
 
@@ -1468,17 +1482,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   const runs = new Map<string, RunRecord>()
   /** The new project folder the user was last asked about, by run. */
   const askedFolders = new Map<string, FolderIdentity & { path: string }>()
+  /** The backups a message has named. It is not saved, because the host can exit before that message arrives. */
+  const toldBackups = new Set<string>()
+
+  let unreadable: string[] | null = []
 
   function loadExisting(): void {
     let entries: string[] = []
     try {
       entries = readdirSync(runsDir)
     } catch {
+      unreadable = null
       return
     }
     for (const name of entries) {
       const record = readMeta(runsDir, name)
       if (!record) {
+        if (mayHaveRecord(join(runsDir, name))) {
+          unreadable?.push(name)
+        }
         continue
       }
       if (record.starting) {
@@ -1489,6 +1511,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           // Leave a start that cannot be removed. The next launch tries again.
         }
         continue
+      }
+      if (record.applying && !record.settled) {
+        try {
+          keepOldOriginals(record)
+        } catch {
+          // Accept and Discard would delete the original files, so the run is not offered. The next launch tries again.
+          unreadable?.push(name)
+          continue
+        }
       }
       record.accept = readAcceptState(runDirFor(runsDir, record))
       if (!record.settled && isAccepting(record) && finishAccept(acceptRun(record), record.accept, false).ok) {
@@ -1529,6 +1560,28 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   loadExisting()
+
+  /** Moves the originals of an older version's unfinished Accept out of the run folder, which is deleted with the run. */
+  function keepOldOriginals(record: RunRecord): void {
+    const from = join(runDirFor(runsDir, record), 'accept-backup')
+    const to = join(runsDir, BACKUPS_NAME, `${record.id}-originals`)
+    if (pathPresent(from)) {
+      ensureParent(to)
+      renameSync(from, to)
+    }
+    if (pathPresent(to)) {
+      record.warning = mergeWarning(
+        record.warning?.replaceAll(from, to) ?? null,
+        `An older version of Carbonide stopped while it applied this run, so the open project can have some of the edits already. The original files are in ${to}. Accept and Discard keep them there.`
+      )
+    }
+    record.applying = false
+    try {
+      persist(record)
+    } catch {
+      // The next launch finds the moved files and adds the warning again.
+    }
+  }
 
   function persist(record: RunRecord): void {
     // The Accept has its own small record, which changes much more often.
@@ -1647,21 +1700,17 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return null
   }
 
-  /** Names the backups once. Discard deletes them only after that. */
+  /** Names the backups once, and says that Discard deletes them. Discard does that only after this message. */
   function tellBackups(record: RunRecord): string {
-    const untold = record.accept?.backups.filter((backup) => !backup.told) ?? []
-    if (!record.accept || untold.length === 0) {
+    const key = (backup: AcceptBackup): string => `${record.id}/${backup.file}`
+    const untold = record.accept?.backups.filter((backup) => !toldBackups.has(key(backup))) ?? []
+    if (untold.length === 0) {
       return ''
     }
     for (const backup of untold) {
-      backup.told = true
+      toldBackups.add(key(backup))
     }
-    try {
-      saveAcceptState(runDirFor(runsDir, record), record.accept)
-    } catch {
-      // The user may be told twice.
-    }
-    return ` ${backupsText(untold, backupRootFor(record))}`
+    return ` ${backupsText(untold, backupRootFor(record))} Discard deletes these backups too.`
   }
 
   function completeAccept(record: RunRecord, state: AcceptState): AgentRunAcceptResult {
@@ -1679,7 +1728,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       const reason = error instanceof Error ? `: ${error.message}` : '.'
       return {
         ok: false,
-        error: `The edits were applied, but the isolated copy could not be removed${reason}${tellBackups(record)}`
+        error: `The edits were applied, but the isolated copy could not be removed${reason}${
+          state.backups.length > 0 ? ` ${backupsText(state.backups, backupRootFor(record))}` : ''
+        }`
       }
     }
     return {
@@ -1722,6 +1773,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         settled: null,
         trackedIgnoredAtStart: [],
         keptDeletedPaths: null,
+        applying: false,
         accept: null
       }
 
@@ -1833,6 +1885,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       return { ok: true, run: snapshotOf(record) }
     },
     list: () => [...runs.values()].map(snapshotOf),
+    unreadable: () => unreadable,
     relation: (runId, openRoot) => {
       const record = runs.get(runId)
       return record ? relationTo(record, openRoot) : null
@@ -1942,7 +1995,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (record.settled !== 'accepted') {
         const untold = tellBackups(record)
         if (untold) {
-          return { ok: false, error: `Discard also deletes these backups.${untold} Discard again to delete them.` }
+          return { ok: false, error: `This run was not discarded yet.${untold} Discard again to delete them.` }
         }
         if (record.accept) {
           removeTemps(acceptRun(record), record.accept)

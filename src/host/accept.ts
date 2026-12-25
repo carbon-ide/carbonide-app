@@ -77,7 +77,6 @@ type PlannedFile = {
 export type AcceptBackup = {
   path: string
   file: string
-  told: boolean
 }
 
 /** The saved record of an Accept. It is on the disk before the first project file changes. */
@@ -141,7 +140,7 @@ export function readAcceptState(runDir: string): AcceptState | null {
         writing: file.writing && isHash(file.writing.before) ? { before: file.writing.before } : null,
         asked: file.asked && isHash(file.asked.signature) ? { signature: file.asked.signature } : null
       })),
-      backups: (raw.backups as AcceptBackup[]).map((backup) => ({ ...backup, told: backup.told === true })),
+      backups: (raw.backups as AcceptBackup[]).map(({ path, file }) => ({ path, file })),
       left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
       problem: typeof raw.problem === 'string' ? raw.problem : null
     }
@@ -743,7 +742,7 @@ function backUp(run: AcceptRun, state: AcceptState, file: PlannedFile, current: 
     for (let folder = dirname(dest); isInside(runsDir, folder); folder = dirname(folder)) {
       flushFolder(folder)
     }
-    state.backups.push({ path: file.path, file: name, told: false })
+    state.backups.push({ path: file.path, file: name })
     return true
   }
 }

@@ -428,12 +428,23 @@ describe('an interrupted accept', () => {
     })
   })
 
-  function failAt(run: StartedRun & { project: string }, path: string): string {
+  function failDisk(run: StartedRun & { project: string }, path: string, failing: string): void {
     disk.before = (target, operation) => {
-      if (operation === 'renameSync' && target === join(run.project, path)) {
+      if (operation === failing && target === join(run.project, path)) {
         throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
       }
     }
+  }
+
+  function createHostThatFailsAt(run: StartedRun & { project: string }, path: string, failing: string): AgentRunHost {
+    failDisk(run, path, failing)
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    disk.before = null
+    return host
+  }
+
+  function failAt(run: StartedRun & { project: string }, path: string, failing = 'renameSync'): string {
+    failDisk(run, path, failing)
     const accepted = run.host.accept(run.id, run.project)
     disk.before = null
     expect(accepted.ok).toBe(false)
@@ -490,11 +501,48 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
   })
 
-  it('discards at once when every backup was already named', () => {
+  it('discards at once when a message already said that every backup would be deleted', () => {
     const run = prepare()
-    expect(failAt(run, 'app/same.txt')).toContain('gone.txt')
+    const error = failAt(run, 'app/same.txt')
+    expect(error).toContain('gone.txt')
+    expect(error).toContain('Discard deletes these backups too')
     expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
     expect(run.host.list()).toEqual([])
+  })
+
+  it.each(['accept', 'discard'])('warns again after a restart, because the message of an %s can be lost', (action) => {
+    const run = prepare()
+    failAt(run, 'gone.txt', 'unlinkSync')
+    let host = run.host
+    if (action === 'discard') {
+      host = createHostThatFailsAt(run, 'gone.txt', 'unlinkSync')
+      expect(host.discard(run.id).ok).toBe(false)
+    }
+    host = createHostThatFailsAt(run, 'gone.txt', 'unlinkSync')
+    const warned = host.discard(run.id)
+    expect(warned.ok ? '' : warned.error).toContain('gone.txt')
+    expect(backupsOf(run)).toEqual(['gone, other\n'])
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('keeps the original files of an accept that an older version did not finish', () => {
+    const run = prepare()
+    const recordPath = join(run.runsDir, run.id, 'run.json')
+    const old = join(run.runsDir, run.id, 'accept-backup')
+    const kept = join(run.runsDir, 'backups', `${run.id}-originals`)
+    writeFiles(old, { 'app/same.txt': 'original\n' })
+    const record = JSON.parse(readFileSync(recordPath, 'utf8'))
+    const warning = `Accept was interrupted. Original files are in ${old}.`
+    writeFileSync(recordPath, JSON.stringify({ ...record, applying: true, applyTargets: ['app/same.txt'], warning }))
+
+    for (let launch = 0; launch < 2; launch += 1) {
+      const listed = createAgentRunHost({ runsDir: run.runsDir }).list()[0]
+      expect(listed?.warning).toContain(`The original files are in ${kept}`)
+      expect(listed?.warning).not.toContain(old)
+    }
+    expect(createAgentRunHost({ runsDir: run.runsDir }).discard(run.id)).toEqual({ ok: true, run: null })
+    expect(readTree(kept)).toEqual({ 'app/same.txt': 'original\n' })
   })
 
   it.runIf(canCreateSymlink()).each(['project folder', 'folder inside it'])(
@@ -547,6 +595,16 @@ describe('an interrupted accept', () => {
     writeFileSync(join(run.project, 'app', foreign), 'another run\n')
     createAgentRunHost({ runsDir: run.runsDir })
     expect(readTree(run.project)).toEqual({ ...FINISHED, [`app/${foreign}`]: 'another run\n' })
+  })
+
+  it('names a run whose record cannot be read, but not the rest of a finished one', () => {
+    const run = prepare()
+    expect(createAgentRunHost({ runsDir: run.runsDir }).unreadable()).toEqual([])
+    mkdirSync(join(run.runsDir, 'finished'))
+    writeFileSync(join(run.runsDir, run.id, 'run.json'), 'damaged')
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toEqual([])
+    expect(host.unreadable()).toEqual([run.id])
   })
 
   it('ignores a planted record that points outside the project', () => {

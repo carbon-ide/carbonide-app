@@ -1912,6 +1912,7 @@ describe('agent run isolation', () => {
         }),
         stop: () => ({ ok: false, error: 'unused' }),
         list: () => [],
+        unreadable: () => [],
         relation: () => 'own',
         folder: () => null,
         foldersOf: () => [],
