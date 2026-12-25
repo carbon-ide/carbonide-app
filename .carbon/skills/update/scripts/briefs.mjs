@@ -1,8 +1,9 @@
 // Built by `npm run build:skills` from src/host/briefs/script.ts in carbonide-app. Do not edit.
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 // src/host/briefs/format.ts
 /**
 * The brief format, its hashes and its rules. The agents' script is built from this module too,
@@ -268,6 +269,159 @@ function shouldSkipDirectory(name, atRoot) {
 function isCode(path) {
 	return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(path);
 }
+// src/host/briefs/git.ts
+var GIT_TIMEOUT_MS = 3e4;
+var LOCK_WAIT_MS = 50;
+var LOCK_WAITS = 6;
+/** These would point git at another repository than the folder it runs in. Git sets some of them for hooks. */
+var REPOSITORY_VARIABLES = [
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_INDEX_FILE",
+	"GIT_COMMON_DIR",
+	"GIT_PREFIX",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES"
+];
+/** Files and folders git keeps in the git directory until the operation is finished or aborted. */
+var OPERATION_MARKERS = [
+	"MERGE_HEAD",
+	"CHERRY_PICK_HEAD",
+	"REVERT_HEAD",
+	"rebase-merge",
+	"rebase-apply",
+	"sequencer"
+];
+/**
+* Windows looks for a bare command name in the working folder before `PATH`, and that folder is the
+* opened project. So git is looked up here, only in absolute `PATH` folders. Null when it is not there.
+*/
+function resolveGit(env = process.env, platform = process.platform) {
+	if (platform !== "win32") return "git";
+	for (const entry of (env.PATH ?? env.Path ?? "").split(";")) {
+		const folder = entry.trim().replace(/^"(.*)"$/, "$1");
+		if (!win32.isAbsolute(folder)) continue;
+		for (const name of ["git.exe", "git.com"]) if (existsSync(join(folder, name))) return join(folder, name);
+	}
+	return null;
+}
+function startGit(root, args, timeoutMs = GIT_TIMEOUT_MS) {
+	const command = resolveGit();
+	if (!command) return null;
+	const env = {
+		...process.env,
+		GIT_OPTIONAL_LOCKS: "0",
+		GIT_NO_LAZY_FETCH: "1"
+	};
+	for (const name of REPOSITORY_VARIABLES) delete env[name];
+	return spawn(command, [
+		"-c",
+		"core.fsmonitor=false",
+		"-c",
+		"log.showSignature=false",
+		...args
+	], {
+		cwd: root,
+		env,
+		stdio: [
+			"pipe",
+			"pipe",
+			"ignore"
+		],
+		timeout: timeoutMs,
+		windowsHide: true
+	});
+}
+/** Runs a git command that only reads. The code is null when git could not run or was stopped. */
+function runGit(root, args, input = "", timeoutMs = GIT_TIMEOUT_MS) {
+	return new Promise((resolve) => {
+		const child = startGit(root, args, timeoutMs);
+		if (!child) {
+			resolve({
+				code: null,
+				output: Buffer.alloc(0)
+			});
+			return;
+		}
+		const chunks = [];
+		child.stdout?.on("data", (chunk) => chunks.push(chunk));
+		child.on("error", () => resolve({
+			code: null,
+			output: Buffer.alloc(0)
+		}));
+		child.on("close", (code) => resolve({
+			code,
+			output: Buffer.concat(chunks)
+		}));
+		child.stdin?.on("error", () => void 0);
+		child.stdin?.end(input);
+	});
+}
+async function readLine(root, args) {
+	const { code, output } = await runGit(root, args);
+	return code === 0 ? output.toString("utf8").replace(/\r?\n$/, "") : null;
+}
+/** The git directory of this checkout. A worktree has its own. Null when the project does not use git. */
+async function findGitDir(root) {
+	return await readLine(root, ["rev-parse", "--absolute-git-dir"]) ?? findGitDirOnDisk(root);
+}
+/** Git may be missing or refuse to run. The project can still be in the middle of an operation. */
+function findGitDirOnDisk(root) {
+	for (let folder = root;; folder = dirname(folder)) {
+		const entry = join(folder, ".git");
+		try {
+			const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readFileSync(entry, "utf8")) : null;
+			const gitDir = link?.[1] ? resolve(folder, link[1].trim()) : entry;
+			if (existsSync(join(gitDir, "HEAD"))) return gitDir;
+		} catch {}
+		if (dirname(folder) === folder) return null;
+	}
+}
+function gitOperationInProgress(gitDir) {
+	return OPERATION_MARKERS.some((name) => existsSync(join(gitDir, name)));
+}
+/**
+* Conflicts anywhere in the checkout. `merge --squash` and `stash pop` leave no other trace, so null,
+* when git could not tell, must not be read as no conflicts.
+*/
+async function gitHasConflicts(root) {
+	const { code, output } = await runGit(root, [
+		"ls-files",
+		"--unmerged",
+		"-z",
+		"--",
+		":/"
+	]);
+	return code === 0 ? output.length > 0 : null;
+}
+/** The reftable format keeps these refs in its tables, so there is no file to look for. */
+async function gitPickInProgress(root, gitDir) {
+	if (!existsSync(join(gitDir, "reftable"))) return false;
+	for (const name of ["CHERRY_PICK_HEAD", "REVERT_HEAD"]) if (await readLine(root, [
+		"rev-parse",
+		"--verify",
+		"--quiet",
+		name
+	])) return true;
+	return false;
+}
+/** Git holds this lock while it updates the index and the files of a checkout. */
+function gitIndexLocked(gitDir) {
+	return existsSync(join(gitDir, "index.lock"));
+}
+/** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
+async function waitForIndexLock(gitDir) {
+	for (let turn = 0; turn < LOCK_WAITS && gitIndexLocked(gitDir); turn += 1) await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
+}
+/** Whether briefs must not be written now. When git could not tell, `conflicts` is null and it counts as busy. */
+async function checkGitBusy(root, gitDir) {
+	const conflicts = await gitHasConflicts(root);
+	const picking = await gitPickInProgress(root, gitDir);
+	return {
+		busy: conflicts !== false || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir),
+		conflicts
+	};
+}
 // src/host/briefs/names.ts
 /**
 * Checks symbol names for the agents' script, which has no parser. It finds declarations by their
@@ -498,10 +652,10 @@ var Refused = class extends Error {
 		this.problems = problems;
 	}
 };
-function main(args) {
+async function main(args) {
 	const [command, ...rest] = args;
 	if (command === "status" && rest.length > 0) status(findRoot(), rest);
-	else if (command === "write" && rest.length === 1 && rest[0]) write(findRoot(), rest[0]);
+	else if (command === "write" && rest.length === 1 && rest[0]) await write(findRoot(), rest[0]);
 	else throw new Refused([USAGE]);
 }
 function status(root, paths) {
@@ -528,7 +682,7 @@ function describeBrief(brief, inputHash) {
 	const state = briefStatus(brief, inputHash) === "current" ? "current" : "out of date";
 	return `${isHumanBrief(brief) ? "edited by a person, " : ""}${state} - ${brief.line}`;
 }
-function write(root, draftPath) {
+async function write(root, draftPath) {
 	const { jobs, problems } = readJobs(root, parseDraft(draftPath));
 	for (const job of jobs) {
 		const { applied, result } = save(root, job, true);
@@ -538,6 +692,7 @@ function write(root, draftPath) {
 		} else if (!result.ok) problems.push(result.error);
 	}
 	if (problems.length > 0) throw new Refused(["Nothing was saved. Fix these entries:", ...problems]);
+	await refuseWhileGitIsBusy(root);
 	const changed = jobs.flatMap(({ target, inputHash }) => {
 		if (target.kind === "group") return [];
 		const source = readSource(root, target.path);
@@ -557,6 +712,14 @@ function write(root, draftPath) {
 		for (const name of applied.kept) print(`Kept ${name === targetName(job.target) ? name : `${targetName(job.target)} ${name}`}: a person edited this line, so it was not replaced. If it still holds, confirm it.`);
 	}
 	if (allSaved) deleteDraft(draftPath);
+}
+/** A changed brief file can stop git from continuing a merge or rebase, so the app does not write then either. */
+async function refuseWhileGitIsBusy(root) {
+	const gitDir = await findGitDir(root);
+	if (!gitDir) return;
+	await waitForIndexLock(gitDir);
+	const { busy, conflicts } = await checkGitBusy(root, gitDir);
+	if (busy) throw new Refused([`Nothing was saved. ${conflicts === null ? "Git could not check the project for conflicts." : "A git operation, such as a merge or rebase, is not finished."}`]);
 }
 /** Agents often may run only this script, so it cleans up for them. The briefs are saved either way. */
 function deleteDraft(path) {
@@ -754,7 +917,7 @@ function fail(line) {
 	process.exitCode = 1;
 }
 try {
-	main(process.argv.slice(2));
+	await main(process.argv.slice(2));
 } catch (error) {
 	if (!(error instanceof Refused)) throw error;
 	for (const problem of error.problems.flatMap((text) => text === USAGE ? text.split("\n") : [text])) fail(problem);

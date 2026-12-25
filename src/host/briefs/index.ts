@@ -23,15 +23,13 @@ import {
   type BriefTarget
 } from './format'
 import {
+  checkGitBusy,
   createGitHistory,
   findGitDir,
-  gitHasConflicts,
   gitHeadStamp,
   gitIgnoresBriefs,
-  gitIndexLocked,
-  gitOperationInProgress,
-  gitPickInProgress,
   gitSignature,
+  waitForIndexLock,
   type FileVersion
 } from './git'
 import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type StoredBriefs } from './store'
@@ -39,8 +37,6 @@ import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type Stored
 const CLEANUP_DELAY_MS = 30000
 const GIT_POLL_MS = 1000
 const GIT_RETRY_MS = 30000
-const LOCK_WAIT_MS = 50
-const LOCK_WAITS = 6
 const FILES_PER_TURN = 25
 const MAX_CACHED_VERSIONS = 5000
 
@@ -153,18 +149,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (!gitDir) {
       return false
     }
-    const dir = gitDir
-    conflicts = await gitHasConflicts(root)
-    const picking = await gitPickInProgress(root, dir)
-    // The checks of files come last, so they are as fresh as they can be when the caller writes.
-    return conflicts !== false || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)
-  }
-
-  /** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
-  async function waitForIndexLock(): Promise<void> {
-    for (let turn = 0; turn < LOCK_WAITS && gitDir && gitIndexLocked(gitDir); turn += 1) {
-      await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
-    }
+    const state = await checkGitBusy(root, gitDir)
+    conflicts = state.conflicts
+    return state.busy
   }
 
   function hashesOf(path: string, id: string, text: string): SourceFileHashes {
@@ -204,7 +191,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
     await locateGit()
-    await waitForIndexLock()
+    if (gitDir) {
+      await waitForIndexLock(gitDir)
+    }
     const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
     const graph = indexGraph(shown.graph, shown.unreadable)
     const readSource = sourceReader(root)
@@ -617,7 +606,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return { ok: false, error: 'That path cannot have briefs.' }
     }
     await locateGit()
-    await waitForIndexLock()
+    if (gitDir) {
+      await waitForIndexLock(gitDir)
+    }
     if ((await gitBusy()) || closed) {
       return {
         ok: false,

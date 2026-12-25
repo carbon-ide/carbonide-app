@@ -371,6 +371,43 @@ describe('refused drafts', () => {
   })
 })
 
+describe('git operations', () => {
+  const draft = { files: { [GREET_PATH]: GREET_DRAFTS } }
+
+  it.each([
+    ['merge', ['merge', 'other']],
+    ['rebase', ['rebase', 'other']],
+    ['cherry-pick', ['cherry-pick', 'other']],
+    ['squash merge', ['merge', '--squash', 'other']]
+  ])('refuses to write until a %s is finished', (_name, command) => {
+    const root = makeAgentProject()
+    writeBriefs(root, GREET_PATH, { brief: { line: 'Greeting helpers' } })
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'other')
+    put(root, GREET_PATH, CHANGED)
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hey"'))
+    commitAll(root)
+    expect(() => git(root, ...command)).toThrow()
+
+    put(root, GREET_PATH, GREET.replace('"hi"', '"both"'))
+    const before = saved(root)
+    const ran = write(root, draft)
+    expect(ran).toMatchObject({ code: 1, out: '' })
+    expect(ran.err).toBe('Nothing was saved. A git operation, such as a merge or rebase, is not finished.\n')
+    expect(saved(root)).toEqual(before)
+
+    git(root, 'add', GREET_PATH)
+    if (command.includes('--squash')) {
+      git(root, 'commit', '-q', '-m', 'Squash')
+    } else {
+      git(root, command[0] ?? '', '--continue')
+    }
+    expect(write(root, draft)).toMatchObject({ code: 0, err: '' })
+  })
+})
+
 describe('where the script runs', () => {
   const draft = { files: { [GREET_PATH]: GREET_DRAFTS } }
 

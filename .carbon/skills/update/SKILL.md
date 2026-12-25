@@ -92,5 +92,6 @@ Run these from the project root, the folder that holds `.carbon`. Write source p
 
 - `Nothing was saved`: the draft was refused. There is one line for each problem. Fix those entries and run `write` again. The draft is still there.
 - `changed while its briefs were checked`: read the file again, correct the lines, and run `write` again.
+- `A git operation, such as a merge or rebase, is not finished` or `Git could not check the project for conflicts`: do not try again now, and do not finish or abort the git operation for this. Tell the user that the briefs still need an update afterwards.
 - `Kept ...: a person edited this line`: that line stays as it is. Do not try to replace it. If it still holds, confirm it. If it is wrong, tell the user.
 - `has conflict markers`: git has not finished merging that brief file. Tell the user, and do not repair the JSON yourself.

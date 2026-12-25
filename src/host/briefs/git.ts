@@ -8,6 +8,8 @@ const GIT_TIMEOUT_MS = 30000
 /** Windows limits the length of a command line. */
 const PATHS_PER_COMMAND = 100
 const BLOBS_PER_READ = 100
+const LOCK_WAIT_MS = 50
+const LOCK_WAITS = 6
 
 /** These would point git at another repository than the folder it runs in. Git sets some of them for hooks. */
 export const REPOSITORY_VARIABLES = [
@@ -164,6 +166,25 @@ export async function gitPickInProgress(root: string, gitDir: string): Promise<b
 /** Git holds this lock while it updates the index and the files of a checkout. */
 export function gitIndexLocked(gitDir: string): boolean {
   return existsSync(join(gitDir, 'index.lock'))
+}
+
+/** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
+export async function waitForIndexLock(gitDir: string): Promise<void> {
+  for (let turn = 0; turn < LOCK_WAITS && gitIndexLocked(gitDir); turn += 1) {
+    await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
+  }
+}
+
+/** Whether briefs must not be written now. When git could not tell, `conflicts` is null and it counts as busy. */
+export async function checkGitBusy(
+  root: string,
+  gitDir: string
+): Promise<{ busy: boolean; conflicts: boolean | null }> {
+  const conflicts = await gitHasConflicts(root)
+  const picking = await gitPickInProgress(root, gitDir)
+  // The checks of files come last, so they are as fresh as they can be when the caller writes.
+  const busy = conflicts !== false || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir)
+  return { busy, conflicts }
 }
 
 /**

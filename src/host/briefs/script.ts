@@ -23,6 +23,7 @@ import {
   type BriefDrafts,
   type BriefTarget
 } from './format'
+import { checkGitBusy, findGitDir, waitForIndexLock } from './git'
 import { declaresSymbol } from './names'
 import { checkFolders, readBriefDoc, updateBriefDoc, type UpdateResult } from './store'
 
@@ -48,12 +49,12 @@ class Refused extends Error {
   }
 }
 
-function main(args: readonly string[]): void {
+async function main(args: readonly string[]): Promise<void> {
   const [command, ...rest] = args
   if (command === 'status' && rest.length > 0) {
     status(findRoot(), rest)
   } else if (command === 'write' && rest.length === 1 && rest[0]) {
-    write(findRoot(), rest[0])
+    await write(findRoot(), rest[0])
   } else {
     throw new Refused([USAGE])
   }
@@ -88,7 +89,7 @@ function describeBrief(brief: Brief, inputHash: string): string {
   return `${isHumanBrief(brief) ? 'edited by a person, ' : ''}${state} - ${brief.line}`
 }
 
-function write(root: string, draftPath: string): void {
+async function write(root: string, draftPath: string): Promise<void> {
   const { jobs, problems } = readJobs(root, parseDraft(draftPath))
   for (const job of jobs) {
     const { applied, result } = save(root, job, true)
@@ -102,6 +103,8 @@ function write(root: string, draftPath: string): void {
   if (problems.length > 0) {
     throw new Refused(['Nothing was saved. Fix these entries:', ...problems])
   }
+
+  await refuseWhileGitIsBusy(root)
 
   // The lines describe the code from the start, so an edit since then would get the wrong hash.
   const changed = jobs.flatMap(({ target, inputHash }) => {
@@ -132,6 +135,23 @@ function write(root: string, draftPath: string): void {
   }
   if (allSaved) {
     deleteDraft(draftPath)
+  }
+}
+
+/** A changed brief file can stop git from continuing a merge or rebase, so the app does not write then either. */
+async function refuseWhileGitIsBusy(root: string): Promise<void> {
+  const gitDir = await findGitDir(root)
+  if (!gitDir) {
+    return
+  }
+  await waitForIndexLock(gitDir)
+  const { busy, conflicts } = await checkGitBusy(root, gitDir)
+  if (busy) {
+    const reason =
+      conflicts === null
+        ? 'Git could not check the project for conflicts.'
+        : 'A git operation, such as a merge or rebase, is not finished.'
+    throw new Refused([`Nothing was saved. ${reason}`])
   }
 }
 
@@ -345,7 +365,7 @@ function fail(line: string): void {
 }
 
 try {
-  main(process.argv.slice(2))
+  await main(process.argv.slice(2))
 } catch (error) {
   if (!(error instanceof Refused)) {
     throw error
