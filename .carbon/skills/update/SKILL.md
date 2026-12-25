@@ -17,15 +17,9 @@ For each code file, MDX file, or stylesheet that code imports, that you changed:
 
 Step 3 matters even though that code did not change. Without it, those briefs can show as out of date.
 
-Leave out code that you only renamed or moved, under both its old and its new name. The same goes for the brief of a file that you only renamed or moved. Carbonide moves those briefs itself, but only to a place that has none, so a new line there can delete one that a person wrote.
+Leave out code that you only renamed or moved, under both its old and its new name, and the brief of a file that you only renamed or moved. Carbonide moves those briefs itself, and a new line could delete one that a person wrote. This also holds when the old name stays only as an alias, a wrapper or a re-export.
 
-This holds only when all of these are true:
-
-- The old one is gone. A function, class or method is gone when its old file no longer declares that name, even if the file still exists or re-exports it (`export * from './date'`). If you renamed `Card` to `LegacyCard` and wrote a new `Card`, the old name is not gone, so its brief does not move. A file's own brief moves only when no file is left at the old path, not even one that only re-exports.
-- The new name or path has no saved brief.
-- Nothing but the name or place changed. Comments and formatting do not count as a change in code files, but they do in MDX files and stylesheets. An added or removed `export` counts on a `function` or `class` declaration, but not on a `const` that holds a function. For the brief of a code file, every `export` counts, and so does a changed import path or a renamed function inside it.
-
-In all other cases, write or confirm the brief under the new name or path. If the old one is not gone, treat what is there now like any other code you changed.
+If you also changed what the code does, write its brief under the new name. If the old name or path now holds different code, treat that like any other code you changed. If you are not sure, leave it out: the initialize skill fills in a missing brief later.
 
 Write briefs for capabilities and features only when Carbonide's request names them and lists their members. Only Carbonide knows the members.
 
