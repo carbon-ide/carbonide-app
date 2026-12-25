@@ -432,9 +432,15 @@ var COMMENT = String.raw`/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n`;
 /** Space and comments. Every part starts differently, so this cannot backtrack for long. */
 var GAP = String.raw`(?:\s|${COMMENT})*`;
 var NAME = String.raw`[\p{ID_Start}$_][\p{ID_Continue}$]*`;
-var FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|\(|<|${NAME}${GAP}=>)`;
+/** How deep the brackets of a type annotation may be nested. */
+var TYPE_DEPTH = 8;
 /** The type of a variable, up to the `=` of its value. */
-var TYPE = String.raw`:(?:=>|[^=;/'"\x60(){}[\]<>]|${typeParts(8)})*`;
+var TYPE = String.raw`:(?:=>|[^=;/'"\x60(){}[\]<>]|${typeParts(TYPE_DEPTH)})*`;
+/** What is between the parentheses of an arrow function. */
+var PARAMETERS = String.raw`(?:=>|=(?!>)|[^=/'"\x60(){}[\]<>]|${typeParts(TYPE_DEPTH)})*`;
+/** The `=>` is required, because `(async () => {}) satisfies Type` and `(1 + 2)` get no card. */
+var ARROW = String.raw`\(${PARAMETERS}\)${GAP}(?:${TYPE})?=>`;
+var FUNCTION_VALUE = String.raw`=(?![=>])${GAP}(?:async\b|function\b|${ARROW}|<|${NAME}${GAP}=>)`;
 /** Whether the source declares `greet`, `Button.render`, or for `greet#2` at least two of them. */
 function declaresSymbol(source, symbol) {
 	const numbered = /^(.+)#([2-9]|[1-9]\d+)$/s.exec(symbol);
@@ -456,7 +462,7 @@ function typeParts(depth) {
 function topLevelPatterns(name) {
 	const text = exactly(name);
 	const patterns = [
-		String.raw`\bfunction\b${GAP}\*?${GAP}${text}`,
+		String.raw`(?<![(,]\s*(?:\basync\s+)?)\bfunction\b${GAP}\*?${GAP}${text}`,
 		classPattern(name),
 		String.raw`(?:\b(?:const|let|var)\b|,)${GAP}${text}${GAP}(?:${TYPE})?${FUNCTION_VALUE}`
 	];

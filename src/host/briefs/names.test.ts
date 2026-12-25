@@ -42,6 +42,13 @@ const nested: <T extends Map<string, () => void> = Map<string, () => void>>(valu
 const home: \`/\${string}\` = '/home'
 const boxed: Box<() => void> = memo(() => null)
 const last = () => null
+export const getProps = (async () => { return {} }) satisfies GetProps<Props>
+const sum = (1 + 2) * 3
+const Field = forwardRef(function Field(props, ref) { return null })
+const Panel = memo(async function Panel() {})
+on('click', function clicked() {})
+const pick = ({ a = () => 1, b }: { a?: () => number; b: string }, [c] = [')']): Map<string, () => void> => load(a, b, c)
+const isText = (value: unknown /* ) */): value is string => typeof value === 'string'
 `
 
 describe('symbol names in the script', () => {
@@ -51,7 +58,7 @@ describe('symbol names in the script', () => {
       expect.arrayContaining(['default', 'greet', 'greet#2', 'Button.render#2', 'Button.#load', 'été', '$odd_1'])
     )
     expect(names).toEqual(expect.arrayContaining(['Button.get', 'Button.afterGet', 'first', 'second', 'third']))
-    expect(names).toEqual(expect.arrayContaining(['postHref', 'request', 'nested']))
+    expect(names).toEqual(expect.arrayContaining(['postHref', 'request', 'nested', 'pick', 'isText']))
     expect(names.filter((name) => !declaresSymbol(SOURCE, name))).toEqual([])
   })
 
@@ -60,6 +67,7 @@ describe('symbol names in the script', () => {
     wrong.push('Button.onClick', 'Button.constructor', 'Button.render#4')
     wrong.push('Button.total', 'Button.size', "Button.'full name'", 'Card', 'count', 'left', 'right')
     wrong.push('home', 'boxed', 'Button.get total', 'Button.set size', 'Button.static render')
+    wrong.push('getProps', 'sum', 'Field', 'Panel', 'clicked')
     expect(wrong.filter((name) => declaresSymbol(SOURCE, name))).toEqual([])
   })
 
@@ -68,7 +76,10 @@ describe('symbol names in the script', () => {
     ['types', `const a: ${"{ b: ['c', (d: e) => f] } | ".repeat(5000)}`],
     ['open brackets', `const a: ${'({[<'.repeat(5000)}`],
     ['open type parameters', `const a: ${'<T = () => '.repeat(5000)}`],
-    ['templates', `const a: ${'`/${b}` | '.repeat(5000)}`]
+    ['templates', `const a: ${'`/${b}` | '.repeat(5000)}`],
+    ['parameters', `const a = (${"{ b = (c) => 'd' }, ".repeat(5000)}`],
+    ['open parentheses', `const a = ${'('.repeat(5000)}`],
+    ['return types', `const a = (): ${'Map<string, b[]> | '.repeat(5000)}`]
   ])('stays fast on long %s', (_name, source) => {
     const start = Date.now()
     // Every pattern has to get past the name, or it never reaches the long part.
