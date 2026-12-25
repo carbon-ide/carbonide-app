@@ -60,7 +60,7 @@ const SETTING_SOURCES: SettingSource[] = ['user', 'project', 'local']
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
 const CANCEL_GRACE_MS = 3000
-const MAX_DETAIL = 4000
+const MAX_DETAIL = 100_000
 
 function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -84,12 +84,20 @@ function toolTarget(input: unknown): string | null {
   return null
 }
 
+/** The whole input, because the user approves all of it. A lone field that names the target is shown as it is. */
+function inputDetail(input: Record<string, unknown>): string {
+  const target = Object.keys(input).length === 1 ? toolTarget(input) : null
+  const text = target ?? JSON.stringify(input, null, 2)
+  return text.length > MAX_DETAIL
+    ? `Only the first ${MAX_DETAIL} of ${text.length} characters are shown.\n${text.slice(0, MAX_DETAIL)}`
+    : text
+}
+
 function permissionDetail(input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): string {
-  const target = toolTarget(input) ?? JSON.stringify(input).slice(0, MAX_DETAIL)
   const lines = [
     options.title,
     options.description,
-    target,
+    inputDetail(input),
     options.blockedPath,
     options.decisionReason,
     options.autoModeUnchecked ? 'The automatic safety check did not run for this call.' : undefined
