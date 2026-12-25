@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type {
+  AgentRunSnapshot,
   CarbonideSettings,
   GraphFailedEvent,
   GraphSnapshot,
@@ -12,6 +13,7 @@ import type {
 import logoMark from './assets/logo-mark.svg'
 import { GraphCanvas } from './GraphCanvas'
 import {
+  Button,
   CommandPalette,
   Console,
   Dialog,
@@ -68,6 +70,9 @@ export function ProductWindow(): ReactElement {
   const [layoutEpoch, setLayoutEpoch] = useState(0)
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
+  const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
+  const [runError, setRunError] = useState<string | null>(null)
+  const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -249,6 +254,9 @@ export function ProductWindow(): ReactElement {
       })
       .catch(() => undefined)
     void refreshProject()
+    void api.agentRun.list().then((list) => {
+      setAgentRuns(list.runs)
+    })
 
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
       heartbeatCount.current = payload.count
@@ -269,12 +277,16 @@ export function ProductWindow(): ReactElement {
       setGraphLoading(false)
       pushLine(event.error)
     })
+    const stopRuns = api.agentRun.onUpdated((list) => {
+      setAgentRuns(list.runs)
+    })
 
     return () => {
       stopHeartbeat()
       stopChanged()
       stopGraph()
       stopGraphFailed()
+      stopRuns()
     }
   }, [api, applyTheme, pushLine, refreshProject])
 
@@ -485,7 +497,127 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
-          <div className="product-shell__chat-body" />
+          <div className="product-shell__chat-body">
+            {agentRuns
+              .filter(
+                (run) =>
+                  !projectRoot || run.projectRoot === projectRoot || run.canonicalRoot === projectRoot
+              )
+              .map((run) => (
+              <section key={run.id} className="product-shell__run" aria-label="Agent run review">
+                {run.warning ? (
+                  <p className="product-shell__run-warning" role="alert">
+                    {run.warning}
+                  </p>
+                ) : null}
+                <p className="product-shell__run-project">{run.projectRoot}</p>
+                <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>
+                <p className="product-shell__run-copy">
+                  {run.settled
+                    ? 'This run is finished. Remove the isolated copy.'
+                    : run.status === 'running'
+                      ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
+                      : 'Review the isolated edits, then accept or discard.'}
+                </p>
+                {run.changed.length > 0 ? (
+                  <ul className="product-shell__run-files">
+                    {(run.changes.length > 0 ? run.changes : run.changed.map((path) => ({ path, kind: 'edited' as const }))).map(
+                      (change) => (
+                        <li key={change.path}>
+                          {change.kind === 'deleted' ? `deleted ${change.path}` : change.path}
+                        </li>
+                      )
+                    )}
+                  </ul>
+                ) : null}
+                <div className="product-shell__run-actions">
+                  {run.settled ? (
+                    <Button
+                      kind="danger"
+                      size="small"
+                      disabled={busyRunIds.includes(run.id)}
+                      onClick={() => {
+                        setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
+                        void api?.agentRun.discard(run.id).then((result) => {
+                          if (!result.ok) {
+                            setRunError(result.error)
+                            return
+                          }
+                          setRunError(null)
+                        }).finally(() => {
+                          setBusyRunIds((current) => current.filter((id) => id !== run.id))
+                        })
+                      }}
+                    >
+                      Remove copy
+                    </Button>
+                  ) : run.status === 'running' ? (
+                    <Button
+                      kind="secondary"
+                      size="small"
+                      disabled={busyRunIds.includes(run.id)}
+                      onClick={() => {
+                        setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
+                        void api?.agentRun.stop(run.id).then((result) => {
+                          if (!result.ok) {
+                            setRunError(result.error)
+                            return
+                          }
+                          setRunError(null)
+                        }).finally(() => {
+                          setBusyRunIds((current) => current.filter((id) => id !== run.id))
+                        })
+                      }}
+                    >
+                      Stop
+                    </Button>
+                  ) : (
+                  <Button
+                    kind="primary"
+                    size="small"
+                    disabled={busyRunIds.includes(run.id)}
+                    onClick={() => {
+                      setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
+                      void api?.agentRun.accept(run.id).then((result) => {
+                        if (!result.ok) {
+                          setRunError(result.error)
+                          return
+                        }
+                        setRunError(null)
+                      }).finally(() => {
+                        setBusyRunIds((current) => current.filter((id) => id !== run.id))
+                      })
+                    }}
+                  >
+                    Accept
+                  </Button>
+                  )}
+                  {run.settled ? null : (
+                  <Button
+                    kind="danger"
+                    size="small"
+                    disabled={busyRunIds.includes(run.id)}
+                    onClick={() => {
+                      setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
+                      void api?.agentRun.discard(run.id).then((result) => {
+                        if (!result.ok) {
+                          setRunError(result.error)
+                          return
+                        }
+                        setRunError(null)
+                      }).finally(() => {
+                        setBusyRunIds((current) => current.filter((id) => id !== run.id))
+                      })
+                    }}
+                  >
+                    Discard
+                  </Button>
+                  )}
+                </div>
+              </section>
+            ))}
+            {runError ? <p className="product-shell__error">{runError}</p> : null}
+          </div>
           <div className="product-shell__composer">Ask anything</div>
         </aside>
       </div>

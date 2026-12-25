@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import {
   HOST_MESSAGE,
   isAdapterHostRequest,
+  isAgentRunId,
+  type AgentRunList,
   type GraphSnapshot,
   type HeartbeatPayload,
   type HostEvent,
@@ -19,6 +22,7 @@ import {
   type GraphCompiler,
   type LoadResult
 } from './compilers'
+import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import type { SourceHashes } from './graph/sourceHash'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
@@ -42,6 +46,8 @@ export type HostRuntimeOptions = {
   openTimeoutMs?: number
   detectTimeoutMs?: number
   reloadTimeoutMs?: number
+  agentRuns?: AgentRunHost
+  runsDir?: string
   openCommitDeadlineMs?: number
 }
 
@@ -71,6 +77,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
   const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
+  const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir })
   const openCommitDeadlineMs = options.openCommitDeadlineMs ?? OPEN_COMMIT_DEADLINE_MS
 
   let count = 0
@@ -131,6 +138,49 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   function send(message: HostResponse | { type: typeof HOST_MESSAGE.event; event: HostEvent }): void {
     port?.postMessage(message)
+  }
+
+  function canonicalOpenRoot(): string | null {
+    if (!currentRoot) {
+      return null
+    }
+    try {
+      return realpathSync(currentRoot)
+    } catch {
+      return currentRoot
+    }
+  }
+
+  function runsForOpenProject(): AgentRunList['runs'] {
+    const openCanonical = canonicalOpenRoot()
+    return agentRuns.list().map((run) => {
+      if (currentRoot && openCanonical && run.canonicalRoot === openCanonical) {
+        return { ...run, projectRoot: currentRoot }
+      }
+      // A link can be pointed at another project after the run started. Its old path no longer names this run's project.
+      if (currentRoot && run.projectRoot === currentRoot) {
+        return { ...run, projectRoot: run.canonicalRoot }
+      }
+      return run
+    })
+  }
+
+  // With no project open the window lists every run, so any of them can be stopped or discarded.
+  function runBelongsToOtherProject(runId: string): boolean {
+    if (!currentRoot) {
+      return false
+    }
+    const run = agentRuns.list().find((entry) => entry.id === runId)
+    return run !== undefined && run.canonicalRoot !== canonicalOpenRoot()
+  }
+
+  function publishRuns(): AgentRunList {
+    const payload = { runs: runsForOpenProject() }
+    send({
+      type: HOST_MESSAGE.event,
+      event: { type: 'agent-run.updated', payload }
+    })
+    return payload
   }
 
   function clearGraph(): void {
@@ -385,6 +435,122 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'agent-run.list') {
+      try {
+        send({ id: request.id, type: 'agent-run.state', runs: runsForOpenProject() })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent runs could not be listed.'
+        })
+      }
+      return
+    }
+
+    if (request.type === 'agent-run.start') {
+      if (!currentRoot) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: 'Open a project before starting an agent run.'
+        })
+        return
+      }
+      try {
+        const started = agentRuns.start(currentRoot)
+        if (!started.ok) {
+          send({ id: request.id, type: 'agent-run.rejected', error: started.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.started', run: started.run })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be started.'
+        })
+      }
+      return
+    }
+
+    if (request.type === 'agent-run.stop') {
+      try {
+        if (runBelongsToOtherProject(request.runId)) {
+          send({
+            id: request.id,
+            type: 'agent-run.rejected',
+            error: 'Open the project that this run belongs to before stopping it.'
+          })
+          return
+        }
+        const stopped = agentRuns.stop(request.runId)
+        if (!stopped.ok) {
+          send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.updated', run: stopped.run })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be stopped.'
+        })
+      }
+      return
+    }
+
+    if (request.type === 'agent-run.accept') {
+      try {
+        const accepted = agentRuns.accept(request.runId, currentRoot)
+        if (!accepted.ok) {
+          publishRuns()
+          send({ id: request.id, type: 'agent-run.rejected', error: accepted.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.accepted', changed: accepted.changed })
+      } catch (error) {
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be accepted.'
+        })
+      }
+      return
+    }
+
+    if (request.type === 'agent-run.discard') {
+      try {
+        if (runBelongsToOtherProject(request.runId)) {
+          send({
+            id: request.id,
+            type: 'agent-run.rejected',
+            error: 'Open the project that this run belongs to before discarding it.'
+          })
+          return
+        }
+        const discarded = agentRuns.discard(request.runId)
+        if (!discarded.ok) {
+          publishRuns()
+          send({ id: request.id, type: 'agent-run.rejected', error: discarded.error })
+          return
+        }
+        publishRuns()
+        send({ id: request.id, type: 'agent-run.discarded' })
+      } catch (error) {
+        publishRuns()
+        send({
+          id: request.id,
+          type: 'agent-run.rejected',
+          error: error instanceof Error ? error.message : 'The agent run could not be discarded.'
+        })
+      }
+      return
+    }
+
     const openMarker = sessions.nextRunId()
     const attemptedCanonical = canonicalRoot(request.path)
     let check: Awaited<ReturnType<typeof detect>>
@@ -541,6 +707,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       pendingOpenRoot = null
       deferredWatchFault = null
     }
+    publishRuns()
   }
 
   async function startWatch(path: string): Promise<ProjectWatcher> {
@@ -660,9 +827,18 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'heartbeat' ||
       request.type === 'project.get' ||
       request.type === 'project.close' ||
-      request.type === 'graph.get'
+      request.type === 'graph.get' ||
+      request.type === 'agent-run.start' ||
+      request.type === 'agent-run.list'
     ) {
       return true
+    }
+    if (
+      request.type === 'agent-run.stop' ||
+      request.type === 'agent-run.accept' ||
+      request.type === 'agent-run.discard'
+    ) {
+      return isAgentRunId(request.runId)
     }
     if (isAdapterHostRequest(request)) {
       return true
@@ -688,7 +864,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'project.open' ||
         request.type === 'project.close' ||
         request.type === 'project.get' ||
-        request.type === 'graph.get'
+        request.type === 'graph.get' ||
+        request.type === 'agent-run.start' ||
+        request.type === 'agent-run.stop' ||
+        request.type === 'agent-run.list' ||
+        request.type === 'agent-run.accept' ||
+        request.type === 'agent-run.discard'
       ) {
         const receivedAt = Date.now()
         enqueueProjectWork(() => handleRequest(request, receivedAt))
@@ -697,6 +878,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       void handleRequest(request)
     })
     port.start()
+    try {
+      publishRuns()
+    } catch {
+      // Listing recovered runs must not prevent the host from attaching.
+    }
   }
 
   return {

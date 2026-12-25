@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ignoredFilesWarning, isAgentRunSnapshot } from './agent-runs'
 import { isGraphSnapshot } from './graph'
 import {
   isAbsoluteProjectPath,
@@ -176,6 +177,30 @@ describe('isGraphSnapshot', () => {
         graph: { nodes: [], edges: [], groups: [] }
       })
     ).toBe(false)
+  })
+
+  it('accepts an isolated agent run snapshot', () => {
+    expect(
+      isAgentRunSnapshot({
+        id: 'run-1',
+        projectRoot: '/tmp/app',
+        cwd: '/tmp/run',
+        isolation: 'worktree',
+        warning: null,
+        status: 'review',
+        changed: ['app/page.tsx'],
+        changes: [{ path: 'app/page.tsx', kind: 'edited' }],
+        canonicalRoot: '/tmp/app',
+        settled: null
+      })
+    ).toBe(true)
+    expect(isAgentRunSnapshot({ id: 'run-1' })).toBe(false)
+  })
+
+  it('shortens a long ignored-file warning', () => {
+    expect(ignoredFilesWarning(['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toBe(
+      'These ignored files will not be copied: a, b, c, d, e and 2 more.'
+    )
   })
 
   it('rejects a snapshot without a host lifetime id', () => {

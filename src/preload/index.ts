@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import {
   IPC_CHANNELS,
+  type AgentRunList,
   type CarbonideApi,
   type GraphFailedEvent,
   type GraphSnapshot,
@@ -50,6 +51,14 @@ export function createCarbonideApi(): CarbonideApi {
     settings: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.settingsGet),
       set: (patch: SettingsPatch) => ipcRenderer.invoke(IPC_CHANNELS.settingsSet, patch)
+    },
+    agentRun: {
+      start: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunStart),
+      stop: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunStop, runId),
+      list: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunList),
+      accept: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunAccept, runId),
+      discard: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId),
+      onUpdated: (listener) => subscribe<AgentRunList>(IPC_CHANNELS.agentRunUpdated, listener)
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)
