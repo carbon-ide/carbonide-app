@@ -611,6 +611,35 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
   })
 
+  it('discards the run without its record when the disk is too full to save it', () => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    const project = readTree(run.project)
+    disk.before = (_path, operation) => {
+      if (operation === 'writeFileSync') {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    }
+    const discarded = run.host.discard(run.id)
+    disk.before = null
+    expect(discarded).toEqual({ ok: true, run: null })
+    expect(run.host.list()).toEqual([])
+    expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+    expect(backupsOf(run)).toEqual([])
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(readTree(run.project)).toEqual(project)
+  })
+
+  it.each([false, true])('discards a run whose whole folder is gone, in a git project: %s', (useGit) => {
+    const run = startRun(newProject({ 'a.txt': 'a\n' }, { git: useGit }))
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    stopRun(run)
+    rmSync(join(run.runsDir, run.id), { recursive: true })
+    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(run.host.list()).toEqual([])
+    expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+  })
+
   it('removes a leftover temporary file from the project only after the discard is saved', () => {
     const project = newProject({ 'a.txt': 'a\nb\n' })
     const run = startRun(project)

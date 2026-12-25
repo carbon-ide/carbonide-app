@@ -1646,7 +1646,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   /**
    * The saved state decides what the next launch does, so it is written before anything is removed. Returns why it could
-   * not be saved. The run is then not settled, and the caller must keep all of it so the user can try again.
+   * not be saved. The run is then not settled. Accept keeps all of it so the user can try again, and Discard deletes the
+   * record instead.
    */
   function markSettled(record: RunRecord, settled: 'accepted' | 'discarded'): string | null {
     const before = record.settled
@@ -2053,10 +2054,18 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
         const failed = markSettled(record, 'discarded')
         if (failed !== null) {
-          return {
-            ok: false,
-            error: `This run was not discarded, because that could not be saved: ${failed} Discard again to retry.`
+          // Deleting needs no free space. The next launch ignores a run without run.json, so that one goes first.
+          try {
+            for (const name of [META_NAME, ACCEPT_STATE_NAME]) {
+              rmSync(join(runDirFor(runsDir, record), name), { force: true })
+            }
+          } catch {
+            return {
+              ok: false,
+              error: `This run was not discarded, because that could not be saved: ${failed} Discard again to retry.`
+            }
           }
+          record.settled = 'discarded'
         }
       }
       try {
