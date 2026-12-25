@@ -163,11 +163,15 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   pollTimer.unref?.()
 
   async function locateGit(): Promise<void> {
-    if (gitDir && existsSync(gitDir)) {
+    // When git could not answer, the folder that was found without it can be a wrong one, so ask again.
+    if (gitDir && conflicts !== null && existsSync(gitDir)) {
       return
     }
-    gitDir = await findGitDir(root)
-    signature = gitDir ? gitSignature(gitDir, conflicts !== false) : ''
+    const found = await findGitDir(root)
+    if (found !== gitDir) {
+      gitDir = found
+      signature = gitDir ? gitSignature(gitDir, conflicts !== false) : ''
+    }
   }
 
   /** `unknown` means that no update was seen, but git could not check for conflicts. */

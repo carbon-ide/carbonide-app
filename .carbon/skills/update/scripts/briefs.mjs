@@ -505,13 +505,14 @@ function resolveGit(env = process.env, platform = process.platform) {
 	}
 	return null;
 }
-function startGit(root, args, timeoutMs = GIT_TIMEOUT_MS) {
+function startGit(root, args, timeoutMs = GIT_TIMEOUT_MS, errors = "ignore") {
 	const command = resolveGit();
 	if (!command) return null;
 	const env = {
 		...process.env,
 		GIT_OPTIONAL_LOCKS: "0",
-		GIT_NO_LAZY_FETCH: "1"
+		GIT_NO_LAZY_FETCH: "1",
+		LC_ALL: "C"
 	};
 	for (const name of REPOSITORY_VARIABLES) delete env[name];
 	return spawn(command, [
@@ -526,44 +527,54 @@ function startGit(root, args, timeoutMs = GIT_TIMEOUT_MS) {
 		stdio: [
 			"pipe",
 			"pipe",
-			"ignore"
+			errors
 		],
 		timeout: timeoutMs,
 		windowsHide: true
 	});
 }
-/** Runs a git command that only reads. The code is null when git could not run or was stopped. */
+/**
+* What git says when it looked in every folder it may and found no repository. It exits with 128 then,
+* as it does for a repository it refuses or cannot use, but those messages are different.
+*/
+var NO_REPOSITORY = /^fatal: not a git repository \(or any /m;
+/** Runs a git command that only reads. */
 function runGit(root, args, input = "", timeoutMs = GIT_TIMEOUT_MS) {
 	return new Promise((resolve) => {
-		const child = startGit(root, args, timeoutMs);
+		const failed = {
+			code: null,
+			output: Buffer.alloc(0),
+			noRepository: false
+		};
+		const child = startGit(root, args, timeoutMs, "pipe");
 		if (!child) {
-			resolve({
-				code: null,
-				output: Buffer.alloc(0)
-			});
+			resolve(failed);
 			return;
 		}
 		const chunks = [];
+		const errors = [];
 		child.stdout?.on("data", (chunk) => chunks.push(chunk));
-		child.on("error", () => resolve({
-			code: null,
-			output: Buffer.alloc(0)
-		}));
-		child.on("close", (code) => resolve({
-			code,
-			output: Buffer.concat(chunks)
-		}));
+		child.stderr?.on("data", (chunk) => errors.push(chunk));
+		child.on("error", () => resolve(failed));
+		child.on("close", (code) => {
+			const noRepository = code === 128 && NO_REPOSITORY.test(Buffer.concat(errors).toString("utf8"));
+			resolve({
+				code,
+				output: Buffer.concat(chunks),
+				noRepository
+			});
+		});
 		child.stdin?.on("error", () => void 0);
 		child.stdin?.end(input);
 	});
 }
-async function readLine(root, args) {
-	const { code, output } = await runGit(root, args);
+function firstLine({ code, output }) {
 	return code === 0 ? output.toString("utf8").replace(/\r?\n$/, "") : null;
 }
 /** The git directory of this checkout. A worktree has its own. Null when the project does not use git. */
 async function findGitDir(root) {
-	return await readLine(root, ["rev-parse", "--absolute-git-dir"]) ?? findGitDirOnDisk(root);
+	const result = await runGit(root, ["rev-parse", "--absolute-git-dir"]);
+	return result.noRepository ? null : firstLine(result) ?? findGitDirOnDisk(root);
 }
 /** Git may be missing or refuse to run. The project can still be in the middle of an operation. */
 function findGitDirOnDisk(root) {
@@ -597,12 +608,12 @@ async function gitHasConflicts(root) {
 /** The reftable format keeps these refs in its tables, so there is no file to look for. */
 async function gitPickInProgress(root, gitDir) {
 	if (!existsSync(join(gitDir, "reftable"))) return false;
-	for (const name of ["CHERRY_PICK_HEAD", "REVERT_HEAD"]) if (await readLine(root, [
+	for (const name of ["CHERRY_PICK_HEAD", "REVERT_HEAD"]) if (firstLine(await runGit(root, [
 		"rev-parse",
 		"--verify",
 		"--quiet",
 		name
-	])) return true;
+	]))) return true;
 	return false;
 }
 /** Git holds this lock while it updates the index and the files of a checkout. */

@@ -67,13 +67,15 @@ export function resolveGit(
 function startGit(
   root: string,
   args: readonly string[],
-  timeoutMs = GIT_TIMEOUT_MS
+  timeoutMs = GIT_TIMEOUT_MS,
+  errors: 'pipe' | 'ignore' = 'ignore'
 ): ReturnType<typeof spawn> | null {
   const command = resolveGit()
   if (!command) {
     return null
   }
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }
+  // `NO_REPOSITORY` needs the messages in English.
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' }
   for (const name of REPOSITORY_VARIABLES) {
     delete env[name]
   }
@@ -81,42 +83,63 @@ function startGit(
   return spawn(command, ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', ...args], {
     cwd: root,
     env,
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', errors],
     timeout: timeoutMs,
     windowsHide: true
   })
 }
 
-/** Runs a git command that only reads. The code is null when git could not run or was stopped. */
+/**
+ * What git says when it looked in every folder it may and found no repository. It exits with 128 then,
+ * as it does for a repository it refuses or cannot use, but those messages are different.
+ */
+const NO_REPOSITORY = /^fatal: not a git repository \(or any /m
+
+type GitResult = {
+  /** Null when git could not run or was stopped. */
+  code: number | null
+  output: Buffer
+  /** Git ran and answered that the folder is in no repository. */
+  noRepository: boolean
+}
+
+/** Runs a git command that only reads. */
 function runGit(
   root: string,
   args: readonly string[],
   input = '',
   timeoutMs = GIT_TIMEOUT_MS
-): Promise<{ code: number | null; output: Buffer }> {
+): Promise<GitResult> {
   return new Promise((resolve) => {
-    const child = startGit(root, args, timeoutMs)
+    const failed: GitResult = { code: null, output: Buffer.alloc(0), noRepository: false }
+    const child = startGit(root, args, timeoutMs, 'pipe')
     if (!child) {
-      resolve({ code: null, output: Buffer.alloc(0) })
+      resolve(failed)
       return
     }
     const chunks: Buffer[] = []
+    const errors: Buffer[] = []
     child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk))
-    child.on('error', () => resolve({ code: null, output: Buffer.alloc(0) }))
-    child.on('close', (code) => resolve({ code, output: Buffer.concat(chunks) }))
+    child.stderr?.on('data', (chunk: Buffer) => errors.push(chunk))
+    child.on('error', () => resolve(failed))
+    child.on('close', (code) => {
+      const noRepository = code === 128 && NO_REPOSITORY.test(Buffer.concat(errors).toString('utf8'))
+      resolve({ code, output: Buffer.concat(chunks), noRepository })
+    })
     child.stdin?.on('error', () => undefined)
     child.stdin?.end(input)
   })
 }
 
-async function readLine(root: string, args: readonly string[]): Promise<string | null> {
-  const { code, output } = await runGit(root, args)
+function firstLine({ code, output }: GitResult): string | null {
   return code === 0 ? output.toString('utf8').replace(/\r?\n$/, '') : null
 }
 
 /** The git directory of this checkout. A worktree has its own. Null when the project does not use git. */
 export async function findGitDir(root: string): Promise<string | null> {
-  return (await readLine(root, ['rev-parse', '--absolute-git-dir'])) ?? findGitDirOnDisk(root)
+  const result = await runGit(root, ['rev-parse', '--absolute-git-dir'])
+  // Git stops at limits that the search on disk does not know, such as another disk or `GIT_CEILING_DIRECTORIES`.
+  return result.noRepository ? null : (firstLine(result) ?? findGitDirOnDisk(root))
 }
 
 /** Git may be missing or refuse to run. The project can still be in the middle of an operation. */
@@ -158,7 +181,7 @@ export async function gitPickInProgress(root: string, gitDir: string): Promise<b
     return false
   }
   for (const name of ['CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
-    if (await readLine(root, ['rev-parse', '--verify', '--quiet', name])) {
+    if (firstLine(await runGit(root, ['rev-parse', '--verify', '--quiet', name]))) {
       return true
     }
   }
@@ -279,10 +302,10 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
 
   /** Forgets what was found for another HEAD. Null when there are no commits, or no git directory. */
   async function currentHead(): Promise<string | null | 'unknown'> {
-    const { code, output } = await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const { code, output, noRepository } = await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     if (code !== 0) {
-      // Git answers 1 when there are no commits. Anything else means it did not run or refused the folder.
-      return code === 1 || findGitDirOnDisk(root) === null ? null : 'unknown'
+      // Git answers 1 when there are no commits. Without either answer it did not run or refused the folder.
+      return code === 1 || noRepository || findGitDirOnDisk(root) === null ? null : 'unknown'
     }
     const current = output.toString('utf8').trim()
     if (current !== head) {

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -64,6 +65,7 @@ type Opened = BriefIndex & {
 const indexes: BriefIndex[] = []
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   hashing.onFile = () => undefined
   for (const index of indexes.splice(0)) {
     index.close()
@@ -1126,6 +1128,27 @@ describe('git operations', () => {
     } finally {
       process.env.PATH = path
     }
+  })
+
+  it('saves, moves and removes briefs when git may not look in the repository above the project', async () => {
+    const top = realpathSync(conflicted())
+    expect(() => git(top, 'merge', 'other')).toThrow()
+    const root = join(top, 'packages/web')
+    put(root, 'package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(root, 'app/page.tsx', 'export default function Page() { return null }\n')
+    put(root, GREET_PATH, GREET)
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', top)
+    const index = await open(root, 0)
+    expect(index.snapshot()?.settled).toBe(true)
+    const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+    expect(await index.save(request)).toEqual({ ok: true, kept: [] })
+
+    rmSync(join(root, GREET_PATH))
+    put(root, 'lib/hello.ts', GREET.replace('"bye"', '"see you"'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+    // The other function changed, so its brief has no match and is removed.
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
   })
 
   it('sees conflicts outside a project that is a folder of the repository', async () => {
