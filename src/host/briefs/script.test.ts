@@ -412,15 +412,20 @@ describe('git operations', () => {
 
     put(root, GREET_PATH, GREET.replace('"hi"', '"both"'))
     const before = saved(root)
-    const ran = write(root, draft)
-    expect(ran).toMatchObject({ code: 1, out: '' })
-    expect(ran.err).toBe('Nothing was saved. A git operation, such as a merge or rebase, is not finished.\n')
-    expect(saved(root)).toEqual(before)
+    const expectRefused = (): void => {
+      const ran = write(root, draft)
+      expect(ran).toMatchObject({ code: 1, out: '' })
+      expect(ran.err).toBe('Nothing was saved. A git operation, such as a merge or rebase, is not finished.\n')
+      expect(saved(root)).toEqual(before)
+    }
+    expectRefused()
 
     git(root, 'add', GREET_PATH)
     if (command.includes('--squash')) {
       git(root, 'commit', '-q', '-m', 'Squash')
     } else {
+      // No conflicts are left in the index now, but the operation is still not finished.
+      expectRefused()
       git(root, command[0] ?? '', '--continue')
     }
     expect(write(root, draft)).toMatchObject({ code: 0, err: '' })
