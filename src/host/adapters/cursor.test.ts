@@ -245,6 +245,50 @@ describe('createCursorAdapter', () => {
     expect(fake.disposed).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['isLoggedIn', 'listModels', 'createAgent'] as const)(
+    'sends nothing when the session is cancelled during %s',
+    async (step) => {
+      const fake = fakeSdk(async function* () {})
+      const original = fake.sdk[step] as (...args: unknown[]) => Promise<unknown>
+      let release = (): void => undefined
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const reached = vi.fn()
+      const slow = async (...args: unknown[]): Promise<unknown> => {
+        reached()
+        await held
+        return original(...args)
+      }
+      const { host, events, start, next } = open({ ...fake.sdk, [step]: slow })
+      const starting = start()
+      const { sessionId } = await next('session.started')
+      await vi.waitFor(() => expect(reached).toHaveBeenCalled())
+      host.cancel(sessionId)
+      release()
+      await starting
+      expect(events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+      expect(fake.sent).toEqual([])
+      expect(fake.disposed).toHaveBeenCalledTimes(step === 'createAgent' ? 1 : 0)
+      // The agent of the cancelled start is gone, so the session begins with a new one.
+      await expect(host.resume({ sessionId, prompt: 'Again' })).resolves.toMatchObject({ ok: true })
+      expect(fake.resumed).toEqual([])
+    }
+  )
+
+  it('stops reading an attached image when the session is cancelled', async () => {
+    const fake = fakeSdk(async function* () {})
+    const { host, events, start } = open(fake.sdk)
+    const path = join(worktree(), 'shot.png')
+    writeFileSync(path, 'hi')
+    const starting = start({ attachments: [{ kind: 'image', path }] })
+    // The start runs up to the pending read before it returns.
+    host.cancel(events[0]?.sessionId ?? '')
+    await starting
+    expect(events.filter((event) => event.type === 'session.ended')).toMatchObject([{ reason: 'cancelled' }])
+    expect(fake.created).toEqual([])
+  })
+
   it('rejects waiting and queued operations when the run is cancelled', async () => {
     const decisions: ToolApprovalDecision[] = []
     const fake = fakeSdk(async function* ({ approve }) {

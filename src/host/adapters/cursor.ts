@@ -159,7 +159,10 @@ function imagesOnly(name: string): Error {
   return new Error(`Cursor accepts only image attachments. Remove ${name}, then try again.`)
 }
 
-async function toImage(attachment: AdapterAttachment): Promise<{ data: string; mimeType: string }> {
+async function toImage(
+  attachment: AdapterAttachment,
+  signal: AbortSignal | undefined
+): Promise<{ data: string; mimeType: string }> {
   if ('data' in attachment) {
     if (!attachment.mimeType.startsWith('image/')) {
       throw imagesOnly(attachment.name)
@@ -170,7 +173,15 @@ async function toImage(attachment: AdapterAttachment): Promise<{ data: string; m
   if (attachment.kind !== 'image' || !mimeType) {
     throw imagesOnly(basename(attachment.path))
   }
-  return { data: await readFile(attachment.path, 'base64'), mimeType }
+  return { data: await readFile(attachment.path, { encoding: 'base64', signal }), mimeType }
+}
+
+async function closeAgent(agent: CursorAgent): Promise<void> {
+  await withTimeout(
+    agent[Symbol.asyncDispose](),
+    DISPOSE_TIMEOUT_MS,
+    'Cursor did not close the agent in time.'
+  ).catch(() => undefined)
 }
 
 /**
@@ -364,11 +375,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       return turn.cancelled ? { reason: 'cancelled' } : { reason: 'error', error: errorText(error) }
     } finally {
       // Stops the commands the agent left running, so none outlives the run in its worktree.
-      await withTimeout(
-        agent[Symbol.asyncDispose](),
-        DISPOSE_TIMEOUT_MS,
-        'Cursor did not close the agent in time.'
-      ).catch(() => undefined)
+      await closeAgent(agent)
     }
   }
 
@@ -376,49 +383,9 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     context: AdapterSessionContext,
     previous: StoredConversation | undefined
   ): Promise<AdapterSessionHandle> {
-    const images = await Promise.all((context.attachments ?? []).map(toImage))
-    const status = await login()
-    if (status.state !== 'ready') {
-      throw new Error(status.hint ?? CURSOR_LOGIN_HINT)
-    }
-
+    const { signal } = context
     const turn: Turn = { cancelled: false, abort: new AbortController(), run: null, permission: null }
-    const permission = permissionOptions(context.permissionMode, createApprovalHandler(context, turn))
-    const agentOptions: AgentOptions = {
-      apiKey: apiKey(),
-      model: { id: await chooseModel(context.model) },
-      mcpServers: context.mcpServers,
-      tools: permission.tools,
-      disallowedTools: permission.disallowedTools,
-      // Loading the "project" settings would also run the repository's own hooks and MCP servers
-      // without asking. Carbonide sends the instruction files in the prompt instead.
-      local: { ...permission.local, cwd: context.cwd, settingSources: [] }
-    }
-    const client = await sdk()
-    const agent = previous
-      ? await client.resumeAgent(previous.agentId, agentOptions)
-      : await client.createAgent(agentOptions)
-    const conversation = previous ?? { agentId: agent.agentId, instructions: null }
-    conversations.set(context.sessionId, conversation)
-
-    const instructions = instructionText(context.instructions)
-    const text =
-      instructions && instructions !== conversation.instructions
-        ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
-        : context.prompt
-
-    void runTurn(
-      context,
-      turn,
-      agent,
-      conversation,
-      images.length > 0 ? { text, images } : { text },
-      instructions
-    ).then((ended) => {
-      context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
-    })
-
-    return {
+    const handle: AdapterSessionHandle = {
       sessionId: context.sessionId,
       cwd: context.cwd,
       answerPermission: (requestId, decision) => {
@@ -436,6 +403,63 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         void turn.run?.cancel().catch(() => undefined)
       },
       steer: (text, attachments) => steer(turn, text, attachments)
+    }
+
+    // The host can cancel only a session that has a handle, so until then the signal stops the start.
+    try {
+      signal?.throwIfAborted()
+      const images = await Promise.all((context.attachments ?? []).map((attachment) => toImage(attachment, signal)))
+      const status = await login()
+      if (status.state !== 'ready') {
+        throw new Error(status.hint ?? CURSOR_LOGIN_HINT)
+      }
+
+      const permission = permissionOptions(context.permissionMode, createApprovalHandler(context, turn))
+      const agentOptions: AgentOptions = {
+        apiKey: apiKey(),
+        model: { id: await chooseModel(context.model) },
+        mcpServers: context.mcpServers,
+        tools: permission.tools,
+        disallowedTools: permission.disallowedTools,
+        // Loading the "project" settings would also run the repository's own hooks and MCP servers
+        // without asking. Carbonide sends the instruction files in the prompt instead.
+        local: { ...permission.local, cwd: context.cwd, settingSources: [] }
+      }
+      const client = await sdk()
+      signal?.throwIfAborted()
+      const agent = previous
+        ? await client.resumeAgent(previous.agentId, agentOptions)
+        : await client.createAgent(agentOptions)
+      if (signal?.aborted) {
+        await closeAgent(agent)
+        signal.throwIfAborted()
+      }
+      const conversation = previous ?? { agentId: agent.agentId, instructions: null }
+      conversations.set(context.sessionId, conversation)
+
+      const instructions = instructionText(context.instructions)
+      const text =
+        instructions && instructions !== conversation.instructions
+          ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
+          : context.prompt
+
+      void runTurn(
+        context,
+        turn,
+        agent,
+        conversation,
+        images.length > 0 ? { text, images } : { text },
+        instructions
+      ).then((ended) => {
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
+      })
+      return handle
+    } catch (error) {
+      if (!signal?.aborted) {
+        throw error
+      }
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      return handle
     }
   }
 
