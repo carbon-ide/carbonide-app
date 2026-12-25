@@ -157,6 +157,15 @@ describe('createCodexAdapter sessions', () => {
     expect(codex.sent().some((message) => message.result)).toBe(false)
   })
 
+  it('refuses an approval that arrives after a cancel without asking the user', async () => {
+    const codex = setup({ FAKE_CODEX_ASK_ON_INTERRUPT: '1' })
+    const sessionId = await codex.start('hold')
+    codex.host.cancel(sessionId)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    expect(codex.events.some((event) => event.type === 'permission')).toBe(false)
+    expect(codex.sent().at(-1)).toMatchObject({ error: { message: 'The session was cancelled.' } })
+  })
+
   it('cancels while Codex is still starting', async () => {
     const codex = setup({ FAKE_CODEX_HANG: 'thread/start' })
     const starting = codex.start('Say hello')

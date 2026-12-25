@@ -503,7 +503,14 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         launch,
         {
           onNotification,
-          onRequest: prompts.receive,
+          onRequest: (id, method, params) => {
+            // A cancel closed every open request, so nothing may ask the user again before the turn stops.
+            if (cancelling) {
+              connection?.refuse(id, 'The session was cancelled.')
+            } else {
+              prompts.receive(id, method, params)
+            }
+          },
           onExit: () => {
             // A failed start is reported by the request that was waiting.
             if (!starting) {
