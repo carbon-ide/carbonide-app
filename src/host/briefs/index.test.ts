@@ -1131,6 +1131,31 @@ describe('git operations', () => {
     }
   })
 
+  it('does not mark a brief as out of date while its code cannot be read', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 60000, undefined, 50)
+    const full = join(root, GREET_PATH)
+    const mode = statSync(full).mode
+    chmodSync(full, 0)
+    try {
+      index.sourcesChanged([GREET_PATH])
+      await index.reload()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      await index.refresh()
+      expect(index.status(FILE)).toBe('stale')
+      expect(index.snapshot()?.marks).toEqual([])
+    } finally {
+      chmodSync(full, mode)
+    }
+    put(root, GREET_PATH, CHANGED)
+    await index.reload()
+    await waitFor(() => index.snapshot()?.marks.includes(FILE) === true)
+  })
+
   it('marks code that changed before the project opened only once git gives the old version', async () => {
     const root = conflicted()
     const path = process.env.PATH

@@ -419,6 +419,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         const version = knownHashes(path, brief.inputHash)
         markStatus = !version ? 'unknown' : isSame(version) ? 'current' : 'stale'
       }
+      if (source.status === 'unreadable') {
+        markStatus = 'unknown'
+      }
       briefs.push([node.id, { status, line: brief?.line ?? null }])
       places.set(node.id, {
         key: placeKey(path, node.symbol),

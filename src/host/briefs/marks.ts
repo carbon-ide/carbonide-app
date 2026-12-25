@@ -5,7 +5,8 @@ export type MarkPlace = {
   key: string
   /**
    * `unknown` when the brief file was left alone, so nobody can tell whether there is a brief, or when
-   * git failed to give the code the brief was written for, so nobody can tell whether it changed.
+   * the code cannot be read, or git failed to give the code the brief was written for, so nobody can
+   * tell whether it changed.
    */
   status: BriefStatus | 'unknown'
   /** The file that has to stay unchanged. A group has none. */
@@ -38,8 +39,8 @@ type Seen = Pick<MarkPlace, 'status' | 'version'> & { changedAt: number | null; 
  * the brief goes away, or git finishes an update. A mark that is already there stays until its own
  * code changes, so a commit does not make every mark blink.
  *
- * A place that is unknown is never marked. What was known about it before is kept until its brief file
- * or its old code can be read again.
+ * A place that is unknown is never marked. What was known about it before is kept until its brief file,
+ * its code or its old code can be read again.
  */
 export function createBriefMarks(quietMs: number): BriefMarks {
   const openedAt = Date.now()
