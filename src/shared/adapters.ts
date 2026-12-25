@@ -139,7 +139,7 @@ export type AdapterEvent =
       options?: AdapterQuestionOption[]
       secret?: boolean
     }
-  /** The vendor withdrew a permission request or question, so no answer is needed. */
+  /** The vendor withdrew a permission request or question, or a cancel dropped it. It no longer takes an answer. */
   | { type: 'request.resolved'; sessionId: string; requestId: string }
   | { type: 'instructions'; sessionId: string; files: string[] }
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }

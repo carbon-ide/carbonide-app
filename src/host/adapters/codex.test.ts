@@ -143,8 +143,13 @@ describe('createCodexAdapter sessions', () => {
   it('interrupts the turn on cancel without answering the open approval', async () => {
     const codex = setup()
     const sessionId = await codex.start('command')
-    await codex.waitFor('permission')
+    const { requestId } = await codex.waitFor('permission')
     codex.host.cancel(sessionId)
+    expect(codex.host.answerPermission(sessionId, requestId, 'allow')).toEqual({
+      ok: false,
+      error: 'That permission request is not waiting for an answer.'
+    })
+    expect(codex.events.at(-1)).toMatchObject({ type: 'request.resolved', requestId })
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
     expect(codex.params('turn/interrupt')).toMatchObject({ threadId: 'thread-1' })
     expect(codex.sent().some((message) => message.result)).toBe(false)

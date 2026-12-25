@@ -38,6 +38,7 @@ export type CodexPrompts = {
   withdraw: (rpcId: RpcId) => void
   answerPermission: (requestId: string, decision: PermissionDecision) => void
   answerQuestion: (requestId: string, answer: string) => void
+  /** Drops every open request and reports each as resolved, so the host stops accepting answers for it. */
   clear: () => void
 }
 
@@ -242,6 +243,12 @@ export function createCodexPrompts(options: {
         entry.answer(answer)
       }
     },
-    clear: () => waiting.clear()
+    clear: () => {
+      const requestIds = [...waiting.keys()]
+      waiting.clear()
+      for (const requestId of requestIds) {
+        emit({ type: 'request.resolved', sessionId, requestId })
+      }
+    }
   }
 }
