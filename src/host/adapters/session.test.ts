@@ -201,6 +201,39 @@ describe('createSessionHost', () => {
     await expect(rewound).resolves.toMatchObject({ ok: true, changed: ['app/page.tsx'] })
   })
 
+  it('closes after five seconds when a session never ends', async () => {
+    const cancel = vi.fn()
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter(),
+          start: async (context) => ({
+            sessionId: context.sessionId,
+            cwd: context.cwd,
+            answerPermission: () => undefined,
+            answerQuestion: () => undefined,
+            cancel
+          })
+        }
+      ]
+    })
+    await host.start({ provider: 'fake', cwd: worktree(), prompt: 'Hang', permissionMode: 'supervised' })
+    vi.useFakeTimers()
+    try {
+      let closed = false
+      const closing = host.close().then(() => {
+        closed = true
+      })
+      expect(cancel).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(closed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await closing
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('lists honest capabilities and does not start a session after a project change', async () => {
     const host = createSessionHost({
       adapters: [createFakeAdapter()],
