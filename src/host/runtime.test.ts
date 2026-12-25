@@ -1699,7 +1699,13 @@ describe('host graph loads', () => {
     const recorder = createRecorder()
     host.attachPort(recorder.port)
 
-    await host.handleRequest({ id: 'open-1', type: 'project.open', path: first })
+    // This open must succeed, so it does not use the 40 ms limit, which a busy computer can pass.
+    await host.handleRequest({
+      id: 'open-1',
+      type: 'project.open',
+      path: first,
+      deadline: Date.now() + 60_000
+    })
     await host.handleRequest({
       id: 'run',
       type: 'adapter.start',
