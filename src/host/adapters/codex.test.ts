@@ -506,20 +506,16 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.rollbacks()).toBe(1)
   })
 
-  it.skipIf(process.platform === 'win32')(
-    'kills a Codex process that ignores SIGTERM after a cancelled rewind',
-    async () => {
-      const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'stubborn' })
-      await expect(cancelRewind(codex)).resolves.toMatchObject({
-        ok: false,
-        error: expect.stringContaining('It will not drop more turns.')
-      })
-      expect(codex.sent()).toContainEqual({ signal: 'SIGTERM' })
-      await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
-      expect(codex.rollbacks()).toBe(2)
-    },
-    15_000
-  )
+  it.skipIf(process.platform === 'win32')('kills a Codex process that ignores SIGTERM after a cancelled rewind', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'stubborn' })
+    await expect(cancelRewind(codex)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('It will not drop more turns.')
+    })
+    expect(codex.sent()).toContainEqual({ signal: 'SIGTERM' })
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    expect(codex.rollbacks()).toBe(2)
+  })
 
   it('stops waiting for a Codex process that outlives the signals, and leaves the thread alone until it is gone', async () => {
     const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'orphan' })
@@ -541,7 +537,7 @@ describe('createCodexAdapter capabilities', () => {
     await vi.waitFor(async () => expect(await codex.rewind(1)).toEqual({ ok: true }), { timeout: 4000 })
     expect(codex.rollbacks()).toBe(2)
     await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: true })
-  }, 15_000)
+  })
 
   it('refuses to rewind when Codex cannot list the turns', async () => {
     const codex = await threeTurns({ FAKE_CODEX_REJECT: 'thread/read' })
