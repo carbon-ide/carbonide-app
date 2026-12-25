@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { readBoundedFile } from './instructions'
 
@@ -41,16 +41,23 @@ function checkoutRoot(cwd: string): string | null {
 /** The root of the main checkout when `root` is a linked git worktree, and `root` itself otherwise. */
 function mainCheckoutRoot(root: string): string {
   try {
-    const gitDir = /^gitdir: (.+)/.exec(readFileSync(join(root, '.git'), 'utf8'))?.[1]?.trim()
+    // A command in the run can replace these files, so they are read without waiting on a pipe or a device.
+    const gitDir = /^gitdir: (.+)/.exec(readBoundedFile(root, join(root, '.git'))?.text ?? '')?.[1]?.trim()
     if (!gitDir) {
+      // `.git` is a folder in the main checkout.
       return root
     }
     const worktreeDir = resolve(root, gitDir)
-    const commonDir = resolve(worktreeDir, readFileSync(join(worktreeDir, 'commondir'), 'utf8').trim())
+    const commonPath = readBoundedFile(worktreeDir, join(worktreeDir, 'commondir'))?.text.trim()
+    if (!commonPath) {
+      // A submodule has no `commondir`.
+      return root
+    }
+    const commonDir = resolve(worktreeDir, commonPath)
     // A bare repository has no main checkout.
     return basename(commonDir) === '.git' ? realpathSync(dirname(commonDir)) : root
   } catch {
-    // `.git` is a folder in the main checkout, and a submodule has no `commondir`.
+    // The main checkout no longer exists.
     return root
   }
 }

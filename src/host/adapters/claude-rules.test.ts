@@ -77,6 +77,21 @@ describe('projectRestrictions', () => {
     expect(projectRestrictions(tree, 'win32')).toEqual({ rules: {}, unusable: [] })
   })
 
+  it('does not wait for a writer when a git file is a FIFO', () => {
+    const copied = folder()
+    execFileSync('mkfifo', [join(copied, '.git')])
+    const tree = folder()
+    const worktreeDir = folder()
+    writeFileSync(join(tree, '.git'), `gitdir: ${worktreeDir}\n`)
+    execFileSync('mkfifo', [join(worktreeDir, 'commondir')])
+
+    const started = Date.now()
+    for (const cwd of [copied, tree]) {
+      expect(projectRestrictions(cwd, 'linux')).toEqual({ rules: {}, unusable: [] })
+    }
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
   it('does not let an exception in the local settings cancel a shared rule', () => {
     const cwd = folder()
     const local = ['Read(*.key)', 'Read(!sample.env)', 'Read(./!sample.env)', 'Bash(! true)']
