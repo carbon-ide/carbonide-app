@@ -450,6 +450,74 @@ describe('moving briefs', () => {
   })
 
   for (const closed of [false, true]) {
+    it(`moves briefs to a name that had other code before${closed ? ', also while closed' : ''}`, async () => {
+      const date = (first: string, second: string): string =>
+        `export function ${first}() {\n  return 1\n}\n\nexport function ${second}() {\n  return 2\n}\n`
+      const card = (text: string): string => `export function Card() { return "${text}" }\n`
+      const root = makeProject({
+        'lib/date.ts': date('formatDate', 'formatDateV2'),
+        'components/Card.tsx': card('old'),
+        'components/NewCard.tsx': card('new')
+      })
+      writeBriefs(root, 'lib/date.ts', { symbols: { formatDateV2: { line: 'Formats a date' } } })
+      writeBriefs(root, 'components/NewCard.tsx', { brief: { line: 'Cards' }, symbols: { Card: { line: 'A card' } } })
+      commitAll(root)
+      let index = await open(root)
+      if (closed) {
+        index.close()
+      }
+      put(root, 'lib/date.ts', date('formatDate', 'x').split('\n\n')[0]?.replace('1', '2') + '\n')
+      renameSync(join(root, 'components/NewCard.tsx'), join(root, 'components/Card.tsx'))
+      if (closed) {
+        index = await open(root)
+      } else {
+        await index.reload()
+      }
+      const line = (id: string): unknown => index.snapshot()?.briefs[id]
+      expect(line('fn:lib/date.ts::formatDate:0')).toEqual({ status: 'current', line: 'Formats a date' })
+      expect(line('file:components/Card.tsx')).toEqual({ status: 'current', line: 'Cards' })
+      expect(line('fn:components/Card.tsx::Card:0')).toEqual({ status: 'current', line: 'A card' })
+    })
+  }
+
+  it('follows code whose old place goes long after the new one appeared', async () => {
+    const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60))
+    // Written first, and the old file is deleted after more than the cleanup delay.
+    const copied = makeProject()
+    writeBriefs(copied, GREET_PATH, GREET_DRAFTS)
+    let index = await open(copied, 20)
+    put(copied, 'lib/hello.ts', GREET)
+    await index.reload()
+    await pause()
+    rmSync(join(copied, GREET_PATH))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+
+    // Renamed while another function does not parse for longer than that.
+    const typing = makeProject()
+    writeBriefs(typing, GREET_PATH, GREET_DRAFTS)
+    index = await open(typing, 20)
+    const welcome = GREET.replace('greet', 'welcome')
+    put(typing, GREET_PATH, `${welcome}export function half( {\n`)
+    await index.reload()
+    await pause()
+    put(typing, GREET_PATH, welcome)
+    await index.reload()
+    expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::welcome:0`]).toEqual({ status: 'current', line: 'Says hi' })
+  })
+
+  it('does not take an older copy for new code when its file changes elsewhere', async () => {
+    const [greet = ''] = GREET.split('\n\n')
+    const root = makeProject({ 'lib/b.ts': `${greet}\n` })
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root)
+    put(root, 'lib/b.ts', `${greet}\n\nexport function more() {\n  return 3\n}\n`)
+    rmSync(join(root, GREET_PATH))
+    await index.reload()
+    expect(existsSync(join(root, briefFile('lib/b.ts')))).toBe(false)
+  })
+
+  for (const closed of [false, true]) {
     it(`moves a stale line a person wrote, ${closed ? 'also when the rename happened while closed' : 'and keeps it stale'}`, async () => {
       for (const rename of ['function', 'file'] as const) {
         const root = makeProject()
