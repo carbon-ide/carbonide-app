@@ -34,7 +34,7 @@ describe.skipIf(process.platform === 'win32')('walking the history', () => {
     put(
       tools,
       'git',
-      `#!/bin/sh\ncase "$*" in *rev-list*) echo walk >> '${log}'${slow ? '; exec sleep 20' : ''};; esac\nexec '${real}' "$@"\n`
+      `#!/bin/sh\ncase "$*" in *rev-list*|*--full-history*) echo walk >> '${log}'${slow ? '; exec sleep 20' : ''};; esac\nexec '${real}' "$@"\n`
     )
     chmodSync(join(tools, 'git'), 0o755)
     process.env.PATH = `${tools}${delimiter}${path}`
@@ -67,16 +67,56 @@ describe.skipIf(process.platform === 'win32')('walking the history', () => {
     expect(await history.committed([version])).toEqual(new Set([id]))
   })
 
-  it('asks once for the changes of a file, also when git never had it or ran out of time', async () => {
+  it('looks for all lost files in one walk, also when git never had them or ran out of time', async () => {
     const root = makeProject()
     commitAll(root)
+    const paths = ['lib/no.ts', 'lib/never.ts']
     for (const slow of [false, true]) {
       const walks = noteWalks(slow)
       const history = createGitHistory(root, slow ? 200 : undefined)
-      expect(await history.newest('lib/no.ts', () => true)).toBeNull()
-      expect(await history.newest('lib/no.ts', () => true)).toBeNull()
+      for (const file of [...paths, ...paths]) {
+        expect(await history.newest(file, () => true, paths)).toBe(slow ? 'unknown' : null)
+      }
       expect(walks()).toBe(1)
     }
+  })
+
+  for (const folder of ['', 'packages/web']) {
+    it(`finds files that only a merged branch had${folder ? ', in a folder of the repository' : ''}`, async () => {
+      const top = makeProject()
+      const root = join(top, folder)
+      commitAll(top)
+      git(top, 'switch', '-q', '-c', 'feature')
+      const file = 'lib/[é] "1".ts'
+      put(root, file, GREET)
+      commitAll(top)
+      put(root, file, `${GREET}// More\n`)
+      commitAll(top)
+      const last = git(top, 'rev-parse', 'HEAD').trim()
+      rmSync(join(root, file))
+      commitAll(top)
+      git(top, 'switch', '-q', 'main')
+      git(top, 'merge', '-q', '--no-ff', '--no-edit', 'feature')
+      const past = await createGitHistory(root).newest(file, () => true)
+      expect(past).toEqual({ commit: last, content: Buffer.from(`${GREET}// More\n`) })
+    })
+  }
+
+  it('finds a version that only a merge commit removed', async () => {
+    const root = makeProject()
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'feature')
+    put(root, 'lib/other.ts', 'export const other = 1\n')
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    put(root, 'lib/more.ts', 'export const more = 1\n')
+    commitAll(root)
+    const last = git(root, 'rev-parse', 'HEAD').trim()
+    git(root, 'merge', '-q', '--no-ff', '--no-commit', 'feature')
+    rmSync(join(root, GREET_PATH))
+    commitAll(root)
+    const past = await createGitHistory(root).newest(GREET_PATH, () => true)
+    expect(past).toEqual({ commit: last, content: Buffer.from(GREET) })
   })
 
   it('finds the newest version that is accepted and the last commit that had it', async () => {
@@ -91,8 +131,7 @@ describe.skipIf(process.platform === 'win32')('walking the history', () => {
     }
     const history = createGitHistory(root)
     const past = await history.newest(GREET_PATH, (content) => content.includes('greet'))
-    expect(past?.content.toString()).toBe(GREET)
-    expect(git(root, 'rev-parse', past?.commit ?? '').trim()).toBe(last)
+    expect(past).toEqual({ commit: last, content: Buffer.from(GREET) })
     expect(await history.newest(GREET_PATH, (content) => content.includes('never'))).toBeNull()
   })
 
@@ -124,7 +163,8 @@ describe.skipIf(process.platform === 'win32')('walking the history', () => {
     put(root, GREET_PATH, 'export const changed = 1\n')
 
     const history = createGitHistory(root)
-    expect((await history.newest(GREET_PATH, () => true))?.content.toString()).toContain('greet')
+    const past = await history.newest(GREET_PATH, () => true)
+    expect(past).toMatchObject({ content: Buffer.from(GREET.replaceAll('\n', '\r\n')) })
     await history.committed([{ id: 'a'.repeat(40), path: GREET_PATH }])
     expect(existsSync(ran)).toBe(false)
     // Git does run the program for a plain command, so the test proves something.

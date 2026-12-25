@@ -116,6 +116,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   let watching = false
   /** Briefs that were seen together with their code. Only git can tell where the code of others went. */
   let seenWithCode: ReadonlySet<string> = new Set()
+  /** The files of all briefs without code, so git looks for them in one walk through the history. */
+  let lostPaths: readonly string[] = []
+  /** Briefs whose code git could not look for. They stay until it can, which is not before HEAD moves. */
+  const undecided = new Set<string>()
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
   let conflicts = false
@@ -503,9 +507,15 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return since >= (lostSince.get(key) ?? now) - MOVE_WINDOW_MS
   }
 
-  /** Asks git whether the place already had the code when the old place still had it too. */
+  /**
+   * Asks git whether the place already had the code when the old place still had it too. When git
+   * cannot tell, the answer is yes, because a brief in the wrong place is worse than one that waits.
+   */
   async function wasThereBefore(from: LostBrief, place: Place): Promise<boolean> {
-    const past = await newestWith(targetName(from.target), from.symbol)
+    const past = await newestWith(from)
+    if (past === 'unknown') {
+      return true
+    }
     const content = past && (await history.readAt(past.commit, place.file.path))
     return !!content && holdsCode(versionIn(place.file.path, content), place)
   }
@@ -518,12 +528,19 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return versionOf(path, { id: fileInputHash(content), text: content.toString('utf8') })
   }
 
-  /** The newest committed version of a file that has the symbol. Later changes may have removed it. */
-  function newestWith(path: string, symbol: string | null): Promise<PastVersion | null> {
-    return history.newest(
+  /** The newest committed version that has the code of a brief. Later changes may have removed it. */
+  async function newestWith(from: LostBrief): Promise<PastVersion | null | 'unknown'> {
+    const { symbol } = from
+    const path = targetName(from.target)
+    const past = await history.newest(
       path,
-      (content) => symbol === null || !!versionIn(path, content).hashes?.symbols.has(symbol)
+      (content) => symbol === null || !!versionIn(path, content).hashes?.symbols.has(symbol),
+      lostPaths
     )
+    if (past === 'unknown') {
+      undecided.add(lostKey(from))
+    }
+    return past
   }
 
   /** The new places of the code that a brief had in one old version of its file. */
@@ -586,15 +603,17 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 
   /** The newest version of a file from before a brief lost its code. */
-  async function lastVersion(path: string, symbol: string | null): Promise<OldVersion | null> {
+  async function lastVersion(from: LostBrief): Promise<OldVersion | null> {
+    const { symbol } = from
+    const path = targetName(from.target)
     const inMemory = lastSeen.get(path)
     const last = inMemory && versionOf(path, inMemory)
     if (last && (symbol === null || last.hashes?.symbols.has(symbol))) {
       return last
     }
     // The code went away while the project was closed.
-    const past = await newestWith(path, symbol)
-    return past && versionIn(path, past.content)
+    const past = await newestWith(from)
+    return past && past !== 'unknown' ? versionIn(path, past.content) : null
   }
 
   /** Remembers the files that have briefs. A file that just lost code keeps its version from before that. */
@@ -633,6 +652,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     now: number
   ): Promise<Move[]> {
     const fromFiles = lost.filter((item) => item.target.kind === 'file')
+    lostPaths = [...new Set(fromFiles.map((item) => targetName(item.target)))]
+    undecided.clear()
     if (fromFiles.length === 0) {
       return []
     }
@@ -670,7 +691,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       let matches = await matchVersion(from, written, open, (file) => file.id, now)
       if (matches.length === 0) {
         // The code changed after the brief was written. The line still belongs to it, but stays stale.
-        const last = await lastVersion(path, symbol)
+        const last = await lastVersion(from)
         const versions = last ? [last, written] : [written]
         if (last) {
           matches = await matchVersion(from, last, open, () => brief.inputHash, now)
@@ -728,10 +749,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     for (const item of lost) {
       const since = lostSince.get(lostKey(item)) ?? now
       lostSince.set(lostKey(item), since)
-      if (now - since >= cleanupDelayMs) {
-        due.push(item)
-      } else {
+      if (now - since < cleanupDelayMs) {
         next = Math.min(next, since + cleanupDelayMs - now)
+      } else if (!undecided.has(lostKey(item))) {
+        due.push(item)
       }
     }
     removeBriefs(due, notices)

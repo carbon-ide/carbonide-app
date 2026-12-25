@@ -8,9 +8,9 @@ const GIT_TIMEOUT_MS = 30000
 /** Windows limits the length of a command line. */
 const PATHS_PER_COMMAND = 100
 const BLOBS_PER_READ = 100
-/** Changes of one file to look through for code that is gone, and how many of them to read at once. */
-const MAX_FILE_CHANGES = 100
-const CHANGES_PER_READ = 10
+/** Versions of one file to look through for code that is gone, and how many of them to read at once. */
+const MAX_FILE_VERSIONS = 100
+const VERSIONS_PER_READ = 10
 
 /** A version of a file by the hash its briefs have. The path is where the briefs say it is. */
 export type FileVersion = { id: string; path: string }
@@ -18,8 +18,8 @@ export type FileVersion = { id: string; path: string }
 /** A committed version of a file, and the last commit that still had it. */
 export type PastVersion = { commit: string; content: Buffer }
 
-/** The commits that changed a file, newest first, and what the file was in the ones read so far. */
-type FileChanges = { commits: string[]; contents: Array<Buffer | undefined> }
+/** The versions of a file, newest first, by a name git knows, and the content of the ones read so far. */
+type FileVersions = { list: Array<{ commit: string; name: string }>; contents: Array<Buffer | undefined> }
 
 /** Files and folders git keeps in the git directory until the operation is finished or aborted. */
 const OPERATION_MARKERS = [
@@ -189,8 +189,16 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
 export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   committed: (versions: Iterable<FileVersion>) => Promise<ReadonlySet<string>>
   read: (ids: Iterable<string>) => Promise<Map<string, string>>
-  /** The newest committed version of a file that `accept` takes, or null when there is none. */
-  newest: (path: string, accept: (content: Buffer) => boolean) => Promise<PastVersion | null>
+  /**
+   * The newest committed version of a file that `accept` takes, or null when there is none.
+   * `unknown` means git could not go through the history. The files in `others` are looked up in the
+   * same walk, so asking for them later costs nothing.
+   */
+  newest: (
+    path: string,
+    accept: (content: Buffer) => boolean,
+    others?: readonly string[]
+  ) => Promise<PastVersion | null | 'unknown'>
   readAt: (commit: string, path: string) => Promise<Buffer | null>
 } {
   /** The blobs of versions that git stores under another id than the brief has. */
@@ -200,8 +208,8 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   /** The walk ran out of time for this HEAD. Doing it again would hold up every update of the briefs. */
   let walkFailed = false
   /** Kept for this HEAD, also when git never had the file, because finding that out reads every commit. */
-  let changes = new Map<string, FileChanges>()
-  let changesFailed = false
+  let versions = new Map<string, FileVersions>()
+  let versionsFailed = false
 
   /** Forgets what was found for another HEAD. Null when there are no commits. */
   async function currentHead(): Promise<string | null> {
@@ -210,25 +218,27 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
       head = current
       known = new Map()
       walkFailed = false
-      changes = new Map()
-      changesFailed = false
+      versions = new Map()
+      versionsFailed = false
     }
     return current
   }
 
-  async function changesOf(current: string, path: string): Promise<FileChanges> {
-    let found = changes.get(path)
-    if (!found) {
-      found = { commits: [], contents: [] }
-      changes.set(path, found)
-      if (!changesFailed) {
-        const args = ['--literal-pathspecs', 'rev-list', `--max-count=${MAX_FILE_CHANGES}`, current, '--', path]
-        const { code, output } = await runGit(root, args, '', timeoutMs)
-        changesFailed = code !== 0
-        found.commits = changesFailed ? [] : output.toString('utf8').split('\n').filter(Boolean)
+  /** Null when git could not tell. */
+  async function versionsOf(
+    current: string,
+    path: string,
+    others: readonly string[]
+  ): Promise<FileVersions | null> {
+    if (!versions.has(path) && !versionsFailed) {
+      const paths = [...new Set([path, ...others])].filter((name) => !versions.has(name))
+      const found = await findVersions(root, current, paths, timeoutMs)
+      versionsFailed = !found
+      for (const [name, list] of found ?? []) {
+        versions.set(name, { list, contents: [] })
       }
     }
-    return found
+    return versions.get(path) ?? null
   }
 
   async function readAt(commit: string, path: string): Promise<Buffer | null> {
@@ -281,33 +291,113 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
         })
       )
     },
-    newest: async (path, accept) => {
+    newest: async (path, accept, others = []) => {
       const current = await currentHead()
       if (!current) {
         return null
       }
-      const { commits, contents } = await changesOf(current, path)
-      for (const [position, commit] of commits.entries()) {
+      const found = await versionsOf(current, path, others)
+      if (!found) {
+        return 'unknown'
+      }
+      const { list, contents } = found
+      for (const [position, { commit }] of list.entries()) {
         if (position >= contents.length) {
-          const names = commits.slice(position, position + CHANGES_PER_READ).map((id) => `${id}:./${path}`)
+          const names = list.slice(position, position + VERSIONS_PER_READ).map(({ name }) => name)
           const read = await readBlobs(root, names)
           contents.push(...names.map((name) => read.get(name)))
         }
         const content = contents[position]
-        if (!content || !accept(content)) {
-          continue
+        if (content && accept(content)) {
+          return { commit, content }
         }
-        // The change after this version ended it, so it lasted until right before that change.
-        const next = commits[position - 1]
-        const last = next ? `${next}^` : current
-        // After a merge, the change listed next can come from another branch.
-        const lasted = !next || (await readAt(last, path))?.equals(content)
-        return { commit: lasted ? last : commit, content }
       }
       return null
     },
     readAt
   }
+}
+
+/**
+ * The versions of files in the history of a commit, newest first, each with the last commit that had
+ * it. One walk finds them for all files, because it often reads every commit. Null when it failed.
+ */
+async function findVersions(
+  root: string,
+  head: string,
+  paths: readonly string[],
+  timeoutMs: number
+): Promise<Map<string, FileVersions['list']> | null> {
+  // Git lists files by their path in the repository, and the project can be a folder in it.
+  const prefix = await readLine(root, ['rev-parse', '--show-prefix'])
+  if (prefix === null) {
+    return null
+  }
+  const found = new Map(paths.map((path) => [path, [{ commit: head, name: `${head}:./${path}` }]]))
+  const wanted = paths.filter((path) => !path.includes('\n'))
+  if (wanted.length === 0) {
+    return found
+  }
+  const { code, output } = await runGit(
+    root,
+    [
+      '--literal-pathspecs',
+      // The user's settings must not change what is listed.
+      ...['log.showRoot=true', 'log.follow=false', 'diff.relative=false'].flatMap((setting) => ['-c', setting]),
+      'log',
+      // Without this, git skips a merged branch that added a file and removed it again.
+      '--full-history',
+      '--format=%H %P',
+      '--raw',
+      '-c',
+      '-z',
+      '--no-abbrev',
+      '--no-renames',
+      '--stdin',
+      head
+    ],
+    `--\n${wanted.join('\n')}\n`,
+    timeoutMs
+  )
+  if (code !== 0) {
+    return null
+  }
+  const seen = new Set<string>()
+  const add = (path: string, commit: string | undefined, blob: string | undefined): void => {
+    const list = found.get(path)
+    const key = `${blob}:${path}`
+    if (!list || !commit || !blob || /^0+$/.test(blob) || seen.has(key) || list.length >= MAX_FILE_VERSIONS) {
+      return
+    }
+    seen.add(key)
+    list.push({ commit, name: blob })
+  }
+  let commit = ''
+  let parents: string[] = []
+  const tokens = output.toString('utf8').split('\0')
+  for (let position = 0; position < tokens.length; position += 1) {
+    for (const line of (tokens[position] ?? '').split('\n')) {
+      if (/^[0-9a-f]{40,}/.test(line)) {
+        ;[commit = '', ...parents] = line.trim().split(' ')
+        continue
+      }
+      // One colon, mode and id for each parent, then the mode and id in the commit, and a status.
+      const colons = /^:+/.exec(line)?.[0].length ?? 0
+      if (colons === 0) {
+        continue
+      }
+      position += 1
+      const file = tokens[position] ?? ''
+      const path = file.startsWith(prefix) ? file.slice(prefix.length) : ''
+      const blobs = line.slice(colons).split(' ').slice(colons + 1, 2 * colons + 2)
+      add(path, commit, blobs[colons])
+      // This commit ended the versions its parents had.
+      for (const [index, parent] of parents.entries()) {
+        add(path, parent, index < colons ? blobs[index] : undefined)
+      }
+    }
+  }
+  return found
 }
 
 /** Reads blobs by id or by another name git knows, such as `HEAD:./path`. Names without a blob are left out. */

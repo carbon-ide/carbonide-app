@@ -13,7 +13,7 @@ import {
   unlinkSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
@@ -504,6 +504,65 @@ describe('moving briefs', () => {
       expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(copy)
       const moved = index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']
       expect(moved).toEqual(copy ? { status: 'missing', line: null } : { status: 'current', line: 'Says hi' })
+    }
+  })
+
+  it('follows a file that only a merged branch had, but not to an older copy', async () => {
+    const renamed = makeProject()
+    commitAll(renamed)
+    git(renamed, 'switch', '-q', '-c', 'feature')
+    const wave = 'lib/wave.ts'
+    const code = 'export function wave() { return "wave" }\n'
+    put(renamed, wave, code)
+    writeBriefs(renamed, wave, { symbols: { wave: { line: 'Waves' } } })
+    commitAll(renamed)
+    put(renamed, wave, code.replace('"wave"', '"waves"'))
+    commitAll(renamed)
+    renameSync(join(renamed, wave), join(renamed, 'lib/hand.ts'))
+    commitAll(renamed)
+    git(renamed, 'switch', '-q', 'main')
+    git(renamed, 'merge', '-q', '--no-ff', '--no-edit', 'feature')
+    let index = await open(renamed)
+    expect(index.snapshot()?.briefs['fn:lib/hand.ts::wave:0']).toEqual({ status: 'stale', line: 'Waves' })
+
+    const copied = makeProject({ 'lib/hand.ts': code })
+    writeBriefs(copied, 'app/page.tsx', { brief: { line: 'Home' } })
+    commitAll(copied)
+    git(copied, 'switch', '-q', '-c', 'feature')
+    put(copied, wave, code)
+    writeBriefs(copied, wave, { symbols: { wave: { line: 'Waves' } } })
+    commitAll(copied)
+    rmSync(join(copied, wave))
+    commitAll(copied)
+    git(copied, 'switch', '-q', 'main')
+    index = await open(copied)
+    git(copied, 'merge', '-q', '--no-ff', '--no-edit', 'feature')
+    await index.reload()
+    expect(existsSync(join(copied, briefFile('lib/hand.ts')))).toBe(false)
+    expect(existsSync(join(copied, briefFile(wave)))).toBe(true)
+  })
+
+  it('keeps a brief where it is while git cannot tell where its code went', async (context) => {
+    if (process.platform === 'win32') {
+      context.skip()
+    }
+    const root = makeProject({ 'lib/hello.ts': GREET })
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    rmSync(join(root, GREET_PATH))
+    const path = process.env.PATH ?? ''
+    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+    put(tools, 'git', `#!/bin/sh\ncase "$*" in *--full-history*) exit 1;; esac\nexec '${real}' "$@"\n`)
+    chmodSync(join(tools, 'git'), 0o755)
+    process.env.PATH = `${tools}${delimiter}${path}`
+    try {
+      const index = await open(root, 0)
+      await index.refresh()
+      expect(existsSync(join(root, briefFile('lib/hello.ts')))).toBe(false)
+      expect(read(root, briefFile(GREET_PATH))).toContain('Says hi')
+    } finally {
+      process.env.PATH = path
     }
   })
 
