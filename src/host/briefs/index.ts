@@ -339,7 +339,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         })
         const moved = applyMoves(ready, undecided, notices)
         const left = stillLost.filter((item) => !moved.has(item))
-        removeOld(left, undecided, notices, now, () => graphIsBehind(graph, readAgain))
+        removeOld(left, undecided, notices, now, returnCheck(graph, readAgain))
         stored = readAllBriefs(root)
       }
     } else {
@@ -607,6 +607,16 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 
   /**
+   * Tells whether the code of a lost brief may be back in a place that the graph does not have yet.
+   * `findLost` just looked for the files of a group on disk, so a group needs no check. It must not get
+   * one either: only `findMoves` hashes the project in turns, and that does not run for groups alone.
+   */
+  function returnCheck(graph: GraphIndex, readSource: ReadSource): (item: LostBrief) => boolean {
+    let behind: boolean | undefined
+    return ({ target }) => target.kind === 'file' && (behind ??= graphIsBehind(graph, readSource))
+  }
+
+  /**
    * Whether the disk has a code file, or a symbol in one, that the graph does not have yet. A stash, a
    * checkout of some paths or a script can put lost code there under a new name.
    */
@@ -772,7 +782,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     undecided: ReadonlySet<LostBrief>,
     notices: string[],
     now: number,
-    isBehind: () => boolean
+    mayBeBack: (item: LostBrief) => boolean
   ): void {
     const keys = new Set(lost.map(lostKey))
     for (const key of lostSince.keys()) {
@@ -791,12 +801,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         due.push(item)
       }
     }
-    // Without a newer graph these stay due, and the load of that graph brings the next pass.
-    if (due.length > 0 && !isBehind()) {
-      removeBriefs(due, notices)
-      for (const item of due) {
-        lostSince.delete(lostKey(item))
-      }
+    // The others stay due, and the load of a newer graph brings the next pass.
+    const gone = due.filter((item) => !mayBeBack(item))
+    removeBriefs(gone, notices)
+    for (const item of gone) {
+      lostSince.delete(lostKey(item))
     }
     if (next < Infinity) {
       cleanupTimer = setTimeout(() => void refresh(), next)

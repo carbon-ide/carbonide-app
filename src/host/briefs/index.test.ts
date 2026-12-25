@@ -1189,6 +1189,21 @@ exec '${real}' "$@"
     expect(existsSync(join(root, '.carbon/briefs/groups/feat/shared/lib.json'))).toBe(false)
   })
 
+  it('removes the brief of a group without hashing the files of the project', async () => {
+    const root = makeProject({ 'app/blog/page.tsx': 'export default function Blog() { return null }\n' })
+    const index = await open(root, 0)
+    const file = join(root, '.carbon/briefs/groups/feat/pages/blog.json')
+    await index.save({ target: { kind: 'group', id: 'feat:pages:blog' }, drafts: { brief: { line: 'The blog' } } })
+    expect(existsSync(file)).toBe(true)
+    const hashed: string[] = []
+    hashing.onFile = (path) => hashed.push(path)
+    rmSync(join(root, 'app/blog'), { recursive: true })
+    await index.reload()
+    await index.refresh()
+    expect(existsSync(file)).toBe(false)
+    expect(hashed).toEqual([])
+  })
+
   it('keeps the brief of a group while its files cannot be read, and removes it when they are gone', async (context) => {
     if (process.platform === 'win32' || process.getuid?.() === 0) {
       context.skip()
