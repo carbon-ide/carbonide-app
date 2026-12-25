@@ -470,6 +470,26 @@ describe('a project folder that is not the same any more', () => {
     }
   })
 
+  it('leaves the run of a new clone alone when an older run is accepted there', () => {
+    const project = newProject({ 'a.txt': START, 'b.txt': START }, { git: true })
+    const older = startRun(project)
+    writeFileSync(join(older.cwd, 'a.txt'), 'older\n')
+    stopRun(older)
+    renameSync(project, `${project}-old`)
+    git(`${project}-old`, ['clone', '--no-hardlinks', `${project}-old`, project])
+    // Git gives both worktrees the same name, so the older one now seems to belong to the new clone.
+    const newer = startRun(project, older.runsDir, older.host)
+    writeFileSync(join(newer.cwd, 'b.txt'), 'newer\n')
+    expect(readFileSync(join(newer.cwd, '.git'), 'utf8')).toBe(readFileSync(join(older.cwd, '.git'), 'utf8'))
+
+    expect(refused(older, project)).toContain('Choose Accept again')
+    accept(older, project)
+    expect(git(newer.cwd, ['status', '--short'])).toBe('M b.txt')
+    expect(stopRun(newer).changed).toEqual(['b.txt'])
+    accept(newer, project)
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'older\n', 'b.txt': 'newer\n' })
+  })
+
   it('asks again when the folder was replaced once more after the question', () => {
     const project = newProject({ 'a.txt': START })
     const run = startRun(project)

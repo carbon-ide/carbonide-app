@@ -13,7 +13,7 @@ import {
   symlinkSync
 } from 'node:fs'
 import { tmpdir, uptime } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   GIT_MISSING_WARNING,
   IGNORED_FOLDER_WARNING,
@@ -971,13 +971,51 @@ function insideOpenedFolder(prefix: string, path: string): boolean {
   return !prefix || prefix === '.' || path === prefix || path.startsWith(`${prefix}/`)
 }
 
-/** False once the project was moved or cloned again, because the worktree still points at the old repository. */
-function gitKnowsWorktree(worktreeRoot: string): boolean {
+/** The folder in the repository that holds git's data for a worktree, as the worktree itself names it. */
+function worktreeEntry(worktreeRoot: string): string | null {
   try {
     const link = /^gitdir: (.+)$/m.exec(readFileSync(join(worktreeRoot, '.git'), 'utf8'))
-    return link?.[1] !== undefined && existsSync(resolve(worktreeRoot, link[1].trim()))
+    return link?.[1] === undefined ? null : resolve(worktreeRoot, link[1].trim())
+  } catch {
+    return null
+  }
+}
+
+/** In a new clone, the worktree of a later run can have the same name. Its entry must not be used or changed. */
+function entryBelongsTo(entry: string, worktreeRoot: string): boolean {
+  try {
+    const gitFile = resolve(entry, readFileSync(join(entry, 'gitdir'), 'utf8').trim())
+    return sameDirectoryEntry(gitFile, join(worktreeRoot, '.git'))
   } catch {
     return false
+  }
+}
+
+/** False once the project was moved or cloned again, because the worktree still points at the old repository. */
+function gitKnowsWorktree(worktreeRoot: string): boolean {
+  const entry = worktreeEntry(worktreeRoot)
+  return entry !== null && entryBelongsTo(entry, worktreeRoot)
+}
+
+/** Connects the isolated copy to its repository again after the project folder was moved. A new clone never had it. */
+function repairWorktree(record: RunRecord, projectRoot: string): void {
+  if (record.isolation !== 'worktree' || !record.worktreeRoot) {
+    return
+  }
+  try {
+    const probed = gitRootFor(projectRoot)
+    const name = basename(worktreeEntry(record.worktreeRoot) ?? '')
+    if (!probed || 'missing' in probed || !name) {
+      return
+    }
+    const common = git(probed.root, ['rev-parse', '--git-common-dir'])
+    const entry = join(resolve(probed.root, common.stdout), 'worktrees', name)
+    if (common.ok && entryBelongsTo(entry, record.worktreeRoot)) {
+      record.gitRoot = probed.root
+      git(probed.root, ['worktree', 'repair', record.worktreeRoot])
+    }
+  } catch {
+    // A saved review can be accepted without git.
   }
 }
 
@@ -1607,18 +1645,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     record.projectRoot = openRoot
     record.canonicalRoot = path
     record.rootIdentity = identity
-    if (record.isolation === 'worktree' && record.worktreeRoot) {
-      try {
-        const probed = gitRootFor(path)
-        if (probed && !('missing' in probed)) {
-          record.gitRoot = probed.root
-          // A moved repository can find its worktree again. A new clone never had it, and the saved review is used.
-          git(probed.root, ['worktree', 'repair', record.worktreeRoot])
-        }
-      } catch {
-        // The edits can be accepted without git.
-      }
-    }
+    repairWorktree(record, path)
     persist(record)
     return null
   }
