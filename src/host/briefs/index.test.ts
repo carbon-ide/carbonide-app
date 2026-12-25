@@ -193,6 +193,35 @@ describe('marking briefs', () => {
     expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
   })
 
+  for (const [name, folder, initArgs, ending] of [
+    ['Windows line endings', '', [], '\r\n'],
+    ['Windows line endings in a folder of the repository', 'packages/web', [], '\r\n'],
+    ['SHA-256', '', ['--object-format=sha256'], '\n']
+  ] as const) {
+    it(`finds the old version of a file that git stores with ${name}`, async () => {
+      const top = folder ? mkdtempSync(join(tmpdir(), 'carbonide-top-')) : makeProject()
+      const root = join(top, folder)
+      if (folder) {
+        put(root, 'package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+        put(root, 'app/page.tsx', 'export default function Page() { return null }\n')
+      }
+      const path = 'lib/[id] (1).ts'
+      const text = (source: string): string => source.replaceAll('\n', ending)
+      put(root, path, text(GREET))
+      writeBriefs(root, path, GREET_DRAFTS)
+      git(top, 'init', '-q', '-b', 'main', ...initArgs)
+      commitAll(top)
+      put(root, path, text(`// A comment\n${CHANGED}`))
+      commitAll(top)
+      const index = await open(root)
+      const nodes = [`file:${path}`, `fn:${path}::greet:0`, `fn:${path}::bye:0`]
+      expect(nodes.map(index.status)).toEqual(['stale', 'stale', 'current'])
+      put(root, path, text(`// A comment\n${GREET}`))
+      await index.refresh()
+      expect(nodes.map(index.status)).toEqual(['current', 'current', 'current'])
+    })
+  }
+
   it('marks the whole file when the old version was never committed or there is no git', async () => {
     const plain = makeProject()
     const repository = makeProject()

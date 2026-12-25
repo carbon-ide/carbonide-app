@@ -2,9 +2,15 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
-import { BRIEFS_DIR } from './format'
+import { BRIEFS_DIR, fileInputHash } from './format'
 
 const GIT_TIMEOUT_MS = 30000
+/** Windows limits the length of a command line. */
+const PATHS_PER_COMMAND = 100
+const BLOBS_PER_READ = 100
+
+/** A version of a file by the hash its briefs have. The path is where the briefs say it is. */
+export type FileVersion = { id: string; path: string }
 
 /** Files and folders git keeps in the git directory until the operation is finished or aborted. */
 const OPERATION_MARKERS = [
@@ -68,10 +74,11 @@ function startGit(
 function runGit(
   root: string,
   args: readonly string[],
-  input = ''
+  input = '',
+  timeoutMs = GIT_TIMEOUT_MS
 ): Promise<{ code: number | null; output: Buffer }> {
   return new Promise((resolve) => {
-    const child = startGit(root, args)
+    const child = startGit(root, args, timeoutMs)
     if (!child) {
       resolve({ code: null, output: Buffer.alloc(0) })
       return
@@ -166,21 +173,24 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
 }
 
 /**
- * Finds old versions of files by blob id. Only versions in the history of HEAD count. A version
- * that was staged but never committed exists in one clone only, and clones must agree.
+ * Finds old versions of files by the hash their briefs have. Only versions in the history of HEAD
+ * count. A version that was staged but never committed exists in one clone only, and clones must agree.
  */
 export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
-  committed: (ids: Iterable<string>) => Promise<ReadonlySet<string>>
+  committed: (versions: Iterable<FileVersion>) => Promise<ReadonlySet<string>>
   read: (ids: Iterable<string>) => Promise<Map<string, string>>
 } {
+  /** The blobs of versions that git stores under another id than the brief has. */
+  const blobs = new Map<string, string>()
   let head: string | null = null
   let known = new Map<string, boolean>()
   /** The walk ran out of time for this HEAD. Doing it again would hold up every update of the briefs. */
   let walkFailed = false
 
   return {
-    committed: async (ids) => {
-      const wanted = new Set(ids)
+    committed: async (versions) => {
+      const list = [...versions]
+      const wanted = new Set(list.map(({ id }) => id))
       if (wanted.size === 0) {
         return wanted
       }
@@ -203,38 +213,117 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
           known.set(id, true)
         }
       }
+      const rest = list.filter(({ id }) => unknown.has(id) && !known.has(id))
+      if (rest.length > 0 && !walkFailed) {
+        const { found, complete } = await findStoredDifferently(root, current, rest, timeoutMs)
+        walkFailed = !complete
+        for (const [id, blob] of found) {
+          blobs.set(id, blob)
+          known.set(id, true)
+        }
+      }
       for (const id of unknown) {
         known.set(id, known.has(id))
       }
       return new Set([...wanted].filter((id) => known.get(id)))
     },
     read: async (ids) => {
-      const texts = new Map<string, string>()
       const list = [...new Set(ids)]
-      if (list.length === 0) {
-        return texts
-      }
-      const { output } = await runGit(root, ['cat-file', '--batch'], `${list.join('\n')}\n`)
-      let offset = 0
-      while (offset < output.length) {
-        const end = output.indexOf(0x0a, offset)
-        if (end < 0) {
-          break
-        }
-        const [id, type, size] = output.toString('utf8', offset, end).split(' ')
-        offset = end + 1
-        if (size === undefined) {
-          continue
-        }
-        const length = Number(size)
-        if (id && type === 'blob' && offset + length <= output.length) {
-          texts.set(id, output.toString('utf8', offset, offset + length))
-        }
-        offset += length + 1
-      }
-      return texts
+      const contents = await readBlobs(root, list.map((id) => blobs.get(id) ?? id))
+      return new Map(
+        list.flatMap((id): Array<[string, string]> => {
+          const content = contents.get(blobs.get(id) ?? id)
+          return content ? [[id, content.toString('utf8')]] : []
+        })
+      )
     }
   }
+}
+
+/** Reads blobs by id or by another name git knows, such as `HEAD:./path`. Names without a blob are left out. */
+async function readBlobs(root: string, names: readonly string[]): Promise<Map<string, Buffer>> {
+  const blobs = new Map<string, Buffer>()
+  const list = [...new Set(names)].filter((name) => !name.includes('\n'))
+  if (list.length === 0) {
+    return blobs
+  }
+  const { output } = await runGit(root, ['cat-file', '--batch'], `${list.join('\n')}\n`)
+  let offset = 0
+  // Git answers in the order of the names, with one line and then the content if there is any.
+  for (const name of list) {
+    const end = output.indexOf(0x0a, offset)
+    if (end < 0) {
+      break
+    }
+    const header = /^[0-9a-f]+ (\w+) (\d+)$/.exec(output.toString('utf8', offset, end))
+    offset = end + 1
+    if (!header) {
+      continue
+    }
+    const length = Number(header[2])
+    if (header[1] === 'blob' && offset + length <= output.length) {
+      blobs.set(name, output.subarray(offset, offset + length))
+    }
+    offset += length + 1
+  }
+  return blobs
+}
+
+/**
+ * A brief's hash is the SHA-1 blob id of the text with plain line endings, so every clone gets the
+ * same one. Git has another id for that text when it was committed with Windows line endings, or
+ * when the repository uses SHA-256. Those versions are found by hashing what git stored for the file.
+ */
+async function findStoredDifferently(
+  root: string,
+  head: string,
+  versions: readonly FileVersion[],
+  timeoutMs: number
+): Promise<{ found: Map<string, string>; complete: boolean }> {
+  const found = new Map<string, string>()
+  let paths = [...new Set(versions.map(({ path }) => path))]
+  if (head.length === 40) {
+    const names = new Map(paths.map((path) => [path, `${head}:./${path}`]))
+    const now = await readBlobs(root, [...names.values()])
+    paths = paths.filter((path) => now.get(names.get(path) ?? '')?.includes('\r\n'))
+  }
+  const ids = new Set(versions.map(({ id }) => id))
+  for (let start = 0; start < paths.length; start += PATHS_PER_COMMAND) {
+    const { code, output } = await runGit(
+      root,
+      [
+        '--literal-pathspecs',
+        'log',
+        '--format=',
+        '--raw',
+        '--no-abbrev',
+        '--no-renames',
+        '-m',
+        head,
+        '--',
+        ...paths.slice(start, start + PATHS_PER_COMMAND)
+      ],
+      '',
+      timeoutMs
+    )
+    if (code !== 0) {
+      return { found, complete: false }
+    }
+    // `:<old mode> <new mode> <old id> <new id> <status>`, newest first. A deleted file has no new id.
+    const stored = [...output.toString('utf8').matchAll(/^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) /gm)]
+      .map((match) => match[1] ?? '')
+      .filter((id) => !/^0*$/.test(id))
+    const unread = [...new Set(stored)]
+    for (let read = 0; read < unread.length && found.size < ids.size; read += BLOBS_PER_READ) {
+      for (const [blob, content] of await readBlobs(root, unread.slice(read, read + BLOBS_PER_READ))) {
+        const id = fileInputHash(content)
+        if (ids.has(id) && !found.has(id)) {
+          found.set(id, blob)
+        }
+      }
+    }
+  }
+  return { found, complete: true }
 }
 
 async function findLocal(root: string, ids: ReadonlySet<string>): Promise<Set<string>> {

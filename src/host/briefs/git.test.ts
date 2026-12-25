@@ -45,8 +45,8 @@ describe.skipIf(process.platform === 'win32')('walking the history', () => {
     const root = makeProject()
     commitAll(root)
     const walks = noteWalks(false)
-    const id = 'a'.repeat(40)
-    expect(await createGitHistory(root).committed([id])).toEqual(new Set())
+    const version = { id: 'a'.repeat(40), path: GREET_PATH }
+    expect(await createGitHistory(root).committed([version])).toEqual(new Set())
     expect(walks()).toBe(0)
   })
 
@@ -56,13 +56,14 @@ describe.skipIf(process.platform === 'win32')('walking the history', () => {
     const id = git(root, 'rev-parse', `HEAD:${GREET_PATH}`).trim()
     const walks = noteWalks(true)
     const history = createGitHistory(root, 200)
-    expect(await history.committed([id])).toEqual(new Set())
-    expect(await history.committed([id])).toEqual(new Set())
+    const version = { id, path: GREET_PATH }
+    expect(await history.committed([version])).toEqual(new Set())
+    expect(await history.committed([version])).toEqual(new Set())
     expect(walks()).toBe(1)
 
     process.env.PATH = path
     put(root, GREET_PATH, `${GREET}// More\n`)
     commitAll(root)
-    expect(await history.committed([id])).toEqual(new Set([id]))
+    expect(await history.committed([version])).toEqual(new Set([id]))
   })
 })

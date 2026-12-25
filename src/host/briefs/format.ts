@@ -45,7 +45,10 @@ export function briefTextHash(line: string): string {
   return createHash('sha256').update(line).digest('hex')
 }
 
-/** The id `git hash-object` gives the committed file, also when the checkout uses Windows line endings. */
+/**
+ * The SHA-1 id `git hash-object` gives the file with plain line endings, whatever line endings the
+ * checkout or the commit uses. So everyone gets the same hash without asking git how it is stored.
+ */
 export function fileInputHash(bytes: Uint8Array): string {
   const content = plainLineEndings(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
   return createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex')

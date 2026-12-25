@@ -29,7 +29,8 @@ import {
   gitIndexLocked,
   gitOperationInProgress,
   gitPickInProgress,
-  gitSignature
+  gitSignature,
+  type FileVersion
 } from './git'
 import { readAllBriefs, updateBriefDoc, type StoredBriefs } from './store'
 
@@ -238,7 +239,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     stored: StoredBriefs,
     readSource: ReadSource
   ): Promise<ReadonlyMap<string, SourceFileHashes>> {
-    const wanted = new Map<string, string>()
+    const wanted = new Map<string, FileVersion>()
     const referenced = new Set<string>()
     if (hashes.size > MAX_CACHED_VERSIONS) {
       hashes.clear()
@@ -256,7 +257,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         if (source.status === 'ok' && source.id === brief.inputHash) {
           seen.set(source.id, source.text)
         } else {
-          wanted.set(versionKey(target.path, brief.inputHash), brief.inputHash)
+          wanted.set(versionKey(target.path, brief.inputHash), { id: brief.inputHash, path: target.path })
         }
       }
     }
@@ -269,13 +270,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const versions = new Map<string, SourceFileHashes>()
     const committed = await history.committed(wanted.values())
     const texts = await history.read(
-      [...wanted].filter(([key, id]) => committed.has(id) && !hashes.has(key)).map(([, id]) => id)
+      [...wanted].filter(([key, { id }]) => committed.has(id) && !hashes.has(key)).map(([, { id }]) => id)
     )
-    for (const [key, id] of wanted) {
+    for (const [key, { id, path }] of wanted) {
       const text = texts.get(id)
       const known = hashes.get(key)
       if (committed.has(id) && (known || text !== undefined)) {
-        versions.set(key, known ?? hashesOf(key.slice(0, key.lastIndexOf(':')), id, text ?? ''))
+        versions.set(key, known ?? hashesOf(path, id, text ?? ''))
       }
     }
     return versions
