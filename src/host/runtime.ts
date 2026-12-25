@@ -13,6 +13,7 @@ import {
 } from '../shared/ipc'
 import { FAKE_CAPABILITIES } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
+import { createCursorAdapter } from './adapters/cursor'
 import { createFakeAdapter } from './adapters/fake'
 import { handleAdapterRequest } from './adapters/requests'
 import { createSessionHost } from './adapters/session'
@@ -114,7 +115,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             capabilities: FAKE_CAPABILITIES,
             modulePath: harnessChildPath
           })
-        : createFakeAdapter()
+        : createFakeAdapter(),
+      createCursorAdapter()
     ]
   })
   sessions.onEvent((event) => {

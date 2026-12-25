@@ -1,0 +1,368 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AgentOptions, SDKMessage, SDKUserMessage, ToolApprovalDecision, ToolApprovalRequest } from '@cursor/sdk'
+import { describe, expect, it, vi } from 'vitest'
+import type { AdapterEvent, AdapterStartRequest } from '../../shared/adapters'
+import { CURSOR_LOGIN_HINT, createCursorAdapter, type CursorAdapterOptions } from './cursor'
+import { CURSOR_SDK_FEATURES, type CursorAgent, type CursorRun, type CursorSdk } from './cursor-sdk'
+import { createSessionHost } from './session'
+
+type RunTools = {
+  approve: (request: ToolApprovalRequest) => Promise<ToolApprovalDecision>
+  signal: AbortSignal
+}
+
+type Script = (tools: RunTools) => AsyncGenerator<SDKMessage, void>
+
+const ids = { agent_id: 'agent-1', run_id: 'run-1' }
+
+function say(text: string): SDKMessage {
+  return { type: 'assistant', ...ids, message: { role: 'assistant', content: [{ type: 'text', text }] } }
+}
+
+function call(
+  callId: string,
+  name: string,
+  status: 'running' | 'completed' | 'error',
+  args: Record<string, unknown>
+): SDKMessage {
+  return { type: 'tool_call', ...ids, call_id: callId, name, status, args }
+}
+
+function shell(command: string): ToolApprovalRequest {
+  return { kind: 'shell', command, workingDirectory: '/worktree' }
+}
+
+async function* untilAborted(signal: AbortSignal): AsyncGenerator<SDKMessage, void> {
+  await new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+  })
+}
+
+function fakeSdk(script: Script, overrides: Partial<CursorSdk> = {}, run: Partial<CursorRun> = {}) {
+  const created: AgentOptions[] = []
+  const resumed: Array<{ agentId: string; options: AgentOptions }> = []
+  const sent: SDKUserMessage[] = []
+  const disposed = vi.fn(async () => undefined)
+
+  function agent(options: AgentOptions): CursorAgent {
+    return {
+      agentId: 'agent-1',
+      send: async (message, sendOptions) => {
+        sent.push(message as SDKUserMessage)
+        const signal = sendOptions?.signal ?? new AbortController().signal
+        return {
+          stream: () =>
+            script({
+              signal,
+              approve: (request) => {
+                const handler = options.local?.onToolApproval
+                // Like the SDK: without a handler, tools run without asking.
+                return handler ? handler(request, { signal }) : Promise.resolve({ kind: 'approved' })
+              }
+            }),
+          wait: async () => ({ id: 'run-1', status: 'finished' }),
+          cancel: async () => undefined,
+          ...run
+        }
+      },
+      [Symbol.asyncDispose]: disposed
+    }
+  }
+
+  const sdk: CursorSdk = {
+    createAgent: async (options) => {
+      created.push(options)
+      return agent(options)
+    },
+    resumeAgent: async (agentId, options) => {
+      resumed.push({ agentId, options })
+      return agent(options)
+    },
+    listModels: async () => [
+      { id: 'composer-2', displayName: 'Composer 2' },
+      { id: 'default', displayName: 'Auto' }
+    ],
+    isLoggedIn: async () => true,
+    ...overrides
+  }
+  return { sdk, created, resumed, sent, disposed }
+}
+
+function worktree(): string {
+  const cwd = mkdtempSync(join(tmpdir(), 'carbonide-cursor-'))
+  writeFileSync(join(cwd, 'AGENTS.md'), 'Stay in the worktree.')
+  return cwd
+}
+
+function open(sdk: CursorSdk, options: CursorAdapterOptions = {}) {
+  const host = createSessionHost({
+    adapters: [createCursorAdapter({ load: async () => sdk, env: {}, ...options })],
+    env: {},
+    run: async () => ({ code: null, stdout: '', stderr: '', timedOut: false, missing: true })
+  })
+  const events: AdapterEvent[] = []
+  host.onEvent((event) => events.push(event))
+
+  async function start(request: Partial<AdapterStartRequest> = {}): Promise<string> {
+    const result = await host.start({
+      provider: 'cursor',
+      cwd: worktree(),
+      prompt: 'Update the brief',
+      permissionMode: 'supervised',
+      ...request
+    })
+    if (!result.ok) {
+      throw new Error(result.error)
+    }
+    return result.sessionId
+  }
+
+  function next<T extends AdapterEvent['type']>(type: T, index = 0): Promise<Extract<AdapterEvent, { type: T }>> {
+    return vi.waitFor(() => {
+      const found = events.filter((event) => event.type === type)[index]
+      if (!found) {
+        throw new Error(`No ${type} event ${index} yet.`)
+      }
+      return found as Extract<AdapterEvent, { type: T }>
+    })
+  }
+
+  return { host, events, start, next }
+}
+
+describe('createCursorAdapter', () => {
+  it('starts, streams, waits for permission, and finishes in the run worktree', async () => {
+    const executed: string[] = []
+    const fake = fakeSdk(async function* ({ approve }) {
+      yield say('Looking.')
+      yield call('c1', 'shell', 'running', { command: 'npm test' })
+      const decision = await approve(shell('npm test'))
+      if (decision.kind === 'approved') {
+        executed.push('npm test')
+      }
+      yield call('c1', 'shell', 'completed', { command: 'npm test' })
+      yield say('Done.')
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const cwd = worktree()
+    const sessionId = await start({ cwd })
+
+    const permission = await next('permission')
+    expect(permission).toMatchObject({ tool: 'Shell', detail: 'npm test\nin /worktree' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(executed).toEqual([])
+    expect(events.some((event) => event.type === 'session.ended')).toBe(false)
+
+    expect(host.answerPermission(sessionId, permission.requestId, 'allow')).toEqual({ ok: true })
+    expect(await next('session.ended')).toMatchObject({ reason: 'completed' })
+    expect(executed).toEqual(['npm test'])
+    expect(events.filter((event) => event.type === 'text').map((event) => event.text)).toEqual(['Looking.', 'Done.'])
+    expect(events.filter((event) => event.type === 'tool')).toEqual([
+      { type: 'tool', sessionId, name: 'shell', target: 'npm test' }
+    ])
+    expect(fake.created[0]?.local?.cwd).toBe(cwd)
+    expect(fake.disposed).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes a denial to Cursor', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(await approve({ kind: 'delete', path: '/worktree/a.ts' }))
+    })
+    const { host, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    host.answerPermission(sessionId, (await next('permission')).requestId, 'deny')
+    await next('session.ended')
+    expect(decisions).toEqual([{ kind: 'rejected', reason: 'The user denied this operation.' }])
+  })
+
+  it('asks about parallel operations one at a time so each can be answered', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(...(await Promise.all([approve(shell('first')), approve(shell('second'))])))
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    const first = await next('permission')
+    expect(events.filter((event) => event.type === 'permission')).toHaveLength(1)
+    host.answerPermission(sessionId, first.requestId, 'allow')
+    const second = await next('permission', 1)
+    expect(second.detail).toContain('second')
+    host.answerPermission(sessionId, second.requestId, 'deny')
+    await next('session.ended')
+    expect(decisions.map((decision) => decision.kind)).toEqual(['approved', 'rejected'])
+  })
+
+  it('gives Supervised an approval handler and removes the tools Cursor cannot ask about', async () => {
+    const fake = fakeSdk(async function* () {})
+    const { start } = open(fake.sdk)
+    await start({ permissionMode: 'supervised' })
+    await start({ permissionMode: 'auto' })
+    await start({ permissionMode: 'full-access' })
+    const [supervised, auto, full] = fake.created
+    expect(supervised?.local?.onToolApproval).toBeTypeOf('function')
+    expect(supervised?.local?.autoReview).toBeUndefined()
+    expect(supervised?.disallowedTools).toEqual(['webFetch', 'webSearch', 'generateImage'])
+    expect(auto?.local).toMatchObject({ autoReview: true })
+    expect(auto?.local?.onToolApproval).toBeTypeOf('function')
+    expect(full?.local?.onToolApproval).toBeUndefined()
+    // Repository settings could run hooks without asking.
+    expect(fake.created.map((options) => options.local?.settingSources)).toEqual([[], [], []])
+  })
+
+  it('refuses a permission mode Cursor cannot enforce', async () => {
+    const { start } = open(fakeSdk(async function* () {}).sdk)
+    await expect(start({ permissionMode: 'accept-edits' })).rejects.toThrow('That permission mode is not available')
+  })
+
+  it('cancels a run that is streaming', async () => {
+    const fake = fakeSdk(({ signal }) => untilAborted(signal))
+    const { host, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(1))
+    expect(host.cancel(sessionId)).toEqual({ ok: true })
+    expect(await next('session.ended')).toMatchObject({ reason: 'cancelled' })
+    expect(fake.disposed).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects waiting and queued operations when the run is cancelled', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(...(await Promise.all([approve(shell('first')), approve(shell('second'))])))
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await next('permission')
+    host.cancel(sessionId)
+    expect(await next('session.ended')).toMatchObject({ reason: 'cancelled' })
+    expect(decisions.map((decision) => decision.kind)).toEqual(['rejected', 'rejected'])
+    expect(events.filter((event) => event.type === 'permission')).toHaveLength(1)
+  })
+
+  it('reports a failed run', async () => {
+    const fake = fakeSdk(async function* () {}, {}, {
+      wait: async () => ({ id: 'run-1', status: 'error', error: { message: 'Usage limit reached.' } })
+    })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({ reason: 'error', error: 'Usage limit reached.' })
+  })
+
+  it('reports a missing login and starts nothing', async () => {
+    const fake = fakeSdk(async function* () {}, { isLoggedIn: async () => false })
+    const { host, start } = open(fake.sdk)
+    const cursor = (await host.list()).find((entry) => entry.provider === 'cursor')
+    expect(cursor?.login).toEqual({ provider: 'cursor', state: 'missing', hint: CURSOR_LOGIN_HINT })
+    await expect(start()).rejects.toThrow(CURSOR_LOGIN_HINT)
+    expect(fake.created).toEqual([])
+  })
+
+  it('uses CURSOR_API_KEY without asking the SDK store', async () => {
+    const isLoggedIn = vi.fn(async () => false)
+    const fake = fakeSdk(async function* () {}, { isLoggedIn })
+    const { start } = open(fake.sdk, { env: { CURSOR_API_KEY: ' key ' } })
+    await start()
+    expect(isLoggedIn).not.toHaveBeenCalled()
+    expect(fake.created[0]?.apiKey).toBe('key')
+  })
+
+  it('lists models with the automatic choice first and starts with it', async () => {
+    const fake = fakeSdk(async function* () {})
+    const { host, start } = open(fake.sdk)
+    const cursor = (await host.list()).find((entry) => entry.provider === 'cursor')
+    expect(cursor?.available).toBe(true)
+    expect(cursor?.capabilities.models).toEqual([
+      { id: 'default', label: 'Auto' },
+      { id: 'composer-2', label: 'Composer 2' }
+    ])
+    await start()
+    await start({ model: 'composer-2' })
+    expect(fake.created.map((options) => options.model?.id)).toEqual(['default', 'composer-2'])
+  })
+
+  it('sends project instructions, images, and session MCP servers', async () => {
+    const fake = fakeSdk(async function* () {})
+    const { start } = open(fake.sdk)
+    const mcpServers = { docs: { type: 'http' as const, url: 'https://example.com/mcp' } }
+    await start({ mcpServers, attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'aGk=' }] })
+    await vi.waitFor(() => expect(fake.sent).toHaveLength(1))
+    expect(fake.sent[0]?.text).toContain('<file path="AGENTS.md">\nStay in the worktree.\n</file>')
+    expect(fake.sent[0]?.text.endsWith('Update the brief')).toBe(true)
+    expect(fake.sent[0]?.images).toEqual([{ data: 'aGk=', mimeType: 'image/png' }])
+    expect(fake.created[0]?.mcpServers).toEqual(mcpServers)
+    await expect(
+      start({ attachments: [{ name: 'a.pdf', mimeType: 'application/pdf', data: 'aGk=' }] })
+    ).rejects.toThrow('Cursor accepts only image attachments.')
+  })
+
+  it('resumes the same Cursor agent with the same permissions and does not repeat instructions', async () => {
+    const fake = fakeSdk(async function* () {})
+    const { host, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await next('session.ended')
+    await expect(host.resume({ sessionId, prompt: 'Now the tests' })).resolves.toEqual({ ok: true, sessionId })
+    await next('session.ended', 1)
+    expect(fake.resumed[0]?.agentId).toBe('agent-1')
+    expect(fake.resumed[0]?.options.local?.onToolApproval).toBeTypeOf('function')
+    expect(fake.sent[1]?.text).toBe('Now the tests')
+  })
+
+  it('reports native subagents', async () => {
+    const fake = fakeSdk(async function* () {
+      yield call('t1', 'task', 'running', { description: 'Find callers' })
+      yield call('t1', 'task', 'running', { description: 'Find callers' })
+      yield call('t1', 'task', 'completed', { description: 'Find callers' })
+    })
+    const { events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await next('session.ended')
+    const subagent = { type: 'subagent', sessionId, subagentId: 't1', description: 'Find callers' }
+    expect(events.filter((event) => event.type === 'subagent')).toEqual([
+      { ...subagent, status: 'running' },
+      { ...subagent, status: 'completed' }
+    ])
+  })
+
+  it('steers a running session and says when the run did not take the message', async () => {
+    const steer = vi
+      .fn<NonNullable<CursorRun['steer']>>()
+      .mockResolvedValueOnce('complete_delivered')
+      .mockResolvedValueOnce('revert_to_followup')
+    const fake = fakeSdk(({ signal }) => untilAborted(signal), {}, { steer })
+    const { host, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await vi.waitFor(async () => {
+      expect(await host.steer(sessionId, 'Cover errors')).toEqual({ ok: true })
+    })
+    expect(steer).toHaveBeenCalledWith('Cover errors')
+    await expect(host.steer(sessionId, 'Too late')).resolves.toMatchObject({ ok: false })
+    host.cancel(sessionId)
+    await next('session.ended')
+  })
+
+  it('reports a capability the SDK does not declare as unsupported', async () => {
+    const fake = fakeSdk(({ signal }) => untilAborted(signal))
+    const { host, start } = open(fake.sdk, {
+      features: { ...CURSOR_SDK_FEATURES, steer: false, attachments: false, autoReview: false }
+    })
+    const cursor = (await host.list()).find((entry) => entry.provider === 'cursor')
+    expect(cursor?.capabilities).toMatchObject({
+      permissionModes: ['supervised', 'full-access'],
+      steer: false,
+      attachments: false,
+      rewind: false,
+      questions: false
+    })
+    await expect(
+      start({ attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'aGk=' }] })
+    ).rejects.toThrow('This adapter does not support attachments.')
+    const sessionId = await start()
+    await expect(host.steer(sessionId, 'Cover errors')).resolves.toEqual({
+      ok: false,
+      error: 'This adapter does not support steering a running session.'
+    })
+    host.cancel(sessionId)
+  })
+})

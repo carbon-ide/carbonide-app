@@ -1,0 +1,78 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { Agent, Cursor, InMemoryCredentialStore } from '@cursor/sdk'
+import config from '../../../electron.vite.config'
+import { UNGATED_TOOLS } from './cursor'
+import { resolveCursorPlatform } from './cursor-sdk'
+
+const root = resolve(__dirname, '../../..')
+
+describe('resolveCursorPlatform', () => {
+  it('finds this computer’s binaries in node_modules, outside the JS bundle', () => {
+    const found = resolveCursorPlatform()
+    expect(found.packageDir).toBe(
+      join(root, 'node_modules', '@cursor', `sdk-${process.platform}-${process.arch}`)
+    )
+    expect(existsSync(found.ripgrep)).toBe(true)
+    expect(found.ripgrep.startsWith(join(root, 'out'))).toBe(false)
+  })
+
+  it('keeps the SDK external to the host bundle', () => {
+    const { dependencies } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>
+    }
+    expect(dependencies['@cursor/sdk']).toBeDefined()
+    expect(config).toMatchObject({ main: { build: { externalizeDeps: { include: ['@cursor/sdk'] } } } })
+  })
+
+  it('points into the unpacked folder of an asar archive', () => {
+    const packaged = join('/opt', 'carbonide', 'resources', 'app.asar', 'node_modules')
+    const found = resolveCursorPlatform({
+      platform: 'linux',
+      arch: 'x64',
+      resolve: (request) => join(packaged, request),
+      exists: () => true
+    })
+    expect(found.ripgrep).toBe(
+      join('/opt', 'carbonide', 'resources', 'app.asar.unpacked', 'node_modules', '@cursor', 'sdk-linux-x64', 'bin', 'rg')
+    )
+  })
+
+  it('names the missing platform package', () => {
+    expect(() =>
+      resolveCursorPlatform({
+        platform: 'win32',
+        arch: 'arm64',
+        resolve: () => {
+          throw new Error('not found')
+        }
+      })
+    ).toThrow('@cursor/sdk-win32-arm64')
+    expect(() =>
+      resolveCursorPlatform({ resolve: (request) => join('/nowhere', request), exists: () => false })
+    ).toThrow('are not installed next to Carbonide')
+  })
+})
+
+describe('@cursor/sdk', () => {
+  it('has the calls the adapter uses', async () => {
+    expect(typeof Agent.create).toBe('function')
+    expect(typeof Agent.resume).toBe('function')
+    expect(typeof Cursor.models.list).toBe('function')
+    await expect(Cursor.auth.status({ store: new InMemoryCredentialStore() })).resolves.toEqual({
+      status: 'logged-out'
+    })
+  })
+
+  it('knows every tool name that Supervised turns off', async () => {
+    // The SDK names only the unknown tools, and refuses before it creates or contacts anything.
+    await expect(
+      Agent.create({
+        model: { id: 'default' },
+        local: { cwd: root, settingSources: [] },
+        disallowedTools: [...UNGATED_TOOLS, 'not-a-tool']
+      })
+    ).rejects.toThrow('Unknown tool name(s) in `disallowedTools`: not-a-tool.')
+  })
+})
