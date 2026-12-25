@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR } from './format'
 
@@ -16,13 +16,42 @@ const OPERATION_MARKERS = [
   'sequencer'
 ]
 
-function startGit(root: string, args: readonly string[]): ReturnType<typeof spawn> {
+/**
+ * Windows looks for a bare command name in the working folder before `PATH`, and that folder is the
+ * opened project. So git is looked up here, only in absolute `PATH` folders. Null when it is not there.
+ */
+export function resolveGit(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): string | null {
+  if (platform !== 'win32') {
+    return 'git'
+  }
+  for (const entry of (env.PATH ?? env.Path ?? '').split(';')) {
+    const folder = entry.trim().replace(/^"(.*)"$/, '$1')
+    if (!win32.isAbsolute(folder)) {
+      continue
+    }
+    for (const name of ['git.exe', 'git.com']) {
+      if (existsSync(join(folder, name))) {
+        return join(folder, name)
+      }
+    }
+  }
+  return null
+}
+
+function startGit(root: string, args: readonly string[]): ReturnType<typeof spawn> | null {
+  const command = resolveGit()
+  if (!command) {
+    return null
+  }
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }
   // These would point git at another repository than the opened project.
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) {
     delete env[name]
   }
-  return spawn('git', ['-c', 'core.fsmonitor=false', ...args], {
+  return spawn(command, ['-c', 'core.fsmonitor=false', ...args], {
     cwd: root,
     env,
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -39,6 +68,10 @@ function runGit(
 ): Promise<{ code: number | null; output: Buffer }> {
   return new Promise((resolve) => {
     const child = startGit(root, args)
+    if (!child) {
+      resolve({ code: null, output: Buffer.alloc(0) })
+      return
+    }
     const chunks: Buffer[] = []
     child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk))
     child.on('error', () => resolve({ code: null, output: Buffer.alloc(0) }))
@@ -159,6 +192,10 @@ function findInHistory(
   return new Promise((resolve) => {
     const child = startGit(root, ['rev-list', '--objects', '--no-object-names', head])
     const found = new Set<string>()
+    if (!child) {
+      resolve({ found, complete: false })
+      return
+    }
     let code: number | null = null
     child.stdin?.on('error', () => undefined)
     child.stdin?.end()
