@@ -799,6 +799,30 @@ describe('git operations', () => {
     })
   }
 
+  it('writes nothing while git cannot check for conflicts, but still saves without git', async () => {
+    const root = conflicted()
+    put(root, GREET_PATH, CHANGED)
+    git(root, 'stash', 'push', '-q')
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hey there"'))
+    commitAll(root)
+    expect(() => git(root, 'stash', 'pop')).toThrow()
+    const plain = makeProject()
+    const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
+    const path = process.env.PATH
+    process.env.PATH = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    try {
+      const index = await open(root)
+      expect(index.snapshot()?.settled).toBe(false)
+      const before = read(root, briefFile(GREET_PATH))
+      const saved = await index.save(request)
+      expect(saved).toMatchObject({ ok: false, error: expect.stringContaining('could not check') })
+      expect(read(root, briefFile(GREET_PATH))).toBe(before)
+      expect((await (await open(plain)).save(request)).ok).toBe(true)
+    } finally {
+      process.env.PATH = path
+    }
+  })
+
   it('sees conflicts outside a project that is a folder of the repository', async () => {
     const root = conflicted()
     put(root, 'packages/web/package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))

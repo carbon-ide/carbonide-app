@@ -129,10 +129,13 @@ export function gitOperationInProgress(gitDir: string): boolean {
   return OPERATION_MARKERS.some((name) => existsSync(join(gitDir, name)))
 }
 
-/** Conflicts anywhere in the checkout. `merge --squash` and `stash pop` leave no other trace. */
-export async function gitHasConflicts(root: string): Promise<boolean> {
+/**
+ * Conflicts anywhere in the checkout. `merge --squash` and `stash pop` leave no other trace, so null,
+ * when git could not tell, must not be read as no conflicts.
+ */
+export async function gitHasConflicts(root: string): Promise<boolean | null> {
   const { code, output } = await runGit(root, ['ls-files', '--unmerged', '-z', '--', ':/'])
-  return code === 0 && output.length > 0
+  return code === 0 ? output.length > 0 : null
 }
 
 /** The reftable format keeps these refs in its tables, so there is no file to look for. */
