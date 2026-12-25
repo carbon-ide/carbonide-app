@@ -133,6 +133,36 @@ describe('createSessionHost', () => {
     })
   })
 
+  it('checks an effort against the named model, or against every model when none is named', async () => {
+    const host = createSessionHost({
+      adapters: [
+        createFakeAdapter({
+          ...FAKE_CAPABILITIES,
+          models: [
+            { id: 'first', label: 'First', efforts: ['low'] },
+            { id: 'second', label: 'Second', efforts: ['low', 'high'] }
+          ]
+        })
+      ]
+    })
+    const request = {
+      provider: 'fake' as const,
+      cwd: worktree(),
+      prompt: 'Think',
+      permissionMode: 'supervised' as const
+    }
+    await expect(host.start({ ...request, effort: 'high' })).resolves.toMatchObject({ ok: true })
+    await expect(host.start({ ...request, effort: 'max' })).resolves.toEqual({
+      ok: false,
+      error: 'That effort level is not available for this adapter.'
+    })
+    await expect(host.start({ ...request, model: 'first', effort: 'high' })).resolves.toEqual({
+      ok: false,
+      error: 'That effort level is not available for this model.'
+    })
+    await host.close()
+  })
+
   it('lists honest capabilities and does not start a session after a project change', async () => {
     const host = createSessionHost({
       adapters: [createFakeAdapter()],

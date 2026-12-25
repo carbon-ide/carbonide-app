@@ -201,11 +201,13 @@ export function createSessionHost(
       return 'This adapter cannot use session MCP servers.'
     }
     if (record.effort) {
-      const model = record.model
-        ? capabilities.models.find((entry) => entry.id === record.model)
-        : capabilities.models[0]
-      if (!model?.efforts?.includes(record.effort)) {
-        return 'That effort level is not available for this model.'
+      const { effort, model } = record
+      // With no model named, the vendor's own configuration picks one the host cannot see, so any model may match.
+      const candidates = model ? capabilities.models.filter((entry) => entry.id === model) : capabilities.models
+      if (!candidates.some((entry) => entry.efforts?.includes(effort))) {
+        return model
+          ? 'That effort level is not available for this model.'
+          : 'That effort level is not available for this adapter.'
       }
     }
     return null
