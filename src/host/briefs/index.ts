@@ -83,8 +83,8 @@ type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: s
 /** The hashes are left out for files that are not code. */
 type Version = { id: string; hashes: SourceFileHashes | undefined }
 
-/** A file and its places that have no brief yet. */
-type OpenFile = Version & { path: string; free: ReadonlySet<string | null> }
+/** A file and its places that have no brief yet. `blocked` says that its brief file was left alone. */
+type OpenFile = Version & { path: string; free: ReadonlySet<string | null>; blocked: boolean }
 
 /** Versions that briefs in changed files were written for, by `versionKey`. */
 type OldVersions = {
@@ -225,7 +225,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       if ((await gitBusy()) || closed) {
         lostSince.clear()
       } else {
-        const moved = applyMoves(moves, notices)
+        const moved = applyMoves(moves, undecided, notices)
         removeOld(lost.filter((item) => !moved.has(item)), undecided, notices, now)
         stored = readAllBriefs(root)
       }
@@ -422,8 +422,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     graph: GraphIndex,
     readSource: ReadSource,
     old: OldVersions
-  ): Promise<{ moves: Move[]; undecided: ReadonlySet<LostBrief> }> {
-    /** Briefs whose old code git failed to give. That does not prove the code is gone, so they stay. */
+  ): Promise<{ moves: Move[]; undecided: Set<LostBrief> }> {
+    /**
+     * Briefs whose old code git failed to give, or whose new place cannot be written now. That does
+     * not prove the code is gone, so they stay.
+     */
     const undecided = new Set<LostBrief>()
     const fromFiles = lost.filter((item) => item.target.kind === 'file')
     if (fromFiles.length === 0) {
@@ -436,13 +439,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const target: BriefTarget = { kind: 'file', path }
       const doc = storedDoc(stored, target)
       const free = new Set<string | null>([null, ...symbols].filter((symbol) => !getBrief(doc, symbol)))
-      if (free.size === 0 || isBlocked(stored, target)) {
+      if (free.size === 0) {
         continue
       }
       const source = readSource(path)
       if (source.status === 'ok') {
         const { id, text } = source
-        open.push({ path, id, hashes: isCode(path) ? hashesOf(path, id, text) : undefined, free })
+        const hashes = isCode(path) ? hashesOf(path, id, text) : undefined
+        open.push({ path, id, hashes, free, blocked: isBlocked(stored, target) })
       }
       turn += 1
       if (turn % FILES_PER_TURN === 0) {
@@ -469,14 +473,19 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
       }
       const code = codeOf({ id, hashes }, from.symbol)
-      const matches = open.flatMap((file) =>
+      const places = open.flatMap((file) =>
         [...file.free]
           .filter((symbol) => (symbol === null) === (from.symbol === null))
           .filter((symbol) => code !== undefined && codeOf(file, symbol) === code)
-          .map((symbol): Move => ({ from, path: file.path, symbol, inputHash: file.id }))
+          .map((symbol) => ({ file, symbol }))
       )
+      const matches = places
+        .filter(({ file }) => !file.blocked)
+        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, inputHash: file.id }))
       if (matches.length === 1) {
         moves.push(...matches)
+      } else if (matches.length === 0 && places.length > 0) {
+        undecided.add(from)
       }
     }
     // Two briefs that fit the same place are as unclear as one brief that fits two.
@@ -484,7 +493,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { moves: [...byPlace.values()].flatMap((group) => (group.length === 1 ? group : [])), undecided }
   }
 
-  function applyMoves(moves: readonly Move[], notices: string[]): Set<LostBrief> {
+  /** A brief that could not be written to its new place is added to `undecided`, so a later pass tries again. */
+  function applyMoves(moves: readonly Move[], undecided: Set<LostBrief>, notices: string[]): Set<LostBrief> {
     const moved = new Set<LostBrief>()
     for (const [path, group] of groupBy(moves, (move) => move.path)) {
       const placed: LostBrief[] = []
@@ -500,6 +510,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       })
       if (!result.ok) {
         notices.push(result.error)
+        for (const { from } of group) {
+          undecided.add(from)
+        }
         continue
       }
       for (const from of placed) {

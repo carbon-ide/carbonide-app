@@ -612,6 +612,39 @@ describe('moving briefs', () => {
     expect(existsSync(join(root, briefFile(about)))).toBe(false)
   })
 
+  for (const problem of ['is read-only', 'has a conflict'] as const) {
+    it(`keeps a brief while the file for its new place ${problem}, and moves it afterwards`, async (context) => {
+      if (problem === 'is read-only' && (process.platform === 'win32' || process.getuid?.() === 0)) {
+        context.skip()
+      }
+      const root = makeProject({ 'other/one.ts': 'export function one() { return 1 }\n' })
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      writeBriefs(root, 'other/one.ts', { symbols: { one: { line: 'One' } } })
+      const before = read(root, briefFile(GREET_PATH))
+      const index = await open(root, 0)
+      const folder = join(root, '.carbon/briefs/files/other')
+      const target = briefFile('other/hello.ts')
+      if (problem === 'is read-only') {
+        chmodSync(folder, 0o555)
+      } else {
+        put(root, target, '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> other\n')
+      }
+      try {
+        renameSync(join(root, GREET_PATH), join(root, 'other/hello.ts'))
+        await index.reload()
+        await index.refresh()
+        expect(read(root, briefFile(GREET_PATH))).toBe(before)
+        expect(index.snapshot()?.notices.join()).toContain(target)
+      } finally {
+        chmodSync(folder, 0o755)
+      }
+      rmSync(join(root, target), { force: true })
+      await index.refresh()
+      expect(index.snapshot()?.briefs['fn:other/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+      expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+    })
+  }
+
   it('moves nothing when two places match', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
