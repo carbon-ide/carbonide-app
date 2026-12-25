@@ -537,10 +537,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const { symbol } = from
     const matches: Move[] = []
     if (from.fileGone) {
-      // The whole file moved, so its symbols keep their names.
+      // The whole file moved, so its symbols keep their names. The file it replaced may have had some
+      // of the same code, so only the file as a whole tells whether the place is new.
       for (const file of open) {
-        const code = symbol === null ? undefined : file.hashes.symbols.get(symbol)
-        const place: Place = { file, symbols: symbol !== null && code ? new Map([[symbol, code]]) : null }
+        const place: Place = { file, symbols: null }
         if (sameFile(old, file) && file.free.has(symbol) && (await isNewPlace(from, place, now))) {
           matches.push({ from, path: file.path, symbol, inputHash: inputHash(file) })
         }

@@ -453,14 +453,18 @@ describe('moving briefs', () => {
     it(`moves briefs to a name that had other code before${closed ? ', also while closed' : ''}`, async () => {
       const date = (first: string, second: string): string =>
         `export function ${first}() {\n  return 1\n}\n\nexport function ${second}() {\n  return 2\n}\n`
-      const card = (text: string): string => `export function Card() { return "${text}" }\n`
+      const card = (text: string): string =>
+        `export function Card() { return "${text}" }\n\nexport function CardHeader() { return null }\n`
       const root = makeProject({
         'lib/date.ts': date('formatDate', 'formatDateV2'),
         'components/Card.tsx': card('old'),
         'components/NewCard.tsx': card('new')
       })
       writeBriefs(root, 'lib/date.ts', { symbols: { formatDateV2: { line: 'Formats a date' } } })
-      writeBriefs(root, 'components/NewCard.tsx', { brief: { line: 'Cards' }, symbols: { Card: { line: 'A card' } } })
+      writeBriefs(root, 'components/NewCard.tsx', {
+        brief: { line: 'Cards' },
+        symbols: { Card: { line: 'A card' }, CardHeader: { line: 'Its header' } }
+      })
       commitAll(root)
       let index = await open(root)
       if (closed) {
@@ -477,6 +481,8 @@ describe('moving briefs', () => {
       expect(line('fn:lib/date.ts::formatDate:0')).toEqual({ status: 'current', line: 'Formats a date' })
       expect(line('file:components/Card.tsx')).toEqual({ status: 'current', line: 'Cards' })
       expect(line('fn:components/Card.tsx::Card:0')).toEqual({ status: 'current', line: 'A card' })
+      // Both files had this function, so its code is not new there. The file is.
+      expect(line('fn:components/Card.tsx::CardHeader:0')).toEqual({ status: 'current', line: 'Its header' })
     })
   }
 
