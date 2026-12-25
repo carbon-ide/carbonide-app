@@ -10,6 +10,7 @@ export const PERMISSION_MODES = ['supervised', 'accept-edits', 'auto', 'full-acc
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+/** The effort levels Claude knows. Other vendors name their own in `AdapterModel.efforts`. */
 export const ADAPTER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 export type AdapterEffort = (typeof ADAPTER_EFFORTS)[number]
@@ -18,21 +19,9 @@ export type AdapterModel = {
   id: string
   label: string
   /** Effort levels this model accepts. Absent when the model takes none. */
-  efforts?: AdapterEffort[]
+  efforts?: string[]
+  defaultEffort?: string
 }
-
-export type AdapterAttachment = {
-  name: string
-  mediaType: string
-  /** File bytes, base64 encoded. */
-  data: string
-}
-
-export type AdapterMcpServer =
-  | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
-  | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }
-
-export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
 export type AdapterCapabilities = {
   permissionModes: PermissionMode[]
@@ -42,11 +31,39 @@ export type AdapterCapabilities = {
   rewind: boolean
   questions: boolean
   resume: boolean
-  compact: boolean
-  plans: boolean
   subagents: boolean
   mcpServers: boolean
+  effort?: boolean
+  compact?: boolean
+  goals?: boolean
+  plans?: boolean
+  usageLimits?: boolean
 }
+
+const OPTIONAL_CAPABILITIES = ['effort', 'compact', 'goals', 'plans', 'usageLimits'] as const
+
+/** File contents the caller already holds, or a file on this computer named by its absolute path. */
+export type AdapterAttachment =
+  | {
+      name: string
+      mimeType: string
+      /** Base64 file contents, without a data URL prefix. */
+      data: string
+    }
+  | { kind: 'image' | 'file'; path: string }
+
+/** A path attachment can carry `data: undefined`, so checking only that the key exists is not enough. */
+export function isInlineAttachment(
+  attachment: AdapterAttachment
+): attachment is Extract<AdapterAttachment, { data: string }> {
+  return 'data' in attachment && attachment.data !== undefined
+}
+
+export type AdapterMcpServer =
+  | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
+  | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }
+
+export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
 export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
 
@@ -68,33 +85,58 @@ export type InstructionFile = {
   text: string
 }
 
-export type AdapterStartRequest = {
+export type AdapterTurnOptions = {
+  model?: string
+  effort?: string
+  attachments?: AdapterAttachment[]
+  /** Plan first, without changing the project. */
+  plan?: boolean
+  goal?: string
+}
+
+export type AdapterStartRequest = AdapterTurnOptions & {
   provider: AdapterProvider
   cwd: string
   prompt: string
   permissionMode: PermissionMode
-  model?: string
-  effort?: AdapterEffort
-  attachments?: AdapterAttachment[]
-  /** Plan first. The agent asks for approval before it leaves plan mode. */
-  plan?: boolean
   /** Servers for this session only. They are never written to the vendor's config files. */
   mcpServers?: AdapterMcpServers
   /** Set only after the user says they trust the project. Its own settings can run commands without asking. */
   trustProject?: boolean
 }
 
-export type AdapterResumeRequest = {
+export type AdapterResumeRequest = AdapterTurnOptions & {
   sessionId: string
   prompt: string
-  attachments?: AdapterAttachment[]
-  plan?: boolean
 }
 
+/** What going back to a checkpoint did to the files. */
 export type AdapterRewindResult = {
   changed: string[]
   /** Files the vendor could not safely restore. */
   skipped: number
+}
+
+/**
+ * Rewind drops turns from the conversation. It does not change files. An adapter that sends
+ * `checkpoint` events goes back to one of those instead, which also restores files.
+ */
+export type AdapterControl =
+  | { type: 'compact' }
+  | { type: 'rewind'; turns: number }
+  | { type: 'goal'; objective: string | null }
+
+export type AdapterPlanStep = {
+  step: string
+  status: 'pending' | 'in-progress' | 'completed'
+}
+
+export type AdapterUsageWindow = {
+  label: string
+  usedPercent: number
+  windowMinutes: number | null
+  /** Unix seconds. */
+  resetsAt: number | null
 }
 
 export type AdapterQuestionOption = {
@@ -102,7 +144,9 @@ export type AdapterQuestionOption = {
   description: string
 }
 
-export type AdapterSubagentStatus = 'started' | 'completed' | 'failed' | 'stopped'
+const SUBAGENT_STATUSES = ['running', 'completed', 'error', 'stopped'] as const
+
+export type SubagentStatus = (typeof SUBAGENT_STATUSES)[number]
 
 export type PermissionDecision = 'allow' | 'deny'
 
@@ -111,7 +155,24 @@ export type AdapterEvent =
   | { type: 'text'; sessionId: string; text: string }
   /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
   | { type: 'warning'; sessionId: string; message: string }
-  | { type: 'tool'; sessionId: string; name: string; target: string | null; subagentId?: string }
+  | {
+      type: 'tool'
+      sessionId: string
+      /** A later event with the same id replaces this one. Absent when the adapter reports a call once. */
+      callId?: string
+      name: string
+      target: string | null
+      /** The subagent that made the call, when the vendor names it. */
+      subagentId?: string
+    }
+  | {
+      type: 'subagent'
+      sessionId: string
+      subagentId: string
+      status: SubagentStatus
+      /** Null when the vendor reports only a new status. */
+      description: string | null
+    }
   | {
       type: 'permission'
       sessionId: string
@@ -126,19 +187,18 @@ export type AdapterEvent =
       prompt: string
       options?: AdapterQuestionOption[]
       multiSelect?: boolean
+      secret?: boolean
     }
-  /** The agent took back a permission request or question, so it can no longer be answered. */
-  | { type: 'request.withdrawn'; sessionId: string; requestId: string }
-  | { type: 'plan'; sessionId: string; plan: string }
+  /** The vendor withdrew a permission request or question, or a cancel dropped it. It no longer takes an answer. */
+  | { type: 'request.resolved'; sessionId: string; requestId: string }
+  | { type: 'instructions'; sessionId: string; files: string[] }
+  /** A plan written as text arrives in `explanation`, without steps. */
+  | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
+  | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
+  | { type: 'usage-limits'; sessionId: string; windows: AdapterUsageWindow[] }
   | { type: 'checkpoint'; sessionId: string; checkpointId: string }
-  | { type: 'compacted'; sessionId: string; trigger: 'manual' | 'auto' }
-  | {
-      type: 'subagent'
-      sessionId: string
-      subagentId: string
-      status: AdapterSubagentStatus
-      description: string
-    }
+  /** `trigger` is absent when the vendor does not say what started it. */
+  | { type: 'compacted'; sessionId: string; trigger?: 'manual' | 'auto' }
   | { type: 'session.ended'; sessionId: string; reason: 'completed' | 'cancelled' | 'error'; error?: string }
 
 export const EMPTY_CAPABILITIES: AdapterCapabilities = {
@@ -149,8 +209,6 @@ export const EMPTY_CAPABILITIES: AdapterCapabilities = {
   rewind: false,
   questions: false,
   resume: false,
-  compact: false,
-  plans: false,
   subagents: false,
   mcpServers: false
 }
@@ -163,8 +221,6 @@ export const FAKE_CAPABILITIES: AdapterCapabilities = {
   rewind: false,
   questions: true,
   resume: true,
-  compact: false,
-  plans: false,
   subagents: false,
   mcpServers: false
 }
@@ -195,18 +251,8 @@ export function isAdapterEffort(value: unknown): value is AdapterEffort {
   return typeof value === 'string' && (ADAPTER_EFFORTS as readonly string[]).includes(value)
 }
 
-export function isAdapterAttachments(value: unknown): value is AdapterAttachment[] {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      (entry) =>
-        !!entry &&
-        typeof entry === 'object' &&
-        typeof entry.name === 'string' &&
-        typeof entry.mediaType === 'string' &&
-        typeof entry.data === 'string'
-    )
-  )
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
 }
 
 function isStringRecord(value: unknown): value is Record<string, string> {
@@ -218,6 +264,56 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   )
 }
 
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || typeof value === 'number'
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+/** Also takes a Windows network path, such as `\\server\share\shot.png`. */
+function isAbsoluteAttachmentPath(value: unknown): boolean {
+  return isAbsoluteAdapterCwd(value) || (typeof value === 'string' && /^\\\\[^\\/]+[\\/][^\\/]+/.test(value))
+}
+
+export function isAdapterAttachment(value: unknown): value is AdapterAttachment {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const attachment = value as Record<string, unknown>
+  if (attachment.data === undefined) {
+    return (attachment.kind === 'image' || attachment.kind === 'file') && isAbsoluteAttachmentPath(attachment.path)
+  }
+  return (
+    typeof attachment.name === 'string' &&
+    typeof attachment.mimeType === 'string' &&
+    attachment.mimeType.length > 0 &&
+    typeof attachment.data === 'string' &&
+    attachment.data.length > 0
+  )
+}
+
+function isLoopbackUrl(value: string): boolean {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname)
+  } catch {
+    return false
+  }
+}
+
+/** Headers often carry credentials, so they may only leave this computer over https. */
+export function mcpHeadersStayPrivate(server: AdapterMcpServer): boolean {
+  if (server.type === 'stdio' || Object.keys(server.headers ?? {}).length === 0) {
+    return true
+  }
+  return /^https:/i.test(server.url) || isLoopbackUrl(server.url)
+}
+
 function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
   if (!value || typeof value !== 'object') {
     return false
@@ -225,17 +321,15 @@ function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
   const server = value as AdapterMcpServer
   if (server.type === 'stdio') {
     return (
-      typeof server.command === 'string' &&
-      server.command.length > 0 &&
-      (server.args === undefined ||
-        (Array.isArray(server.args) && server.args.every((arg) => typeof arg === 'string'))) &&
+      isNonEmptyString(server.command) &&
+      (server.args === undefined || isStringArray(server.args)) &&
       (server.env === undefined || isStringRecord(server.env))
     )
   }
   return (
     (server.type === 'http' || server.type === 'sse') &&
     typeof server.url === 'string' &&
-    server.url.length > 0 &&
+    /^https?:\/\//i.test(server.url) &&
     (server.headers === undefined || isStringRecord(server.headers))
   )
 }
@@ -245,8 +339,33 @@ export function isAdapterMcpServers(value: unknown): value is AdapterMcpServers 
     !!value &&
     typeof value === 'object' &&
     !Array.isArray(value) &&
-    Object.values(value).every(isAdapterMcpServer)
+    Object.entries(value).every(([name, server]) => name.length > 0 && isAdapterMcpServer(server))
   )
+}
+
+export function isAdapterTurnOptions(value: AdapterTurnOptions): boolean {
+  return (
+    (value.model === undefined || typeof value.model === 'string') &&
+    (value.effort === undefined || isNonEmptyString(value.effort)) &&
+    (value.attachments === undefined ||
+      (Array.isArray(value.attachments) && value.attachments.every(isAdapterAttachment))) &&
+    (value.plan === undefined || typeof value.plan === 'boolean') &&
+    (value.goal === undefined || isNonEmptyString(value.goal))
+  )
+}
+
+export function isAdapterControl(value: unknown): value is AdapterControl {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const control = value as AdapterControl
+  if (control.type === 'compact') {
+    return true
+  }
+  if (control.type === 'rewind') {
+    return Number.isInteger(control.turns) && control.turns >= 1
+  }
+  return control.type === 'goal' && (control.objective === null || isNonEmptyString(control.objective))
 }
 
 export function isAdapterCapabilities(value: unknown): value is AdapterCapabilities {
@@ -265,18 +384,19 @@ export function isAdapterCapabilities(value: unknown): value is AdapterCapabilit
         typeof model.id === 'string' &&
         model.id.length > 0 &&
         typeof model.label === 'string' &&
-        (model.efforts === undefined ||
-          (Array.isArray(model.efforts) && model.efforts.every(isAdapterEffort)))
+        (model.efforts === undefined || isStringArray(model.efforts)) &&
+        (model.defaultEffort === undefined || typeof model.defaultEffort === 'string')
     ) &&
     typeof capabilities.steer === 'boolean' &&
     typeof capabilities.attachments === 'boolean' &&
     typeof capabilities.rewind === 'boolean' &&
     typeof capabilities.questions === 'boolean' &&
     typeof capabilities.resume === 'boolean' &&
-    typeof capabilities.compact === 'boolean' &&
-    typeof capabilities.plans === 'boolean' &&
     typeof capabilities.subagents === 'boolean' &&
-    typeof capabilities.mcpServers === 'boolean'
+    typeof capabilities.mcpServers === 'boolean' &&
+    OPTIONAL_CAPABILITIES.every(
+      (key) => capabilities[key] === undefined || typeof capabilities[key] === 'boolean'
+    )
   )
 }
 
@@ -324,9 +444,18 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   }
   if (event.type === 'tool') {
     return (
+      (event.callId === undefined || (typeof event.callId === 'string' && event.callId.length > 0)) &&
       typeof event.name === 'string' &&
       (event.target === null || typeof event.target === 'string') &&
       (event.subagentId === undefined || typeof event.subagentId === 'string')
+    )
+  }
+  if (event.type === 'subagent') {
+    return (
+      typeof event.subagentId === 'string' &&
+      event.subagentId.length > 0 &&
+      SUBAGENT_STATUSES.includes(event.status) &&
+      isNullableString(event.description)
     )
   }
   if (event.type === 'permission') {
@@ -342,37 +471,54 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       typeof event.requestId === 'string' &&
       event.requestId.length > 0 &&
       typeof event.prompt === 'string' &&
-      (event.multiSelect === undefined || typeof event.multiSelect === 'boolean') &&
       (event.options === undefined ||
         (Array.isArray(event.options) &&
           event.options.every(
-            (option) =>
-              !!option && typeof option.label === 'string' && typeof option.description === 'string'
-          )))
+            (option) => !!option && typeof option.label === 'string' && typeof option.description === 'string'
+          ))) &&
+      (event.multiSelect === undefined || typeof event.multiSelect === 'boolean') &&
+      (event.secret === undefined || typeof event.secret === 'boolean')
     )
   }
-  if (event.type === 'request.withdrawn') {
+  if (event.type === 'request.resolved') {
     return typeof event.requestId === 'string' && event.requestId.length > 0
   }
+  if (event.type === 'instructions') {
+    return isStringArray(event.files)
+  }
   if (event.type === 'plan') {
-    return typeof event.plan === 'string'
+    return (
+      isNullableString(event.explanation) &&
+      Array.isArray(event.steps) &&
+      event.steps.every(
+        (step) =>
+          !!step &&
+          typeof step.step === 'string' &&
+          (step.status === 'pending' || step.status === 'in-progress' || step.status === 'completed')
+      )
+    )
+  }
+  if (event.type === 'goal') {
+    return isNullableString(event.objective) && isNullableString(event.status)
+  }
+  if (event.type === 'usage-limits') {
+    return (
+      Array.isArray(event.windows) &&
+      event.windows.every(
+        (window) =>
+          !!window &&
+          typeof window.label === 'string' &&
+          typeof window.usedPercent === 'number' &&
+          isNullableNumber(window.windowMinutes) &&
+          isNullableNumber(window.resetsAt)
+      )
+    )
   }
   if (event.type === 'checkpoint') {
     return typeof event.checkpointId === 'string' && event.checkpointId.length > 0
   }
   if (event.type === 'compacted') {
-    return event.trigger === 'manual' || event.trigger === 'auto'
-  }
-  if (event.type === 'subagent') {
-    return (
-      typeof event.subagentId === 'string' &&
-      event.subagentId.length > 0 &&
-      (event.status === 'started' ||
-        event.status === 'completed' ||
-        event.status === 'failed' ||
-        event.status === 'stopped') &&
-      typeof event.description === 'string'
-    )
+    return event.trigger === undefined || event.trigger === 'manual' || event.trigger === 'auto'
   }
   if (event.type === 'session.ended') {
     return (

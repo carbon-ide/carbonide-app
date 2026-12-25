@@ -1,5 +1,6 @@
 import { closeSync, openSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { CARBON_DIR } from '../briefs/format'
 import { SKIP_DIRS } from '../project'
 
 export type Inventory = {
@@ -64,7 +65,8 @@ export function shouldSkipDirectory(name: string, atRoot: boolean): boolean {
   if (ROOT_OUTPUT_DIRS.has(name)) {
     return atRoot
   }
-  return (SKIP_DIRS as readonly string[]).includes(name)
+  // Not in SKIP_DIRS, because the watcher still follows the briefs at the project root.
+  return name === CARBON_DIR || (SKIP_DIRS as readonly string[]).includes(name)
 }
 
 export function relativeInventoryPath(

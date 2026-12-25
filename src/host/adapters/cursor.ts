@@ -1,0 +1,506 @@
+import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { basename, extname } from 'node:path'
+import type {
+  AgentOptions,
+  SDKMessage,
+  SDKToolUseMessage,
+  SDKUserMessage,
+  ToolApprovalDecision,
+  ToolApprovalHandler,
+  ToolApprovalRequest
+} from '@cursor/sdk'
+import {
+  isInlineAttachment,
+  type AdapterAttachment,
+  type AdapterLoginStatus,
+  type AdapterModel,
+  type InstructionFile,
+  type PermissionDecision,
+  type PermissionMode
+} from '../../shared/adapters'
+import {
+  CURSOR_SDK_FEATURES,
+  loadCursorSdk,
+  type CursorAgent,
+  type CursorRun,
+  type CursorSdk,
+  type CursorSdkFeatures
+} from './cursor-sdk'
+import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
+
+const MODEL_LIST_TIMEOUT_MS = 5000
+const DISPOSE_TIMEOUT_MS = 5000
+
+export const CURSOR_LOGIN_HINT =
+  'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
+  'The Cursor SDK does not use the `agent login` sign-in.'
+
+/**
+ * The only tools Supervised offers. Each one either asks through the approval handler or changes
+ * nothing in the project. `edit` is missing because the SDK writes files inside the workspace
+ * without asking, so the agent changes files with shell commands, which do ask. An allowlist also
+ * keeps out any tool that Cursor adds later.
+ *
+ * `mcp` has one exception. The SDK runs the MCP tools on the user's Cursor team allowlist without
+ * calling the approval handler, because it checks that list before the approval mode. The README
+ * tells the user.
+ */
+export const SUPERVISED_TOOLS = [
+  'shell',
+  'delete',
+  'mcp',
+  'task',
+  'read',
+  'grep',
+  'glob',
+  'ls',
+  'readLints',
+  'readTodos',
+  'updateTodos',
+  'await'
+]
+
+/** The `shell` and `mcp` names above also grant these tools, which the SDK runs without asking. */
+export const SUPERVISED_EXCLUDED_TOOLS = ['writeShellStdin', 'listMcpResources', 'readMcpResource']
+
+/**
+ * Without this the SDK loads `~/.cursor/sandbox.json`, whatever `settingSources` says. A sandbox
+ * makes Supervised approve every command that fits it, and makes Full access refuse the others.
+ * Auto keeps the user's sandbox, because there it only adds a limit.
+ */
+const NO_SANDBOX = { enabled: false }
+
+const TARGET_KEYS =['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
+
+type StoredConversation = {
+  agentId: string
+  /** The instruction text the conversation already contains, or null before a turn finishes. */
+  instructions: string | null
+}
+
+type Turn = {
+  cancelled: boolean
+  abort: AbortController
+  run: CursorRun | null
+  permission: { requestId: string; resolve: (decision: PermissionDecision) => void } | null
+}
+
+export type CursorAdapterOptions = {
+  features?: CursorSdkFeatures
+  load?: () => Promise<CursorSdk>
+  env?: NodeJS.ProcessEnv
+}
+
+function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+  })
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
+
+function describeApproval(request: ToolApprovalRequest): { tool: string; detail: string } | null {
+  switch (request.kind) {
+    case 'shell':
+      return { tool: 'Shell', detail: `${request.command}\nin ${request.workingDirectory}` }
+    case 'write':
+      return {
+        tool: 'Write',
+        detail: `${request.isNewFile ? 'Create' : 'Edit'} ${request.path}\n${request.diff}`
+      }
+    case 'delete':
+      return { tool: 'Delete', detail: `Delete ${request.path}` }
+    case 'read':
+      return { tool: 'Read', detail: `Read ${request.path} outside the run worktree` }
+    case 'mcp':
+      return {
+        tool: 'MCP',
+        detail: `${request.serverName}: ${request.toolName}\n${JSON.stringify(request.args, null, 2)}`
+      }
+    default:
+      return null
+  }
+}
+
+function stringField(args: unknown, keys: readonly string[]): string | null {
+  if (!args || typeof args !== 'object') {
+    return null
+  }
+  const fields = args as Record<string, unknown>
+  for (const key of keys) {
+    const value = fields[key]
+    if (typeof value === 'string' && value.length > 0) {
+      return value
+    }
+  }
+  return null
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) {
+    return error.name === 'AuthenticationError' ? `${error.message} ${CURSOR_LOGIN_HINT}` : error.message
+  }
+  return 'The Cursor adapter failed.'
+}
+
+function instructionText(files: InstructionFile[]): string {
+  return files.map((file) => `<file path="${file.path}">\n${file.text}\n</file>`).join('\n')
+}
+
+const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp'
+}
+
+function imagesOnly(name: string): Error {
+  return new Error(`Cursor accepts only image attachments. Remove ${name}, then try again.`)
+}
+
+async function toImage(
+  attachment: AdapterAttachment,
+  signal: AbortSignal | undefined
+): Promise<{ data: string; mimeType: string }> {
+  if (isInlineAttachment(attachment)) {
+    if (!attachment.mimeType.startsWith('image/')) {
+      throw imagesOnly(attachment.name)
+    }
+    return { data: attachment.data, mimeType: attachment.mimeType }
+  }
+  const mimeType = IMAGE_TYPES[extname(attachment.path).toLowerCase()]
+  if (attachment.kind !== 'image' || !mimeType) {
+    throw imagesOnly(basename(attachment.path))
+  }
+  return { data: await readFile(attachment.path, { encoding: 'base64', signal }), mimeType }
+}
+
+async function closeAgent(agent: CursorAgent): Promise<void> {
+  await withTimeout(
+    agent[Symbol.asyncDispose](),
+    DISPOSE_TIMEOUT_MS,
+    'Cursor did not close the agent in time.'
+  ).catch(() => undefined)
+}
+
+/**
+ * Asks the user about one operation at a time. A turn keeps a single waiting request, and Cursor
+ * can ask about several parallel tools or subagents at once.
+ */
+function createApprovalHandler(context: AdapterSessionContext, turn: Turn): ToolApprovalHandler {
+  let queue: Promise<unknown> = Promise.resolve()
+
+  async function ask(request: ToolApprovalRequest, signal: AbortSignal): Promise<ToolApprovalDecision> {
+    const cancelled: ToolApprovalDecision = { kind: 'rejected', reason: 'The run was cancelled.' }
+    const described = describeApproval(request)
+    if (!described) {
+      return { kind: 'rejected', reason: 'Carbonide cannot show this operation for approval.' }
+    }
+    const stop = AbortSignal.any([signal, turn.abort.signal])
+    if (stop.aborted) {
+      return cancelled
+    }
+    const requestId = `${context.sessionId}:${randomUUID()}:permission`
+    const answer = new Promise<PermissionDecision | null>((resolve) => {
+      turn.permission = { requestId, resolve }
+      stop.addEventListener('abort', () => resolve(null), { once: true })
+    })
+    context.emit({ type: 'permission', sessionId: context.sessionId, requestId, ...described })
+    const decision = await answer
+    turn.permission = null
+    if (decision === null) {
+      return cancelled
+    }
+    return decision === 'allow'
+      ? { kind: 'approved' }
+      : { kind: 'rejected', reason: 'The user denied this operation.' }
+  }
+
+  return (request, { signal }) => {
+    const answered = queue.then(() => ask(request, signal))
+    queue = answered.catch(() => undefined)
+    return answered
+  }
+}
+
+function permissionOptions(
+  mode: PermissionMode,
+  onToolApproval: ToolApprovalHandler
+): Pick<AgentOptions, 'local' | 'tools' | 'disallowedTools'> {
+  if (mode === 'supervised') {
+    // With a handler and no sandbox or Auto-review, the SDK asks before every command, deletion,
+    // and MCP call, except for MCP tools on the team allowlist (see SUPERVISED_TOOLS). Subagents
+    // get the same tool limits only when `subagentInherit` is set.
+    return {
+      local: { onToolApproval, subagentInherit: {}, sandboxOptions: NO_SANDBOX },
+      tools: SUPERVISED_TOOLS,
+      disallowedTools: SUPERVISED_EXCLUDED_TOOLS
+    }
+  }
+  if (mode === 'auto') {
+    // Auto-review decides first. The handler receives only the calls it blocks. A team admin can
+    // turn Auto-review off, and the SDK then uses the mode the team allows, which can be Run
+    // Everything. The SDK does not report this. Forcing its sandbox on would contain it, but a run
+    // fails on a computer that cannot sandbox, so the README tells the user instead.
+    return { local: { autoReview: true, onToolApproval } }
+  }
+  if (mode === 'full-access') {
+    return { local: { sandboxOptions: NO_SANDBOX } }
+  }
+  throw new Error('Cursor cannot enforce that permission mode.')
+}
+
+function createMessageReader(context: AdapterSessionContext): (message: SDKMessage) => void {
+  const sessionId = context.sessionId
+  // The SDK streams the arguments of a call, so its first messages can hold none or only a part.
+  const calls = new Map<string, { status: SDKToolUseMessage['status']; label: string | null }>()
+
+  return (message) => {
+    if (message.type === 'assistant') {
+      for (const block of message.message.content) {
+        if (block.type === 'text' && block.text.length > 0) {
+          context.emit({ type: 'text', sessionId, text: block.text })
+        }
+      }
+      return
+    }
+    if (message.type !== 'tool_call') {
+      return
+    }
+    const { call_id: callId, status, name } = message
+    const isSubagent = name === 'task'
+    const previous = calls.get(callId)
+    const label = stringField(message.args, isSubagent ? ['description'] : TARGET_KEYS) ?? previous?.label ?? null
+    calls.set(callId, { status, label })
+    const relabelled = !previous || previous.label !== label
+    if (isSubagent) {
+      if (relabelled || previous.status !== status) {
+        context.emit({ type: 'subagent', sessionId, subagentId: callId, status, description: label ?? 'Subagent' })
+      }
+      return
+    }
+    if (relabelled) {
+      context.emit({ type: 'tool', sessionId, callId, name, target: label })
+    }
+  }
+}
+
+export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAdapter {
+  const features = options.features ?? CURSOR_SDK_FEATURES
+  const env = options.env ?? process.env
+  const conversations = new Map<string, StoredConversation>()
+  let models: AdapterModel[] = []
+  let loading: Promise<CursorSdk> | null = null
+
+  function sdk(): Promise<CursorSdk> {
+    loading ??= (options.load ?? loadCursorSdk)().catch((error: unknown) => {
+      loading = null
+      throw error
+    })
+    return loading
+  }
+
+  function apiKey(): string | undefined {
+    return env.CURSOR_API_KEY?.trim() || undefined
+  }
+
+  async function login(): Promise<AdapterLoginStatus> {
+    if (apiKey()) {
+      return { provider: 'cursor', state: 'ready', hint: null }
+    }
+    try {
+      // The SDK answers from its own store. Carbonide never opens that file.
+      return (await (await sdk()).isLoggedIn())
+        ? { provider: 'cursor', state: 'ready', hint: null }
+        : { provider: 'cursor', state: 'missing', hint: CURSOR_LOGIN_HINT }
+    } catch (error) {
+      return { provider: 'cursor', state: 'unavailable', hint: errorText(error) }
+    }
+  }
+
+  async function refreshModels(): Promise<void> {
+    const listed = await withTimeout(
+      (await sdk()).listModels(apiKey()),
+      MODEL_LIST_TIMEOUT_MS,
+      'Cursor did not list its models in time.'
+    )
+    const isAuto = (model: (typeof listed)[number]): boolean =>
+      [model.id, ...(model.aliases ?? [])].some((name) => name === 'auto' || name === 'default')
+    // The first model is the default, so Cursor's own automatic choice leads the list.
+    models = [...listed.filter(isAuto), ...listed.filter((model) => !isAuto(model))].map((model) => ({
+      id: model.id,
+      label: model.displayName || model.id
+    }))
+  }
+
+  async function chooseModel(requested: string | null): Promise<string> {
+    if (requested) {
+      return requested
+    }
+    if (models.length === 0) {
+      await refreshModels()
+    }
+    const first = models[0]
+    if (!first) {
+      throw new Error('Cursor returned no models for this account.')
+    }
+    return first.id
+  }
+
+  async function runTurn(
+    context: AdapterSessionContext,
+    turn: Turn,
+    agent: CursorAgent,
+    conversation: StoredConversation,
+    message: SDKUserMessage,
+    instructions: string
+  ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string }> {
+    try {
+      turn.run = await agent.send(message, { signal: turn.abort.signal })
+      const read = createMessageReader(context)
+      for await (const update of turn.run.stream()) {
+        read(update)
+      }
+      const result = await turn.run.wait()
+      if (turn.cancelled || result.status === 'cancelled') {
+        return { reason: 'cancelled' }
+      }
+      if (result.status === 'error') {
+        return { reason: 'error', error: result.error?.message ?? 'The Cursor run failed.' }
+      }
+      conversation.instructions = instructions
+      return { reason: 'completed' }
+    } catch (error) {
+      return turn.cancelled ? { reason: 'cancelled' } : { reason: 'error', error: errorText(error) }
+    } finally {
+      // Stops the commands the agent left running, so none outlives the run in its worktree.
+      await closeAgent(agent)
+    }
+  }
+
+  async function begin(
+    context: AdapterSessionContext,
+    previous: StoredConversation | undefined
+  ): Promise<AdapterSessionHandle> {
+    const { signal } = context
+    const turn: Turn = { cancelled: false, abort: new AbortController(), run: null, permission: null }
+    const handle: AdapterSessionHandle = {
+      sessionId: context.sessionId,
+      cwd: context.cwd,
+      answerPermission: (requestId, decision) => {
+        if (turn.permission?.requestId === requestId) {
+          turn.permission.resolve(decision)
+        }
+      },
+      answerQuestion: () => {
+        // The SDK rejects the question tool on local runs, so no question ever waits.
+      },
+      cancel: () => {
+        turn.cancelled = true
+        turn.abort.abort()
+        // The signal also stops the run. Its failure is reported through the stream.
+        void turn.run?.cancel().catch(() => undefined)
+      },
+      steer: (text, attachments) => steer(turn, text, attachments)
+    }
+
+    // The host can cancel only a session that has a handle, so until then the signal stops the start.
+    try {
+      signal?.throwIfAborted()
+      const images = await Promise.all((context.attachments ?? []).map((attachment) => toImage(attachment, signal)))
+      const status = await login()
+      if (status.state !== 'ready') {
+        throw new Error(status.hint ?? CURSOR_LOGIN_HINT)
+      }
+
+      const permission = permissionOptions(context.permissionMode, createApprovalHandler(context, turn))
+      const agentOptions: AgentOptions = {
+        apiKey: apiKey(),
+        model: { id: await chooseModel(context.model) },
+        mcpServers: context.mcpServers,
+        tools: permission.tools,
+        disallowedTools: permission.disallowedTools,
+        // Loading the "project" settings would also run the repository's own hooks and MCP servers
+        // without asking. Carbonide sends the instruction files in the prompt instead.
+        local: { ...permission.local, cwd: context.cwd, settingSources: [] }
+      }
+      const client = await sdk()
+      signal?.throwIfAborted()
+      const agent = previous
+        ? await client.resumeAgent(previous.agentId, agentOptions)
+        : await client.createAgent(agentOptions)
+      if (signal?.aborted) {
+        await closeAgent(agent)
+        signal.throwIfAborted()
+      }
+      const conversation = previous ?? { agentId: agent.agentId, instructions: null }
+      conversations.set(context.sessionId, conversation)
+
+      const instructions = instructionText(context.instructions)
+      const text =
+        instructions && instructions !== conversation.instructions
+          ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
+          : context.prompt
+
+      void runTurn(
+        context,
+        turn,
+        agent,
+        conversation,
+        images.length > 0 ? { text, images } : { text },
+        instructions
+      ).then((ended) => {
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
+      })
+      return handle
+    } catch (error) {
+      if (!signal?.aborted) {
+        throw error
+      }
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      return handle
+    }
+  }
+
+  return {
+    provider: 'cursor',
+    capabilities: () => ({
+      permissionModes: features.autoReview ? ['supervised', 'auto', 'full-access'] : ['supervised', 'full-access'],
+      models,
+      steer: features.steer,
+      attachments: features.attachments,
+      rewind: features.rewind,
+      questions: false,
+      resume: features.resume,
+      subagents: features.subagents,
+      mcpServers: features.mcpServers
+    }),
+    login,
+    refreshModels,
+    start: (context) => begin(context, undefined),
+    // A session that failed before Cursor created its agent has nothing to resume, so it starts again.
+    resume: (context) => begin(context, conversations.get(context.sessionId))
+  }
+}
+
+async function steer(turn: Turn, text: string, attachments: AdapterAttachment[]): Promise<SteerResult> {
+  if (attachments.length > 0) {
+    return { ok: false, error: 'Cursor takes only text while it runs. Send the attachments with a new message.' }
+  }
+  if (!turn.run) {
+    return { ok: false, error: 'The Cursor run has not started yet.' }
+  }
+  if (!turn.run.steer) {
+    return { ok: false, error: 'This Cursor run does not support steering.' }
+  }
+  try {
+    const outcome = await turn.run.steer(text)
+    return outcome === 'revert_to_followup'
+      ? { ok: false, error: 'The run ended before it took the message. Send it as a new message.' }
+      : { ok: true }
+  } catch (error) {
+    return { ok: false, error: errorText(error) }
+  }
+}

@@ -384,12 +384,12 @@ describe('createClaudeAdapter', () => {
     const sessionId = await start()
     const permission = await waitFor('permission')
     permissionAbort.abort()
-    expect(await waitFor('request.withdrawn')).toMatchObject({ requestId: permission.requestId })
+    expect(await waitFor('request.resolved')).toMatchObject({ requestId: permission.requestId })
     expect(host.answerPermission(sessionId, permission.requestId, 'allow')).toMatchObject({ ok: false })
 
     const question = await waitFor('question')
     questionAbort.abort()
-    expect(await waitFor('request.withdrawn', 2)).toMatchObject({ requestId: question.requestId })
+    expect(await waitFor('request.resolved', 2)).toMatchObject({ requestId: question.requestId })
     expect(host.answerQuestion(sessionId, question.requestId, 'a')).toMatchObject({ ok: false })
     host.cancel(sessionId)
     await waitFor('session.ended')
@@ -609,7 +609,7 @@ describe('createClaudeAdapter', () => {
     const sessionId = await start()
     failRefresh(new Error('Claude did not report its capabilities in time.'))
     expect((await listing).find((entry) => entry.provider === 'claude')).toMatchObject({ available: false })
-    expect(host.steer(sessionId, 'Use tabs')).toEqual({ ok: true })
+    expect(await host.steer(sessionId, 'Use tabs')).toEqual({ ok: true })
     const ended = await waitFor('session.ended')
     expect(ended).toMatchObject({ sessionId, reason: 'completed' })
     const checkpoint = await waitFor('checkpoint', 2)
@@ -666,7 +666,7 @@ describe('createClaudeAdapter', () => {
     const sessionId = await start({ plan: true, permissionMode: 'accept-edits' })
     expect(calls.at(-1)?.permissionMode).toBe('plan')
     const permission = await waitFor('permission')
-    expect(await waitFor('plan')).toMatchObject({ plan: '1. Edit a.ts' })
+    expect(await waitFor('plan')).toMatchObject({ explanation: '1. Edit a.ts', steps: [] })
     host.answerPermission(sessionId, permission.requestId, 'allow')
     await waitFor('session.ended')
     expect(answer).toMatchObject({
@@ -696,15 +696,17 @@ describe('createClaudeAdapter', () => {
     })
     const sessionId = await start({
       attachments: [
-        { name: 'shot.png', mediaType: 'image/png', data: 'AAAA' },
-        { name: 'notes.txt', mediaType: 'text/plain', data: Buffer.from('café').toString('base64') }
+        { name: 'shot.png', mimeType: 'image/png', data: 'AAAA' },
+        { name: 'notes.txt', mimeType: 'text/plain', data: Buffer.from('café').toString('base64') }
       ]
     })
-    expect(host.steer(sessionId, 'Use tabs')).toEqual({ ok: true })
-    expect(host.steer(sessionId, 'See this', [{ name: 'a.zip', mediaType: 'application/zip', data: '' }])).toEqual({
+    expect(
+      await host.steer(sessionId, 'See this', [{ name: 'a.zip', mimeType: 'application/zip', data: '' }])
+    ).toEqual({
       ok: false,
       error: 'Claude cannot read a.zip. Attach an image, a PDF, or a text file.'
     })
+    expect(await host.steer(sessionId, 'Use tabs')).toEqual({ ok: true })
     expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
     expect(events.some((event) => event.type === 'text' && event.text === 'Steered')).toBe(true)
     expect(turns[0]?.prompts[0]?.message.content).toMatchObject([
@@ -713,6 +715,28 @@ describe('createClaudeAdapter', () => {
       { type: 'text', text: 'Update the brief' }
     ])
     expect(turns[0]?.prompts[1]).toMatchObject({ priority: 'next', message: { content: 'Use tabs' } })
+  })
+
+  it('reads an attached image by its path and names an attached file for Claude to open', async () => {
+    const { turns, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    const image = join(cwd, 'shot.PNG')
+    writeFileSync(image, Buffer.from('AAAA', 'base64'))
+    await start({
+      cwd,
+      attachments: [
+        { kind: 'image', path: image },
+        { kind: 'file', path: '/tmp/notes.md' }
+      ]
+    })
+    await waitFor('session.ended')
+    expect(turns[0]?.prompts[0]?.message.content).toEqual([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+      { type: 'text', text: 'Update the brief\nAttached file: /tmp/notes.md' }
+    ])
+    await expect(start({ cwd, attachments: [{ kind: 'image', path: join(cwd, 'a.bmp') }] })).rejects.toThrow(
+      'Claude cannot read a.bmp.'
+    )
   })
 
   it('resumes the same Claude session, compacts it, and reports subagents', async () => {
@@ -743,7 +767,7 @@ describe('createClaudeAdapter', () => {
     const sessionId = await start()
     await waitFor('session.ended')
     expect(events.filter((event) => event.type === 'subagent')).toMatchObject([
-      { subagentId: 'sub-1', status: 'started' },
+      { subagentId: 'sub-1', status: 'running' },
       { subagentId: 'sub-1', status: 'completed' }
     ])
     expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Read', target: 'b.ts', subagentId: 'sub-1' })

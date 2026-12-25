@@ -17,8 +17,8 @@ import {
   isAdapterEffort,
   type AdapterCapabilities,
   type AdapterQuestionOption,
-  type AdapterSubagentStatus,
-  type PermissionMode
+  type PermissionMode,
+  type SubagentStatus
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
@@ -250,12 +250,14 @@ export function createClaudeAdapter(
       }
     }
     const streams = typeof query.streamInput === 'function'
+    const models = declared.models.map((model) => {
+      const efforts = model.supportsEffort ? model.supportedEffortLevels?.filter(isAdapterEffort) : undefined
+      return { id: model.value, label: model.displayName, ...(efforts?.length ? { efforts } : {}) }
+    })
     return {
       permissionModes,
-      models: declared.models.map((model) => {
-        const efforts = model.supportsEffort ? model.supportedEffortLevels?.filter(isAdapterEffort) : undefined
-        return { id: model.value, label: model.displayName, ...(efforts?.length ? { efforts } : {}) }
-      }),
+      models,
+      effort: models.some((model) => model.efforts),
       steer: streams,
       attachments: streams,
       rewind: typeof query.rewindFiles === 'function',
@@ -294,7 +296,7 @@ export function createClaudeAdapter(
       throw new Error('Choose a permission mode other than full access to plan first.')
     }
     const checkpointId = randomUUID()
-    const first = userMessage(context.prompt, context.attachments ?? [], checkpointId)
+    const first = await userMessage(context.prompt, context.attachments ?? [], checkpointId)
     if ((await login()).state === 'missing') {
       throw new Error(VENDOR_LOGIN_HINTS.claude)
     }
@@ -345,7 +347,7 @@ export function createClaudeAdapter(
             const requestId = randomUUID()
             const abort = (): void => {
               settle(null)
-              emit({ type: 'request.withdrawn', sessionId, requestId })
+              emit({ type: 'request.resolved', sessionId, requestId })
             }
             const settle = (value: string | null): void => {
               signal.removeEventListener('abort', abort)
@@ -398,7 +400,7 @@ export function createClaudeAdapter(
       const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
       const decision = await ask(request.signal, (requestId) => {
         if (plan !== null) {
-          emit({ type: 'plan', sessionId, plan })
+          emit({ type: 'plan', sessionId, explanation: plan, steps: [] })
         }
         emit({
           type: 'permission',
@@ -444,7 +446,7 @@ export function createClaudeAdapter(
         enableFileCheckpointing: true,
         extraArgs: { 'replay-user-messages': null },
         ...(context.model ? { model: context.model } : {}),
-        ...(context.effort ? { effort: context.effort } : {}),
+        ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
         ...(context.mcpServers ? { mcpServers: context.mcpServers } : {}),
         ...(conversation.claudeSessionId ? { resume: conversation.claudeSessionId } : {}),
         ...(conversation.claudeSessionId && conversation.resumeAt
@@ -481,7 +483,7 @@ export function createClaudeAdapter(
       }
     }
 
-    function endSubagent(subagentId: string, status: AdapterSubagentStatus): void {
+    function endSubagent(subagentId: string, status: SubagentStatus): void {
       const description = subagents.get(subagentId)
       if (description !== undefined) {
         subagents.delete(subagentId)
@@ -512,15 +514,15 @@ export function createClaudeAdapter(
           type: 'subagent',
           sessionId,
           subagentId: message.task_id,
-          status: 'started',
+          status: 'running',
           description: message.description
         })
       } else if (message.subtype === 'task_notification') {
-        endSubagent(message.task_id, message.status)
+        endSubagent(message.task_id, message.status === 'failed' ? 'error' : message.status)
       } else if (message.subtype === 'task_updated') {
         const status = message.patch.status
         if (status === 'completed' || status === 'failed') {
-          endSubagent(message.task_id, status)
+          endSubagent(message.task_id, status === 'failed' ? 'error' : status)
         } else if (status === 'killed') {
           endSubagent(message.task_id, 'stopped')
         }
@@ -646,8 +648,14 @@ export function createClaudeAdapter(
           pending.settle(answer)
         }
       },
-      steer: (prompt, attachments) => {
-        send(userMessage(prompt, attachments, randomUUID(), 'next'))
+      steer: async (text, attachments) => {
+        const message = await userMessage(text, attachments, randomUUID(), 'next')
+        // The session can end while an attached image is being read.
+        if (cancelled || ended) {
+          return { ok: false, error: 'The session ended before it took the message. Send it as a new message.' }
+        }
+        send(message)
+        return { ok: true }
       },
       cancel: () => {
         if (cancelled || ended) {

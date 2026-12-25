@@ -1,10 +1,21 @@
+import { readFile } from 'node:fs/promises'
+import { basename, extname } from 'node:path'
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import type { AdapterAttachment, InstructionFile } from '../../shared/adapters'
+import { isInlineAttachment, type AdapterAttachment, type InstructionFile } from '../../shared/adapters'
 
 type UserContent = Exclude<SDKUserMessage['message']['content'], string>
 type UserBlock = UserContent[number]
+type InlineAttachment = Extract<AdapterAttachment, { data: string }>
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
+
+const IMAGE_EXTENSIONS: Record<string, (typeof IMAGE_TYPES)[number]> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp'
+}
 
 export type PromptInput = AsyncIterable<SDKUserMessage> & {
   push: (message: SDKUserMessage) => void
@@ -50,19 +61,23 @@ export function createPromptInput(): PromptInput {
   }
 }
 
-function attachmentBlock(attachment: AdapterAttachment): UserBlock {
-  const image = IMAGE_TYPES.find((type) => type === attachment.mediaType)
+function unreadable(name: string): Error {
+  return new Error(`Claude cannot read ${name}. Attach an image, a PDF, or a text file.`)
+}
+
+function attachmentBlock(attachment: InlineAttachment): UserBlock {
+  const image = IMAGE_TYPES.find((type) => type === attachment.mimeType)
   if (image) {
     return { type: 'image', source: { type: 'base64', media_type: image, data: attachment.data } }
   }
-  if (attachment.mediaType === 'application/pdf') {
+  if (attachment.mimeType === 'application/pdf') {
     return {
       type: 'document',
       title: attachment.name,
       source: { type: 'base64', media_type: 'application/pdf', data: attachment.data }
     }
   }
-  if (attachment.mediaType.startsWith('text/') || attachment.mediaType === 'application/json') {
+  if (attachment.mimeType.startsWith('text/') || attachment.mimeType === 'application/json') {
     return {
       type: 'document',
       title: attachment.name,
@@ -73,15 +88,40 @@ function attachmentBlock(attachment: AdapterAttachment): UserBlock {
       }
     }
   }
-  throw new Error(`Claude cannot read ${attachment.name}. Attach an image, a PDF, or a text file.`)
+  throw unreadable(attachment.name)
 }
 
-export function userMessage(
+async function imageBlock(path: string): Promise<UserBlock> {
+  const mimeType = IMAGE_EXTENSIONS[extname(path).toLowerCase()]
+  if (!mimeType) {
+    throw unreadable(basename(path))
+  }
+  return attachmentBlock({ name: basename(path), mimeType, data: await readFile(path, { encoding: 'base64' }) })
+}
+
+export async function userMessage(
   prompt: string,
   attachments: AdapterAttachment[],
   uuid: NonNullable<SDKUserMessage['uuid']>,
   priority?: SDKUserMessage['priority']
-): SDKUserMessage {
+): Promise<SDKUserMessage> {
+  const lines = [prompt]
+  const blocks = (
+    await Promise.all(
+      attachments.map(async (attachment) => {
+        if (isInlineAttachment(attachment)) {
+          return attachmentBlock(attachment)
+        }
+        if (attachment.kind === 'image') {
+          return imageBlock(attachment.path)
+        }
+        // Claude opens the file itself, under the session's own permission rules.
+        lines.push(`Attached file: ${attachment.path}`)
+        return null
+      })
+    )
+  ).filter((block) => block !== null)
+  const text = lines.join('\n')
   return {
     type: 'user',
     uuid,
@@ -89,10 +129,7 @@ export function userMessage(
     ...(priority ? { priority } : {}),
     message: {
       role: 'user',
-      content:
-        attachments.length === 0
-          ? prompt
-          : [...attachments.map(attachmentBlock), { type: 'text', text: prompt }]
+      content: blocks.length === 0 ? text : [...blocks, { type: 'text', text }]
     }
   }
 }

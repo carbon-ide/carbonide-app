@@ -1,0 +1,767 @@
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
+import type { Graph } from '../../shared/graph'
+import { groupHasFiles } from '../compilers/next/groups'
+import { inventory, isCode, type Inventory } from '../graph/discover'
+import { groupMembers, hashSourceFile, type SourceFileHashes } from '../graph/sourceHash'
+import {
+  BRIEFS_DIR,
+  CARBON_DIR,
+  applyDrafts,
+  briefPath,
+  briefStatus,
+  copyDoc,
+  fileInputHash,
+  getBrief,
+  groupInputHash,
+  setBrief,
+  targetName,
+  type AppliedDrafts,
+  type Brief,
+  type BriefDrafts,
+  type BriefTarget
+} from './format'
+import {
+  createGitHistory,
+  findGitDir,
+  gitHasConflicts,
+  gitHeadStamp,
+  gitIgnoresBriefs,
+  gitIndexLocked,
+  gitOperationInProgress,
+  gitPickInProgress,
+  gitSignature,
+  type FileVersion
+} from './git'
+import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type StoredBriefs } from './store'
+
+const CLEANUP_DELAY_MS = 30000
+const GIT_POLL_MS = 1000
+const GIT_RETRY_MS = 30000
+const LOCK_WAIT_MS = 50
+const LOCK_WAITS = 6
+const FILES_PER_TURN = 25
+const MAX_CACHED_VERSIONS = 5000
+
+export type SaveBriefsRequest = {
+  target: BriefTarget
+  drafts: BriefDrafts
+  /** The code the lines were written for. The code on disk now is used when this is left out. */
+  inputHash?: string
+}
+
+export type SaveBriefsResult = { ok: true; kept: string[] } | { ok: false; error: string }
+
+export type BriefIndexOptions = {
+  root: string
+  hostId: string
+  /** The graph that is on screen, or null when there is none. */
+  graph: () => { graph: Graph; unreadable: readonly string[] } | null
+  publish: (snapshot: BriefSnapshot) => void
+  /** Called after git finished an update. The caller decides whether the graph has to load first. */
+  onGitMoved: () => void
+  cleanupDelayMs?: number
+  gitPollMs?: number
+}
+
+export type BriefIndex = {
+  /** `graphLoaded` says whether the newest load of the graph worked. Briefs only move or go after one that did. */
+  refresh: (graphLoaded?: boolean) => Promise<void>
+  /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
+  graphLoading: () => void
+  save: (request: SaveBriefsRequest) => Promise<SaveBriefsResult>
+  snapshot: () => BriefSnapshot | null
+  close: () => void
+}
+
+type Source = { status: 'ok'; id: string; text: string } | { status: 'missing' | 'unreadable' }
+
+type ReadSource = (path: string) => Source
+
+type LostBrief = { target: BriefTarget; symbol: string | null; brief: Brief }
+
+type Move = { from: LostBrief; path: string; symbol: string | null; inputHash: string }
+
+/** The hashes are left out for files that are not code. */
+type Version = { id: string; hashes: SourceFileHashes | undefined }
+
+/** A file and its places that have no brief yet. `blocked` says that its brief file was left alone. */
+type OpenFile = Version & { path: string; free: ReadonlySet<string | null>; blocked: boolean }
+
+/** Versions that briefs in changed files were written for, by `versionKey`. */
+type OldVersions = {
+  committed: ReadonlyMap<string, SourceFileHashes>
+  /** Git failed to look for these or to read them, so they may exist. */
+  unknown: ReadonlySet<string>
+}
+
+type GraphIndex = {
+  files: Map<string, Set<string>>
+  groups: Map<string, string>
+  unreadable: readonly string[]
+}
+
+export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
+  const { root } = options
+  const cleanupDelayMs = options.cleanupDelayMs ?? CLEANUP_DELAY_MS
+  const history = createGitHistory(root)
+  /** Text of briefed versions seen while the project is open, so a rename before the first commit is found. */
+  const seen = new Map<string, string>()
+  /** When each brief without code was first seen that way. */
+  const lostSince = new Map<string, number>()
+  /** Where HEAD was when `lostSince` was last used. */
+  let lostHead = ''
+  const hashes = new Map<string, SourceFileHashes>()
+  let gitDir: string | null = null
+  /** Null when git could not tell. */
+  let conflicts: boolean | null = false
+  let graphLoaded = true
+  let latest: BriefSnapshot | null = null
+  let latestText = ''
+  let closed = false
+  let queued = false
+  let running: Promise<void> | null = null
+  let cleanupTimer: ReturnType<typeof setTimeout> | undefined
+
+  let signature = ''
+  let signatureMoved = false
+  const pollTimer = setInterval(() => {
+    const next = gitDir ? gitSignature(gitDir, conflicts !== false) : ''
+    if (next !== signature) {
+      signature = next
+      signatureMoved = true
+      return
+    }
+    // Wait for one quiet interval, so an update made of several steps is seen as one.
+    if (signatureMoved) {
+      signatureMoved = false
+      options.onGitMoved()
+    }
+  }, options.gitPollMs ?? GIT_POLL_MS)
+  pollTimer.unref?.()
+
+  async function locateGit(): Promise<void> {
+    if (gitDir && existsSync(gitDir)) {
+      return
+    }
+    gitDir = await findGitDir(root)
+    signature = gitDir ? gitSignature(gitDir, conflicts !== false) : ''
+  }
+
+  async function gitBusy(): Promise<boolean> {
+    if (!gitDir) {
+      return false
+    }
+    const dir = gitDir
+    conflicts = await gitHasConflicts(root)
+    const picking = await gitPickInProgress(root, dir)
+    // The checks of files come last, so they are as fresh as they can be when the caller writes.
+    return conflicts !== false || picking || gitOperationInProgress(dir) || gitIndexLocked(dir)
+  }
+
+  /** `git status` and `git commit` hold the index for a moment. That is not worth reporting. */
+  async function waitForIndexLock(): Promise<void> {
+    for (let turn = 0; turn < LOCK_WAITS && gitDir && gitIndexLocked(gitDir); turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS))
+    }
+  }
+
+  function hashesOf(path: string, id: string, text: string): SourceFileHashes {
+    const key = versionKey(path, id)
+    const hashed = hashes.get(key) ?? hashSourceFile(path, text)
+    hashes.set(key, hashed)
+    return hashed
+  }
+
+  function refresh(loaded?: boolean): Promise<void> {
+    graphLoaded = loaded ?? graphLoaded
+    if (closed) {
+      return Promise.resolve()
+    }
+    queued = true
+    running ??= run().finally(() => {
+      running = null
+    })
+    return running
+  }
+
+  async function run(): Promise<void> {
+    while (queued && !closed) {
+      queued = false
+      try {
+        await pass()
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'unknown error'
+        publish(latest?.briefs ?? {}, false, [`Briefs could not be read: ${reason}`])
+      }
+    }
+  }
+
+  async function pass(): Promise<void> {
+    const shown = options.graph()
+    if (!shown) {
+      return
+    }
+    await locateGit()
+    await waitForIndexLock()
+    const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
+    const graph = indexGraph(shown.graph, shown.unreadable)
+    const readSource = sourceReader(root)
+    let stored = readAllBriefs(root)
+    const old = await loadOldVersions(stored, readSource)
+    if (closed) {
+      return
+    }
+
+    const notices: string[] = []
+    clearTimeout(cleanupTimer)
+    const mayWrite = graphLoaded && !(await gitBusy()) && !closed
+    if (mayWrite && followCase(stored, graph, notices)) {
+      stored = readAllBriefs(root)
+    }
+    const now = Date.now()
+    const lost = mayWrite ? findLost(stored, graph, readSource) : []
+    if (lost.length > 0) {
+      const { moves, undecided } = await findMoves(lost, stored, graph, readSource, old)
+      // Git or a load of the graph can start at any time, so look again right before writing.
+      if ((await gitBusy()) || closed || !graphLoaded || options.graph() !== shown) {
+        lostSince.clear()
+      } else {
+        // The sources were read before waiting for git, which can have put them back. Nothing waits from here on.
+        const readAgain = sourceReader(root)
+        const head = gitDir ? gitHeadStamp(gitDir) : ''
+        if (head !== lostHead) {
+          // A checkout can bring the code back in a place the graph does not have yet, so the delay starts again.
+          lostHead = head
+          lostSince.clear()
+        }
+        const gone = new Set(findLost(stored, graph, readAgain).map(lostKey))
+        const stillLost = lost.filter((item) => gone.has(lostKey(item)))
+        const ready = moves.filter(({ from, path, inputHash }) => {
+          const place = readAgain(path)
+          if (place.status === 'ok' && place.id === inputHash) {
+            return gone.has(lostKey(from))
+          }
+          undecided.add(from)
+          return false
+        })
+        const moved = applyMoves(ready, undecided, notices)
+        removeOld(stillLost.filter((item) => !moved.has(item)), undecided, notices, now)
+        stored = readAllBriefs(root)
+      }
+    } else {
+      lostSince.clear()
+    }
+    if (closed) {
+      return
+    }
+
+    const briefs = markAll(shown.graph, stored, graph, readSource, old.committed)
+    for (const [path, problem] of stored.problems) {
+      notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
+    }
+    if (ignored) {
+      notices.push(`Git ignores ${CARBON_DIR}/ in this project, so teammates will not get its briefs.`)
+    }
+    publish(briefs, !(await gitBusy()), notices.sort())
+    if (gitDir && conflicts === null && !closed) {
+      // Nothing in the project changes when git works again, so ask once more later.
+      clearTimeout(cleanupTimer)
+      cleanupTimer = setTimeout(() => void refresh(), GIT_RETRY_MS)
+      cleanupTimer.unref?.()
+    }
+  }
+
+  function publish(briefs: Record<string, NodeBrief>, settled: boolean, notices: string[]): void {
+    const next: BriefSnapshot = { root, hostId: options.hostId, settled, briefs, notices }
+    const text = JSON.stringify(next)
+    if (closed || text === latestText) {
+      return
+    }
+    latest = next
+    latestText = text
+    options.publish(next)
+  }
+
+  /** Hashes of the committed versions that briefs in changed files were written for. */
+  async function loadOldVersions(
+    stored: StoredBriefs,
+    readSource: ReadSource
+  ): Promise<OldVersions> {
+    const wanted = new Map<string, FileVersion>()
+    const referenced = new Set<string>()
+    if (hashes.size > MAX_CACHED_VERSIONS) {
+      hashes.clear()
+    }
+    for (const { target, doc } of stored.docs.values()) {
+      if (target.kind !== 'file' || !isCode(target.path)) {
+        continue
+      }
+      const source = readSource(target.path)
+      for (const brief of [doc.brief, ...doc.symbols.values()]) {
+        if (!brief) {
+          continue
+        }
+        referenced.add(brief.inputHash)
+        if (source.status === 'ok' && source.id === brief.inputHash) {
+          seen.set(source.id, source.text)
+        } else {
+          wanted.set(versionKey(target.path, brief.inputHash), { id: brief.inputHash, path: target.path })
+        }
+      }
+    }
+    for (const id of seen.keys()) {
+      if (!referenced.has(id)) {
+        seen.delete(id)
+      }
+    }
+
+    const committed = new Map<string, SourceFileHashes>()
+    const unknown = new Set<string>()
+    const versions = await history.committed(wanted.values())
+    const texts = await history.read(
+      [...wanted].filter(([key, { id }]) => versions.found.has(id) && !hashes.has(key)).map(([, { id }]) => id)
+    )
+    for (const [key, { id, path }] of wanted) {
+      const text = texts.get(id)
+      const known = hashes.get(key)
+      if (versions.found.has(id) && (known || text !== undefined)) {
+        committed.set(key, known ?? hashesOf(path, id, text ?? ''))
+      } else if (versions.found.has(id) || versions.unknown.has(id)) {
+        unknown.add(key)
+      }
+    }
+    return { committed, unknown }
+  }
+
+  function markAll(
+    graph: Graph,
+    stored: StoredBriefs,
+    index: GraphIndex,
+    readSource: ReadSource,
+    committed: ReadonlyMap<string, SourceFileHashes>
+  ): Record<string, NodeBrief> {
+    const marks: Array<[string, NodeBrief]> = []
+    for (const node of graph.nodes) {
+      const path = node.file
+      if (!path) {
+        continue
+      }
+      const brief = getBrief(storedDoc(stored, { kind: 'file', path }), node.symbol)
+      const source: Source = brief ? readSource(path) : { status: 'missing' }
+      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () => {
+        const old = brief && committed.get(versionKey(path, brief.inputHash))
+        return !!old && source.status === 'ok' && sameCode(old, hashesOf(path, source.id, source.text), node.symbol)
+      })
+      marks.push([node.id, { status, line: brief?.line ?? null }])
+    }
+    for (const [id, inputHash] of index.groups) {
+      const brief = getBrief(storedDoc(stored, { kind: 'group', id }), null)
+      marks.push([id, { status: briefStatus(brief, inputHash), line: brief?.line ?? null }])
+    }
+    return Object.fromEntries(marks.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+  }
+
+  /**
+   * A disk that ignores case still finds a file by its old name after a rename that only changes
+   * case. Its briefs are not lost then, but the brief file needs the new name too.
+   */
+  function followCase(stored: StoredBriefs, graph: GraphIndex, notices: string[]): boolean {
+    const unlisted = [...stored.docs.values()].flatMap(({ target }) =>
+      target.kind === 'file' && !graph.files.has(target.path) ? [target] : []
+    )
+    if (unlisted.length === 0) {
+      return false
+    }
+    let renamed = false
+    const listed = new Map([...graph.files.keys()].map((path) => [path.toLowerCase(), path]))
+    for (const from of unlisted) {
+      const path = listed.get(from.path.toLowerCase())
+      if (!path || !isSameFile(join(root, from.path), join(root, path))) {
+        continue
+      }
+      const result = renameBriefCase(root, from, { kind: 'file', path })
+      if (result.ok) {
+        renamed = true
+      } else {
+        notices.push(result.error)
+      }
+    }
+    return renamed
+  }
+
+  /** Briefs whose file, symbol or group is really gone. The disk decides, because the graph can be older. */
+  function findLost(stored: StoredBriefs, graph: GraphIndex, readSource: ReadSource): LostBrief[] {
+    const lost: LostBrief[] = []
+    /** Listed only when needed, and again for each call, because git can put files back in between. */
+    let disk: Inventory | undefined
+    const groupMayExist = (id: string): boolean => {
+      // A file that cannot be read may belong to the group, or import the files that do.
+      if (graph.groups.has(id) || graph.unreadable.length > 0) {
+        return true
+      }
+      disk ??= inventory(root)
+      return disk.unreadable.length > 0 || groupHasFiles(disk.files, id)
+    }
+    for (const { target, doc } of stored.docs.values()) {
+      if (target.kind === 'group') {
+        if (doc.brief && !groupMayExist(target.id)) {
+          lost.push({ target, symbol: null, brief: doc.brief })
+        }
+        continue
+      }
+      const { path } = target
+      const source = readSource(path)
+      if (source.status === 'unreadable' || isUnreadable(path, graph.unreadable)) {
+        continue
+      }
+      if (doc.brief && source.status === 'missing') {
+        lost.push({ target, symbol: null, brief: doc.brief })
+      }
+      for (const [symbol, brief] of doc.symbols) {
+        if (source.status === 'ok') {
+          if (graph.files.get(path)?.has(symbol)) {
+            continue
+          }
+          const current = hashesOf(path, source.id, source.text)
+          if (current.broken || current.symbols.has(symbol)) {
+            continue
+          }
+        }
+        lost.push({ target, symbol, brief })
+      }
+    }
+    return lost
+  }
+
+  /**
+   * The rule: a brief moves when exactly one node without a brief has the same code. If more than one
+   * could match, nothing moves. Same code means the source hash of the version the brief was written
+   * for, which is found from the brief's own `inputHash`, in memory or as a git blob.
+   *
+   * Two limits are accepted on purpose, to keep this simple:
+   * - A brief may move to an identical copy that already existed, because its text still fits.
+   * - A brief whose code was moved and changed at the same time is removed after the cleanup delay.
+   */
+  async function findMoves(
+    lost: readonly LostBrief[],
+    stored: StoredBriefs,
+    graph: GraphIndex,
+    readSource: ReadSource,
+    old: OldVersions
+  ): Promise<{ moves: Move[]; undecided: Set<LostBrief> }> {
+    /**
+     * Briefs whose old code git failed to give, or whose new place cannot be written now. That does
+     * not prove the code is gone, so they stay.
+     */
+    const undecided = new Set<LostBrief>()
+    const fromFiles = lost.filter((item) => item.target.kind === 'file')
+    if (fromFiles.length === 0) {
+      return { moves: [], undecided }
+    }
+    /** Files with at least one place that has no brief yet. */
+    const open: OpenFile[] = []
+    let turn = 0
+    for (const [path, symbols] of graph.files) {
+      const target: BriefTarget = { kind: 'file', path }
+      const doc = storedDoc(stored, target)
+      const free = new Set<string | null>([null, ...symbols].filter((symbol) => !getBrief(doc, symbol)))
+      if (free.size === 0) {
+        continue
+      }
+      const source = readSource(path)
+      if (source.status === 'ok') {
+        const { id, text } = source
+        const hashes = isCode(path) ? hashesOf(path, id, text) : undefined
+        open.push({ path, id, hashes, free, blocked: isBlocked(stored, target) })
+      }
+      turn += 1
+      if (turn % FILES_PER_TURN === 0) {
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+    }
+
+    const moves: Move[] = []
+    for (const from of fromFiles) {
+      const id = from.brief.inputHash
+      const path = targetName(from.target)
+      const key = versionKey(path, id)
+      let hashes: SourceFileHashes | undefined
+      if (isCode(path)) {
+        const text = seen.get(id)
+        hashes =
+          old.committed.get(key) ??
+          (text === undefined ? open.find((file) => file.id === id)?.hashes : hashesOf(path, id, text))
+        if (!hashes) {
+          if (old.unknown.has(key)) {
+            undecided.add(from)
+          }
+          continue
+        }
+      }
+      const code = codeOf({ id, hashes }, from.symbol)
+      const places = open.flatMap((file) =>
+        [...file.free]
+          .filter((symbol) => (symbol === null) === (from.symbol === null))
+          .filter((symbol) => code !== undefined && codeOf(file, symbol) === code)
+          .map((symbol) => ({ file, symbol }))
+      )
+      const matches = places
+        .filter(({ file }) => !file.blocked)
+        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, inputHash: file.id }))
+      if (matches.length === 1) {
+        moves.push(...matches)
+      } else if (matches.length === 0 && places.length > 0) {
+        undecided.add(from)
+      }
+    }
+    // Two briefs that fit the same place are as unclear as one brief that fits two.
+    const byPlace = groupBy(moves, (move) => placeKey(move.path, move.symbol))
+    return { moves: [...byPlace.values()].flatMap((group) => (group.length === 1 ? group : [])), undecided }
+  }
+
+  /** A brief that could not be written to its new place is added to `undecided`, so a later pass tries again. */
+  function applyMoves(moves: readonly Move[], undecided: Set<LostBrief>, notices: string[]): Set<LostBrief> {
+    const moved = new Set<LostBrief>()
+    for (const [path, group] of groupBy(moves, (move) => move.path)) {
+      const placed: LostBrief[] = []
+      const result = updateBriefDoc(root, { kind: 'file', path }, (current) => {
+        const doc = copyDoc(current)
+        for (const { from, symbol, inputHash } of group) {
+          if (!getBrief(doc, symbol)) {
+            setBrief(doc, symbol, { ...from.brief, inputHash })
+            placed.push(from)
+          }
+        }
+        return doc
+      })
+      if (!result.ok) {
+        notices.push(result.error)
+        for (const { from } of group) {
+          undecided.add(from)
+        }
+        continue
+      }
+      for (const from of placed) {
+        moved.add(from)
+      }
+    }
+    removeBriefs([...moved], notices)
+    return moved
+  }
+
+  function removeOld(
+    lost: readonly LostBrief[],
+    undecided: ReadonlySet<LostBrief>,
+    notices: string[],
+    now: number
+  ): void {
+    const keys = new Set(lost.map(lostKey))
+    for (const key of lostSince.keys()) {
+      if (!keys.has(key)) {
+        lostSince.delete(key)
+      }
+    }
+    const due: LostBrief[] = []
+    let next = Infinity
+    for (const item of lost) {
+      const since = lostSince.get(lostKey(item)) ?? now
+      lostSince.set(lostKey(item), since)
+      if (now - since < cleanupDelayMs) {
+        next = Math.min(next, since + cleanupDelayMs - now)
+      } else if (!undecided.has(item)) {
+        due.push(item)
+      }
+    }
+    removeBriefs(due, notices)
+    for (const item of due) {
+      lostSince.delete(lostKey(item))
+    }
+    if (next < Infinity) {
+      cleanupTimer = setTimeout(() => void refresh(), next)
+      cleanupTimer.unref?.()
+    }
+  }
+
+  function removeBriefs(items: readonly LostBrief[], notices: string[]): void {
+    for (const group of groupBy(items, (item) => briefPath(item.target) ?? '').values()) {
+      const target = group[0]?.target
+      if (!target) {
+        continue
+      }
+      const result = updateBriefDoc(root, target, (current) => {
+        const doc = copyDoc(current)
+        for (const { symbol, brief } of group) {
+          const existing = getBrief(doc, symbol)
+          // Someone may have written a new brief here since it was read.
+          if (existing && sameBrief(existing, brief)) {
+            setBrief(doc, symbol, null)
+          }
+        }
+        return doc
+      })
+      if (!result.ok) {
+        notices.push(result.error)
+      }
+    }
+  }
+
+  async function save(request: SaveBriefsRequest): Promise<SaveBriefsResult> {
+    const { target, drafts } = request
+    const shown = options.graph()
+    if (closed || !shown) {
+      return { ok: false, error: 'Open the project before saving briefs.' }
+    }
+    if (!briefPath(target)) {
+      return { ok: false, error: 'That path cannot have briefs.' }
+    }
+    await locateGit()
+    await waitForIndexLock()
+    if ((await gitBusy()) || closed) {
+      return {
+        ok: false,
+        error:
+          conflicts === null
+            ? 'Git could not check the project for conflicts, so the briefs were not saved.'
+            : 'Finish the git operation before saving briefs.'
+      }
+    }
+    let inputHash: string | undefined
+    if (target.kind === 'file') {
+      const source = sourceReader(root)(target.path)
+      inputHash = source.status === 'ok' ? source.id : undefined
+    } else {
+      inputHash = indexGraph(shown.graph, shown.unreadable).groups.get(target.id)
+    }
+    if (!inputHash) {
+      return { ok: false, error: `${targetName(target)} is not in the project.` }
+    }
+    const codeHash = request.inputHash ?? inputHash
+    let applied: AppliedDrafts | undefined
+    const result = updateBriefDoc(root, target, (current) => {
+      applied = applyDrafts(current, target, codeHash, drafts)
+      return applied.ok ? applied.doc : copyDoc(current)
+    })
+    if (!result.ok) {
+      return result
+    }
+    if (!applied?.ok) {
+      return { ok: false, error: applied?.error ?? 'The briefs could not be saved.' }
+    }
+    await refresh()
+    return { ok: true, kept: applied.kept }
+  }
+
+  return {
+    refresh,
+    graphLoading: () => {
+      graphLoaded = false
+    },
+    save,
+    snapshot: () => latest,
+    close: () => {
+      closed = true
+      clearInterval(pollTimer)
+      clearTimeout(cleanupTimer)
+    }
+  }
+}
+
+function indexGraph(graph: Graph, unreadable: readonly string[]): GraphIndex {
+  const files = new Map<string, Set<string>>()
+  for (const node of graph.nodes) {
+    if (!node.file) {
+      continue
+    }
+    const symbols = files.get(node.file) ?? new Set<string>()
+    files.set(node.file, symbols)
+    if (node.symbol) {
+      symbols.add(node.symbol)
+    }
+  }
+  const groups = new Map([...groupMembers(graph)].map(([id, members]) => [id, groupInputHash(members)]))
+  return { files, groups, unreadable }
+}
+
+/** Reads each source file at most once, so one pass sees one version of it. */
+function sourceReader(root: string): ReadSource {
+  const sources = new Map<string, Source>()
+  return (path) => {
+    let source = sources.get(path)
+    if (!source) {
+      source = readSourceFile(join(root, path))
+      sources.set(path, source)
+    }
+    return source
+  }
+}
+
+function readSourceFile(full: string): Source {
+  try {
+    if (!lstatSync(full).isFile()) {
+      return { status: 'unreadable' }
+    }
+    const bytes = readFileSync(full)
+    return { status: 'ok', id: fileInputHash(bytes), text: isCode(full) ? bytes.toString('utf8') : '' }
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+    return { status: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable' }
+  }
+}
+
+/** The extension decides how the text is parsed. The rest of the path does not matter. */
+function versionKey(path: string, id: string): string {
+  return `${path.slice(path.lastIndexOf('.'))}:${id}`
+}
+
+function sameCode(old: SourceFileHashes, current: SourceFileHashes, symbol: string | null): boolean {
+  const before = symbol === null ? old.file : old.symbols.get(symbol)
+  const now = symbol === null ? current.file : current.symbols.get(symbol)
+  return !!before && before === now
+}
+
+/** What has to be equal for two places to have the same code. A file that is not code goes by its text. */
+function codeOf({ id, hashes }: Version, symbol: string | null): string | undefined {
+  return symbol === null ? (hashes?.file ?? id) : hashes?.symbols.get(symbol)
+}
+
+function sameBrief(left: Brief, right: Brief): boolean {
+  return (
+    left.line === right.line &&
+    left.inputHash === right.inputHash &&
+    left.aiTextHash === right.aiTextHash
+  )
+}
+
+function storedDoc(stored: StoredBriefs, target: BriefTarget): ReturnType<typeof copyDoc> | undefined {
+  return stored.docs.get(briefPath(target) ?? '')?.doc
+}
+
+/** The brief file, or a folder above it, was left alone. Its briefs are unknown, not missing. */
+function isBlocked(stored: StoredBriefs, target: BriefTarget): boolean {
+  const path = briefPath(target)
+  return path === null || isUnreadable(path, [...stored.problems.keys()].map((key) => key || '.'))
+}
+
+function isUnreadable(path: string, unreadable: readonly string[]): boolean {
+  return unreadable.some((entry) => entry === '.' || entry === path || path.startsWith(`${entry}/`))
+}
+
+function lostKey(item: Pick<LostBrief, 'target' | 'symbol'>): string {
+  return `${briefPath(item.target)}\0${item.symbol ?? ''}`
+}
+
+function placeKey(path: string, symbol: string | null): string {
+  return `${path}\0${symbol ?? ''}`
+}
+
+function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>()
+  for (const item of items) {
+    const list = groups.get(key(item)) ?? []
+    list.push(item)
+    groups.set(key(item), list)
+  }
+  return groups
+}

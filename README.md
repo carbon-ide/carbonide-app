@@ -6,7 +6,7 @@ This is the Stage 2 product window: a branded Carbonide app that talks to a loca
 
 ## Requirements
 
-- Node.js `^22.12.0`, `^24.0.0`, or `>=26.0.0` (odd-numbered releases such as 23 and 25 are unsupported)
+- Node.js `^22.13.0`, `^24.0.0`, or `>=26.0.0` (odd-numbered releases such as 23 and 25 are unsupported)
 - npm
 
 ## Install
@@ -44,6 +44,16 @@ The host drives Claude through `@anthropic-ai/claude-agent-sdk`. There is no cha
 - **Project settings.** A session loads the project and local settings only when the request sets `trustProject`, because a project's hooks and `.mcp.json` servers run commands without asking. The caller must ask the user first. In a trusted project, `CLAUDE.md`, skills, hooks, and permission rules apply. Otherwise only the user settings load, and `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, and `.claude/rules` are added to the system prompt as text. Files above the worktree are not read. The project's `deny` and `ask` rules still apply then, because they can only restrict. As in Claude Code, that includes `.claude/settings.local.json` at the root of the main checkout, except on Windows. If one of those settings files exists but cannot be used, the session sends a `warning` event that names it. Other instruction files, such as `AGENTS.md`, are always added there.
 - **Rewind.** Rewinding restores files that Claude edited with its file tools and drops the later turns from the conversation. It does not undo shell commands or most subagent edits, and it cannot go back past a compaction.
 
+### Codex
+
+The host can run Codex through `codex app-server` over stdio. Install Codex and run `codex login` first. Carbonide asks Codex whether you are signed in, does not read Codex's credential files, and does not change its config. There is no chat window for it yet.
+
+### Cursor
+
+The host can run Cursor through `@cursor/sdk`. Set `CURSOR_API_KEY`, or sign in with the SDK's `Cursor.auth.login()`. The SDK does not use the `agent login` sign-in. Supervised asks before each command, deletion, and MCP call, with one exception: MCP tools that your Cursor team admin put on the team allowlist run without asking. The allowlist matches a server by its name in the session's MCP servers, and can cover all of its tools. The SDK does not ask about file edits, web requests, or image generation, so Supervised turns those tools off, and the agent changes files only through commands you approve. Auto uses Cursor's Auto-review. If your Cursor team admin turned Auto-review off, Auto follows the team's Auto-run setting instead, which can run everything without review or a prompt. Choose Supervised if you need to be asked, and leave out any MCP server on the team allowlist. The Cursor binaries come from the `@cursor/sdk-<platform>-<arch>` package that `npm install` adds, and must ship next to the app outside the JS bundle. On WSL, `npm install` adds only the Linux package, so choose the WSL Linux launch target to use Cursor. It does not start in the native Windows target.
+
+### Component galleries
+
 The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 ## Scripts
@@ -71,3 +81,9 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
 Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the wordmark uses Supreme Regular; the console uses JetBrains Mono.
+
+## Node briefs
+
+Briefs are one-line descriptions of files, symbols and groups. They live in the opened project under `.carbon/briefs` and should be committed. Coding agents write them. Carbonide reads them, marks each one `missing`, `current` or `stale`, moves them when code is renamed, and removes them 30 seconds after their code is gone. A commit or checkout starts that delay again. It writes nothing during a merge, rebase or cherry-pick or while git has unresolved conflicts or cannot check for them, and never overwrites a line a person wrote.
+
+`src/host/briefs/format.ts` holds the file format, the hashes and the rules. It must stay free of Electron and TypeScript parser imports, because the agents' script is built from it.

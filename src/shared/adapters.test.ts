@@ -56,6 +56,10 @@ describe('adapter shared types', () => {
         detail: 'Write a file'
       })
     ).toBe(true)
+    const tool = { type: 'tool', sessionId: 's1', name: 'shell', target: null }
+    expect(isAdapterEvent(tool)).toBe(true)
+    expect(isAdapterEvent({ ...tool, callId: 'c1' })).toBe(true)
+    expect(isAdapterEvent({ ...tool, callId: '' })).toBe(false)
     expect(isAdapterEvent({ type: 'text', sessionId: 's1' })).toBe(false)
     expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'A file was skipped.' })).toBe(true)
     expect(isAdapterEvent({ type: 'warning', sessionId: 's1' })).toBe(false)
@@ -76,7 +80,7 @@ describe('adapter shared types', () => {
         ...start,
         effort: 'high',
         plan: true,
-        attachments: [{ name: 'a.png', mediaType: 'image/png', data: 'AAAA' }],
+        attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'AAAA' }],
         mcpServers: {
           local: { type: 'stdio', command: 'node', args: ['server.js'], env: { KEY: 'value' } },
           remote: { type: 'http', url: 'https://example.com/mcp' }
@@ -92,7 +96,7 @@ describe('adapter shared types', () => {
   })
 
   it('accepts steer, compact, and rewind requests only with their targets', () => {
-    expect(isAdapterHostRequest({ id: '1', type: 'adapter.steer', sessionId: 's', prompt: 'Go' })).toBe(true)
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.steer', sessionId: 's', text: 'Go' })).toBe(true)
     expect(isAdapterHostRequest({ id: '1', type: 'adapter.steer', sessionId: 's' })).toBe(false)
     expect(isAdapterHostRequest({ id: '1', type: 'adapter.compact', sessionId: 's' })).toBe(true)
     expect(isAdapterHostRequest({ id: '1', type: 'adapter.compact', sessionId: '' })).toBe(false)

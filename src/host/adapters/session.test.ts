@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
 import { createFakeAdapter } from './fake'
 import { handleAdapterRequest } from './requests'
-import { createSessionHost } from './session'
+import { createSessionHost, type SessionHost } from './session'
 
 function worktree(): string {
   const cwd = mkdtempSync(join(tmpdir(), 'carbonide-adapter-'))
@@ -232,6 +232,150 @@ describe('createSessionHost', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('refuses options and actions the adapter does not support', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const events = collect(host)
+    const request = { provider: 'fake', cwd: worktree(), prompt: 'Go', permissionMode: 'auto' } as const
+    await expect(host.start({ ...request, plan: true })).resolves.toEqual({
+      ok: false,
+      error: 'This adapter cannot plan.'
+    })
+    await expect(
+      host.start({ ...request, mcpServers: { docs: { type: 'stdio', command: 'docs' } } })
+    ).resolves.toEqual({
+      ok: false,
+      error: 'This adapter does not support session MCP servers.'
+    })
+    const started = await host.start(request)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    await waitFor(events, (event) => event.type === 'question')
+    await expect(host.steer(started.sessionId, 'Also', [])).resolves.toMatchObject({ ok: false })
+    await expect(host.control(started.sessionId, { type: 'compact' })).resolves.toEqual({
+      ok: false,
+      error: 'This adapter does not support that action.'
+    })
+    await host.close()
+  })
+
+  it('keeps every permission request answerable until the vendor withdraws it', async () => {
+    const answered: string[] = []
+    let withdraw: (() => void) | undefined
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter(),
+          start: async (context) => {
+            for (const requestId of ['a', 'b', 'c']) {
+              context.emit({ type: 'permission', sessionId: context.sessionId, requestId, tool: 'Run', detail: '' })
+            }
+            withdraw = () =>
+              context.emit({ type: 'request.resolved', sessionId: context.sessionId, requestId: 'c' })
+            return {
+              sessionId: context.sessionId,
+              cwd: context.cwd,
+              answerPermission: (requestId) => answered.push(requestId),
+              answerQuestion: () => undefined,
+              cancel: () => undefined
+            }
+          }
+        }
+      ]
+    })
+    const started = await host.start({ provider: 'fake', cwd: worktree(), prompt: 'Go', permissionMode: 'auto' })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    withdraw?.()
+    expect(host.answerPermission(started.sessionId, 'a', 'allow')).toEqual({ ok: true })
+    expect(host.answerPermission(started.sessionId, 'b', 'deny')).toEqual({ ok: true })
+    expect(host.answerPermission(started.sessionId, 'c', 'allow')).toMatchObject({ ok: false })
+    expect(answered).toEqual(['a', 'b'])
+  })
+
+  it('reports a capability the adapter does not declare as unsupported', async () => {
+    const host = createSessionHost({ adapters: [createFakeAdapter()] })
+    const request = {
+      provider: 'fake' as const,
+      cwd: worktree(),
+      prompt: 'Go',
+      permissionMode: 'supervised' as const
+    }
+    await expect(
+      host.start({ ...request, attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'aGk=' }] })
+    ).resolves.toEqual({ ok: false, error: 'This adapter does not support attachments.' })
+    await expect(
+      host.start({ ...request, mcpServers: { docs: { type: 'http', url: 'https://example.com/mcp' } } })
+    ).resolves.toEqual({ ok: false, error: 'This adapter does not support session MCP servers.' })
+    expect(host.startedSessionCount()).toBe(0)
+
+    const started = await host.start(request)
+    expect(started.ok).toBe(true)
+    if (!started.ok) {
+      return
+    }
+    await expect(host.steer(started.sessionId, 'Also test it')).resolves.toEqual({
+      ok: false,
+      error: 'This adapter does not support steering a running session.'
+    })
+    host.cancel(started.sessionId)
+  })
+
+  it('compacts through control with an adapter that compacts in a turn', async () => {
+    const compact = vi.fn(createFakeAdapter().resume)
+    const host = createSessionHost({
+      adapters: [{ ...createFakeAdapter({ ...FAKE_CAPABILITIES, compact: true }), compact }]
+    })
+    const events = collect(host)
+    const started = await host.start({ provider: 'fake', cwd: worktree(), prompt: 'Go', permissionMode: 'auto' })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.cancel(started.sessionId)
+    await waitFor(events, (event) => event.type === 'session.ended')
+    await expect(host.control(started.sessionId, { type: 'compact' })).resolves.toEqual({ ok: true })
+    expect(compact).toHaveBeenCalledOnce()
+    await host.close()
+  })
+
+  it('keeps the chosen effort on resume until the model changes', async () => {
+    const efforts: Array<string | undefined> = []
+    const fake = createFakeAdapter({ ...FAKE_CAPABILITIES, effort: true })
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...fake,
+          resume: (context) => {
+            efforts.push(context.effort)
+            return fake.resume(context)
+          }
+        }
+      ]
+    })
+    const events = collect(host)
+    const started = await host.start({
+      provider: 'fake',
+      cwd: worktree(),
+      prompt: 'Go',
+      permissionMode: 'auto',
+      effort: 'minimal'
+    })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { sessionId } = started
+    for (const [index, options] of [{}, { model: 'other' }, { effort: 'high' }].entries()) {
+      host.cancel(sessionId)
+      await vi.waitFor(() =>
+        expect(events.filter((event) => event.type === 'session.ended')).toHaveLength(index + 1)
+      )
+      await expect(host.resume({ sessionId, prompt: 'More', ...options })).resolves.toMatchObject({ ok: true })
+    }
+    expect(efforts).toEqual(['minimal', undefined, 'high'])
+    await host.close()
   })
 
   it('lists honest capabilities and does not start a session after a project change', async () => {
@@ -652,8 +796,9 @@ describe('handleAdapterRequest', () => {
       permissionMode: 'supervised' as const,
       model: 'small',
       effort: 'high' as const,
-      attachments: [{ name: 'a.png', mediaType: 'image/png', data: 'AAAA' }],
+      attachments: [{ name: 'a.png', mimeType: 'image/png', data: 'AAAA' }],
       plan: true,
+      goal: 'Ship it',
       mcpServers: { docs: { type: 'http' as const, url: 'https://example.com/mcp' } },
       trustProject: true
     }
@@ -663,12 +808,12 @@ describe('handleAdapterRequest', () => {
 
   it('forwards a steered message with its attachments', async () => {
     const host = createSessionHost({ adapters: [] })
-    const steer = vi.spyOn(host, 'steer').mockReturnValueOnce({ ok: true })
-    const attachments = [{ name: 'shot.png', mediaType: 'image/png', data: 'AAAA' }]
-    const request = { id: '1', type: 'adapter.steer', sessionId: 's', prompt: 'See this', attachments } as const
+    const steer = vi.spyOn(host, 'steer').mockResolvedValueOnce({ ok: true })
+    const attachments = [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }]
+    const request = { id: '1', type: 'adapter.steer', sessionId: 's', text: 'See this', attachments } as const
     expect(await handleAdapterRequest(host, { ...request, attachments })).toEqual({ id: '1', type: 'adapter.steered' })
     expect(steer).toHaveBeenCalledWith('s', 'See this', attachments)
-    steer.mockReturnValueOnce({ ok: false, error: 'No.' })
+    steer.mockResolvedValueOnce({ ok: false, error: 'No.' })
     expect(await handleAdapterRequest(host, { ...request, attachments })).toEqual({
       id: '1',
       type: 'adapter.rejected',
@@ -699,5 +844,59 @@ describe('handleAdapterRequest', () => {
     expect(rewind).toHaveBeenCalledWith('s', 'c')
     rewind.mockResolvedValueOnce({ ok: false, error: 'No.' })
     expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rejected', error: 'No.' })
+  })
+
+  it('forwards attachments and MCP servers on start and attachments on resume', async () => {
+    const start = vi.fn<SessionHost['start']>(async () => ({ ok: true, sessionId: 's1' }))
+    const resume = vi.fn<SessionHost['resume']>(async () => ({ ok: true, sessionId: 's1' }))
+    const host: SessionHost = { ...createSessionHost(), start, resume }
+    const attachments = [{ name: 'a.png', mimeType: 'image/png', data: 'aGk=' }]
+    const started = {
+      provider: 'cursor' as const,
+      cwd: '/worktree',
+      prompt: 'Look at this',
+      permissionMode: 'supervised' as const,
+      model: 'composer-2',
+      attachments,
+      mcpServers: { docs: { type: 'http' as const, url: 'https://example.com/mcp' } }
+    }
+    await expect(handleAdapterRequest(host, { id: '1', type: 'adapter.start', ...started })).resolves.toEqual({
+      id: '1',
+      type: 'adapter.started',
+      sessionId: 's1'
+    })
+    expect(start).toHaveBeenCalledWith(started)
+
+    const resumed = { sessionId: 's1', prompt: 'And this', attachments }
+    await expect(handleAdapterRequest(host, { id: '2', type: 'adapter.resume', ...resumed })).resolves.toEqual({
+      id: '2',
+      type: 'adapter.started',
+      sessionId: 's1'
+    })
+    expect(resume).toHaveBeenCalledWith(resumed)
+  })
+
+  it('reports whether a session took a steering message', async () => {
+    const steer = vi
+      .fn<SessionHost['steer']>()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, error: 'Too late.' })
+    const host: SessionHost = { ...createSessionHost(), steer }
+    const request = { type: 'adapter.steer' as const, sessionId: 's1', text: 'Cover errors' }
+    await expect(handleAdapterRequest(host, { id: '1', ...request })).resolves.toEqual({
+      id: '1',
+      type: 'adapter.steered'
+    })
+    await expect(handleAdapterRequest(host, { id: '2', ...request })).resolves.toEqual({
+      id: '2',
+      type: 'adapter.rejected',
+      error: 'Too late.'
+    })
+    expect(steer).toHaveBeenCalledWith('s1', 'Cover errors', undefined)
+
+    const attachments = [{ kind: 'file' as const, path: '/tmp/notes.md' }]
+    steer.mockResolvedValueOnce({ ok: true })
+    await handleAdapterRequest(host, { id: '3', ...request, attachments })
+    expect(steer).toHaveBeenLastCalledWith('s1', 'Cover errors', attachments)
   })
 })

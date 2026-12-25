@@ -1,4 +1,5 @@
 import { APP_NAME } from './shell'
+import { isBriefSnapshot, type BriefSnapshot } from './briefs'
 import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
@@ -10,6 +11,7 @@ import type {
 import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
 import type {
   AdapterAttachment,
+  AdapterControl,
   AdapterDescriptor,
   AdapterEvent,
   AdapterProvider,
@@ -19,17 +21,18 @@ import type {
   PermissionDecision
 } from './adapters'
 import {
-  isAdapterAttachments,
+  isAdapterControl,
   isAdapterDescriptor,
   isAdapterEffort,
   isAdapterEvent,
   isAdapterMcpServers,
   isAdapterProvider,
+  isAdapterTurnOptions,
   isPermissionDecision,
   isPermissionMode
 } from './adapters'
 
-export type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
+export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
 export type {
@@ -58,6 +61,8 @@ export const IPC_CHANNELS = {
   graphGet: 'carbonide:graph:get',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
+  briefsGet: 'carbonide:briefs:get',
+  briefsUpdated: 'carbonide:briefs:updated',
   layoutGet: 'carbonide:layout:get',
   layoutSet: 'carbonide:layout:set',
   recentsGet: 'carbonide:recents:get',
@@ -139,6 +144,10 @@ export type CarbonideApi = {
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
   }
+  briefs: {
+    get: () => Promise<BriefSnapshot | null>
+    onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
+  }
   layout: {
     get: (root: string) => Promise<LayoutLoad>
     set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
@@ -174,6 +183,7 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
+  | { id: string; type: 'briefs.get' }
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
@@ -186,9 +196,10 @@ export type HostRequest =
       id: string
       type: 'adapter.steer'
       sessionId: string
-      prompt: string
+      text: string
       attachments?: AdapterAttachment[]
     }
+  | { id: string; type: 'adapter.control'; sessionId: string; control: AdapterControl }
   | { id: string; type: 'adapter.compact'; sessionId: string }
   | { id: string; type: 'adapter.rewind'; sessionId: string; checkpointId: string }
   | { id: string; type: 'adapter.cancel'; sessionId: string }
@@ -208,6 +219,7 @@ export type HostResponse =
   | { id: string; type: 'project.state'; root: string | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
+  | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.rejected'; error: string }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[] }
@@ -220,6 +232,7 @@ export type HostResponse =
   | { id: string; type: 'adapter.cancelled' }
   | { id: string; type: 'adapter.answered' }
   | { id: string; type: 'adapter.steered' }
+  | { id: string; type: 'adapter.controlled' }
   | ({ id: string; type: 'adapter.rewound' } & AdapterRewindResult)
 
 export type HostEvent =
@@ -227,6 +240,7 @@ export type HostEvent =
   | { type: 'project.changed'; payload: ProjectChangedEvent }
   | { type: 'graph.updated'; payload: GraphSnapshot }
   | { type: 'graph.failed'; payload: GraphFailedEvent }
+  | { type: 'briefs.updated'; payload: BriefSnapshot }
   | { type: 'agent-run.updated'; payload: AgentRunList }
   | { type: 'adapter.event'; payload: AdapterEvent }
 
@@ -278,7 +292,7 @@ export function isGraphFailedEvent(value: unknown): value is GraphFailedEvent {
   return typeof event.root === 'string' && event.root.length > 0 && typeof event.error === 'string'
 }
 
-export { isGraphSnapshot, isLayoutPositions }
+export { isBriefSnapshot, isGraphSnapshot, isLayoutPositions }
 
 export function isAgentRunId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
@@ -309,10 +323,9 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       request.cwd.length > 0 &&
       typeof request.prompt === 'string' &&
       isPermissionMode(request.permissionMode) &&
-      (request.model === undefined || typeof request.model === 'string') &&
-      (request.effort === undefined || isAdapterEffort(request.effort)) &&
-      (request.attachments === undefined || isAdapterAttachments(request.attachments)) &&
-      (request.plan === undefined || typeof request.plan === 'boolean') &&
+      isAdapterTurnOptions(request) &&
+      // Claude has a fixed set of levels. The other vendors name their own.
+      (request.provider !== 'claude' || request.effort === undefined || isAdapterEffort(request.effort)) &&
       (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers)) &&
       (request.trustProject === undefined || typeof request.trustProject === 'boolean')
     )
@@ -322,17 +335,19 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 &&
       typeof request.prompt === 'string' &&
-      (request.attachments === undefined || isAdapterAttachments(request.attachments)) &&
-      (request.plan === undefined || typeof request.plan === 'boolean')
+      isAdapterTurnOptions(request)
     )
   }
   if (request.type === 'adapter.steer') {
     return (
       typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 &&
-      typeof request.prompt === 'string' &&
-      (request.attachments === undefined || isAdapterAttachments(request.attachments))
+      typeof request.text === 'string' &&
+      isAdapterTurnOptions({ attachments: request.attachments })
     )
+  }
+  if (request.type === 'adapter.control') {
+    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && isAdapterControl(request.control)
   }
   if (request.type === 'adapter.cancel' || request.type === 'adapter.compact') {
     return typeof request.sessionId === 'string' && request.sessionId.length > 0

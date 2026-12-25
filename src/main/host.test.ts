@@ -335,6 +335,32 @@ describe('createHostRuntime', () => {
     })
   })
 
+  it('forwards valid briefs.updated events and drops others', () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    const onBriefs = vi.fn()
+    runtime.onBriefsUpdated(onBriefs)
+    runtime.start()
+
+    const snapshot = {
+      root: '/tmp/app',
+      hostId: 'host-a',
+      settled: true,
+      briefs: { 'file:a.ts': { status: 'current', line: 'Greets' } },
+      notices: []
+    }
+    for (const payload of [snapshot, { ...snapshot, briefs: { 'file:a.ts': { status: 'odd', line: null } } }]) {
+      port2.emit('message', {
+        data: { type: HOST_MESSAGE.event, event: { type: 'briefs.updated', payload } }
+      })
+    }
+    expect(onBriefs).toHaveBeenCalledTimes(1)
+    expect(onBriefs).toHaveBeenCalledWith(snapshot)
+  })
+
   it('forwards heartbeat and project.changed events', () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({
