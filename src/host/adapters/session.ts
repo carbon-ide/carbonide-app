@@ -68,6 +68,7 @@ type SessionRecord = {
   model: string | undefined
   effort?: AdapterEffort
   mcpServers?: AdapterMcpServers
+  trustProject?: boolean
 }
 
 type Turn = {
@@ -306,6 +307,7 @@ export function createSessionHost(
       plan: turn.plan,
       effort: record.effort,
       mcpServers: record.mcpServers,
+      trustProject: record.trustProject,
       permissionMode: record.permissionMode,
       model: record.model ?? adapter.capabilities().models[0]?.id ?? null,
       instructions: loadProjectInstructions(record.cwd),
@@ -363,7 +365,8 @@ export function createSessionHost(
           permissionMode: request.permissionMode,
           model: request.model,
           effort: request.effort,
-          mcpServers: request.mcpServers
+          mcpServers: request.mcpServers,
+          trustProject: request.trustProject
         },
         { prompt: request.prompt, attachments: request.attachments, plan: request.plan }
       ),

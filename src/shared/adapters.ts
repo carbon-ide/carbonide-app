@@ -80,6 +80,8 @@ export type AdapterStartRequest = {
   plan?: boolean
   /** Servers for this session only. They are never written to the vendor's config files. */
   mcpServers?: AdapterMcpServers
+  /** Set only after the user says they trust the project. Its own settings can run commands without asking. */
+  trustProject?: boolean
 }
 
 export type AdapterResumeRequest = {

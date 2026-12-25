@@ -311,7 +311,8 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       (request.effort === undefined || isAdapterEffort(request.effort)) &&
       (request.attachments === undefined || isAdapterAttachments(request.attachments)) &&
       (request.plan === undefined || typeof request.plan === 'boolean') &&
-      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers))
+      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers)) &&
+      (request.trustProject === undefined || typeof request.trustProject === 'boolean')
     )
   }
   if (request.type === 'adapter.resume') {

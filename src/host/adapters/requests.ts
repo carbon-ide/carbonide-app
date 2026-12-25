@@ -18,7 +18,8 @@ export async function handleAdapterRequest(
       effort: request.effort,
       attachments: request.attachments,
       plan: request.plan,
-      mcpServers: request.mcpServers
+      mcpServers: request.mcpServers,
+      trustProject: request.trustProject
     })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }

@@ -22,6 +22,7 @@ export type AdapterSessionContext = {
   attachments?: AdapterAttachment[]
   plan?: boolean
   mcpServers?: AdapterMcpServers
+  trustProject?: boolean
   instructions: InstructionFile[]
   emit: (event: AdapterEvent) => void
 }

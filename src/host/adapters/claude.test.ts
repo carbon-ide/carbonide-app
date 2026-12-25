@@ -354,7 +354,7 @@ describe('createClaudeAdapter', () => {
     mkdirSync(join(cwd, '.claude/rules'), { recursive: true })
     writeFileSync(join(cwd, 'CLAUDE.md'), 'Claude reads this itself.')
     const mcpServers = { docs: { type: 'http' as const, url: 'https://example.com/mcp' } }
-    await start({ cwd, effort: 'high', mcpServers })
+    await start({ cwd, effort: 'high', mcpServers, trustProject: true })
     await waitFor('session.ended')
 
     const options = calls.at(-1)
@@ -370,6 +370,19 @@ describe('createClaudeAdapter', () => {
     expect(JSON.stringify(options?.systemPrompt)).not.toContain('Claude reads this itself.')
     expect(options).not.toHaveProperty('allowDangerouslySkipPermissions')
     expect(options?.env).not.toHaveProperty('OPENAI_API_KEY')
+  })
+
+  it('keeps the settings of an untrusted project out, but still passes its instructions', async () => {
+    const { host, calls, waitFor, start } = setup({ script: (turn) => turn.result() })
+    const cwd = worktree()
+    writeFileSync(join(cwd, 'CLAUDE.md'), 'Use tabs.')
+    const sessionId = await start({ cwd })
+    await waitFor('session.ended')
+    expect(calls.at(-1)?.settingSources).toEqual(['user'])
+    expect(JSON.stringify(calls.at(-1)?.systemPrompt)).toContain('Use tabs.')
+    await host.resume({ sessionId, prompt: 'Again' })
+    await waitFor('session.ended', 2)
+    expect(calls.at(-1)?.settingSources).toEqual(['user'])
   })
 
   it('uses the SDK binary, and the installed one only when the SDK has none', async () => {
@@ -594,7 +607,7 @@ describe('createClaudeAdapter', () => {
         turn.result()
       }
     })
-    const sessionId = await start()
+    const sessionId = await start({ trustProject: true })
     await waitFor('session.ended')
     await host.resume({ sessionId, prompt: 'Second' })
     await waitFor('session.ended', 2)
@@ -607,8 +620,17 @@ describe('createClaudeAdapter', () => {
       skipped: 0
     })
     expect(rewindFiles).toHaveBeenLastCalledWith(second.checkpointId)
+    expect(calls.at(-1)).toMatchObject({
+      settingSources: ['user'],
+      settings: { disableAllHooks: true },
+      strictMcpConfig: true
+    })
     await host.resume({ sessionId, prompt: 'Second again' })
-    expect(calls.at(-1)).toMatchObject({ resume: 'claude-session', resumeSessionAt: 'reply-0' })
+    expect(calls.at(-1)).toMatchObject({
+      resume: 'claude-session',
+      resumeSessionAt: 'reply-0',
+      settingSources: ['user', 'project', 'local']
+    })
     await waitFor('session.ended', 3)
 
     expect(await host.rewind(sessionId, first.checkpointId)).toMatchObject({ ok: true })

@@ -81,6 +81,8 @@ describe('adapter shared types', () => {
         }
       })
     ).toBe(true)
+    expect(isAdapterHostRequest({ ...start, trustProject: true })).toBe(true)
+    expect(isAdapterHostRequest({ ...start, trustProject: 'yes' })).toBe(false)
     expect(isAdapterHostRequest({ ...start, effort: 'extreme' })).toBe(false)
     expect(isAdapterHostRequest({ ...start, attachments: [{ name: 'a.png' }] })).toBe(false)
     expect(isAdapterHostRequest({ ...start, mcpServers: { local: { type: 'stdio' } } })).toBe(false)

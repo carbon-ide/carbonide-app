@@ -54,8 +54,17 @@ const CLAUDE_MODES: Record<PermissionMode, ClaudePermissionMode> = {
   'full-access': 'bypassPermissions'
 }
 
-/** `project` lets the session find CLAUDE.md and the project's skills. */
-const SETTING_SOURCES: SettingSource[] = ['user', 'project', 'local']
+/** `project` lets the session find CLAUDE.md and the project's skills, but also runs its hooks and MCP servers unasked. */
+const TRUSTED_SOURCES: SettingSource[] = ['user', 'project', 'local']
+const UNTRUSTED_SOURCES: SettingSource[] = ['user']
+
+/** For a Claude process that never runs a turn, so nothing from the project or the user's setup starts with it. */
+const QUIET_OPTIONS: Options = {
+  settingSources: UNTRUSTED_SOURCES,
+  settings: { disableAllHooks: true },
+  settingsDelivery: 'argv',
+  strictMcpConfig: true
+}
 
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
@@ -169,11 +178,8 @@ export function createClaudeAdapter(
       prompt: input,
       options: {
         ...processOptions(),
+        ...QUIET_OPTIONS,
         cwd: tmpdir(),
-        settingSources: ['user'],
-        settings: { disableAllHooks: true },
-        settingsDelivery: 'argv',
-        strictMcpConfig: true,
         persistSession: false,
         permissionMode: 'default',
         allowDangerouslySkipPermissions: true,
@@ -270,7 +276,7 @@ export function createClaudeAdapter(
 
     const targetMode = CLAUDE_MODES[context.permissionMode]
     const openingMode = context.plan ? 'plan' : targetMode
-    const append = extraInstructions(context.instructions)
+    const append = extraInstructions(context.instructions, context.trustProject === true)
     const input = createPromptInput()
     const unanswered = new Set<string>()
     const subagents = new Map<string, string>()
@@ -383,7 +389,7 @@ export function createClaudeAdapter(
       options: {
         ...processOptions(),
         cwd: context.cwd,
-        settingSources: SETTING_SOURCES,
+        settingSources: context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
         permissionMode: openingMode,
         ...(targetMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
@@ -634,8 +640,8 @@ export function createClaudeAdapter(
       prompt: input,
       options: {
         ...processOptions(),
+        ...QUIET_OPTIONS,
         cwd,
-        settingSources: SETTING_SOURCES,
         permissionMode: 'default',
         enableFileCheckpointing: true,
         resume: conversation.claudeSessionId,
