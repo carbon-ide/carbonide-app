@@ -116,6 +116,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isStringList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
 /** The file's permission settings, or null when the file exists but cannot be used. A link may not leave `root`. */
 function readPermissions(root: string, path: string): Record<string, unknown> | null {
   if (isMissing(path)) {
@@ -146,8 +150,8 @@ export function projectRestrictions(
   const unusable: string[] = []
   const sources = settingsFiles(folder, platform).map(({ root, path }) => {
     const permissions = readPermissions(root, path)
-    // When only one list has the wrong type, the file is reported and its other list still applies.
-    if (!permissions || RULE_KINDS.some((kind) => kind in permissions && !Array.isArray(permissions[kind]))) {
+    // When only a list or an entry has the wrong type, the file is reported and its other rules still apply.
+    if (!permissions || RULE_KINDS.some((kind) => kind in permissions && !isStringList(permissions[kind]))) {
       unusable.push(path)
     }
     return permissions ?? {}

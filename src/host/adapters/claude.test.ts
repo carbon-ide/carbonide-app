@@ -516,6 +516,8 @@ describe('createClaudeAdapter', () => {
       ask: ['Bash(git push *)']
     }
     await start({ cwd })
+    // The entry that is not a string cannot be applied.
+    expect((await waitFor('warning')).message).toContain(join('.claude', 'settings.json'))
     await waitFor('session.ended')
     expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false, permissions })
     await start({ cwd, permissionMode: 'auto' })

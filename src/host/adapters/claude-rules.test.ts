@@ -153,6 +153,9 @@ describe('projectRestrictions', () => {
   it.each([
     [{ permissions: { deny: 'Read(./.env)', ask: ['WebFetch'] } }, { ask: ['WebFetch'] }],
     [{ permissions: { deny: ['WebFetch'], ask: null } }, { deny: ['WebFetch'] }],
+    [{ permissions: { deny: [['Read(./.env)']] } }, {}],
+    [{ permissions: { deny: ['WebFetch', { tool: 'Read', path: './.env' }] } }, { deny: ['WebFetch'] }],
+    [{ permissions: { deny: ['WebFetch'], ask: [7, 'Bash(ls)'] } }, { deny: ['WebFetch'], ask: ['Bash(ls)'] }],
     [{ permissions: 'Read(./.env)' }, {}],
     [{ permissions: ['Read(./.env)'] }, {}],
     [{ permissions: null }, {}],
