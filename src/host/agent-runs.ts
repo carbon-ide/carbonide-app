@@ -142,6 +142,8 @@ const ACCEPT_UNREADABLE = {
   unreadable:
     'The saved state of the Accept for this run cannot be read right now, so the open project can have some of the edits already. Restart Carbonide first to try again. If you still see this message, check the project, then discard the run.'
 }
+const LOST_EDITS =
+  'The isolated copy was edited after this Accept started, and it no longer exists, so those newer edits are lost. The next Accept applies the earlier version of the edits.'
 const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
 const SKIPPED_PATHS_PREFIX = 'These paths were left out of the isolated copy:'
@@ -1524,6 +1526,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   /** What a message said about Discard. It is not saved, because the host can exit before that message arrives. */
   const toldBackups = new Set<string>()
   const toldChanges = new Set<string>()
+  /** Runs whose newer edits are gone with the isolated copy, once the user was told. The next Accept goes on without them. */
+  const toldLostEdits = new Set<string>()
   /** Finished runs whose isolated copy could not be removed completely. */
   const copiesLeft = new Set<string>()
 
@@ -1843,7 +1847,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         return
       }
     }
-    // Only an Accept from the user can include the edits that a stale plan does not have.
+    if (state.stale && !existsSync(record.cwd)) {
+      state.problem = LOST_EDITS
+    }
+    // Only an Accept from the user can include the edits that a stale plan does not have, or go on without them.
     if (!state.stale && finishAccept(run, state, false).ok) {
       // When this cannot be saved, the run stays listed as an Accept that is not finished.
       markAccepted(record, state)
@@ -2104,11 +2111,19 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         return { ok: false, error: 'Stop this run and review its edits before accepting.' }
       }
       if (!existsSync(record.cwd)) {
+        if (!unfinished) {
+          return { ok: false, error: 'The isolated copy for this run no longer exists.' }
+        }
+        if (unfinished.stale && !toldLostEdits.has(record.id)) {
+          toldLostEdits.add(record.id)
+          unfinished.problem = LOST_EDITS
+          return { ok: false, error: `${LOST_EDITS} ${unfinishedText(unfinished)}${tellDiscard(record)}` }
+        }
         // An unfinished Accept has its own copies of the agent's files.
-        return unfinished
-          ? completeAccept(record, unfinished)
-          : { ok: false, error: 'The isolated copy for this run no longer exists.' }
+        return completeAccept(record, unfinished)
       }
+      // The next copy that disappears can have other edits.
+      toldLostEdits.delete(record.id)
       const checked = checkCopy(record)
       if (!checked.ok) {
         return checked

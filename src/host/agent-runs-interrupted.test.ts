@@ -551,6 +551,31 @@ describe('an interrupted accept', () => {
     })
   })
 
+  it.each([false, true])('says that newer edits are lost with the isolated copy before it applies the older ones (restart: %s)', (restart) => {
+    const run = prepareHalfApplied()
+    writeFiles(run.cwd, { 'last.txt': 'later\n' })
+    expect(run.host.accept(run.id, run.project).ok).toBe(false)
+    rmSync(run.cwd, { recursive: true })
+    const project = readTree(run.project)
+    const host = restart ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+    if (restart) {
+      expect(host.list()[0]?.warning).toContain('newer edits are lost')
+    }
+    const told = host.accept(run.id, run.project)
+    expect(told.ok ? '' : told.error).toContain('newer edits are lost')
+    expect(host.list()[0]?.warning).toContain('newer edits are lost')
+    expect(readTree(run.project)).toEqual(project)
+    expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' })
+  })
+
+  it('finishes at once without the isolated copy when it had no newer edits', () => {
+    const run = prepareHalfApplied()
+    rmSync(run.cwd, { recursive: true })
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' })
+  })
+
   it.each([
     { label: 'their version from before the first', back: 'import mine', restart: false },
     { label: 'their version from before the first, with a restart', back: 'import mine', restart: true },
