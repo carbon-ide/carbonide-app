@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -65,5 +65,70 @@ describe.skipIf(process.platform === 'win32')('walking the history', () => {
     put(root, GREET_PATH, `${GREET}// More\n`)
     commitAll(root)
     expect(await history.committed([version])).toEqual(new Set([id]))
+  })
+
+  it('asks once for the changes of a file, also when git never had it or ran out of time', async () => {
+    const root = makeProject()
+    commitAll(root)
+    for (const slow of [false, true]) {
+      const walks = noteWalks(slow)
+      const history = createGitHistory(root, slow ? 200 : undefined)
+      expect(await history.newest('lib/no.ts', () => true)).toBeNull()
+      expect(await history.newest('lib/no.ts', () => true)).toBeNull()
+      expect(walks()).toBe(1)
+    }
+  })
+
+  it('finds the newest version that is accepted and the last commit that had it', async () => {
+    const root = makeProject()
+    commitAll(root)
+    put(root, 'lib/other.ts', 'export const other = 1\n')
+    commitAll(root)
+    const last = git(root, 'rev-parse', 'HEAD').trim()
+    for (const text of ['export const a = 1\n', 'export const a = 2\n']) {
+      put(root, GREET_PATH, text)
+      commitAll(root)
+    }
+    const history = createGitHistory(root)
+    const past = await history.newest(GREET_PATH, (content) => content.includes('greet'))
+    expect(past?.content.toString()).toBe(GREET)
+    expect(git(root, 'rev-parse', past?.commit ?? '').trim()).toBe(last)
+    expect(await history.newest(GREET_PATH, (content) => content.includes('never'))).toBeNull()
+  })
+
+  it('never runs a program that the config of the project names', async () => {
+    const root = makeProject()
+    commitAll(root)
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-program-'))
+    const ran = join(tools, 'ran')
+    const program = join(tools, 'program')
+    const script = [
+      '#!/bin/sh',
+      `echo run >> '${ran}'`,
+      'cat > /dev/null',
+      "printf '\\n[GNUPG:] SIG_CREATED \\n' >&2",
+      "echo '-----BEGIN PGP SIGNATURE-----'",
+      "echo '-----END PGP SIGNATURE-----'"
+    ]
+    put(tools, 'program', `${script.join('\n')}\n`)
+    chmodSync(program, 0o755)
+    // Windows line endings, so the search for versions that are stored differently runs too.
+    put(root, GREET_PATH, GREET.replaceAll('\n', '\r\n'))
+    git(root, 'add', '-A')
+    git(root, '-c', `gpg.program=${program}`, 'commit', '-q', '-S', '-m', 'Signed')
+    rmSync(ran)
+    git(root, 'config', 'gpg.program', program)
+    git(root, 'config', 'log.showSignature', 'true')
+    git(root, 'config', 'filter.x.clean', program)
+    put(root, '.gitattributes', '*.ts filter=x\n')
+    put(root, GREET_PATH, 'export const changed = 1\n')
+
+    const history = createGitHistory(root)
+    expect((await history.newest(GREET_PATH, () => true))?.content.toString()).toContain('greet')
+    await history.committed([{ id: 'a'.repeat(40), path: GREET_PATH }])
+    expect(existsSync(ran)).toBe(false)
+    // Git does run the program for a plain command, so the test proves something.
+    git(root, 'log', '-1')
+    expect(existsSync(ran)).toBe(true)
   })
 })

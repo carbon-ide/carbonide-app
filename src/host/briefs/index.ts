@@ -31,7 +31,8 @@ import {
   gitOperationInProgress,
   gitPickInProgress,
   gitSignature,
-  type FileVersion
+  type FileVersion,
+  type PastVersion
 } from './git'
 import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type StoredBriefs } from './store'
 
@@ -455,19 +456,24 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (path === oldPath) {
       return symbol !== null && !!old?.symbols.has(symbol)
     }
-    const commit = await history.before(oldPath)
-    if (!commit) {
-      return false
-    }
-    const texts = await history.readAt(commit, [oldPath, path])
-    const [oldText, text] = [texts.get(oldPath), texts.get(path)]
-    const hasSymbol = (file: string, content: string, name: string | null): boolean =>
-      name === null || hashSourceFile(file, content).symbols.has(name)
-    return (
-      oldText !== undefined &&
-      text !== undefined &&
-      hasSymbol(oldPath, oldText, from.symbol) &&
-      hasSymbol(path, text, symbol)
+    const past = await newestWith(oldPath, from.symbol)
+    const content = past && (await history.readAt(past.commit, path))
+    return !!content && (symbol === null || !!versionIn(path, content).hashes?.symbols.has(symbol))
+  }
+
+  function versionOf(path: string, { id, text }: { id: string; text: string }): OldVersion {
+    return { id, hashes: isCode(path) ? hashesOf(path, id, text) : undefined }
+  }
+
+  function versionIn(path: string, content: Buffer): OldVersion {
+    return versionOf(path, { id: fileInputHash(content), text: content.toString('utf8') })
+  }
+
+  /** The newest committed version of a file that has the symbol. Later changes may have removed it. */
+  function newestWith(path: string, symbol: string | null): Promise<PastVersion | null> {
+    return history.newest(
+      path,
+      (content) => symbol === null || !!versionIn(path, content).hashes?.symbols.has(symbol)
     )
   }
 
@@ -528,20 +534,19 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return matches
   }
 
-  /** The newest version of a file from before its briefs lost their code. */
-  async function lastVersion(path: string): Promise<OldVersion | null> {
-    if (!lastSeen.has(path) && isCode(path)) {
-      // The code went away while the project was closed.
-      const commit = await history.before(path)
-      const text = commit ? (await history.readAt(commit, [path])).get(path) : undefined
-      if (text !== undefined) {
-        lastSeen.set(path, { id: fileInputHash(Buffer.from(text)), text })
-      }
+  /** The newest version of a file from before a brief lost its code. */
+  async function lastVersion(path: string, symbol: string | null): Promise<OldVersion | null> {
+    const inMemory = lastSeen.get(path)
+    const last = inMemory && versionOf(path, inMemory)
+    if (last && (symbol === null || last.hashes?.symbols.has(symbol))) {
+      return last
     }
-    const last = lastSeen.get(path)
-    return last
-      ? { id: last.id, hashes: isCode(path) ? hashesOf(path, last.id, last.text) : undefined }
-      : null
+    if (!isCode(path)) {
+      return null
+    }
+    // The code went away while the project was closed.
+    const past = await newestWith(path, symbol)
+    return past && versionIn(path, past.content)
   }
 
   /** Remembers the files that have briefs. A file that just lost code keeps its version from before that. */
@@ -617,7 +622,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       let matches = await matchVersion(from, written, open, (file) => file.id, now)
       if (matches.length === 0) {
         // The code changed after the brief was written. The line still belongs to it, but stays stale.
-        const last = await lastVersion(path)
+        const last = await lastVersion(path, symbol)
         const versions = last ? [last, written] : [written]
         if (last) {
           matches = await matchVersion(from, last, open, () => brief.inputHash, now)

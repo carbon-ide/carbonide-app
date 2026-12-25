@@ -481,6 +481,38 @@ describe('moving briefs', () => {
     })
   }
 
+  for (const committed of [true, false]) {
+    it(`looks past a later change of the file, ${committed ? '' : 'not '}committed`, async () => {
+      const [greet = '', bye = ''] = GREET.split('\n\n')
+      const change = (root: string, text: string, commit = true): void => {
+        put(root, GREET_PATH, text)
+        if (commit) {
+          commitAll(root)
+        }
+      }
+      // The copy was always there, so the deleted function did not move to it.
+      const twins = makeProject({ 'lib/b.ts': `${greet}\n` })
+      writeBriefs(twins, GREET_PATH, GREET_DRAFTS)
+      commitAll(twins)
+      change(twins, bye)
+      change(twins, bye.replace('"bye"', '"see you"'), committed)
+      await open(twins)
+      expect(existsSync(join(twins, briefFile('lib/b.ts')))).toBe(false)
+      expect(read(twins, briefFile(GREET_PATH))).toContain('Says hi')
+
+      // The brief is stale, so only the version right before the rename leads to the new name.
+      const renamed = makeProject()
+      writeBriefs(renamed, GREET_PATH, GREET_DRAFTS)
+      commitAll(renamed)
+      const welcome = CHANGED.replace('greet', 'welcome')
+      change(renamed, CHANGED)
+      change(renamed, welcome)
+      change(renamed, welcome.replace('"bye"', '"see you"'), committed)
+      const index = await open(renamed)
+      expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::welcome:0`]).toEqual({ status: 'stale', line: 'Says hi' })
+    })
+  }
+
   it('moves the brief of a file whose import paths changed with it, and marks it stale', async () => {
     const card = (from: string): string =>
       `import { Button } from "${from}"\nexport function Card() { return Button() }\n`

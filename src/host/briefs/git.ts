@@ -8,9 +8,18 @@ const GIT_TIMEOUT_MS = 30000
 /** Windows limits the length of a command line. */
 const PATHS_PER_COMMAND = 100
 const BLOBS_PER_READ = 100
+/** Changes of one file to look through for code that is gone, and how many of them to read at once. */
+const MAX_FILE_CHANGES = 100
+const CHANGES_PER_READ = 10
 
 /** A version of a file by the hash its briefs have. The path is where the briefs say it is. */
 export type FileVersion = { id: string; path: string }
+
+/** A committed version of a file, and the last commit that still had it. */
+export type PastVersion = { commit: string; content: Buffer }
+
+/** The commits that changed a file, newest first, and what the file was in the ones read so far. */
+type FileChanges = { commits: string[]; contents: Array<Buffer | undefined> }
 
 /** Files and folders git keeps in the git directory until the operation is finished or aborted. */
 const OPERATION_MARKERS = [
@@ -61,7 +70,8 @@ function startGit(
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) {
     delete env[name]
   }
-  return spawn(command, ['-c', 'core.fsmonitor=false', ...args], {
+  // Both settings can make git run a program, and the opened project has its own git config.
+  return spawn(command, ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', ...args], {
     cwd: root,
     env,
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -179,9 +189,9 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
 export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   committed: (versions: Iterable<FileVersion>) => Promise<ReadonlySet<string>>
   read: (ids: Iterable<string>) => Promise<Map<string, string>>
-  /** The last commit before the newest change of a file, or null when git never had the file. */
-  before: (path: string) => Promise<string | null>
-  readAt: (commit: string, paths: readonly string[]) => Promise<Map<string, string>>
+  /** The newest committed version of a file that `accept` takes, or null when there is none. */
+  newest: (path: string, accept: (content: Buffer) => boolean) => Promise<PastVersion | null>
+  readAt: (commit: string, path: string) => Promise<Buffer | null>
 } {
   /** The blobs of versions that git stores under another id than the brief has. */
   const blobs = new Map<string, string>()
@@ -189,6 +199,42 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   let known = new Map<string, boolean>()
   /** The walk ran out of time for this HEAD. Doing it again would hold up every update of the briefs. */
   let walkFailed = false
+  /** Kept for this HEAD, also when git never had the file, because finding that out reads every commit. */
+  let changes = new Map<string, FileChanges>()
+  let changesFailed = false
+
+  /** Forgets what was found for another HEAD. Null when there are no commits. */
+  async function currentHead(): Promise<string | null> {
+    const current = await readLine(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    if (current && current !== head) {
+      head = current
+      known = new Map()
+      walkFailed = false
+      changes = new Map()
+      changesFailed = false
+    }
+    return current
+  }
+
+  async function changesOf(current: string, path: string): Promise<FileChanges> {
+    let found = changes.get(path)
+    if (!found) {
+      found = { commits: [], contents: [] }
+      changes.set(path, found)
+      if (!changesFailed) {
+        const args = ['--literal-pathspecs', 'rev-list', `--max-count=${MAX_FILE_CHANGES}`, current, '--', path]
+        const { code, output } = await runGit(root, args, '', timeoutMs)
+        changesFailed = code !== 0
+        found.commits = changesFailed ? [] : output.toString('utf8').split('\n').filter(Boolean)
+      }
+    }
+    return found
+  }
+
+  async function readAt(commit: string, path: string): Promise<Buffer | null> {
+    const name = `${commit}:./${path}`
+    return (await readBlobs(root, [name])).get(name) ?? null
+  }
 
   return {
     committed: async (versions) => {
@@ -197,14 +243,9 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
       if (wanted.size === 0) {
         return wanted
       }
-      const current = await readLine(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+      const current = await currentHead()
       if (!current) {
         return new Set()
-      }
-      if (current !== head) {
-        head = current
-        known = new Map()
-        walkFailed = false
       }
       const unknown = new Set([...wanted].filter((id) => !known.has(id)))
       // An id that is not in this clone would make the walk go through the whole history for nothing.
@@ -240,25 +281,32 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
         })
       )
     },
-    before: async (path) => {
-      const last = await readLine(root, ['--literal-pathspecs', 'log', '-1', '--format=%H', 'HEAD', '--', path])
-      if (!last) {
+    newest: async (path, accept) => {
+      const current = await currentHead()
+      if (!current) {
         return null
       }
-      const diff = ['diff', '--quiet', '--no-ext-diff', '--no-textconv', 'HEAD', '--', path]
-      const { code } = await runGit(root, ['--literal-pathspecs', ...diff])
-      // The newest change is either not committed yet, or it is the last commit of the file.
-      return code === 1 ? 'HEAD' : `${last}^`
+      const { commits, contents } = await changesOf(current, path)
+      for (const [position, commit] of commits.entries()) {
+        if (position >= contents.length) {
+          const names = commits.slice(position, position + CHANGES_PER_READ).map((id) => `${id}:./${path}`)
+          const read = await readBlobs(root, names)
+          contents.push(...names.map((name) => read.get(name)))
+        }
+        const content = contents[position]
+        if (!content || !accept(content)) {
+          continue
+        }
+        // The change after this version ended it, so it lasted until right before that change.
+        const next = commits[position - 1]
+        const last = next ? `${next}^` : current
+        // After a merge, the change listed next can come from another branch.
+        const lasted = !next || (await readAt(last, path))?.equals(content)
+        return { commit: lasted ? last : commit, content }
+      }
+      return null
     },
-    readAt: async (commit, paths) => {
-      const contents = await readBlobs(root, paths.map((path) => `${commit}:./${path}`))
-      return new Map(
-        paths.flatMap((path): Array<[string, string]> => {
-          const content = contents.get(`${commit}:./${path}`)
-          return content ? [[path, content.toString('utf8')]] : []
-        })
-      )
-    }
+    readAt
   }
 }
 
