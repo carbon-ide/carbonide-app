@@ -256,12 +256,34 @@ export function flushFile(path: string): void {
   }
 }
 
+/** Makes sure the names in a folder are on the disk. A flushed file can still lose its new name in a power cut. */
+export function flushFolder(path: string): void {
+  let fd: number
+  try {
+    fd = openSync(path, 'r')
+  } catch {
+    // Windows cannot open a folder for this.
+    return
+  }
+  try {
+    fsyncSync(fd)
+  } catch (error) {
+    // Some disks do not support this for folders. A disk that failed to write is another matter.
+    if (['EIO', 'ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw error
+    }
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export function writeJson(path: string, value: unknown): void {
   const temp = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`)
     flushFile(temp)
     renameSync(temp, path)
+    flushFolder(dirname(path))
   } catch (error) {
     rmSync(temp, { force: true })
     throw error

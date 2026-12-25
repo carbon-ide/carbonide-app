@@ -25,8 +25,10 @@ import {
   ensureParent,
   exactEntry,
   flushFile,
+  flushFolder,
   hashContent,
   hashFile,
+  isInside,
   isSameFolder,
   pathPresent,
   removeEmptyParents,
@@ -103,6 +105,7 @@ const TEMP_NAME = /^\.carbonide-accept-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{1
 /** Larger files are not combined line by line. The agent's version is used, with a backup. */
 const MAX_MERGE_BYTES = 16 * 1024 * 1024
 const MAX_ATTEMPTS = 20
+const LINK_SIGNATURE = 'link:'
 
 export function startCopyRoot(runDir: string): string {
   return join(runDir, 'start')
@@ -549,7 +552,7 @@ function readProjectFile(run: AcceptRun, file: PlannedFile, plannedDeletions?: S
   }
   const absolute = join(run.root, found.path)
   if (found.kind === 'link') {
-    return { path: found.path, kind: 'link', signature: `link:${readlinkSync(absolute)}` }
+    return { path: found.path, kind: 'link', signature: `${LINK_SIGNATURE}${readlinkSync(absolute)}` }
   }
   const signature = hashFile(absolute)
   if (signature === null) {
@@ -668,7 +671,7 @@ function backUp(
   const source = join(run.root, current.path)
   const read = (path: string): string | null => {
     try {
-      return lstatSync(path).isSymbolicLink() ? `link:${readlinkSync(path)}` : hashFile(path)
+      return lstatSync(path).isSymbolicLink() ? `${LINK_SIGNATURE}${readlinkSync(path)}` : hashFile(path)
     } catch {
       return null
     }
@@ -685,24 +688,32 @@ function backUp(
       if (setIsBlocked(run.backupRoot, name)) {
         continue
       }
-      ensureParent(dest)
       if (current.kind === 'link') {
-        symlinkSync(readlinkSync(source), dest)
+        ensureParent(dest)
+        symlinkSync((current.signature ?? '').slice(LINK_SIGNATURE.length), dest)
       } else {
         // An interruption must not leave half a copy among the backups, so it is made inside the run's own folder.
         const copy = join(run.runDir, 'accept-backup')
+        const { mode } = lstatSync(source)
         copyFile(source, copy)
+        // The project file can be back to its earlier content by now, so only the copy itself shows what was saved.
+        // Some disks ignore the mode of the copy, so the one of the project file is used.
+        if (hashFile(copy, mode) !== current.signature) {
+          rmSync(copy, { force: true })
+          return 'changed'
+        }
         flushFile(copy)
+        ensureParent(dest)
         renameSync(copy, dest)
-      }
-      const kept = read(dest)
-      if (kept !== current.signature && readProjectFile(run, file).signature !== current.signature) {
-        rmSync(dest, { force: true })
-        return 'changed'
       }
     }
     if (state.backups.some((backup) => backup.file === name)) {
       return 'known'
+    }
+    // The project file is replaced next, so the names of the backup and of its new folders must be on the disk too.
+    const runsDir = dirname(dirname(run.backupRoot))
+    for (let folder = dirname(dest); isInside(runsDir, folder); folder = dirname(folder)) {
+      flushFolder(folder)
     }
     state.backups.push({ path: file.path, file: name, told: false })
     return 'new'

@@ -458,6 +458,57 @@ describe('a file that changes while accept runs', () => {
     }
   })
 
+  it('backs up the replaced content when the file changes only while it is copied', () => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    writeFileSync(join(project, 'a.txt'), 'other\n')
+    stopRun(run)
+    const copy = join(run.runsDir, run.id, 'accept-backup')
+    let changes = 0
+    disk.before = (path, operation) => {
+      if (changes === 0 && operation === 'copyFileSync' && path.startsWith(join(run.runsDir, run.id, '.carbonide-copy-'))) {
+        changes += 1
+        writeFileSync(join(project, 'a.txt'), 'between\n')
+      } else if (changes === 1 && operation === 'renameSync' && path === copy) {
+        changes += 1
+        writeFileSync(join(project, 'a.txt'), 'other\n')
+      }
+    }
+    accept(run, project)
+    expect(changes).toBe(2)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
+    expect(backupsOf(run)).toEqual(['other\n'])
+  })
+
+  // Only Linux can say which file or folder a descriptor belongs to.
+  it.runIf(process.platform === 'linux')('has the backup and its folders on the disk before it replaces the file', () => {
+    const project = newProject({ 'lib/a.txt': START, 'lib/link.txt': START })
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'lib/a.txt': 'agent\n', 'lib/link.txt': 'agent\n' })
+    writeFileSync(join(project, 'lib/a.txt'), 'other\n')
+    stopRun(run)
+    rmSync(join(project, 'lib/link.txt'))
+    symlinkSync('a.txt', join(project, 'lib/link.txt'))
+    const backups = join(run.runsDir, 'backups', run.id, '1/lib')
+    let unsaved: string[] = []
+    let replaced = 0
+    disk.before = (path, operation) => {
+      if (path.startsWith(backups) && ['renameSync', 'symlinkSync'].includes(operation)) {
+        unsaved = ['1/lib', '1', '.', '..', '../..'].map((folder) => join(run.runsDir, 'backups', run.id, folder))
+      } else if (operation === 'fsyncSync') {
+        const flushed = readlinkSync(`/proc/self/fd/${path}`)
+        unsaved = unsaved.filter((folder) => folder !== flushed)
+      } else if (operation === 'renameSync' && path.startsWith(join(project, 'lib'))) {
+        replaced += 1
+        expect(unsaved).toEqual([])
+        expect(readdirSync(backups)).toHaveLength(replaced)
+      }
+    }
+    accept(run, project)
+    expect(replaced).toBe(2)
+  })
+
   it('stops when a file never stops changing', () => {
     const project = newProject({ 'a.txt': START })
     const run = startRun(project)
