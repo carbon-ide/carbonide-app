@@ -13,6 +13,7 @@ import {
 } from '../shared/ipc'
 import { FAKE_CAPABILITIES } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
+import { createCodexAdapter } from './adapters/codex'
 import { createCursorAdapter } from './adapters/cursor'
 import { createFakeAdapter } from './adapters/fake'
 import { handleAdapterRequest } from './adapters/requests'
@@ -127,6 +128,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             modulePath: harnessChildPath
           })
         : createFakeAdapter(),
+      createCodexAdapter(),
       createCursorAdapter()
     ]
   })

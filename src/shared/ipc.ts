@@ -10,6 +10,8 @@ import type {
 } from './agent-runs'
 import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
 import type {
+  AdapterAttachment,
+  AdapterControl,
   AdapterDescriptor,
   AdapterEvent,
   AdapterProvider,
@@ -18,11 +20,12 @@ import type {
   PermissionDecision
 } from './adapters'
 import {
-  isAdapterAttachments,
+  isAdapterControl,
   isAdapterDescriptor,
   isAdapterEvent,
   isAdapterMcpServers,
   isAdapterProvider,
+  isAdapterTurnOptions,
   isPermissionDecision,
   isPermissionMode
 } from './adapters'
@@ -183,25 +186,16 @@ export type HostRequest =
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
   | { id: string; type: 'adapter.list' }
+  | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
+  | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
   | {
       id: string
-      type: 'adapter.start'
-      provider: AdapterProvider
-      cwd: string
-      prompt: string
-      permissionMode: AdapterStartRequest['permissionMode']
-      model?: string
-      attachments?: AdapterStartRequest['attachments']
-      mcpServers?: AdapterStartRequest['mcpServers']
-    }
-  | {
-      id: string
-      type: 'adapter.resume'
+      type: 'adapter.steer'
       sessionId: string
-      prompt: string
-      attachments?: AdapterResumeRequest['attachments']
+      text: string
+      attachments?: AdapterAttachment[]
     }
-  | { id: string; type: 'adapter.steer'; sessionId: string; text: string }
+  | { id: string; type: 'adapter.control'; sessionId: string; control: AdapterControl }
   | { id: string; type: 'adapter.cancel'; sessionId: string }
   | {
       id: string
@@ -232,6 +226,7 @@ export type HostResponse =
   | { id: string; type: 'adapter.cancelled' }
   | { id: string; type: 'adapter.answered' }
   | { id: string; type: 'adapter.steered' }
+  | { id: string; type: 'adapter.controlled' }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
@@ -321,8 +316,7 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       request.cwd.length > 0 &&
       typeof request.prompt === 'string' &&
       isPermissionMode(request.permissionMode) &&
-      (request.model === undefined || typeof request.model === 'string') &&
-      (request.attachments === undefined || isAdapterAttachments(request.attachments)) &&
+      isAdapterTurnOptions(request) &&
       (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers))
     )
   }
@@ -331,11 +325,19 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 &&
       typeof request.prompt === 'string' &&
-      (request.attachments === undefined || isAdapterAttachments(request.attachments))
+      isAdapterTurnOptions(request)
     )
   }
   if (request.type === 'adapter.steer') {
-    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && typeof request.text === 'string'
+    return (
+      typeof request.sessionId === 'string' &&
+      request.sessionId.length > 0 &&
+      typeof request.text === 'string' &&
+      isAdapterTurnOptions({ attachments: request.attachments })
+    )
+  }
+  if (request.type === 'adapter.control') {
+    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && isAdapterControl(request.control)
   }
   if (request.type === 'adapter.cancel') {
     return typeof request.sessionId === 'string' && request.sessionId.length > 0

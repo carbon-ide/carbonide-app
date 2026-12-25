@@ -123,7 +123,7 @@ function envHasLogin(provider: VendorProvider, env: NodeJS.ProcessEnv): boolean 
   })
 }
 
-function envForVendor(provider: VendorProvider, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function envForVendor(provider: VendorProvider, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const otherKeys = new Set(
     Object.entries(VENDOR_ENV_KEYS)
       .filter(([vendor]) => vendor !== provider)
