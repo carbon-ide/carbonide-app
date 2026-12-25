@@ -112,12 +112,17 @@ function mergeText(
   return { text: text.join(''), replaced }
 }
 
-/** How many lines differ between two texts, or null when they differ too much to count. */
-export function countChangedLines(from: Buffer, to: Buffer): number | null {
-  const changes = findChanges(splitLines(from.toString('utf8')), splitLines(to.toString('utf8')))
-  const count = changes.reduce((total, change) => total + change.end - change.start + change.lines.length, 0)
+/**
+ * How many lines were added, and how many differ in total, or null when the texts differ too much to count. Line endings
+ * do not count, because git or an editor can convert all of them.
+ */
+export function countChangedLines(from: Buffer, to: Buffer): { added: number; total: number } | null {
+  const lines = (content: Buffer): string[] => splitLines(content.toString('utf8').replaceAll('\r\n', '\n'))
+  const changes = findChanges(lines(from), lines(to))
+  const added = changes.reduce((sum, change) => sum + change.lines.length, 0)
+  const total = changes.reduce((sum, change) => sum + change.end - change.start, added)
   const onlyOneSide = changes.every((change) => change.start === change.end || change.lines.length === 0)
-  return count > MAX_EDITS && !onlyOneSide ? null : count
+  return total > MAX_EDITS && !onlyOneSide ? null : { added, total }
 }
 
 /** `push(...lines)` passes every line as an argument, which overflows the stack for a large file. */

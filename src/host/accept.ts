@@ -332,8 +332,8 @@ function progressOf(run: AcceptRun, file: PlannedFile, current: ProjectFile, con
 }
 
 /**
- * Compares a file that changed after it was applied with the starting file and the agent's version. Other edits count
- * the same against both, so the difference shows how much of the agent's edit is left.
+ * Compares a file that changed after it was applied with the starting file and the agent's version. Being closer to one
+ * of them proves nothing, because git can put back a version from before uncommitted changes that the agent replaced.
  */
 function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile): Progress {
   if (file.agent === null || current.kind !== 'file') {
@@ -363,15 +363,16 @@ function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile):
   const edit = countChangedLines(start, agent)
   const fromStart = countChangedLines(start, open)
   const fromAgent = countChangedLines(agent, open)
-  if (edit === null || fromStart === null || fromAgent === null) {
+  if (edit === null || fromStart === null || fromAgent === null || edit.total === 0) {
     return 'unclear'
   }
-  const left = fromStart - fromAgent
-  if (left > 0) {
+  // The counts only add up when every line the agent added is still there. An edit that only removed lines leaves
+  // nothing to find, and an older version of those lines can be back.
+  if (edit.added > 0 && fromStart.total === edit.total + fromAgent.total) {
     return 'applied'
   }
   // Only a file without any of the agent's edit can be combined again without inserting some of it twice.
-  return left === -edit && startHash !== undefined ? 'open' : 'unclear'
+  return startHash !== undefined && fromAgent.total === edit.total + fromStart.total ? 'open' : 'unclear'
 }
 
 function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, before: string | null): void {

@@ -191,8 +191,7 @@ describe('an interrupted accept', () => {
   it.each([
     ['at the top of the file, on the next Accept', 'import x', 'import y', false],
     ['at the top of the file, on the next launch', 'import x', 'import y', true],
-    ['right after the inserted code', 'function b', 'function renamed', false],
-    ['inside the inserted code', 'function added', 'function renamed', false]
+    ['right after the inserted code', 'function b', 'function renamed', false]
   ])('does not insert code twice after an edit %s', (_label, from, to, restart) => {
     const run = prepareHalfApplied()
     const edited = WITH_ADDED.replace(from, to)
@@ -202,6 +201,17 @@ describe('an interrupted accept', () => {
     } else {
       expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
     }
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': edited, 'last.txt': 'agent\n' })
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('asks after an edit inside the inserted code, and does not insert it twice', () => {
+    const run = prepareHalfApplied()
+    const edited = WITH_ADDED.replace('function added', 'function renamed')
+    writeFileSync(join(run.project, 'code.ts'), edited)
+    const asked = run.host.accept(run.id, run.project)
+    expect(asked.ok ? '' : asked.error).toContain('still in code.ts')
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
     expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': edited, 'last.txt': 'agent\n' })
     expect(backupsOf(run)).toEqual([])
   })
@@ -231,6 +241,36 @@ describe('an interrupted accept', () => {
     expect(readFileSync(join(project, 'code.ts'), 'utf8')).toBe(CODE)
     expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
     expect(readFileSync(join(project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  it.each([
+    { label: 'replaced the uncommitted lines', committed: [], started: ['1', '2', '3', '4', '5'], agent: ['x', 'y'] },
+    { label: 'removed a line with an uncommitted change', committed: ['old'], started: ['new'], agent: [] }
+  ])('asks when the agent $label and git put back the version from before them', ({ committed, started, agent }) => {
+    const code = (middle: string[]): string => ['first', ...middle, 'last', ''].join('\n')
+    const project = newProject({ 'a.txt': code(committed), 'z-last.txt': 'start\n' }, { git: true })
+    writeFileSync(join(project, 'a.txt'), code(started))
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': code(agent), 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'z-last.txt')
+    git(project, ['checkout', '.'])
+    const asked = run.host.accept(run.id, project)
+    expect(asked.ok ? '' : asked.error).toContain('still in a.txt')
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(code(committed))
+    expect(readFileSync(join(run.cwd, 'a.txt'), 'utf8')).toBe(code(agent))
+  })
+
+  it('combines a file again that was put back with other line endings', () => {
+    const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
+    const run = { ...startRun(project), project }
+    const shorter = text().replace('two\n', '')
+    writeFiles(run.cwd, { 'a.txt': shorter, 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'z-last.txt')
+    writeFileSync(join(project, 'a.txt'), text().replaceAll('\n', '\r\n'))
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(shorter.replaceAll('\n', '\r\n'))
   })
 
   function change(root: string, files: Record<string, string | null>): void {
