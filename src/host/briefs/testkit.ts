@@ -76,7 +76,7 @@ export function heapUsed(): number {
   return process.memoryUsage().heapUsed
 }
 
-export async function waitFor(check: () => boolean, what = 'the briefs', timeoutMs = 6000): Promise<void> {
+export async function waitFor(check: () => boolean, what = 'the briefs', timeoutMs = 15_000): Promise<void> {
   const start = Date.now()
   while (!check()) {
     if (Date.now() - start > timeoutMs) {

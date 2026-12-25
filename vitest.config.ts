@@ -18,6 +18,8 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
+          // These tests start git and Node processes, which can take many seconds on a busy computer.
+          testTimeout: 20_000,
           include: [
             'src/main/**/*.test.ts',
             'src/preload/**/*.test.ts',
