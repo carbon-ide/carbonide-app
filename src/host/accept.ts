@@ -17,7 +17,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
-import { canMergeLines, countChangedLines, mergeLines } from './merge'
+import { canMergeLines, countChangedLines, mayHoldAddedLines, mergeLines } from './merge'
 import {
   canonicalPath,
   caseInsensitiveMatch,
@@ -371,8 +371,15 @@ function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile):
   if (edit.added > 0 && fromStart.total === edit.total + fromAgent.total) {
     return 'applied'
   }
-  // Only a file without any of the agent's edit can be combined again without inserting some of it twice.
-  return startHash !== undefined && fromAgent.total === edit.total + fromStart.total ? 'open' : 'unclear'
+  // Only a file without any of the agent's edit can be combined again without inserting some of it twice. The counts
+  // compare lines in order, so they miss lines that were moved. Different lines in the same place can be a file that
+  // was put back, or the agent's lines rewritten, and those must not be replaced.
+  const wasPutBack =
+    startHash !== undefined &&
+    fromAgent.total === edit.total + fromStart.total &&
+    !mayHoldAddedLines(start, agent, open) &&
+    !mergeLines(start, agent, open).replaced
+  return wasPutBack ? 'open' : 'unclear'
 }
 
 function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, before: string | null): void {

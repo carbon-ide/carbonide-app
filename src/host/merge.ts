@@ -125,6 +125,40 @@ export function countChangedLines(from: Buffer, to: Buffer): { added: number; to
   return total > MAX_EDITS && !onlyOneSide ? null : { added, total }
 }
 
+/**
+ * True unless it is certain that `current` has none of the lines the agent added, wherever they were moved to. Lines
+ * also count when only their indentation differs, because moved code is often indented again.
+ */
+export function mayHoldAddedLines(start: Buffer, agent: Buffer, current: Buffer): boolean {
+  const [startLines, agentLines, currentLines] = [start, agent, current].map((content) =>
+    splitLines(content.toString('utf8')).map((line) => line.replace(/\r?\n$/, ''))
+  ) as [string[], string[], string[]]
+  const added = findChanges(startLines, agentLines).flatMap((change) => change.lines)
+  const hasMore = (more: string[], less: string[], lines: string[]): ((line: string) => boolean) => {
+    const wanted = new Map(lines.map((line) => [line, 0]))
+    const count = (list: string[], step: number): void => {
+      for (const line of list) {
+        const seen = wanted.get(line)
+        if (seen !== undefined) {
+          wanted.set(line, seen + step)
+        }
+      }
+    }
+    count(more, 1)
+    count(less, -1)
+    return (line) => wanted.get(line)! > 0
+  }
+  // A line that the agent only moved is in the starting file just as often, so counting it proves nothing.
+  if (!added.every(hasMore(agentLines, startLines, added))) {
+    return true
+  }
+  const trim = (lines: string[]): string[] => lines.map((line) => line.trim())
+  return (
+    added.some(hasMore(currentLines, startLines, added)) ||
+    trim(added).some(hasMore(trim(currentLines), trim(startLines), trim(added)))
+  )
+}
+
 /** `push(...lines)` passes every line as an argument, which overflows the stack for a large file. */
 function append(target: string[], lines: string[], from = 0, to = lines.length): void {
   for (let index = from; index < to; index += 1) {

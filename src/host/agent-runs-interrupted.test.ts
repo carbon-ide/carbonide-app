@@ -291,6 +291,30 @@ describe('an interrupted accept', () => {
       agent: text({ 2: 'agent', 5: 'agent' }),
       later: text({ 2: 'agent' })
     },
+    {
+      label: 'the added lines were moved',
+      path: 'a.txt',
+      agent: text({ 1: 'one\nadded 1\nadded 2' }),
+      later: text({ 6: 'six\nadded 1\nadded 2' })
+    },
+    {
+      label: 'the added lines were moved and indented',
+      path: 'a.txt',
+      agent: text({ 1: 'one\nadded 1\nadded 2' }),
+      later: text({ 6: 'six\n  added 1\n  added 2' })
+    },
+    {
+      label: 'the added line was rewritten',
+      path: 'a.txt',
+      agent: text({ 1: 'one\nadded' }),
+      later: text({ 1: 'one\nrewritten' })
+    },
+    {
+      label: 'lines around the ones the agent moved were moved too',
+      path: 'a.txt',
+      agent: 'one\nfour\ntwo\nthree\nfive\nsix\n',
+      later: 'two\nthree\none\nfour\nfive\nsix\n'
+    },
     { label: 'an image was replaced', path: 'a.txt', agent: 'agent\0', later: 'later\0' },
     { label: 'a new file was written again', path: 'new.txt', agent: 'agent\n', later: 'later\n' },
     { label: 'the file was deleted', path: 'a.txt', agent: text({ 2: 'agent' }), later: null },
