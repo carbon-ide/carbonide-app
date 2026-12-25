@@ -6,10 +6,11 @@ export type RestrictingRules = { deny?: string[]; ask?: string[] }
 
 export type ProjectRestrictions = {
   rules: RestrictingRules
-  /** Settings files that exist but could not be used, so any rules in them are missing from `rules`. */
+  /** Settings files that exist but could not be used in full, so rules in them can be missing from `rules`. */
   unusable: string[]
 }
 
+const RULE_KINDS = ['deny', 'ask'] as const
 const LOCAL_SETTINGS = '.claude/settings.local.json'
 const SETTINGS_FILES = ['.claude/settings.json', LOCAL_SETTINGS] as const
 /** A file rule whose path starts at the folder of the settings that define it. Two slashes mean the filesystem root. */
@@ -88,6 +89,10 @@ function isMissing(path: string): boolean {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** The file's permission settings, or null when the file exists but cannot be used. A link may not leave `root`. */
 function readPermissions(root: string, path: string): Record<string, unknown> | null {
   if (isMissing(path)) {
@@ -95,8 +100,12 @@ function readPermissions(root: string, path: string): Record<string, unknown> | 
   }
   try {
     // Windows PowerShell saves UTF-8 with a byte order mark, which Claude accepts and JSON.parse does not.
-    const settings = JSON.parse(readBoundedFile(root, path)?.text.replace(/^\uFEFF/, '') ?? 'null')
-    return settings && typeof settings === 'object' ? (settings.permissions ?? {}) : null
+    const settings: unknown = JSON.parse(readBoundedFile(root, path)?.text.replace(/^\uFEFF/, '') ?? 'null')
+    if (!isRecord(settings)) {
+      return null
+    }
+    const { permissions = {} } = settings
+    return isRecord(permissions) ? permissions : null
   } catch {
     return null
   }
@@ -114,13 +123,14 @@ export function projectRestrictions(
   const unusable: string[] = []
   const sources = settingsFiles(folder, platform).map(({ root, path }) => {
     const permissions = readPermissions(root, path)
-    if (!permissions) {
+    // When only one list has the wrong type, the file is reported and its other list still applies.
+    if (!permissions || RULE_KINDS.some((kind) => kind in permissions && !Array.isArray(permissions[kind]))) {
       unusable.push(path)
     }
     return permissions ?? {}
   })
   const rules: RestrictingRules = {}
-  for (const kind of ['deny', 'ask'] as const) {
+  for (const kind of RULE_KINDS) {
     const listed = sources
       .map((source) => (Array.isArray(source[kind]) ? (source[kind] as unknown[]) : []))
       .map((list) => list.filter((rule): rule is string => typeof rule === 'string'))

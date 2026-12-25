@@ -104,6 +104,21 @@ describe('projectRestrictions', () => {
     expect(projectRestrictions(cwd).rules).toEqual({ deny: joined, ask: joined })
   })
 
+  it.each([
+    [{ permissions: { deny: 'Read(./.env)', ask: ['WebFetch'] } }, { ask: ['WebFetch'] }],
+    [{ permissions: { deny: ['WebFetch'], ask: null } }, { deny: ['WebFetch'] }],
+    [{ permissions: 'Read(./.env)' }, {}],
+    [{ permissions: ['Read(./.env)'] }, {}],
+    [{ permissions: null }, {}],
+    [[], {}]
+  ])('reports a settings file with a value of the wrong type: %j', (settings, rules) => {
+    const cwd = folder()
+    const path = join(cwd, '.claude/settings.json')
+    mkdirSync(dirname(path))
+    writeFileSync(path, JSON.stringify(settings))
+    expect(projectRestrictions(cwd)).toEqual({ rules, unusable: [path] })
+  })
+
   it('does not report settings files that are missing or empty', () => {
     const cwd = folder()
     expect(projectRestrictions(cwd)).toEqual({ rules: {}, unusable: [] })

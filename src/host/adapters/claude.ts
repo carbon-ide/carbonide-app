@@ -312,7 +312,7 @@ export function createClaudeAdapter(
       emit({
         type: 'warning',
         sessionId,
-        message: `${file} could not be read, so its deny and ask rules do not apply to this session.`
+        message: `${file} could not be used in full, so some or all of its deny and ask rules do not apply to this session.`
       })
     }
     const settings: Exclude<Options['settings'], string | undefined> = {
