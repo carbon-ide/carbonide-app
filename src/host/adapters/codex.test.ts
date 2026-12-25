@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   isAdapterDescriptor,
   isAdapterEvent,
@@ -82,7 +82,9 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
     return started.sessionId
   }
 
-  return { cwd, host, events, until, waitFor, sent, params, text, start }
+  const releaseOutput = (): void => writeFileSync(`${log}.release`, '')
+
+  return { cwd, host, events, until, waitFor, sent, params, text, start, releaseOutput }
 }
 
 describe('createCodexAdapter sessions', () => {
@@ -440,6 +442,55 @@ describe('createCodexAdapter capabilities', () => {
     await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
     expect(codex.rollbacks()).toBe(2)
   })
+
+  async function cancelRewind(codex: Awaited<ReturnType<typeof threeTurns>>) {
+    const rewinding = codex.rewind(1)
+    await codex.until(() => codex.rollbacks() === 1)
+    codex.host.cancel(codex.sessionId)
+    return rewinding
+  }
+
+  it('waits for a cancelled rewind that Codex is still applying', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'late' })
+    await expect(cancelRewind(codex)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('did not confirm the rewind')
+    })
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    expect(codex.rollbacks()).toBe(1)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'kills a Codex process that ignores SIGTERM after a cancelled rewind',
+    async () => {
+      const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'stubborn' })
+      await expect(cancelRewind(codex)).resolves.toMatchObject({
+        ok: false,
+        error: expect.stringContaining('It will not drop more turns.')
+      })
+      expect(codex.sent()).toContainEqual({ signal: 'SIGTERM' })
+      await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+      expect(codex.rollbacks()).toBe(2)
+    },
+    15_000
+  )
+
+  it('stops waiting for a Codex process that outlives the signals, and refuses rewinds until it is gone', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'orphan' })
+    await expect(cancelRewind(codex)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('is still stopping')
+    })
+    await expect(codex.rewind(1)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('still stopping after the earlier rewind')
+    })
+    expect(codex.rollbacks()).toBe(1)
+
+    codex.releaseOutput()
+    await vi.waitFor(async () => expect(await codex.rewind(1)).toEqual({ ok: true }), { timeout: 4000 })
+    expect(codex.rollbacks()).toBe(2)
+  }, 15_000)
 
   it('refuses to rewind when Codex cannot list the turns', async () => {
     const codex = await threeTurns({ FAKE_CODEX_REJECT: 'thread/read' })

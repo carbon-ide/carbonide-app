@@ -1,7 +1,12 @@
 // A stand-in for `codex app-server`. Tests run it as a real child process over stdio.
 // FAKE_CODEX_LOG receives every client message, one JSON object per line, after a first line with the process cwd.
 // The text of a turn picks what it does.
-// FAKE_CODEX_LOSE_ROLLBACK stops the first rollback 'before' or 'after' it is applied, without a reply.
+// FAKE_CODEX_LOSE_ROLLBACK never answers the first rollback. The process
+//   'before' or 'after': exits before or after it applies the rollback.
+//   'late': keeps running, and applies the rollback shortly after its input closes.
+//   'stubborn': keeps running and ignores SIGTERM. It never applies the rollback.
+//   'orphan': leaves a child that holds the output open until the file FAKE_CODEX_LOG.release exists.
+import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -11,6 +16,7 @@ const HISTORY = `${FAKE_CODEX_LOG}.turns`
 const LOST = `${FAKE_CODEX_LOG}.lost`
 const THREAD = 'thread-1'
 const CHILD = 'thread-child'
+const NO_REPLY = Symbol('no reply')
 const waiting = new Map()
 let handshake = 'none'
 let nextServerId = 0
@@ -34,11 +40,39 @@ function ask(method, params) {
 const history = () => (existsSync(HISTORY) ? JSON.parse(readFileSync(HISTORY, 'utf8')) : [])
 const saveHistory = (ids) => FAKE_CODEX_LOG && writeFileSync(HISTORY, JSON.stringify(ids))
 
+let onInputEnd = () => process.exit(0)
+
+// Gives up after 30 seconds, so a failed test leaves no process behind.
+const HOLD_OUTPUT = `
+  const release = process.argv[1]
+  const started = Date.now()
+  setInterval(() => {
+    if (require('node:fs').existsSync(release) || Date.now() - started > 30000) process.exit(0)
+  }, 20)`
+
 function rollback({ numTurns }) {
   const lose = existsSync(LOST) ? undefined : FAKE_CODEX_LOSE_ROLLBACK
+  const apply = () => saveHistory(history().slice(0, -numTurns))
   if (lose) writeFileSync(LOST, '')
   if (lose === 'before') process.exit(3)
-  saveHistory(history().slice(0, -numTurns))
+  if (lose === 'late') {
+    onInputEnd = () =>
+      setTimeout(() => {
+        apply()
+        process.exit(0)
+      }, 300)
+    return NO_REPLY
+  }
+  if (lose === 'stubborn') {
+    process.on('SIGTERM', () => log({ signal: 'SIGTERM' }))
+    onInputEnd = () => setTimeout(() => process.exit(0), 30_000)
+    return NO_REPLY
+  }
+  if (lose === 'orphan') {
+    spawn(process.execPath, ['-e', HOLD_OUTPUT, `${FAKE_CODEX_LOG}.release`], { stdio: ['ignore', 'inherit', 'ignore'] })
+    return NO_REPLY
+  }
+  apply()
   if (lose === 'after') process.exit(3)
   return { thread: { id: THREAD } }
 }
@@ -245,11 +279,12 @@ function receive(message) {
     return
   }
   const method = methods[message.method]
-  send(
-    method
-      ? { id: message.id, result: method(message.params) }
-      : { id: message.id, error: { code: -32601, message: 'Unknown method' } }
-  )
+  if (!method) {
+    send({ id: message.id, error: { code: -32601, message: 'Unknown method' } })
+    return
+  }
+  const result = method(message.params)
+  if (result !== NO_REPLY) send({ id: message.id, result })
 }
 
 log({ cwd: process.cwd() })
@@ -261,4 +296,4 @@ process.stdin.on('data', (chunk) => {
   buffer = lines.pop()
   for (const line of lines) receive(JSON.parse(line))
 })
-process.stdin.on('end', () => process.exit(0))
+process.stdin.on('end', () => onInputEnd())

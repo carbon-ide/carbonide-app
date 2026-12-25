@@ -3,6 +3,8 @@ import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
 
 const REQUEST_TIMEOUT_MS = 30_000
 const EXIT_GRACE_MS = 2000
+/** Long enough for close to have sent both signals. */
+const EXIT_WAIT_MS = EXIT_GRACE_MS * 2 + 1000
 const METHOD_NOT_FOUND = -32601
 
 export type CodexLaunch = {
@@ -25,8 +27,13 @@ export type CodexConnection = {
   respond: (id: RpcId, result: unknown) => void
   refuse: (id: RpcId, message: string) => void
   close: () => void
-  /** Resolves once the process is gone and can no longer change a thread. */
+  /**
+   * Resolves once every process holding the output is gone and can no longer change a thread.
+   * This may never happen: on Windows the signals end only the npm shim, not the Codex process below it.
+   */
   exited: Promise<void>
+  /** Closes the connection and waits a limited time for `exited`. Returns whether it happened. */
+  closeAndWait: () => Promise<boolean>
 }
 
 export class CodexMissingError extends Error {}
@@ -106,6 +113,17 @@ export async function connectCodex(
     ]
     timers.forEach((timer) => timer.unref?.())
     child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
+  }
+
+  async function closeAndWait(): Promise<boolean> {
+    close()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), EXIT_WAIT_MS)
+    })
+    const gone = await Promise.race([processExited.then(() => true), timedOut])
+    clearTimeout(timer)
+    return gone
   }
 
   function exited(error: Error): void {
@@ -216,6 +234,7 @@ export async function connectCodex(
     respond: (id, result) => write({ id, result }),
     refuse: (id, message) => write({ id, error: { code: METHOD_NOT_FOUND, message } }),
     close,
-    exited: processExited
+    exited: processExited,
+    closeAndWait
   }
 }

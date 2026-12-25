@@ -111,8 +111,11 @@ type NotificationParams = {
   rateLimits?: CodexRateLimits
 }
 
-/** `firstDropped` is the oldest turn the rewind removes. `kept` is how many turns come before it. */
-type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number }
+/**
+ * `firstDropped` is the oldest turn the rewind removes. `kept` is how many turns come before it.
+ * `stopping` is set while the Codex process that got the rewind may still apply it.
+ */
+type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; stopping: boolean }
 
 type StoredThread = { threadId: string; planned: boolean; unconfirmedRewind?: UnconfirmedRewind }
 
@@ -589,6 +592,9 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     turns: number
   ): Promise<void> {
     const { threadId, planned, unconfirmedRewind: earlier } = stored
+    if (earlier?.stopping) {
+      throw new Error('Codex is still stopping after the earlier rewind. Wait a moment, then rewind again.')
+    }
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,
       includeTurns: true
@@ -609,7 +615,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     if (firstDropped === undefined) {
       throw new Error('Codex did not list any turns to rewind.')
     }
-    threads.set(sessionId, { threadId, planned, unconfirmedRewind: { turns, firstDropped, kept } })
+    const unconfirmedRewind: UnconfirmedRewind = { turns, firstDropped, kept, stopping: false }
+    threads.set(sessionId, { threadId, planned, unconfirmedRewind })
     try {
       await connection.request('thread/rollback', { threadId, numTurns: turns })
     } catch (error) {
@@ -617,8 +624,15 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         throw error
       }
       // A process that is still stopping could apply the rewind after the next one checks for it.
-      connection.close()
-      await connection.exited
+      if (!(await connection.closeAndWait())) {
+        unconfirmedRewind.stopping = true
+        void connection.exited.then(() => {
+          unconfirmedRewind.stopping = false
+        })
+        throw new Error(
+          'Codex did not confirm the rewind and is still stopping. Wait a moment, then send the same rewind again.'
+        )
+      }
       throw new Error(
         'Codex did not confirm the rewind. Send the same rewind again to finish it. It will not drop more turns.'
       )
