@@ -90,6 +90,7 @@ function finish(run: StartedRun & { project: string }, unchanged: Record<string,
 describe('an interrupted accept', () => {
   afterEach(() => {
     disk.before = null
+    disk.resolve = null
   })
 
   it('ends with the same files and backups when it stops before, during or after any write', () => {
@@ -802,6 +803,36 @@ describe('an interrupted accept', () => {
       expect(host.discard(run.id)).toEqual({ ok: true, run: null })
       expect(backupsOf(run).sort()).toEqual(REPLACED)
     })
+  })
+
+  /** Fails every read of one path, such as a file that another program has open on Windows. */
+  function failRead(failing: string): void {
+    disk.resolve = (path) => {
+      if (path === failing) {
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      }
+      return path
+    }
+  }
+
+  it('asks for a restart first when the saved Accept is only busy, and finishes it then', () => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    const statePath = join(run.runsDir, run.id, 'accept.json')
+    failRead(statePath)
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    disk.resolve = null
+    expect(host.list()).toMatchObject([{ settled: null, acceptUnreadable: true }])
+    expect(host.list()[0]?.warning).toContain('Restart Carbonide first')
+    const accepted = host.accept(run.id, run.project)
+    expect(accepted.ok ? '' : accepted.error).toContain('Restart Carbonide first')
+
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([{ settled: 'accepted' }])
+    expect(readTree(run.project)).toEqual(FINISHED)
+
+    const damaged = prepare()
+    writeFileSync(join(damaged.runsDir, damaged.id, 'accept.json'), 'damaged')
+    expect(createAgentRunHost({ runsDir: damaged.runsDir }).list()[0]?.warning).not.toContain('Restart')
   })
 
   it('discards a run at once when its saved Accept cannot be read and there are no backups', () => {

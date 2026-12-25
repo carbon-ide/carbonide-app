@@ -119,8 +119,8 @@ type RunRecord = {
   /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
   applying: boolean
   accept: AcceptState | null
-  /** The saved Accept cannot be read, so `accept` has only the backups that were found on the disk. */
-  acceptUnreadable: boolean
+  /** Why the saved Accept cannot be used. `accept` then has only the backups that were found on the disk. */
+  acceptUnreadable: keyof typeof ACCEPT_UNREADABLE | null
 }
 
 type TreeWalk = {
@@ -130,8 +130,12 @@ type TreeWalk = {
 
 const META_NAME = 'run.json'
 const BACKUPS_NAME = 'backups'
-const ACCEPT_UNREADABLE =
-  'The saved state of the Accept for this run cannot be read, so the open project can have some of the edits already. Check the project, then discard the run.'
+const ACCEPT_UNREADABLE = {
+  damaged:
+    'The saved state of the Accept for this run cannot be read, so the open project can have some of the edits already. Check the project, then discard the run.',
+  unreadable:
+    'The saved state of the Accept for this run cannot be read right now, so the open project can have some of the edits already. Restart Carbonide first to try again. If you still see this message, check the project, then discard the run.'
+}
 const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
 const SKIPPED_PATHS_PREFIX = 'These paths were left out of the isolated copy:'
@@ -1350,7 +1354,7 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
         : null,
       applying: raw.applying === true,
       accept: null,
-      acceptUnreadable: false
+      acceptUnreadable: null
     }
   } catch {
     return null
@@ -1432,7 +1436,7 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
   } else if (record.settled === 'discarded') {
     warning = `This run was discarded.${copyText}`
   } else if (record.acceptUnreadable) {
-    warning = mergeWarning(warning, ACCEPT_UNREADABLE)
+    warning = mergeWarning(warning, ACCEPT_UNREADABLE[record.acceptUnreadable])
   } else if (isAccepting(record)) {
     warning = mergeWarning(
       warning,
@@ -1534,8 +1538,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
       }
       const saved = readAcceptState(runDirFor(runsDir, record))
-      if (saved === 'unreadable') {
-        record.acceptUnreadable = true
+      if (typeof saved === 'string') {
+        record.acceptUnreadable = saved
         try {
           record.accept = { finished: false, files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null }
         } catch {
@@ -1826,7 +1830,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         keptDeletedPaths: null,
         applying: false,
         accept: null,
-        acceptUnreadable: false
+        acceptUnreadable: null
       }
 
       try {
@@ -1973,7 +1977,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         return { ok: false, error: 'This run was discarded. Remove the isolated copy before starting another accept.' }
       }
       if (record.acceptUnreadable) {
-        return { ok: false, error: ACCEPT_UNREADABLE }
+        return { ok: false, error: ACCEPT_UNREADABLE[record.acceptUnreadable] }
       }
       const blocked = checkProject(record, openRoot)
       if (blocked) {

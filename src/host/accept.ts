@@ -121,10 +121,19 @@ function agentCopyRoot(runDir: string): string {
   return join(runDir, 'accept-agent')
 }
 
-/** Returns null when the run has no Accept, and 'unreadable' when it has one that cannot be read or is not valid. */
-export function readAcceptState(runDir: string): AcceptState | 'unreadable' | null {
+/**
+ * Returns null when the run has no Accept, and 'damaged' when the content of the record is not valid. Any other read
+ * error is 'unreadable', because the record can be fine and readable again at the next launch.
+ */
+export function readAcceptState(runDir: string): AcceptState | 'damaged' | 'unreadable' | null {
+  let content: string
   try {
-    const raw = JSON.parse(readFileSync(join(runDir, ACCEPT_STATE_NAME), 'utf8')) as Partial<AcceptState>
+    content = readFileSync(join(runDir, ACCEPT_STATE_NAME), 'utf8')
+  } catch (error) {
+    return isMissing(error) ? null : 'unreadable'
+  }
+  try {
+    const raw = JSON.parse(content) as Partial<AcceptState>
     const isHash = (value: unknown): boolean => value === null || typeof value === 'string'
     const valid =
       Array.isArray(raw.files) &&
@@ -134,7 +143,7 @@ export function readAcceptState(runDir: string): AcceptState | 'unreadable' | nu
       Array.isArray(raw.backups) &&
       raw.backups.every((backup) => isSafePath(backup.path) && isSafePath(backup.file))
     if (!valid) {
-      return 'unreadable'
+      return 'damaged'
     }
     return {
       finished: raw.finished === true,
@@ -148,8 +157,8 @@ export function readAcceptState(runDir: string): AcceptState | 'unreadable' | nu
       left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
       problem: typeof raw.problem === 'string' ? raw.problem : null
     }
-  } catch (error) {
-    return isMissing(error) ? null : 'unreadable'
+  } catch {
+    return 'damaged'
   }
 }
 
