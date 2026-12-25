@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -17,6 +18,7 @@ import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createFakeAdapter } from './adapters/fake'
 import type { AgentAdapter } from './adapters/types'
+import { commitAll } from './agent-runs.fixtures'
 import { loadCompiledProject } from './compilers'
 import { createHostRuntime, type HostPort } from './runtime'
 import { watchProject } from './watch'
@@ -2104,8 +2106,11 @@ describe('a live session in the folder of a run', () => {
     }
   }
 
-  async function startLiveRun(stuck = false) {
+  async function startLiveRun(stuck = false, git = false) {
     const root = writeNextApp('live')
+    if (git) {
+      commitAll(root)
+    }
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
     const host = createHostRuntime({
       watch: silentWatch,
@@ -2189,6 +2194,18 @@ describe('a live session in the folder of a run', () => {
     }
     expect(readFileSync(join(cwd, 'new.txt'), 'utf8')).toBe('new\n')
     expect(existsSync(join(root, 'new.txt'))).toBe(false)
+  })
+
+  it('stops a running git run after its project was moved and opened again', async () => {
+    const { root, cwd, runId, respond } = await startLiveRun(false, true)
+    writeFileSync(join(cwd, 'new.txt'), 'new\n')
+    await respond({ id: 'close', type: 'project.close' })
+    renameSync(root, `${root}-moved`)
+    await respond({ id: 'reopen', type: 'project.open', path: `${root}-moved` })
+    expect(await respond({ id: 'stop', type: 'agent-run.stop', runId })).toMatchObject({
+      type: 'agent-run.updated',
+      run: { status: 'review', changed: ['new.txt'] }
+    })
   })
 
   it('stops and discards a run whose project folder is gone while another project is open', async () => {

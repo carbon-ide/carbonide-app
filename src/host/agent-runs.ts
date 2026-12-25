@@ -71,7 +71,8 @@ export type AgentRunAcceptResult =
 
 export type AgentRunHost = {
   start: (projectRoot: string) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
-  stop: (runId: string) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
+  /** With the open folder, a run whose project was moved there can still read its git data. */
+  stop: (runId: string, openRoot?: string | null) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
   list: () => AgentRunSnapshot[]
   relation: (runId: string, openRoot: string) => AgentRunRelation | null
   /** The folder the run's agent works in, including the rest of a monorepo. */
@@ -1807,7 +1808,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
       }
     },
-    stop: (runId) => {
+    stop: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {
         return { ok: false, error: 'That agent run is not available.' }
@@ -1818,6 +1819,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       if (record.settled || isAccepting(record)) {
         return { ok: true, run: snapshotOf(record) }
+      }
+      if (openRoot && relationTo(record, openRoot) === 'moved') {
+        // Accept still asks before it writes to the new path.
+        repairWorktree(record, canonicalPath(openRoot))
       }
       try {
         takeReview(record)

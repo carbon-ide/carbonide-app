@@ -470,6 +470,24 @@ describe('a project folder that is not the same any more', () => {
     }
   })
 
+  it('stops and accepts a run whose git project was moved while it was running', () => {
+    const project = newProject({ 'a.txt': START, '.gitignore': 'ignored.txt\n' }, { git: true })
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'ignored.txt': 'ignored\n' })
+    const moved = `${project}-moved`
+    renameSync(project, moved)
+    // Without the new folder there is no git data to read, and the run keeps running.
+    expect(run.host.stop(run.id).ok).toBe(false)
+    expect(run.host.list()[0]?.status).toBe('running')
+
+    expect(run.host.stop(run.id, moved)).toMatchObject({ ok: true, run: { status: 'review', changed: ['a.txt'] } })
+    expect(refused(run, moved)).toContain(`moved to ${moved}`)
+    accept(run, moved)
+    expect(readFileSync(join(moved, 'a.txt'), 'utf8')).toBe('agent\n')
+    expect(existsSync(join(moved, 'ignored.txt'))).toBe(false)
+    expect(git(moved, ['worktree', 'list'])).not.toContain(run.runsDir)
+  })
+
   it('leaves the run of a new clone alone when an older run is accepted there', () => {
     const project = newProject({ 'a.txt': START, 'b.txt': START }, { git: true })
     const older = startRun(project)

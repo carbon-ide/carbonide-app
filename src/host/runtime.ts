@@ -546,7 +546,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
-        const stopped = agentRuns.stop(request.runId)
+        const stopped = agentRuns.stop(request.runId, currentRoot)
         if (!stopped.ok) {
           send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
           return
