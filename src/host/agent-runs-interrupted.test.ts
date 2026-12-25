@@ -551,6 +551,54 @@ describe('an interrupted accept', () => {
     })
   })
 
+  it.each([
+    { label: 'their version from before the first', back: 'import mine', restart: false },
+    { label: 'their version from before the first, with a restart', back: 'import mine', restart: true },
+    { label: 'that version with another edit', back: 'import edited', restart: false }
+  ])('applies every edit again when the user put back $label Accept after a second one', ({ back, restart }) => {
+    const project = newProject({ 'code.ts': CODE, 'last.txt': 'start\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(project, { 'code.ts': CODE.replace('import x', 'import mine') })
+    writeFiles(run.cwd, { 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'last.txt')
+    const newer = WITH_ADDED.replace('function b', 'function renamed')
+    writeFiles(run.cwd, { 'code.ts': newer })
+    expect(run.host.accept(run.id, project).ok).toBe(false)
+    failAt(run, 'last.txt')
+    expect(readFileSync(join(project, 'code.ts'), 'utf8')).toBe(newer.replace('import x', 'import mine'))
+
+    writeFiles(project, { 'code.ts': CODE.replace('import x', back) })
+    if (restart) {
+      createAgentRunHost({ runsDir: run.runsDir })
+    } else {
+      expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    }
+    expect(readTree(project)).toEqual({
+      'package.json': '{}\n',
+      'code.ts': newer.replace('import x', back),
+      'last.txt': 'agent\n'
+    })
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('replaces their own version with a backup when it is put back after a second Accept', () => {
+    const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
+    const run = { ...startRun(project), project }
+    const mine = text({ 2: 'mine' })
+    writeFiles(project, { 'a.txt': mine })
+    writeFiles(run.cwd, { 'a.txt': text({ 2: 'agent' }), 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'z-last.txt')
+    writeFiles(run.cwd, { 'a.txt': text({ 2: 'agent', 5: 'later' }) })
+    expect(run.host.accept(run.id, project).ok).toBe(false)
+    failAt(run, 'z-last.txt')
+    writeFiles(project, { 'a.txt': mine })
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true })
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text({ 2: 'agent', 5: 'later' }))
+    expect(backupsOf(run)).toEqual([mine])
+  })
+
   it('finishes with the newer edits when the app stops at any write of the second Accept', () => {
     let change = 0
     for (; change < 500; change += 1) {
