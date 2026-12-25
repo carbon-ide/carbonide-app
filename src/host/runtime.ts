@@ -13,6 +13,7 @@ import {
 } from '../shared/ipc'
 import { FAKE_CAPABILITIES } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
+import { createClaudeAdapter } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
 import { createCursorAdapter } from './adapters/cursor'
 import { createFakeAdapter } from './adapters/fake'
@@ -77,7 +78,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   notifyChanged(root: string, paths: string[]): void
   getSourceHashes(): SourceHashes | null
   saveBriefs(request: SaveBriefsRequest): Promise<SaveBriefsResult>
-  stop(): void
+  /** Resolves when the agent sessions have ended, so their processes do not outlive the host. */
+  stop(): Promise<void>
 } {
   const compilers = options.compilers
   const load =
@@ -131,6 +133,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             modulePath: harnessChildPath
           })
         : createFakeAdapter(),
+      createClaudeAdapter(),
       createCodexAdapter(),
       createCursorAdapter()
     ]
@@ -978,6 +981,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     stop: () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()
+      return sessions.close()
     }
   }
 }

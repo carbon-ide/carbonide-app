@@ -13,10 +13,8 @@ import { watchProject } from './watch'
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
 
-afterEach(() => {
-  for (const host of hosts) {
-    host.stop()
-  }
+afterEach(async () => {
+  await Promise.all(hosts.map((host) => host.stop()))
   hosts.length = 0
 })
 
@@ -1620,6 +1618,24 @@ describe('host graph loads', () => {
       )
     }
     expect(started?.type).toBe('adapter.started')
+  })
+
+  it('ends every session before it reports that it stopped', async () => {
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: writeNextApp('quit'),
+      prompt: 'Leave with the app',
+      permissionMode: 'auto'
+    })
+    expect(recorder.adapterEvents.some((event) => event.type === 'session.ended')).toBe(false)
+    await host.stop()
+    expect(recorder.adapterEvents.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
   })
 
   it('keeps a run started after a project close released the project', async () => {

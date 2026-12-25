@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { extraInstructions } from './claude-input'
 import { loadProjectInstructions } from './instructions'
 
 describe('loadProjectInstructions', () => {
@@ -22,6 +23,26 @@ describe('loadProjectInstructions', () => {
       { path: '.claude/rules/briefs.md', text: 'Write briefs after edits.' },
       { path: '.cursor/rules/style.mdc', text: 'Prefer small diffs.' }
     ])
+  })
+
+  it('loads the other places Claude reads, and leaves them to Claude in a trusted project', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-claude-'))
+    mkdirSync(join(cwd, '.claude/rules/web/forms'), { recursive: true })
+    writeFileSync(join(cwd, '.claude/CLAUDE.md'), 'Use tabs.')
+    writeFileSync(join(cwd, 'CLAUDE.local.md'), 'Use port 4000.')
+    writeFileSync(join(cwd, '.claude/rules/web/forms/inputs.md'), 'Label every input.')
+    writeFileSync(join(cwd, '.claude/rules/zero.md'), 'Keep it small.')
+    symlinkSync(join(cwd, '.claude/rules'), join(cwd, '.claude/rules/web/loop'))
+
+    const files = loadProjectInstructions(cwd)
+    expect(files).toEqual([
+      { path: '.claude/CLAUDE.md', text: 'Use tabs.' },
+      { path: 'CLAUDE.local.md', text: 'Use port 4000.' },
+      { path: '.claude/rules/zero.md', text: 'Keep it small.' },
+      { path: '.claude/rules/web/forms/inputs.md', text: 'Label every input.' }
+    ])
+    expect(extraInstructions(files, false)).toContain('Use port 4000.')
+    expect(extraInstructions(files, true)).toBeUndefined()
   })
 
   it('returns an empty list when the worktree has no instruction files', () => {

@@ -19,7 +19,8 @@ export async function handleAdapterRequest(
       attachments: request.attachments,
       plan: request.plan,
       goal: request.goal,
-      mcpServers: request.mcpServers
+      mcpServers: request.mcpServers,
+      trustProject: request.trustProject
     })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
@@ -43,6 +44,18 @@ export async function handleAdapterRequest(
     const result = await sessions.steer(request.sessionId, request.text, request.attachments)
     return result.ok
       ? { id: request.id, type: 'adapter.steered' }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.compact') {
+    const result = await sessions.compact(request.sessionId)
+    return result.ok
+      ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.rewind') {
+    const result = await sessions.rewind(request.sessionId, request.checkpointId)
+    return result.ok
+      ? { id: request.id, type: 'adapter.rewound', changed: result.changed, skipped: result.skipped }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.control') {

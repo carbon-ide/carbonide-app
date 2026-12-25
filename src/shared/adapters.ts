@@ -10,9 +10,15 @@ export const PERMISSION_MODES = ['supervised', 'accept-edits', 'auto', 'full-acc
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+/** The effort levels Claude knows. Other vendors name their own in `AdapterModel.efforts`. */
+export const ADAPTER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+
+export type AdapterEffort = (typeof ADAPTER_EFFORTS)[number]
+
 export type AdapterModel = {
   id: string
   label: string
+  /** Effort levels this model accepts. Absent when the model takes none. */
   efforts?: string[]
   defaultEffort?: string
 }
@@ -83,6 +89,7 @@ export type AdapterTurnOptions = {
   model?: string
   effort?: string
   attachments?: AdapterAttachment[]
+  /** Plan first, without changing the project. */
   plan?: boolean
   goal?: string
 }
@@ -92,7 +99,10 @@ export type AdapterStartRequest = AdapterTurnOptions & {
   cwd: string
   prompt: string
   permissionMode: PermissionMode
+  /** Servers for this session only. They are never written to the vendor's config files. */
   mcpServers?: AdapterMcpServers
+  /** Set only after the user says they trust the project. Its own settings can run commands without asking. */
+  trustProject?: boolean
 }
 
 export type AdapterResumeRequest = AdapterTurnOptions & {
@@ -100,7 +110,17 @@ export type AdapterResumeRequest = AdapterTurnOptions & {
   prompt: string
 }
 
-/** Rewind drops turns from the conversation. It does not change files. */
+/** What going back to a checkpoint did to the files. */
+export type AdapterRewindResult = {
+  changed: string[]
+  /** Files the vendor could not safely restore. */
+  skipped: number
+}
+
+/**
+ * Rewind drops turns from the conversation. It does not change files. An adapter that sends
+ * `checkpoint` events goes back to one of those instead, which also restores files.
+ */
 export type AdapterControl =
   | { type: 'compact' }
   | { type: 'rewind'; turns: number }
@@ -133,6 +153,8 @@ export type PermissionDecision = 'allow' | 'deny'
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
   | { type: 'text'; sessionId: string; text: string }
+  /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
+  | { type: 'warning'; sessionId: string; message: string }
   | {
       type: 'tool'
       sessionId: string
@@ -140,6 +162,8 @@ export type AdapterEvent =
       callId?: string
       name: string
       target: string | null
+      /** The subagent that made the call, when the vendor names it. */
+      subagentId?: string
     }
   | {
       type: 'subagent'
@@ -162,15 +186,19 @@ export type AdapterEvent =
       requestId: string
       prompt: string
       options?: AdapterQuestionOption[]
+      multiSelect?: boolean
       secret?: boolean
     }
   /** The vendor withdrew a permission request or question, or a cancel dropped it. It no longer takes an answer. */
   | { type: 'request.resolved'; sessionId: string; requestId: string }
   | { type: 'instructions'; sessionId: string; files: string[] }
+  /** A plan written as text arrives in `explanation`, without steps. */
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
   | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
   | { type: 'usage-limits'; sessionId: string; windows: AdapterUsageWindow[] }
-  | { type: 'compacted'; sessionId: string }
+  | { type: 'checkpoint'; sessionId: string; checkpointId: string }
+  /** `trigger` is absent when the vendor does not say what started it. */
+  | { type: 'compacted'; sessionId: string; trigger?: 'manual' | 'auto' }
   | { type: 'session.ended'; sessionId: string; reason: 'completed' | 'cancelled' | 'error'; error?: string }
 
 export const EMPTY_CAPABILITIES: AdapterCapabilities = {
@@ -217,6 +245,10 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
 
 export function isPermissionDecision(value: unknown): value is PermissionDecision {
   return value === 'allow' || value === 'deny'
+}
+
+export function isAdapterEffort(value: unknown): value is AdapterEffort {
+  return typeof value === 'string' && (ADAPTER_EFFORTS as readonly string[]).includes(value)
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -407,11 +439,15 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (event.type === 'text') {
     return typeof event.text === 'string'
   }
+  if (event.type === 'warning') {
+    return typeof event.message === 'string'
+  }
   if (event.type === 'tool') {
     return (
       (event.callId === undefined || (typeof event.callId === 'string' && event.callId.length > 0)) &&
       typeof event.name === 'string' &&
-      (event.target === null || typeof event.target === 'string')
+      (event.target === null || typeof event.target === 'string') &&
+      (event.subagentId === undefined || typeof event.subagentId === 'string')
     )
   }
   if (event.type === 'subagent') {
@@ -440,6 +476,7 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
           event.options.every(
             (option) => !!option && typeof option.label === 'string' && typeof option.description === 'string'
           ))) &&
+      (event.multiSelect === undefined || typeof event.multiSelect === 'boolean') &&
       (event.secret === undefined || typeof event.secret === 'boolean')
     )
   }
@@ -477,8 +514,11 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       )
     )
   }
+  if (event.type === 'checkpoint') {
+    return typeof event.checkpointId === 'string' && event.checkpointId.length > 0
+  }
   if (event.type === 'compacted') {
-    return true
+    return event.trigger === undefined || event.trigger === 'manual' || event.trigger === 'auto'
   }
   if (event.type === 'session.ended') {
     return (

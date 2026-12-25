@@ -7,12 +7,13 @@ import {
   readdirSync,
   readSync,
   realpathSync,
-  type BigIntStats
+  type BigIntStats,
+  type Dirent
 } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { InstructionFile } from '../../shared/adapters'
 
-const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', 'AGENT.md'] as const
+const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md', 'AGENT.md'] as const
 const RULE_DIRS = ['.claude/rules', '.cursor/rules'] as const
 const MAX_FILE_BYTES = 256_000
 const MAX_FILES = 32
@@ -100,7 +101,8 @@ function readOpenedFile(fd: number, size: number): string {
   return buffer.subarray(0, offset).toString('utf8')
 }
 
-function readBoundedFile(root: string, absolutePath: string): InstructionFile | null {
+/** Reads a small file, or returns null when it is missing, too large, or resolves outside `root`. */
+export function readBoundedFile(root: string, absolutePath: string): InstructionFile | null {
   let fd: number | undefined
   try {
     fd = openSync(absolutePath, OPEN_FLAGS)
@@ -143,25 +145,30 @@ function collectRuleFiles(root: string, relativeDir: string, budget: number): In
     return []
   }
 
-  let entries: string[]
+  let entries: Dirent[]
   try {
-    entries = readdirSync(absoluteDir)
+    entries = readdirSync(absoluteDir, { withFileTypes: true })
   } catch {
     return []
   }
+  entries.sort((left, right) => (left.name < right.name ? -1 : 1))
 
   const files: InstructionFile[] = []
-  for (const entry of entries.sort()) {
+  for (const { name } of entries.filter((entry) => !entry.isDirectory())) {
     if (files.length >= budget) {
       break
     }
-    if (!entry.endsWith('.md') && !entry.endsWith('.mdc')) {
+    if (!name.endsWith('.md') && !name.endsWith('.mdc')) {
       continue
     }
-    const loaded = readBoundedFile(root, join(absoluteDir, entry))
+    const loaded = readBoundedFile(root, join(absoluteDir, name))
     if (loaded) {
       files.push(loaded)
     }
+  }
+  // A linked folder does not count as a directory here, so a link back to a parent cannot loop.
+  for (const { name } of entries.filter((entry) => entry.isDirectory())) {
+    files.push(...collectRuleFiles(root, join(relativeDir, name), budget - files.length))
   }
   return files
 }
