@@ -608,6 +608,19 @@ describe('createClaudeAdapter', () => {
     })
   })
 
+  it('fails a compact request when compaction fails, but not an ordinary turn', async () => {
+    const { host, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send({ type: 'system', subtype: 'status', status: null, compact_result: 'failed', compact_error: 'Too short.' })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    await host.compact(sessionId)
+    expect(await waitFor('session.ended', 2)).toMatchObject({ reason: 'error', error: 'Too short.' })
+  })
+
   it('rewinds files and drops the same turns from the conversation', async () => {
     const { host, calls, rewindFiles, waitFor, start } = setup({
       script: (turn, index) => {

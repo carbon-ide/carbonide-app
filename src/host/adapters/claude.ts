@@ -459,7 +459,10 @@ export function createClaudeAdapter(
         conversation.lastEntry = null
         emit({ type: 'compacted', sessionId, trigger: message.compact_metadata.trigger })
       } else if (message.subtype === 'status' && message.compact_result === 'failed') {
-        failure = message.compact_error ?? 'Claude could not compact the session.'
+        // An ordinary turn can carry on after an automatic compaction fails. Its result decides how it ended.
+        if (compacting) {
+          failure = message.compact_error ?? 'Claude could not compact the session.'
+        }
       } else if (message.subtype === 'task_started' && message.subagent_type) {
         subagents.set(message.task_id, message.description)
         emit({
