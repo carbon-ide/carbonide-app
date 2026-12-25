@@ -102,6 +102,16 @@ describe('the chat rail', () => {
     expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
   })
 
+  it('shows a plan written as text as a message of its own, and no progress updates', async () => {
+    const { send, emit } = setup()
+    const chatId = await send('Plan it')
+    emit(chatId, { type: 'text', text: 'Here is the plan.' })
+    emit(chatId, { type: 'plan', explanation: '1. Edit a.ts', steps: [] })
+    emit(chatId, { type: 'text', text: 'Shall I start?' })
+    emit(chatId, { type: 'plan', explanation: 'Working', steps: [{ step: 'Edit a.ts', status: 'in-progress' }] })
+    expect(lines()).toEqual(['Plan it', 'Here is the plan.', '1. Edit a.ts', 'Shall I start?'])
+  })
+
   it('shows why a turn was refused or failed', async () => {
     const { api, send, emit } = setup()
     api.send.mockResolvedValueOnce({ ok: false, error: 'No agent is ready.' })

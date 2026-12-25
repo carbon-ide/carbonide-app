@@ -28,6 +28,12 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState
       ? { ...state, items: [...state.items.slice(0, -1), { kind: 'agent', text: last.text + event.text }] }
       : { ...withItem(state, 'agent', event.text), split: false }
   }
+  if (event.type === 'plan') {
+    // A plan with steps is a progress update that comes again and again. Without steps, it is the answer itself.
+    return event.explanation && event.steps.length === 0
+      ? withItem(state, 'agent', event.explanation)
+      : { ...state, split: true }
+  }
   if (event.type === 'warning') {
     return withItem(state, 'note', event.message)
   }
