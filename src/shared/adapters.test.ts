@@ -8,6 +8,7 @@ import {
   isAdapterProvider,
   isPermissionMode
 } from './adapters'
+import { isAdapterHostRequest } from './ipc'
 
 describe('adapter shared types', () => {
   it('accepts the three vendor providers and the fake adapter', () => {
@@ -56,5 +57,42 @@ describe('adapter shared types', () => {
       })
     ).toBe(true)
     expect(isAdapterEvent({ type: 'text', sessionId: 's1' })).toBe(false)
+  })
+
+  it('checks the optional parts of a start request', () => {
+    const start = {
+      id: '1',
+      type: 'adapter.start',
+      provider: 'claude',
+      cwd: '/work',
+      prompt: 'Go',
+      permissionMode: 'supervised'
+    }
+    expect(isAdapterHostRequest(start)).toBe(true)
+    expect(
+      isAdapterHostRequest({
+        ...start,
+        effort: 'high',
+        plan: true,
+        attachments: [{ name: 'a.png', mediaType: 'image/png', data: 'AAAA' }],
+        mcpServers: {
+          local: { type: 'stdio', command: 'node', args: ['server.js'], env: { KEY: 'value' } },
+          remote: { type: 'http', url: 'https://example.com/mcp' }
+        }
+      })
+    ).toBe(true)
+    expect(isAdapterHostRequest({ ...start, effort: 'extreme' })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, attachments: [{ name: 'a.png' }] })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: { local: { type: 'stdio' } } })).toBe(false)
+    expect(isAdapterHostRequest({ ...start, mcpServers: { local: { type: 'sdk', url: 'x' } } })).toBe(false)
+  })
+
+  it('accepts steer, compact, and rewind requests only with their targets', () => {
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.steer', sessionId: 's', prompt: 'Go' })).toBe(true)
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.steer', sessionId: 's' })).toBe(false)
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.compact', sessionId: 's' })).toBe(true)
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.compact', sessionId: '' })).toBe(false)
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.rewind', sessionId: 's', checkpointId: 'c' })).toBe(true)
+    expect(isAdapterHostRequest({ id: '1', type: 'adapter.rewind', sessionId: 's' })).toBe(false)
   })
 })

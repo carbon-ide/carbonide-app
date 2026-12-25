@@ -9,10 +9,14 @@ import {
   isPermissionDecision,
   isPermissionMode,
   isVendorProvider,
+  type AdapterAttachment,
   type AdapterDescriptor,
+  type AdapterEffort,
   type AdapterEvent,
+  type AdapterMcpServers,
   type AdapterProvider,
   type AdapterResumeRequest,
+  type AdapterRewindResult,
   type AdapterStartRequest,
   type PermissionDecision,
   type PermissionMode
@@ -27,6 +31,16 @@ export type SessionHost = {
   start: (request: AdapterStartRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   cancel: (sessionId: string) => { ok: true } | { ok: false; error: string }
+  steer: (
+    sessionId: string,
+    prompt: string,
+    attachments?: AdapterAttachment[]
+  ) => { ok: true } | { ok: false; error: string }
+  compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  rewind: (
+    sessionId: string,
+    checkpointId: string
+  ) => Promise<({ ok: true } & AdapterRewindResult) | { ok: false; error: string }>
   answerPermission: (
     sessionId: string,
     requestId: string,
@@ -52,6 +66,15 @@ type SessionRecord = {
   canonicalCwd: string
   permissionMode: PermissionMode
   model: string | undefined
+  effort?: AdapterEffort
+  mcpServers?: AdapterMcpServers
+}
+
+type Turn = {
+  prompt: string
+  attachments?: AdapterAttachment[]
+  plan?: boolean
+  compact?: boolean
 }
 
 type LiveSession = SessionRecord & {
@@ -115,6 +138,7 @@ export function createSessionHost(
 
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
+  const rewinding = new Set<string>()
   const listeners = new Set<(event: AdapterEvent) => void>()
   let started = 0
   let nextRunId = 1
@@ -125,12 +149,63 @@ export function createSessionHost(
     }
   }
 
+  async function prepare(adapter: AgentAdapter | undefined, refresh: boolean): Promise<string | null> {
+    try {
+      await adapter?.prepare?.({ refresh })
+      return null
+    } catch (error) {
+      return error instanceof Error ? error.message : 'The adapter is not available.'
+    }
+  }
+
+  /** The reason the adapter's own capabilities rule this turn out, or null when it may run. */
+  function unsupported(
+    adapter: AgentAdapter,
+    record: SessionRecord,
+    turn: Turn,
+    resuming: boolean
+  ): string | null {
+    const capabilities = adapter.capabilities()
+    if (!isPermissionMode(record.permissionMode) || !capabilityAllows(capabilities, record.permissionMode)) {
+      return 'That permission mode is not available for this adapter.'
+    }
+    if (resuming && !capabilities.resume) {
+      return 'This adapter cannot resume a session.'
+    }
+    if (turn.compact && (!capabilities.compact || !adapter.compact)) {
+      return 'This adapter cannot compact a session.'
+    }
+    if (turn.plan && !capabilities.plans) {
+      return 'This adapter cannot plan first.'
+    }
+    if (turn.attachments?.length && !capabilities.attachments) {
+      return 'This adapter cannot take attachments.'
+    }
+    if (record.mcpServers && Object.keys(record.mcpServers).length > 0 && !capabilities.mcpServers) {
+      return 'This adapter cannot use session MCP servers.'
+    }
+    if (record.effort) {
+      const model = record.model
+        ? capabilities.models.find((entry) => entry.id === record.model)
+        : capabilities.models[0]
+      if (!model?.efforts?.includes(record.effort)) {
+        return 'That effort level is not available for this model.'
+      }
+    }
+    return null
+  }
+
   async function describe(provider: AdapterProvider): Promise<AdapterDescriptor> {
     const adapter = adapters.get(provider)
-    const login = isVendorProvider(provider)
-      ? await detectVendorLogin(provider, { env: options.env, run: options.run })
-      : null
-    if (!adapter) {
+    const [login, unavailable] = await Promise.all([
+      adapter?.login
+        ? adapter.login()
+        : isVendorProvider(provider)
+          ? detectVendorLogin(provider, { env: options.env, run: options.run })
+          : null,
+      prepare(adapter, true)
+    ])
+    if (!adapter || unavailable) {
       return {
         provider,
         available: false,
@@ -148,7 +223,7 @@ export function createSessionHost(
 
   async function begin(
     record: SessionRecord,
-    prompt: string,
+    turn: Turn,
     resumeSessionId?: string
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (!isAdapterProvider(record.provider)) {
@@ -165,22 +240,23 @@ export function createSessionHost(
     if (resumeSessionId && record.canonicalCwd !== canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
-    if (
-      !isPermissionMode(record.permissionMode) ||
-      !capabilityAllows(adapter.capabilities(), record.permissionMode)
-    ) {
-      return { ok: false, error: 'That permission mode is not available for this adapter.' }
+    const resuming = resumeSessionId !== undefined
+    if (!adapter.prepare) {
+      const reason = unsupported(adapter, record, turn, resuming)
+      if (reason) {
+        return { ok: false, error: reason }
+      }
     }
-    if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+    if (typeof turn.prompt !== 'string' || turn.prompt.trim().length === 0) {
       return { ok: false, error: 'Send a prompt before starting the adapter.' }
-    }
-    if (resumeSessionId && !adapter.capabilities().resume) {
-      return { ok: false, error: 'This adapter cannot resume a session.' }
     }
 
     const sessionId = resumeSessionId ?? randomUUID()
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'That session is already running.' }
+    }
+    if (rewinding.has(sessionId)) {
+      return { ok: false, error: 'That session is being rewound.' }
     }
 
     const runId = nextRunId
@@ -195,6 +271,14 @@ export function createSessionHost(
       pendingQuestion: null
     }
     sessions.set(sessionId, live)
+    if (adapter.prepare) {
+      // The run is already registered, so closing the project while the vendor answers still stops it.
+      const reason = (await prepare(adapter, false)) ?? unsupported(adapter, record, turn, resuming)
+      if (reason || live.cancelRequested) {
+        sessions.delete(sessionId)
+        return { ok: false, error: reason ?? 'The session was cancelled before it started.' }
+      }
+    }
     records.set(sessionId, { ...record, canonicalCwd })
 
     const emitRun = (event: AdapterEvent): void => {
@@ -217,7 +301,11 @@ export function createSessionHost(
     const context = {
       sessionId,
       cwd: record.cwd,
-      prompt,
+      prompt: turn.prompt,
+      attachments: turn.attachments,
+      plan: turn.plan,
+      effort: record.effort,
+      mcpServers: record.mcpServers,
       permissionMode: record.permissionMode,
       model: record.model ?? adapter.capabilities().models[0]?.id ?? null,
       instructions: loadProjectInstructions(record.cwd),
@@ -227,7 +315,12 @@ export function createSessionHost(
     try {
       started += 1
       emitRun({ type: 'session.started', sessionId, provider: record.provider, cwd: record.cwd })
-      const handle = resumeSessionId ? await adapter.resume(context) : await adapter.start(context)
+      const handle =
+        turn.compact && adapter.compact
+          ? await adapter.compact(context)
+          : resuming
+            ? await adapter.resume(context)
+            : await adapter.start(context)
       const current = sessions.get(sessionId)
       if (!current || current.runId !== runId) {
         handle.cancel()
@@ -268,9 +361,11 @@ export function createSessionHost(
           cwd: request.cwd,
           canonicalCwd: request.cwd,
           permissionMode: request.permissionMode,
-          model: request.model
+          model: request.model,
+          effort: request.effort,
+          mcpServers: request.mcpServers
         },
-        request.prompt
+        { prompt: request.prompt, attachments: request.attachments, plan: request.plan }
       ),
     resume: async (request) => {
       if (sessions.has(request.sessionId)) {
@@ -280,7 +375,70 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      return begin(record, request.prompt, request.sessionId)
+      return begin(
+        record,
+        { prompt: request.prompt, attachments: request.attachments, plan: request.plan },
+        request.sessionId
+      )
+    },
+    compact: async (sessionId) => {
+      if (sessions.has(sessionId)) {
+        return { ok: false, error: 'Wait for the session to finish before compacting it.' }
+      }
+      const record = records.get(sessionId)
+      if (!record) {
+        return { ok: false, error: 'That session cannot be compacted.' }
+      }
+      return begin(record, { prompt: '/compact', compact: true }, sessionId)
+    },
+    rewind: async (sessionId, checkpointId) => {
+      if (sessions.has(sessionId) || rewinding.has(sessionId)) {
+        return { ok: false, error: 'Wait for the session to finish before rewinding it.' }
+      }
+      const record = records.get(sessionId)
+      const adapter = record && adapters.get(record.provider)
+      if (!record || !adapter?.rewind || !adapter.capabilities().rewind) {
+        return { ok: false, error: 'That session cannot be rewound.' }
+      }
+      if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
+        return { ok: false, error: 'That session worktree changed.' }
+      }
+      rewinding.add(sessionId)
+      try {
+        return { ok: true, ...(await adapter.rewind({ sessionId, cwd: record.cwd, checkpointId })) }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'The session could not be rewound.'
+        }
+      } finally {
+        rewinding.delete(sessionId)
+      }
+    },
+    steer: (sessionId, prompt, attachments = []) => {
+      const live = sessions.get(sessionId)
+      if (!live?.handle || live.cancelRequested) {
+        return { ok: false, error: 'That session is not running.' }
+      }
+      const capabilities = adapters.get(live.provider)?.capabilities()
+      if (!live.handle.steer || !capabilities?.steer) {
+        return { ok: false, error: 'This adapter cannot be steered while it runs.' }
+      }
+      if (attachments.length > 0 && !capabilities.attachments) {
+        return { ok: false, error: 'This adapter cannot take attachments.' }
+      }
+      if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+        return { ok: false, error: 'Send a prompt to steer the session.' }
+      }
+      try {
+        live.handle.steer(prompt, attachments)
+        return { ok: true }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'The session could not be steered.'
+        }
+      }
     },
     cancel: (sessionId) => {
       const live = sessions.get(sessionId)

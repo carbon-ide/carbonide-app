@@ -1,7 +1,12 @@
 import type {
+  AdapterAttachment,
   AdapterCapabilities,
+  AdapterEffort,
   AdapterEvent,
+  AdapterLoginStatus,
+  AdapterMcpServers,
   AdapterProvider,
+  AdapterRewindResult,
   InstructionFile,
   PermissionDecision,
   PermissionMode
@@ -13,6 +18,10 @@ export type AdapterSessionContext = {
   prompt: string
   permissionMode: PermissionMode
   model: string | null
+  effort?: AdapterEffort
+  attachments?: AdapterAttachment[]
+  plan?: boolean
+  mcpServers?: AdapterMcpServers
   instructions: InstructionFile[]
   emit: (event: AdapterEvent) => void
 }
@@ -22,7 +31,14 @@ export type AdapterSessionHandle = {
   cwd: string
   answerPermission: (requestId: string, decision: PermissionDecision) => void
   answerQuestion: (requestId: string, answer: string) => void
+  steer?: (prompt: string, attachments: AdapterAttachment[]) => void
   cancel: () => void
+}
+
+export type AdapterRewindRequest = {
+  sessionId: string
+  cwd: string
+  checkpointId: string
 }
 
 export type AgentAdapter = {
@@ -30,6 +46,11 @@ export type AgentAdapter = {
   capabilities: () => AdapterCapabilities
   start: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   resume: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
+  /** Asks the vendor what it supports. `capabilities` is empty until this resolves. */
+  prepare?: (options: { refresh: boolean }) => Promise<void>
+  login?: () => Promise<AdapterLoginStatus>
+  compact?: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
+  rewind?: (request: AdapterRewindRequest) => Promise<AdapterRewindResult>
 }
 
 export type CommandResult = {

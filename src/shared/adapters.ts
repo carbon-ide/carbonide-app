@@ -10,10 +10,29 @@ export const PERMISSION_MODES = ['supervised', 'accept-edits', 'auto', 'full-acc
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+export const ADAPTER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+
+export type AdapterEffort = (typeof ADAPTER_EFFORTS)[number]
+
 export type AdapterModel = {
   id: string
   label: string
+  /** Effort levels this model accepts. Absent when the model takes none. */
+  efforts?: AdapterEffort[]
 }
+
+export type AdapterAttachment = {
+  name: string
+  mediaType: string
+  /** File bytes, base64 encoded. */
+  data: string
+}
+
+export type AdapterMcpServer =
+  | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
+  | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }
+
+export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
 export type AdapterCapabilities = {
   permissionModes: PermissionMode[]
@@ -23,6 +42,10 @@ export type AdapterCapabilities = {
   rewind: boolean
   questions: boolean
   resume: boolean
+  compact: boolean
+  plans: boolean
+  subagents: boolean
+  mcpServers: boolean
 }
 
 export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
@@ -51,19 +74,40 @@ export type AdapterStartRequest = {
   prompt: string
   permissionMode: PermissionMode
   model?: string
+  effort?: AdapterEffort
+  attachments?: AdapterAttachment[]
+  /** Plan first. The agent asks for approval before it leaves plan mode. */
+  plan?: boolean
+  /** Servers for this session only. They are never written to the vendor's config files. */
+  mcpServers?: AdapterMcpServers
 }
 
 export type AdapterResumeRequest = {
   sessionId: string
   prompt: string
+  attachments?: AdapterAttachment[]
+  plan?: boolean
 }
+
+export type AdapterRewindResult = {
+  changed: string[]
+  /** Files the vendor could not safely restore. */
+  skipped: number
+}
+
+export type AdapterQuestionOption = {
+  label: string
+  description: string
+}
+
+export type AdapterSubagentStatus = 'started' | 'completed' | 'failed' | 'stopped'
 
 export type PermissionDecision = 'allow' | 'deny'
 
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
   | { type: 'text'; sessionId: string; text: string }
-  | { type: 'tool'; sessionId: string; name: string; target: string | null }
+  | { type: 'tool'; sessionId: string; name: string; target: string | null; subagentId?: string }
   | {
       type: 'permission'
       sessionId: string
@@ -71,7 +115,24 @@ export type AdapterEvent =
       tool: string
       detail: string
     }
-  | { type: 'question'; sessionId: string; requestId: string; prompt: string }
+  | {
+      type: 'question'
+      sessionId: string
+      requestId: string
+      prompt: string
+      options?: AdapterQuestionOption[]
+      multiSelect?: boolean
+    }
+  | { type: 'plan'; sessionId: string; plan: string }
+  | { type: 'checkpoint'; sessionId: string; checkpointId: string }
+  | { type: 'compacted'; sessionId: string; trigger: 'manual' | 'auto' }
+  | {
+      type: 'subagent'
+      sessionId: string
+      subagentId: string
+      status: AdapterSubagentStatus
+      description: string
+    }
   | { type: 'session.ended'; sessionId: string; reason: 'completed' | 'cancelled' | 'error'; error?: string }
 
 export const EMPTY_CAPABILITIES: AdapterCapabilities = {
@@ -81,7 +142,11 @@ export const EMPTY_CAPABILITIES: AdapterCapabilities = {
   attachments: false,
   rewind: false,
   questions: false,
-  resume: false
+  resume: false,
+  compact: false,
+  plans: false,
+  subagents: false,
+  mcpServers: false
 }
 
 export const FAKE_CAPABILITIES: AdapterCapabilities = {
@@ -91,7 +156,11 @@ export const FAKE_CAPABILITIES: AdapterCapabilities = {
   attachments: false,
   rewind: false,
   questions: true,
-  resume: true
+  resume: true,
+  compact: false,
+  plans: false,
+  subagents: false,
+  mcpServers: false
 }
 
 export const VENDOR_LOGIN_HINTS: Record<VendorProvider, string> = {
@@ -116,6 +185,64 @@ export function isPermissionDecision(value: unknown): value is PermissionDecisio
   return value === 'allow' || value === 'deny'
 }
 
+export function isAdapterEffort(value: unknown): value is AdapterEffort {
+  return typeof value === 'string' && (ADAPTER_EFFORTS as readonly string[]).includes(value)
+}
+
+export function isAdapterAttachments(value: unknown): value is AdapterAttachment[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry) =>
+        !!entry &&
+        typeof entry === 'object' &&
+        typeof entry.name === 'string' &&
+        typeof entry.mediaType === 'string' &&
+        typeof entry.data === 'string'
+    )
+  )
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'string')
+  )
+}
+
+function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const server = value as AdapterMcpServer
+  if (server.type === 'stdio') {
+    return (
+      typeof server.command === 'string' &&
+      server.command.length > 0 &&
+      (server.args === undefined ||
+        (Array.isArray(server.args) && server.args.every((arg) => typeof arg === 'string'))) &&
+      (server.env === undefined || isStringRecord(server.env))
+    )
+  }
+  return (
+    (server.type === 'http' || server.type === 'sse') &&
+    typeof server.url === 'string' &&
+    server.url.length > 0 &&
+    (server.headers === undefined || isStringRecord(server.headers))
+  )
+}
+
+export function isAdapterMcpServers(value: unknown): value is AdapterMcpServers {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every(isAdapterMcpServer)
+  )
+}
+
 export function isAdapterCapabilities(value: unknown): value is AdapterCapabilities {
   if (!value || typeof value !== 'object') {
     return false
@@ -131,13 +258,19 @@ export function isAdapterCapabilities(value: unknown): value is AdapterCapabilit
         typeof model === 'object' &&
         typeof model.id === 'string' &&
         model.id.length > 0 &&
-        typeof model.label === 'string'
+        typeof model.label === 'string' &&
+        (model.efforts === undefined ||
+          (Array.isArray(model.efforts) && model.efforts.every(isAdapterEffort)))
     ) &&
     typeof capabilities.steer === 'boolean' &&
     typeof capabilities.attachments === 'boolean' &&
     typeof capabilities.rewind === 'boolean' &&
     typeof capabilities.questions === 'boolean' &&
-    typeof capabilities.resume === 'boolean'
+    typeof capabilities.resume === 'boolean' &&
+    typeof capabilities.compact === 'boolean' &&
+    typeof capabilities.plans === 'boolean' &&
+    typeof capabilities.subagents === 'boolean' &&
+    typeof capabilities.mcpServers === 'boolean'
   )
 }
 
@@ -181,7 +314,11 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     return typeof event.text === 'string'
   }
   if (event.type === 'tool') {
-    return typeof event.name === 'string' && (event.target === null || typeof event.target === 'string')
+    return (
+      typeof event.name === 'string' &&
+      (event.target === null || typeof event.target === 'string') &&
+      (event.subagentId === undefined || typeof event.subagentId === 'string')
+    )
   }
   if (event.type === 'permission') {
     return (
@@ -192,7 +329,38 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     )
   }
   if (event.type === 'question') {
-    return typeof event.requestId === 'string' && event.requestId.length > 0 && typeof event.prompt === 'string'
+    return (
+      typeof event.requestId === 'string' &&
+      event.requestId.length > 0 &&
+      typeof event.prompt === 'string' &&
+      (event.multiSelect === undefined || typeof event.multiSelect === 'boolean') &&
+      (event.options === undefined ||
+        (Array.isArray(event.options) &&
+          event.options.every(
+            (option) =>
+              !!option && typeof option.label === 'string' && typeof option.description === 'string'
+          )))
+    )
+  }
+  if (event.type === 'plan') {
+    return typeof event.plan === 'string'
+  }
+  if (event.type === 'checkpoint') {
+    return typeof event.checkpointId === 'string' && event.checkpointId.length > 0
+  }
+  if (event.type === 'compacted') {
+    return event.trigger === 'manual' || event.trigger === 'auto'
+  }
+  if (event.type === 'subagent') {
+    return (
+      typeof event.subagentId === 'string' &&
+      event.subagentId.length > 0 &&
+      (event.status === 'started' ||
+        event.status === 'completed' ||
+        event.status === 'failed' ||
+        event.status === 'stopped') &&
+      typeof event.description === 'string'
+    )
   }
   if (event.type === 'session.ended') {
     return (

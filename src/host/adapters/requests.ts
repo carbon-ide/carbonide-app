@@ -14,16 +14,43 @@ export async function handleAdapterRequest(
       cwd: request.cwd,
       prompt: request.prompt,
       permissionMode: request.permissionMode,
-      model: request.model
+      model: request.model,
+      effort: request.effort,
+      attachments: request.attachments,
+      plan: request.plan,
+      mcpServers: request.mcpServers
     })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.resume') {
-    const result = await sessions.resume({ sessionId: request.sessionId, prompt: request.prompt })
+    const result = await sessions.resume({
+      sessionId: request.sessionId,
+      prompt: request.prompt,
+      attachments: request.attachments,
+      plan: request.plan
+    })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.steer') {
+    const result = sessions.steer(request.sessionId, request.prompt, request.attachments)
+    return result.ok
+      ? { id: request.id, type: 'adapter.steered' }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.compact') {
+    const result = await sessions.compact(request.sessionId)
+    return result.ok
+      ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.rewind') {
+    const result = await sessions.rewind(request.sessionId, request.checkpointId)
+    return result.ok
+      ? { id: request.id, type: 'adapter.rewound', changed: result.changed, skipped: result.skipped }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.cancel') {
