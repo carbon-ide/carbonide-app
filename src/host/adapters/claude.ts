@@ -71,6 +71,7 @@ const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try 
 const PROBE_TIMEOUT_MS = 20000
 const CANCEL_GRACE_MS = 3000
 const MAX_DETAIL = 100_000
+const MAX_TARGET = 4096
 
 function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -98,9 +99,16 @@ function toolTarget(input: unknown): string | null {
 function inputDetail(input: Record<string, unknown>): string {
   const target = Object.keys(input).length === 1 ? toolTarget(input) : null
   const text = target ?? JSON.stringify(input, null, 2)
-  return text.length > MAX_DETAIL
-    ? `Only the first ${MAX_DETAIL} of ${text.length} characters are shown.\n${text.slice(0, MAX_DETAIL)}`
-    : text
+  if (text.length <= MAX_DETAIL) {
+    return text
+  }
+  // The cut can remove the field that names the target, so that field is also shown on its own.
+  const named = target === null ? toolTarget(input)?.slice(0, MAX_TARGET) : undefined
+  return [
+    `Only the first ${MAX_DETAIL} of ${text.length} characters are shown.`,
+    ...(named ? [named] : []),
+    text.slice(0, MAX_DETAIL)
+  ].join('\n')
 }
 
 function permissionDetail(input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): string {
