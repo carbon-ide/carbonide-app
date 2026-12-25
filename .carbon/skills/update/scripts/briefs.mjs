@@ -62,15 +62,13 @@ function applyDrafts(current, target, inputHash, drafts, hasSymbol = () => true)
 		ok: false,
 		errors: ["Only a source file can have symbol briefs."]
 	};
-	if (drafts.symbols !== void 0 && !isRecord$1(drafts.symbols)) return {
-		ok: false,
-		errors: ["The symbols must be an object with one entry for each name."]
-	};
-	const entries = Object.entries(drafts.symbols ?? {});
-	if (drafts.brief !== void 0) entries.unshift([null, drafts.brief]);
+	const errors = [];
+	const entries = [];
+	if (drafts.brief !== void 0) entries.push([null, drafts.brief]);
+	if (isRecord$1(drafts.symbols)) entries.push(...Object.entries(drafts.symbols));
+	else if (drafts.symbols !== void 0) errors.push("The symbols must be an object with one entry for each name.");
 	const doc = copyDoc(current);
 	const kept = [];
-	const errors = [];
 	for (const [symbol, draft] of entries) {
 		const name = symbol ?? targetName(target);
 		if (symbol === "") {
