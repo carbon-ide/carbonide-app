@@ -11,6 +11,8 @@ function node(partial: Partial<GraphNode> & Pick<GraphNode, 'id' | 'kind' | 'lab
     parent: null,
     showOnApp: true,
     group: null,
+    doc: null,
+    symbol: null,
     ...partial
   }
 }

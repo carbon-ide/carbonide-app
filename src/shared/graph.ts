@@ -52,6 +52,8 @@ export type GraphNode = {
   parent: string | null
   showOnApp: boolean
   group: string | null
+  doc: string | null
+  symbol: string | null
 }
 
 export type GraphEdge = {
@@ -126,7 +128,9 @@ export function isGraphNode(value: unknown): value is GraphNode {
     node.badges.every((badge) => typeof badge === 'string') &&
     (node.parent === null || typeof node.parent === 'string') &&
     typeof node.showOnApp === 'boolean' &&
-    (node.group === null || (typeof node.group === 'string' && node.group.length > 0))
+    (node.group === null || (typeof node.group === 'string' && node.group.length > 0)) &&
+    (node.doc === null || typeof node.doc === 'string') &&
+    (node.symbol === null || (typeof node.symbol === 'string' && node.symbol.length > 0))
   )
 }
 
