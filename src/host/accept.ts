@@ -54,6 +54,11 @@ type PlannedFile = {
   agent: string | null
   /** Hash the project file has once it is finished, or null when it is gone. */
   result: string | null
+  /**
+   * Set once the project file has its result, with the hash it had before. A later edit was made on top of the agent's
+   * lines, so combining it with the starting file again could insert those lines twice.
+   */
+  applied: { before: string | null } | null
   /** Name of the temporary file next to the project file. Cleanup removes only this name. */
   temp: string
 }
@@ -118,7 +123,10 @@ export function readAcceptState(runDir: string): AcceptState | null {
       return null
     }
     return {
-      files: raw.files as PlannedFile[],
+      files: (raw.files as PlannedFile[]).map((file) => ({
+        ...file,
+        applied: file.applied && isHash(file.applied.before) ? { before: file.applied.before } : null
+      })),
       backups: (raw.backups as AcceptBackup[]).map((backup) => ({ ...backup, told: backup.told === true })),
       left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
       problem: typeof raw.problem === 'string' ? raw.problem : null
@@ -155,7 +163,13 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
           throw new Error(`${path} changed after it was reviewed.`)
         }
       }
-      const file: PlannedFile = { path, agent, result: null, temp: `.carbonide-accept-${randomUUID()}` }
+      const file: PlannedFile = {
+        path,
+        agent,
+        result: null,
+        applied: null,
+        temp: `.carbonide-accept-${randomUUID()}`
+      }
       const current = readProjectFile(run, file, deleted)
       if (agent !== null || current.signature !== null) {
         file.result = combine(run, file, current).result
@@ -174,7 +188,7 @@ export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string
   }
 }
 
-/** Applies the plan. It can be called again after any interruption, and files that already have their result stay as they are. */
+/** Applies the plan. It can be called again after any interruption, and files that were already applied stay as they are. */
 export function finishAccept(run: AcceptRun, state: AcceptState): { ok: true } | { ok: false; error: string } {
   let position = 0
   try {
@@ -191,7 +205,7 @@ export function finishAccept(run: AcceptRun, state: AcceptState): { ok: true } |
     state.problem = problem
     state.left = state.files
       .slice(position)
-      .filter((file) => !hasResult(run, file))
+      .filter((file) => !isDone(run, file))
       .map((file) => file.path)
     try {
       saveAcceptState(run.runDir, state)
@@ -237,11 +251,32 @@ function checkRoot(run: AcceptRun): void {
   }
 }
 
-function hasResult(run: AcceptRun, file: PlannedFile): boolean {
+function isDone(run: AcceptRun, file: PlannedFile): boolean {
   try {
-    return rootIsSame(run) && readProjectFile(run, file).signature === file.result
+    return rootIsSame(run) && isApplied(run, file, readProjectFile(run, file))
   } catch {
     return false
+  }
+}
+
+/** True for the result itself, and for what someone else made of it later. A file that was put back is applied again. */
+function isApplied(run: AcceptRun, file: PlannedFile, current: ProjectFile): boolean {
+  if (current.signature === file.result) {
+    return true
+  }
+  return (
+    file.applied !== null &&
+    current.signature !== file.applied.before &&
+    current.signature !== run.started[file.path]
+  )
+}
+
+function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, before: string | null): void {
+  file.applied = { before }
+  try {
+    saveAcceptState(run.runDir, state)
+  } catch {
+    // The project file is finished either way, and the next save of this record includes it.
   }
 }
 
@@ -249,11 +284,12 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile): void 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     checkRoot(run)
     const current = readProjectFile(run, file)
-    if (current.signature === file.result) {
+    if (isApplied(run, file, current)) {
       if (file.result === null && current.kind === 'absent') {
         // An interruption can come between deleting the file and removing the folder it emptied.
         removeEmptyParents(run.root, current.path)
       }
+      file.applied ??= { before: current.signature }
       return
     }
     const target = join(run.root, current.path)
@@ -266,6 +302,7 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile): void 
       const outcome = combine(run, file, current)
       if (outcome.result !== null && outcome.result === current.signature) {
         file.result = outcome.result
+        file.applied = { before: current.signature }
         return
       }
       const backedUp = outcome.replaced ? backUp(run, state, file, current) : 'known'
@@ -289,12 +326,14 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile): void 
       if (outcome.source === null) {
         removeFileOrLink(target)
         removeEmptyParents(run.root, current.path)
+        saveApplied(run, state, file, current.signature)
         return
       }
       if (current.kind === 'folder') {
         removeEmptyFolders(target)
       }
       renameSync(temp, target)
+      saveApplied(run, state, file, current.signature)
       return
     } catch (error) {
       // The file can also disappear while it is being read or copied.

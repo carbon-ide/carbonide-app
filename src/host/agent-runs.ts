@@ -1597,6 +1597,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         : `${path} is not the same folder as when this run started. It may have been deleted and cloned again. Choose Accept again to apply the edits to it.`
     }
     askedFolders.delete(record.id)
+    if (relation !== 'moved' && record.accept) {
+      // Nothing was applied to this folder yet, even if an unfinished Accept already changed the old one.
+      for (const file of record.accept.files) {
+        file.applied = null
+      }
+      saveAcceptState(runDirFor(runsDir, record), record.accept)
+    }
     record.projectRoot = openRoot
     record.canonicalRoot = path
     record.rootIdentity = identity

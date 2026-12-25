@@ -131,6 +131,7 @@ describe('an interrupted accept', () => {
 
   it('combines what someone else saves before it is finished', () => {
     let edited = 0
+    let keptLater = 0
     for (let change = 0; change < 1000; change += 3) {
       const run = prepare()
       if (!crashAt(change, () => run.host.accept(run.id, run.project))) {
@@ -142,6 +143,11 @@ describe('an interrupted accept', () => {
         continue
       }
       edited += 1
+      const statePath = join(run.runsDir, run.id, 'accept.json')
+      const planned: { path: string; applied: object | null }[] = existsSync(statePath)
+        ? JSON.parse(readFileSync(statePath, 'utf8')).files
+        : []
+      const applied = (path: string): boolean => Boolean(planned.find((file) => file.path === path)?.applied)
       const parts = join(run.project, 'app/parts.txt')
       writeFileSync(parts, readFileSync(parts, 'utf8').replace('six', 'later'))
       writeFileSync(join(run.project, 'app/same.txt'), text({ 2: 'later' }))
@@ -150,13 +156,73 @@ describe('an interrupted accept', () => {
       finish(run, readTree(run.project))
       expect(readTree(run.project), `stopped at change ${change}`).toEqual({
         ...FINISHED,
-        'app/parts.txt': text({ 1: 'agent', 4: 'other', 6: 'later' })
+        'app/parts.txt': text({ 1: 'agent', 4: 'other', 6: 'later' }),
+        // An edit made after the agent's version was written stays. An earlier one is replaced, with a backup.
+        ...(applied('app/same.txt') ? { 'app/same.txt': text({ 2: 'later' }) } : {}),
+        ...(applied('gone.txt') ? { 'gone.txt': 'created again\n' } : {})
       })
-      expect(backupsOf(run, 'app/same.txt')).toContain(text({ 2: 'later' }))
-      expect(backupsOf(run, 'gone.txt')).toContain('created again\n')
+      for (const [path, content] of [['app/same.txt', text({ 2: 'later' })], ['gone.txt', 'created again\n']] as const) {
+        keptLater += applied(path) ? 1 : 0
+        expect(backupsOf(run, path).includes(content), `${path} at change ${change}`).toBe(!applied(path))
+      }
     }
     expect(edited).toBeGreaterThan(15)
+    expect(keptLater).toBeGreaterThan(10)
   }, 60_000)
+
+  const FUNCTION = (name: string): string => `function ${name}() {\n  return 1\n}\n`
+  const CODE = `import x\n\n${FUNCTION('a')}\n${FUNCTION('b')}`
+  const WITH_ADDED = `import x\n\n${FUNCTION('a')}\n${FUNCTION('added')}\n${FUNCTION('b')}`
+
+  /** An Accept that wrote code.ts and then failed at last.txt. */
+  function prepareHalfApplied(git = false): StartedRun & { project: string } {
+    const project = newProject({ 'code.ts': CODE, 'last.txt': 'start\n' }, { git })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'last.txt')
+    expect(readFileSync(join(project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+    return run
+  }
+
+  it.each([
+    ['at the top of the file, on the next Accept', 'import x', 'import y', false],
+    ['at the top of the file, on the next launch', 'import x', 'import y', true],
+    ['right after the inserted code', 'function b', 'function renamed', false],
+    ['inside the inserted code', 'function added', 'function renamed', false]
+  ])('does not insert code twice after an edit %s', (_label, from, to, restart) => {
+    const run = prepareHalfApplied()
+    const edited = WITH_ADDED.replace(from, to)
+    writeFileSync(join(run.project, 'code.ts'), edited)
+    if (restart) {
+      createAgentRunHost({ runsDir: run.runsDir })
+    } else {
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    }
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': edited, 'last.txt': 'agent\n' })
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('applies a file again that was put back before the next Accept', () => {
+    const run = prepareHalfApplied()
+    writeFileSync(join(run.project, 'code.ts'), CODE)
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  it('applies every file again when the project was replaced after the first try', () => {
+    const run = prepareHalfApplied()
+    renameSync(run.project, `${run.project}-old`)
+    const other = CODE.replace('import x', 'import other')
+    writeFiles(run.project, { 'code.ts': other, 'last.txt': 'start\n' })
+    const asked = run.host.accept(run.id, run.project)
+    expect(asked.ok ? '' : asked.error).toContain('Choose Accept again')
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({
+      'code.ts': WITH_ADDED.replace('import x', 'import other'),
+      'last.txt': 'agent\n'
+    })
+  })
 
   function failAt(run: StartedRun & { project: string }, path: string): string {
     disk.before = (target, operation) => {
@@ -205,7 +271,7 @@ describe('an interrupted accept', () => {
     const run = prepare()
     failAt(run, 'app/same.txt')
     // The failed Accept named the first backups. Another try makes a new one that nobody was told about.
-    writeFileSync(join(run.project, 'gone.txt'), 'created again\n')
+    writeFileSync(join(run.project, 'app/same.txt'), text({ 2: 'later' }))
     disk.before = (target, operation) => {
       if (operation === 'renameSync' && target === join(run.project, 'app/same.txt')) {
         throw new Error('ENOSPC')
@@ -214,8 +280,8 @@ describe('an interrupted accept', () => {
     const host = createAgentRunHost({ runsDir: run.runsDir })
     disk.before = null
     const first = host.discard(run.id)
-    expect(first.ok ? '' : first.error).toContain('gone.txt')
-    expect(backupsOf(run, 'gone.txt').sort()).toEqual(['created again\n', 'gone, other\n'])
+    expect(first.ok ? '' : first.error).toContain('app/same.txt')
+    expect(backupsOf(run, 'app/same.txt').sort()).toEqual([text({ 2: 'later' }), text({ 2: 'other' })])
     expect(host.discard(run.id)).toEqual({ ok: true, run: null })
     expect(backupsOf(run)).toEqual([])
   })
