@@ -57,7 +57,7 @@ export function writeBriefs(root: string, path: string, drafts: BriefDrafts): vo
     drafts
   )
   if (!applied.ok) {
-    throw new Error(applied.error)
+    throw new Error(applied.errors.join(' '))
   }
   put(root, briefFile(path), serializeBriefDoc(applied.doc))
 }

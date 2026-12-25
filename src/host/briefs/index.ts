@@ -647,7 +647,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return result
     }
     if (!applied?.ok) {
-      return { ok: false, error: applied?.error ?? 'The briefs could not be saved.' }
+      return { ok: false, error: applied?.errors.join(' ') ?? 'The briefs could not be saved.' }
     }
     await refresh()
     return { ok: true, kept: applied.kept }

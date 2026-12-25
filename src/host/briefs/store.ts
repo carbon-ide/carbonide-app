@@ -40,7 +40,7 @@ export type StoredBriefs = {
 
 export type UpdateResult = { ok: true; changed: boolean } | { ok: false; error: string }
 
-type ReadResult = { ok: true; doc: BriefDoc | null } | { ok: false; error: string }
+export type ReadResult = { ok: true; doc: BriefDoc | null } | { ok: false; error: string }
 
 export function readAllBriefs(root: string): StoredBriefs {
   const stored: StoredBriefs = { docs: new Map(), problems: new Map() }
@@ -94,28 +94,44 @@ function walk(root: string, path: string, stored: StoredBriefs): void {
   }
 }
 
-/**
- * Applies `change` to the newest briefs on disk and writes them back only when they differ. A file
- * with other formatting but the same briefs is left alone. A file without briefs is removed.
- */
-export function updateBriefDoc(
-  root: string,
-  target: BriefTarget,
-  change: (current: BriefDoc | null) => BriefDoc
-): UpdateResult {
+/** The saved briefs of one file or group, or null when there are none. */
+export function readBriefDoc(root: string, target: BriefTarget): ReadResult {
   const path = briefPath(target)
   if (!path) {
     return { ok: false, error: 'That path cannot have briefs.' }
   }
-  const folders = `${BRIEFS_DIR}/${path}`.split('/').slice(0, -1)
-  const folder = checkFolders(root, folders)
+  const folder = checkFolders(root, briefFolders(path))
   if (folder.status === 'refused') {
     return { ok: false, error: `${folder.path} ${folder.error}.` }
   }
   const read: ReadResult =
     folder.status === 'missing' ? { ok: true, doc: null } : readDoc(root, path, target)
+  return read.ok ? read : { ok: false, error: `${BRIEFS_DIR}/${path} ${read.error}.` }
+}
+
+function briefFolders(path: string): string[] {
+  return `${BRIEFS_DIR}/${path}`.split('/').slice(0, -1)
+}
+
+/**
+ * Applies `change` to the newest briefs on disk and writes them back only when they differ. A file
+ * with other formatting but the same briefs is left alone. A file without briefs is removed.
+ * With `dryRun` it only tells what would happen.
+ */
+export function updateBriefDoc(
+  root: string,
+  target: BriefTarget,
+  change: (current: BriefDoc | null) => BriefDoc,
+  dryRun = false
+): UpdateResult {
+  const path = briefPath(target)
+  if (!path) {
+    return { ok: false, error: 'That path cannot have briefs.' }
+  }
+  const folders = briefFolders(path)
+  const read = readBriefDoc(root, target)
   if (!read.ok) {
-    return { ok: false, error: `${BRIEFS_DIR}/${path} ${read.error}.` }
+    return read
   }
   const next = change(read.doc)
   const text = serializeBriefDoc(next)
@@ -125,6 +141,9 @@ export function updateBriefDoc(
   // A larger file would be written but never read again.
   if (Buffer.byteLength(text) > MAX_BRIEF_BYTES) {
     return { ok: false, error: `${BRIEFS_DIR}/${path} would be too large.` }
+  }
+  if (dryRun) {
+    return { ok: true, changed: true }
   }
   const full = join(root, BRIEFS_DIR, path)
   try {
@@ -212,7 +231,7 @@ type FolderCheck =
   | { status: 'refused'; path: string; error: string }
 
 /** Checks every folder below the project root, so a symlink cannot lead out of the project. */
-function checkFolders(root: string, folders: readonly string[]): FolderCheck {
+export function checkFolders(root: string, folders: readonly string[]): FolderCheck {
   for (let depth = 1; depth <= folders.length; depth += 1) {
     const path = folders.slice(0, depth).join('/')
     try {
