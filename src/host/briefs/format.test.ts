@@ -26,7 +26,7 @@ const OTHER_HASH = 'b'.repeat(40)
 function docOf(drafts: BriefDrafts, target = FILE, current: BriefDoc | null = null): BriefDoc {
   const applied = applyDrafts(current, target, HASH, drafts)
   if (!applied.ok) {
-    throw new Error(applied.error)
+    throw new Error(applied.errors.join(' '))
   }
   return applied.doc
 }
@@ -102,6 +102,29 @@ describe('brief documents', () => {
     expect(applied).toMatchObject({ ok: true, kept: ['lib/greet.ts'] })
     expect(applied.ok && applied.doc.brief).toEqual(doc.brief)
     expect(applied.ok && applied.doc.symbols.get('greet')).toMatchObject({ line: 'Says hello', inputHash: OTHER_HASH })
+  })
+
+  it('confirms a brief by its hash only, also one a person wrote', () => {
+    const doc = docOf({ brief: { line: 'Greets' }, symbols: { greet: { line: 'Says hi' } } })
+    doc.brief = { ...doc.brief!, line: 'Written by hand' }
+    const drafts: BriefDrafts = { brief: { confirm: true }, symbols: { greet: { confirm: true } } }
+    const applied = applyDrafts(doc, FILE, OTHER_HASH, drafts)
+    expect(applied).toMatchObject({ ok: true, kept: [] })
+    expect(applied.ok && applied.doc.brief).toEqual({ ...doc.brief, inputHash: OTHER_HASH })
+    expect(applied.ok && applied.doc.symbols.get('greet')).toEqual({
+      ...doc.symbols.get('greet'),
+      inputHash: OTHER_HASH
+    })
+  })
+
+  it('names every entry that is wrong, once each', () => {
+    const drafts = {
+      brief: { line: 'x'.repeat(61) },
+      symbols: { greet: { confirm: true }, bye: { line: 'Bye', confirm: true }, wave: { confirm: false }, nod: {} }
+    } as unknown as BriefDrafts
+    const applied = applyDrafts(null, FILE, HASH, drafts)
+    const names = applied.ok ? [] : applied.errors.map((error) => /^The draft for (\S+)/.exec(error)?.[1])
+    expect(names).toEqual(['lib/greet.ts', 'greet', 'bye', 'wave', 'nod'])
   })
 
   it('refuses symbols on a group', () => {
