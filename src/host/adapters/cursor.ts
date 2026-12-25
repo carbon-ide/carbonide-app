@@ -38,6 +38,10 @@ export const CURSOR_LOGIN_HINT =
  * nothing in the project. `edit` is missing because the SDK writes files inside the workspace
  * without asking, so the agent changes files with shell commands, which do ask. An allowlist also
  * keeps out any tool that Cursor adds later.
+ *
+ * `mcp` has one exception. The SDK runs the MCP tools on the user's Cursor team allowlist without
+ * calling the approval handler, because it checks that list before the approval mode. The README
+ * tells the user.
  */
 export const SUPERVISED_TOOLS = [
   'shell',
@@ -196,7 +200,8 @@ function permissionOptions(
 ): Pick<AgentOptions, 'local' | 'tools' | 'disallowedTools'> {
   if (mode === 'supervised') {
     // With a handler and no sandbox or Auto-review, the SDK asks before every command, deletion,
-    // and MCP call. Subagents get the same tool limits only when `subagentInherit` is set.
+    // and MCP call, except for MCP tools on the team allowlist (see SUPERVISED_TOOLS). Subagents
+    // get the same tool limits only when `subagentInherit` is set.
     return {
       local: { onToolApproval, subagentInherit: {}, sandboxOptions: NO_SANDBOX },
       tools: SUPERVISED_TOOLS,
