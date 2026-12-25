@@ -29,7 +29,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     getWindow: () => null,
     host: {
       start: () => undefined,
-      stop: () => undefined,
+      stop: async () => undefined,
       heartbeat: async () => ({ at: 1, count: 1 }),
       openProject,
       getProject: async () => null,
@@ -308,6 +308,29 @@ describe('restoreLastProject', () => {
     finish?.({ ok: false, error: 'This folder is not a Next.js app.', code: 'not-next' })
     await restore
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/mini-next')
+  })
+
+  it('keeps another project that is saved while a failed restore is cleaned up', async () => {
+    const { restoreLastProject } = await import('./ipc')
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-restore-'))
+    rememberOpenedProject(dir, '/tmp/not-next')
+    const context = contextFor(dir, async () => ({
+      ok: false,
+      error: 'This folder is not a Next.js app.',
+      code: 'not-next'
+    }))
+    const getProject = vi.fn(async () => {
+      rememberOpenedProject(dir, '/tmp/mini-next')
+      return null
+    })
+    context.host.getProject = getProject
+
+    await restoreLastProject(context)
+    expect(getProject).toHaveBeenCalledOnce()
+
+    const nextLaunch = vi.fn(async (path: string) => ({ ok: true as const, root: path }))
+    await restoreLastProject(contextFor(dir, nextLaunch))
+    expect(nextLaunch.mock.calls.map(([path]) => path)).toEqual(['/tmp/mini-next'])
   })
 
   it('keeps the saved path when a newer open of the same folder is already live', async () => {

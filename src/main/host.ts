@@ -29,7 +29,8 @@ export type HostChild = {
 
 export type HostRuntime = {
   start: () => void
-  stop: () => void
+  /** Asks the host to end its agent sessions and exit, and kills it if it does not. Resolves when it is gone. */
+  stop: () => Promise<void>
   heartbeat: () => Promise<HeartbeatPayload>
   /** `onLateOpen` runs if the Host finishes this open after the request timed out. */
   openProject: (
@@ -60,6 +61,7 @@ type Pending = {
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
 const AGENT_RUN_TIMEOUT_MS = 240000
+const STOP_TIMEOUT_MS = 8000
 
 export function createHostRuntime(options: {
   fork: () => HostChild
@@ -68,6 +70,7 @@ export function createHostRuntime(options: {
   let child: HostChild | null = null
   let port: MessagePortMain | null = null
   let stopped = false
+  let stopping: Promise<void> = Promise.resolve()
   let openRoot: string | null = null
   const pending = new Map<string, Pending>()
   /** Opens that timed out here but that the Host may still finish, by request id. */
@@ -166,6 +169,9 @@ export function createHostRuntime(options: {
     port.start()
     nextChild.postMessage({ type: 'carbonide.host.port' }, [channel.port1])
     nextChild.on('exit', () => {
+      if (child !== nextChild) {
+        return
+      }
       child = null
       port = null
       rejectPending(new Error('Host process exited'))
@@ -278,10 +284,24 @@ export function createHostRuntime(options: {
     },
     stop: () => {
       stopped = true
-      child?.kill()
+      const ending = child
       child = null
       port = null
       rejectPending(new Error('Host process stopped'))
+      if (ending) {
+        stopping = new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            ending.kill()
+            resolve()
+          }, STOP_TIMEOUT_MS)
+          ending.on('exit', () => {
+            clearTimeout(timer)
+            resolve()
+          })
+          ending.postMessage({ type: HOST_MESSAGE.shutdown })
+        })
+      }
+      return stopping
     },
     heartbeat: async () => {
       const response = await request({ id: randomUUID(), type: 'heartbeat' })

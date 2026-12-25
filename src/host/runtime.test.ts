@@ -5,16 +5,16 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostResponse } from '../shared/ipc'
+import { heapUsed } from './briefs/testkit'
 import { loadCompiledProject } from './compilers'
+import { sourceHash } from './graph/sourceHash'
 import { createHostRuntime, type HostPort } from './runtime'
 import { watchProject } from './watch'
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
 
-afterEach(() => {
-  for (const host of hosts) {
-    host.stop()
-  }
+afterEach(async () => {
+  await Promise.all(hosts.map((host) => host.stop()))
   hosts.length = 0
 })
 
@@ -27,6 +27,106 @@ function writeNextApp(label: string): string {
     `export default function ${label}() { return null }\n`
   )
   return root
+}
+
+const LARGE_APP_PARTS = 20
+const LARGE_FILE_PADDING = 500_000
+/** Half of the app's source text. A host that has let go of the text grows by less. */
+const RELEASED_GROWTH = LARGE_APP_PARTS * LARGE_FILE_PADDING
+
+/** Each name and stylesheet doc is one long word, which V8 can keep as a reference to the whole source. */
+function writeLargeApp(): string {
+  const root = writeNextApp('large')
+  const padding = `/* ${'x'.repeat(LARGE_FILE_PADDING)} */\n`
+  const styles: string[] = []
+  mkdirSync(join(root, 'lib'))
+  for (let idx = 0; idx < LARGE_APP_PARTS; idx += 1) {
+    writeFileSync(
+      join(root, `lib/part${idx}.ts`),
+      `/** Describes one part of the app. */\nexport function describeTheAppPart${idx}() { return null }\n${padding}`
+    )
+    writeFileSync(join(root, `lib/part${idx}.css`), `/* Styles-for-one-app-part. */\n${padding}`)
+    styles.push(`import '../lib/part${idx}.css'\n`)
+  }
+  writeFileSync(
+    join(root, 'app/page.tsx'),
+    `${styles.join('')}export default function Large() { return null }\n`
+  )
+  return root
+}
+
+/** Runs `onFirstGraph` while the host publishes its first graph, before any file is hashed. */
+function portWithFirstGraph(recorder: ReturnType<typeof createRecorder>, onFirstGraph: () => void): HostPort {
+  let called = false
+  return {
+    on: recorder.port.on,
+    start: recorder.port.start,
+    postMessage: (message) => {
+      recorder.port.postMessage(message)
+      if (!called && recorder.snapshots.length > 0) {
+        called = true
+        onFirstGraph()
+      }
+    }
+  }
+}
+
+const LONGER_THAN_A_TURN_MS = 15
+const PART_WAY_FILES = 40
+
+function workFor(ms: number): void {
+  const end = performance.now() + ms
+  while (performance.now() < end) {
+    // Keeps the thread busy, like hashing does.
+  }
+}
+
+/** Opens an app and returns after its first file is hashed. `hashed` counts the files of each load. */
+async function openWhileHashing(): Promise<{
+  host: ReturnType<typeof createHostRuntime>
+  recorder: ReturnType<typeof createRecorder>
+  root: string
+  hashed: number[]
+}> {
+  const root = writeNextApp('one')
+  mkdirSync(join(root, 'lib'))
+  for (let idx = 1; idx < PART_WAY_FILES; idx += 1) {
+    writeFileSync(join(root, `lib/part${idx}.ts`), `export function part${idx}() { return ${idx} }\n`)
+  }
+  const hashed: number[] = []
+  let started: () => void = () => undefined
+  const firstFile = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const host = createHostRuntime({
+    load: async (path) => {
+      const loaded = await loadCompiledProject(path)
+      if (!loaded.ok) {
+        return loaded
+      }
+      const load = hashed.push(0) - 1
+      return {
+        ...loaded,
+        hashNext: () => {
+          const more = loaded.hashNext?.() ?? false
+          if (more) {
+            hashed[load] = (hashed[load] ?? 0) + 1
+            workFor(LONGER_THAN_A_TURN_MS)
+            started()
+          }
+          return more
+        }
+      }
+    },
+    watch: () => silentWatch()
+  })
+  hosts.push(host)
+  const recorder = createRecorder()
+  host.attachPort(recorder.port)
+  const opening = host.handleRequest({ id: 'open', type: 'project.open', path: root })
+  await firstFile
+  await opening
+  return { host, recorder, root, hashed }
 }
 
 function pageMarker(root: string): string {
@@ -345,38 +445,190 @@ describe('host graph loads', () => {
     expect(host.getSourceHashes()).toBeNull()
   })
 
-  it('publishes the graph without hashing, then hashes once on request', async () => {
+  it('publishes the graph before hashing, then hashes once without a request', async () => {
     const root = writeNextApp('one')
+    const recorder = createRecorder()
     let runs = 0
+    let graphsAtFirstHash: number | undefined
     const host = createHostRuntime({
       load: async (path) => {
         const loaded = await loadCompiledProject(path)
         if (!loaded.ok || !loaded.hashes) {
           return loaded
         }
-        const { hashes } = loaded
+        const { hashes, hashNext } = loaded
         return {
           ...loaded,
           hashes: () => {
             runs += 1
             return hashes()
+          },
+          hashNext: () => {
+            graphsAtFirstHash ??= recorder.snapshots.length
+            return hashNext?.() ?? false
           }
         }
       },
       watch: () => silentWatch()
     })
     hosts.push(host)
-    const recorder = createRecorder()
     host.attachPort(recorder.port)
 
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => runs > 0)
     expect(recorder.snapshots).toHaveLength(1)
-    expect(runs).toBe(0)
+    expect(graphsAtFirstHash).toBe(1)
 
     const hashes = host.getSourceHashes()
     expect(hashes?.files['app/page.tsx']).toEqual(expect.any(String))
     expect(host.getSourceHashes()).toBe(hashes)
     expect(runs).toBe(1)
+  })
+
+  it('releases the source text after a load, without a request for hashes', async () => {
+    const root = writeLargeApp()
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    let atPublish = 0
+    const before = heapUsed()
+    host.attachPort(
+      portWithFirstGraph(recorder, () => {
+        atPublish = heapUsed()
+      })
+    )
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    // The text is still held here, so the measurement can see it.
+    expect(atPublish - before).toBeGreaterThan(RELEASED_GROWTH)
+    await waitFor(() => heapUsed() - before < RELEASED_GROWTH, 10000)
+
+    const labels = recorder.snapshots[0]?.graph.nodes.map((node) => node.label)
+    expect(labels).toContain('describeTheAppPart0')
+    expect(Object.keys(host.getSourceHashes()?.files ?? {})).toHaveLength(LARGE_APP_PARTS * 2 + 1)
+  }, 20000)
+
+  it('releases the source text after a failed reload and keeps the hashes of the kept graph', async () => {
+    const root = writeLargeApp()
+    let loads = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        const loaded = await loadCompiledProject(path)
+        return loads > 1 ? { ok: false, error: 'The project graph could not be loaded.' } : loaded
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(
+      portWithFirstGraph(recorder, () => {
+        queueMicrotask(() => host.notifyChanged(root, ['app/page.tsx']))
+      })
+    )
+    const before = heapUsed()
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => recorder.failures.length > 0, 10000)
+    await waitFor(() => heapUsed() - before < RELEASED_GROWTH, 10000)
+
+    expect(recorder.snapshots).toHaveLength(1)
+    expect(Object.keys(host.getSourceHashes()?.files ?? {})).toHaveLength(LARGE_APP_PARTS * 2 + 1)
+  }, 20000)
+
+  it('answers requests between the files it hashes', async () => {
+    const root = writeNextApp('one')
+    const recorder = createRecorder()
+    let hashed = 0
+    let hashedAtAnswer: number | undefined
+    const host = createHostRuntime({
+      load: async (path) => {
+        const loaded = await loadCompiledProject(path)
+        return {
+          ...loaded,
+          hashNext: () => {
+            if (hashed === 5) {
+              return false
+            }
+            hashed += 1
+            if (hashed === 1) {
+              setImmediate(() => recorder.post({ id: 'during', type: 'project.get' }))
+            }
+            workFor(LONGER_THAN_A_TURN_MS)
+            return true
+          }
+        }
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    host.attachPort({
+      ...recorder.port,
+      postMessage: (message) => {
+        recorder.port.postMessage(message)
+        if (recorder.responses.at(-1)?.id === 'during') {
+          hashedAtAnswer ??= hashed
+        }
+      }
+    })
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await waitFor(() => hashed === 5 && hashedAtAnswer !== undefined)
+    expect(hashedAtAnswer).toBeLessThan(5)
+  })
+
+  it('stops hashing a project that is closed part-way', async () => {
+    const { host, hashed } = await openWhileHashing()
+
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+    const atClose = hashed[0]
+    expect(atClose).toBeLessThan(PART_WAY_FILES)
+    expect(host.getSourceHashes()).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(hashed).toEqual([atClose])
+  })
+
+  it('stops hashing the old graph when a save replaces it part-way', async () => {
+    const { host, hashed, recorder, root } = await openWhileHashing()
+
+    const saved = 'export default function two() { return 2 }\n'
+    writeFileSync(join(root, 'app/page.tsx'), saved)
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.snapshots.length > 1)
+    const oldFiles = hashed[0]
+    expect(oldFiles).toBeLessThan(PART_WAY_FILES)
+    await waitFor(() => hashed[1] === PART_WAY_FILES)
+
+    expect(hashed).toEqual([oldFiles, PART_WAY_FILES])
+    expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', saved))
+  })
+
+  it('returns every hash when they are requested part-way', async () => {
+    const { host, root } = await openWhileHashing()
+    const loaded = await loadCompiledProject(root)
+
+    const hashes = host.getSourceHashes()
+    expect(Object.keys(hashes?.files ?? {})).toHaveLength(PART_WAY_FILES)
+    expect(hashes).toEqual(loaded.ok ? loaded.hashes?.() : null)
+  })
+
+  it('hashes the source the graph was built from when a file is edited afterwards', async () => {
+    const root = writeNextApp('one')
+    const page = join(root, 'app/page.tsx')
+    const original = readFileSync(page, 'utf8')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    host.attachPort(
+      portWithFirstGraph(createRecorder(), () => {
+        writeFileSync(page, 'export default function two() { return 2 }\n')
+      })
+    )
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(readFileSync(page, 'utf8')).not.toBe(original)
+    expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', original))
   })
 
   it('replaces source hashes after a reload and keeps them when a reload fails', async () => {
@@ -1366,6 +1618,24 @@ describe('host graph loads', () => {
       )
     }
     expect(started?.type).toBe('adapter.started')
+  })
+
+  it('ends every session before it reports that it stopped', async () => {
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({
+      id: 'run',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: writeNextApp('quit'),
+      prompt: 'Leave with the app',
+      permissionMode: 'auto'
+    })
+    expect(recorder.adapterEvents.some((event) => event.type === 'session.ended')).toBe(false)
+    await host.stop()
+    expect(recorder.adapterEvents.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
   })
 
   it('keeps a run started after a project close released the project', async () => {

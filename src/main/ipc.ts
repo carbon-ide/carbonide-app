@@ -12,7 +12,7 @@ import {
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
-import { readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 
 export type IpcContext = {
   userDataDir: string
@@ -256,7 +256,8 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
         ) {
           const live = await context.host.getProject().catch(() => undefined)
           if (live !== settings.lastProjectPath) {
-            updateSettings(context.userDataDir, { lastProjectPath: null })
+            // Another project can be saved while the host answers.
+            forgetLastProject(context.userDataDir, settings.lastProjectPath)
           }
         }
         return readSettings(context.userDataDir)

@@ -1,0 +1,269 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { join } from 'node:path'
+import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
+
+const REQUEST_TIMEOUT_MS = 30_000
+const EXIT_GRACE_MS = 2000
+/** Long enough for close to have sent both signals. */
+const EXIT_WAIT_MS = EXIT_GRACE_MS * 2 + 1000
+const METHOD_NOT_FOUND = -32601
+
+export type CodexLaunch = {
+  command: string
+  args: string[]
+  env: NodeJS.ProcessEnv
+}
+
+export type RpcId = string | number
+
+export type CodexHandlers = {
+  onNotification: (method: string, params: unknown) => void
+  /** Codex waits on this request until respond or refuse is called with its id. */
+  onRequest: (id: RpcId, method: string, params: unknown) => void
+  onExit: () => void
+}
+
+export type CodexConnection = {
+  /**
+   * `onResult` runs before any later message is handled. Code after an await runs only once every message
+   * that arrived together with the reply has been handled.
+   */
+  request: <Result>(method: string, params?: unknown, onResult?: () => void) => Promise<Result>
+  respond: (id: RpcId, result: unknown) => void
+  refuse: (id: RpcId, message: string) => void
+  close: () => void
+  /**
+   * Resolves once every process holding the output is gone and can no longer change a thread.
+   * This can take longer than the signals: a process below the one they reach may outlive it.
+   */
+  exited: Promise<void>
+  /** Closes the connection and waits a limited time for `exited`. Returns whether it happened. */
+  closeAndWait: () => Promise<boolean>
+}
+
+export class CodexMissingError extends Error {}
+
+export class CodexRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code: number | null
+  ) {
+    super(message)
+  }
+
+  get unsupported(): boolean {
+    return this.code === METHOD_NOT_FOUND
+  }
+}
+
+type RpcMessage = {
+  id?: RpcId
+  method?: string
+  params?: unknown
+  result?: unknown
+  error?: { code?: number; message?: string }
+}
+
+function spawnCodex(launch: CodexLaunch, cwd: string | undefined): ChildProcess {
+  const env = envForVendor('codex', launch.env)
+  delete env.ELECTRON_RUN_AS_NODE
+  const resolved = resolveVendorCommand(launch.command, env)
+  const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved)
+  return spawn(
+    windowsShim ? (env.ComSpec ?? 'cmd.exe') : resolved,
+    windowsShim ? ['/d', '/s', '/c', windowsShimCommand(resolved, launch.args)] : launch.args,
+    { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], windowsVerbatimArguments: windowsShim }
+  )
+}
+
+/**
+ * On Windows a signal ends only the npm shim and leaves the Codex process below it running.
+ * taskkill ends the whole tree, but only while the shim is still there to find it by.
+ */
+export function endProcess(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32' || child.pid === undefined) {
+    child.kill(signal)
+    return
+  }
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return
+  }
+  const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+  try {
+    spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () =>
+      child.kill(signal)
+    )
+  } catch {
+    // Node reports only some launch failures through the event. A blocked taskkill makes spawn itself throw.
+    child.kill(signal)
+  }
+}
+
+/** Starts `codex app-server` and finishes the initialize handshake. Traffic is one JSON message per line on stdio. */
+export async function connectCodex(
+  launch: CodexLaunch,
+  handlers: CodexHandlers,
+  options: { cwd?: string; signal?: AbortSignal } = {}
+): Promise<CodexConnection> {
+  options.signal?.throwIfAborted()
+  const child = spawnCodex(launch, options.cwd)
+  const processExited = new Promise<void>((resolve) => child.once('close', () => resolve()))
+  const pending = new Map<RpcId, { resolve: (result: unknown) => void; reject: (error: Error) => void }>()
+  let nextId = 1
+  let buffer = ''
+  let closed = false
+
+  function write(message: RpcMessage): void {
+    if (!closed) {
+      child.stdin?.write(`${JSON.stringify(message)}\n`)
+    }
+  }
+
+  function rejectPending(error: Error): void {
+    for (const waiter of pending.values()) {
+      waiter.reject(error)
+    }
+    pending.clear()
+  }
+
+  function close(): void {
+    if (closed) {
+      return
+    }
+    closed = true
+    options.signal?.removeEventListener('abort', close)
+    rejectPending(new Error('Codex was stopped.'))
+    // The app-server exits when its input ends. The signals are for one that does not.
+    child.stdin?.end()
+    const timers = [
+      setTimeout(() => endProcess(child, 'SIGTERM'), EXIT_GRACE_MS),
+      setTimeout(() => endProcess(child, 'SIGKILL'), EXIT_GRACE_MS * 2)
+    ]
+    timers.forEach((timer) => timer.unref?.())
+    child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
+  }
+
+  async function closeAndWait(): Promise<boolean> {
+    close()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), EXIT_WAIT_MS)
+    })
+    const gone = await Promise.race([processExited.then(() => true), timedOut])
+    clearTimeout(timer)
+    return gone
+  }
+
+  function exited(error: Error): void {
+    if (closed) {
+      return
+    }
+    closed = true
+    options.signal?.removeEventListener('abort', close)
+    rejectPending(error)
+    handlers.onExit()
+  }
+
+  function receive(message: RpcMessage): void {
+    if (message.method !== undefined) {
+      if (message.id === undefined) {
+        handlers.onNotification(message.method, message.params)
+      } else {
+        handlers.onRequest(message.id, message.method, message.params)
+      }
+      return
+    }
+    const waiter = message.id === undefined ? undefined : pending.get(message.id)
+    if (!waiter || message.id === undefined) {
+      return
+    }
+    pending.delete(message.id)
+    if (message.error) {
+      waiter.reject(
+        new CodexRpcError(message.error.message ?? 'Codex rejected the request.', message.error.code ?? null)
+      )
+    } else {
+      waiter.resolve(message.result)
+    }
+  }
+
+  function request<Result>(method: string, params: unknown = {}, onResult?: () => void): Promise<Result> {
+    return new Promise<Result>((resolve, reject) => {
+      if (closed) {
+        reject(new Error('Codex is not running.'))
+        return
+      }
+      const id = nextId
+      nextId += 1
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`Codex did not answer ${method} in time.`))
+      }, REQUEST_TIMEOUT_MS)
+      pending.set(id, {
+        resolve: (result) => {
+          clearTimeout(timer)
+          onResult?.()
+          resolve(result as Result)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        }
+      })
+      write({ id, method, params })
+    })
+  }
+
+  child.stdout?.setEncoding('utf8')
+  child.stdout?.on('data', (chunk: string) => {
+    buffer += chunk
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      if (closed) {
+        return
+      }
+      let message: unknown
+      try {
+        message = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (message && typeof message === 'object') {
+        receive(message as RpcMessage)
+      }
+    }
+  })
+  child.stdin?.on('error', () => {
+    // The exit handler reports the failure.
+  })
+  child.on('error', (error: NodeJS.ErrnoException) => {
+    exited(
+      error.code === 'ENOENT'
+        ? new CodexMissingError('Install Codex and run `codex login`, then try again.')
+        : new Error('Codex could not be started.')
+    )
+  })
+  child.on('close', () => exited(new Error('Codex stopped before it answered.')))
+  options.signal?.addEventListener('abort', close, { once: true })
+
+  try {
+    await request('initialize', {
+      clientInfo: { name: 'carbonide', title: 'Carbonide', version: '0.1.0' },
+      capabilities: { experimentalApi: true }
+    })
+  } catch (error) {
+    close()
+    throw error
+  }
+  write({ method: 'initialized' })
+
+  return {
+    request,
+    respond: (id, result) => write({ id, result }),
+    refuse: (id, message) => write({ id, error: { code: METHOD_NOT_FOUND, message } }),
+    close,
+    exited: processExited,
+    closeAndWait
+  }
+}

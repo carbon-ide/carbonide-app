@@ -15,8 +15,12 @@ export async function handleAdapterRequest(
       prompt: request.prompt,
       permissionMode: request.permissionMode,
       model: request.model,
+      effort: request.effort,
       attachments: request.attachments,
-      mcpServers: request.mcpServers
+      plan: request.plan,
+      goal: request.goal,
+      mcpServers: request.mcpServers,
+      trustProject: request.trustProject
     })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
@@ -26,16 +30,38 @@ export async function handleAdapterRequest(
     const result = await sessions.resume({
       sessionId: request.sessionId,
       prompt: request.prompt,
-      attachments: request.attachments
+      model: request.model,
+      effort: request.effort,
+      attachments: request.attachments,
+      plan: request.plan,
+      goal: request.goal
     })
     return result.ok
       ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.steer') {
-    const result = await sessions.steer(request.sessionId, request.text)
+    const result = await sessions.steer(request.sessionId, request.text, request.attachments)
     return result.ok
       ? { id: request.id, type: 'adapter.steered' }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.compact') {
+    const result = await sessions.compact(request.sessionId)
+    return result.ok
+      ? { id: request.id, type: 'adapter.started', sessionId: result.sessionId }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.rewind') {
+    const result = await sessions.rewind(request.sessionId, request.checkpointId)
+    return result.ok
+      ? { id: request.id, type: 'adapter.rewound', changed: result.changed, skipped: result.skipped }
+      : { id: request.id, type: 'adapter.rejected', error: result.error }
+  }
+  if (request.type === 'adapter.control') {
+    const result = await sessions.control(request.sessionId, request.control)
+    return result.ok
+      ? { id: request.id, type: 'adapter.controlled' }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.cancel') {
