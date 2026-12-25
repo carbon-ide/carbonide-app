@@ -102,13 +102,39 @@ function inputDetail(input: Record<string, unknown>): string {
   if (text.length <= MAX_DETAIL) {
     return text
   }
-  // The cut can remove the field that names the target, so that field is also shown on its own.
-  const named = target === null ? toolTarget(input)?.slice(0, MAX_TARGET) : undefined
-  return [
-    `Only the first ${MAX_DETAIL} of ${text.length} characters are shown.`,
-    ...(named ? [named] : []),
-    text.slice(0, MAX_DETAIL)
-  ].join('\n')
+  const lines = [`Only the first ${MAX_DETAIL} of ${text.length} characters are shown.`]
+  if (target === null) {
+    lines.push(`Fields not shown in full below: ${cutText(cutFields(input).join(', '), MAX_TARGET)}`)
+    // The cut can remove the field that names the target, so that field is also shown on its own.
+    const named = toolTarget(input)
+    if (named) {
+      lines.push(cutText(named, MAX_TARGET))
+    }
+  }
+  return [...lines, text.slice(0, MAX_DETAIL)].join('\n')
+}
+
+/** Says that it was cut before the text itself, so the text cannot hide or imitate the note. */
+function cutText(text: string, limit: number): string {
+  return text.length > limit ? `(first ${limit} of ${text.length} characters) ${text.slice(0, limit)}` : text
+}
+
+/** The names of the fields that end after the cut in the indented JSON of `input`. */
+function cutFields(input: Record<string, unknown>): string[] {
+  const names: string[] = []
+  let end = '{'.length
+  for (const [name, value] of Object.entries(input)) {
+    const alone = JSON.stringify({ [name]: value }, null, 2)
+    if (alone === '{}') {
+      continue
+    }
+    // Every field adds its own text and a separator: the newline after the brace, or a comma and a newline.
+    end += alone.length - '{\n\n}'.length + (end === 1 ? '\n'.length : ',\n'.length)
+    if (end > MAX_DETAIL) {
+      names.push(JSON.stringify(name))
+    }
+  }
+  return names
 }
 
 function permissionDetail(input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): string {
