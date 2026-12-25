@@ -119,6 +119,13 @@ type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; st
 
 type StoredThread = { threadId: string; planned: boolean; unconfirmedRewind?: UnconfirmedRewind }
 
+/** A late rewind drops the newest turns, so nothing may open the thread until the old process is gone. */
+function refuseWhileStopping(stored: StoredThread): void {
+  if (stored.unconfirmedRewind?.stopping) {
+    throw new Error('Codex is still stopping after the earlier rewind. Wait a moment, then try again.')
+  }
+}
+
 const SILENT_HANDLERS: CodexHandlers = {
   onNotification: () => undefined,
   onRequest: () => undefined,
@@ -595,9 +602,6 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     turns: number
   ): Promise<void> {
     const { threadId, planned, unconfirmedRewind: earlier } = stored
-    if (earlier?.stopping) {
-      throw new Error('Codex is still stopping after the earlier rewind. Wait a moment, then rewind again.')
-    }
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,
       includeTurns: true
@@ -648,6 +652,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     if (!stored) {
       throw new Error('That Codex session cannot be changed.')
     }
+    refuseWhileStopping(stored)
     const { threadId } = stored
     if (action.type === 'goal' && action.objective !== null) {
       throw new Error('Send the goal with a message so Codex can start working on it.')
@@ -713,6 +718,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       if (!stored) {
         throw new Error('That Codex session cannot be resumed.')
       }
+      refuseWhileStopping(stored)
       return run(context, stored)
     },
     control

@@ -483,21 +483,26 @@ describe('createCodexAdapter capabilities', () => {
     15_000
   )
 
-  it('stops waiting for a Codex process that outlives the signals, and refuses rewinds until it is gone', async () => {
+  it('stops waiting for a Codex process that outlives the signals, and leaves the thread alone until it is gone', async () => {
     const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'orphan' })
+    const { sessionId } = codex
+    const stopping = { ok: false, error: expect.stringContaining('still stopping after the earlier rewind') }
     await expect(cancelRewind(codex)).resolves.toMatchObject({
       ok: false,
       error: expect.stringContaining('is still stopping')
     })
-    await expect(codex.rewind(1)).resolves.toMatchObject({
-      ok: false,
-      error: expect.stringContaining('still stopping after the earlier rewind')
-    })
+    await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject(stopping)
+    await expect(codex.host.control(sessionId, { type: 'compact' })).resolves.toMatchObject(stopping)
+    expect(codex.params('turn/start', 3)).toBeUndefined()
+    expect(codex.params('thread/compact/start')).toBeUndefined()
+    // The refused message did not clear the marker.
+    await expect(codex.rewind(1)).resolves.toMatchObject(stopping)
     expect(codex.rollbacks()).toBe(1)
 
     codex.releaseOutput()
     await vi.waitFor(async () => expect(await codex.rewind(1)).toEqual({ ok: true }), { timeout: 4000 })
     expect(codex.rollbacks()).toBe(2)
+    await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: true })
   }, 15_000)
 
   it('refuses to rewind when Codex cannot list the turns', async () => {

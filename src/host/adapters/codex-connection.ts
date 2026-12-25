@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { join } from 'node:path'
 import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
 
 const REQUEST_TIMEOUT_MS = 30_000
@@ -33,7 +34,7 @@ export type CodexConnection = {
   close: () => void
   /**
    * Resolves once every process holding the output is gone and can no longer change a thread.
-   * This may never happen: on Windows the signals end only the npm shim, not the Codex process below it.
+   * This can take longer than the signals: a process below the one they reach may outlive it.
    */
   exited: Promise<void>
   /** Closes the connection and waits a limited time for `exited`. Returns whether it happened. */
@@ -75,6 +76,24 @@ function spawnCodex(launch: CodexLaunch, cwd: string | undefined): ChildProcess 
   )
 }
 
+/**
+ * On Windows a signal ends only the npm shim and leaves the Codex process below it running.
+ * taskkill ends the whole tree, but only while the shim is still there to find it by.
+ */
+export function endProcess(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32' || child.pid === undefined) {
+    child.kill(signal)
+    return
+  }
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return
+  }
+  const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+  spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () =>
+    child.kill(signal)
+  )
+}
+
 /** Starts `codex app-server` and finishes the initialize handshake. Traffic is one JSON message per line on stdio. */
 export async function connectCodex(
   launch: CodexLaunch,
@@ -112,8 +131,8 @@ export async function connectCodex(
     // The app-server exits when its input ends. The signals are for one that does not.
     child.stdin?.end()
     const timers = [
-      setTimeout(() => child.kill('SIGTERM'), EXIT_GRACE_MS),
-      setTimeout(() => child.kill('SIGKILL'), EXIT_GRACE_MS * 2)
+      setTimeout(() => endProcess(child, 'SIGTERM'), EXIT_GRACE_MS),
+      setTimeout(() => endProcess(child, 'SIGKILL'), EXIT_GRACE_MS * 2)
     ]
     timers.forEach((timer) => timer.unref?.())
     child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
