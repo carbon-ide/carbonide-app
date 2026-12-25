@@ -1905,10 +1905,52 @@ body,
 
 .graph-canvas__node {
   width: 200px;
+  height: 100%;
 }
 
+/* Every card fills the height the layout assumes, so nothing moves when a brief or a mark appears. */
 .graph-canvas__node .ui-node-card {
+  height: 100%;
+  overflow: hidden;
   pointer-events: none;
+}
+
+.graph-canvas__node .ui-node-card__header {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.graph-canvas__node .ui-node-card__kind {
+  flex-shrink: 0;
+}
+
+/* A long name is cut, so hovering it has to work even though the card lets the pointer through. */
+.graph-canvas__node .ui-node-card__title {
+  overflow: hidden;
+  pointer-events: auto;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-canvas__node .ui-node-card__snippet {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  max-width: 100%;
+}
+
+/* Two lines leave room for the mark below them. */
+.graph-canvas__line {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.graph-canvas__line--text {
+  font-family: var(--font-ui);
 }
 
 .graph-canvas .react-flow__node {

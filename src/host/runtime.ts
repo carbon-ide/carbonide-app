@@ -33,7 +33,7 @@ import {
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
-import { isBriefsWatchPath } from './project'
+import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
@@ -60,6 +60,7 @@ export type HostRuntimeOptions = {
   runsDir?: string
   openCommitDeadlineMs?: number
   briefCleanupDelayMs?: number
+  briefMarkDelayMs?: number
   gitPollMs?: number
 }
 
@@ -248,6 +249,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       },
       onGitMoved: reloadBriefs,
       cleanupDelayMs: options.briefCleanupDelayMs,
+      markDelayMs: options.briefMarkDelayMs,
       gitPollMs: options.gitPollMs
     })
     return briefIndex
@@ -843,6 +845,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       event: { type: 'project.changed', payload: { root: path, paths: sources } }
     })
     if (live) {
+      briefIndex?.sourcesChanged(sources.flatMap((source) => projectRelativePath(path, source) ?? []))
       // The briefs of this batch are read after the new graph is published.
       scheduleReload(path)
       sessions.noteProjectChanged(sources)

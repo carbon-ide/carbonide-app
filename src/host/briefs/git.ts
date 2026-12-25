@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR, fileInputHash } from './format'
+import { readSmallFile } from './store'
 
 const GIT_TIMEOUT_MS = 30000
 /** Windows limits the length of a command line. */
@@ -121,7 +122,8 @@ function findGitDirOnDisk(root: string): string | null {
   for (let folder = root; ; folder = dirname(folder)) {
     const entry = join(folder, '.git')
     try {
-      const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readFileSync(entry, 'utf8')) : null
+      // Git follows a `.git` that is a symlink, but the helper refuses one, so it gets the real path.
+      const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readText(realpathSync(entry))) : null
       const gitDir = link?.[1] ? resolvePath(folder, link[1].trim()) : entry
       if (existsSync(join(gitDir, 'HEAD'))) {
         return gitDir
@@ -175,9 +177,45 @@ export function gitSignature(gitDir: string, conflicts: boolean): string {
   return [gitOperationInProgress(gitDir), gitIndexLocked(gitDir), gitHeadStamp(gitDir), index].join('|')
 }
 
-/** Changes when HEAD moves for any reason. */
+/** The branch and commit that HEAD points to. Null when git could not tell. */
+export async function gitHead(root: string): Promise<string | null> {
+  const results = await Promise.all([
+    runGit(root, ['symbolic-ref', '--quiet', 'HEAD']),
+    runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+  ])
+  // Git answers 1 for a detached HEAD, and for a branch without commits.
+  if (results.some(({ code }) => code !== 0 && code !== 1)) {
+    return null
+  }
+  return results.map(({ output }) => output.toString('utf8').trim()).join(' ')
+}
+
+/**
+ * Changes when HEAD moves for any reason. It can also change when HEAD stays, such as after a stash,
+ * a hard reset or, with the reftable format, a fetch. `gitHead` tells whether it really moved.
+ */
 export function gitHeadStamp(gitDir: string): string {
-  return fileStamps(gitDir, ['logs/HEAD', 'reftable/tables.list'])
+  // `core.logAllRefUpdates` can turn the log off, so HEAD and the branch it names count as well.
+  const head = readText(join(gitDir, 'HEAD'))
+  const branch = /^ref: (refs\/.+)/.exec(head)?.[1]?.trim()
+  // The branches of a worktree are in the main git directory, in both ref formats.
+  const commonDir = resolvePath(gitDir, readText(join(gitDir, 'commondir')).trim())
+  const tables = 'reftable/tables.list'
+  // These are small and their size stays the same, and two commits can share a timestamp, so the text counts.
+  return [
+    fileStamps(gitDir, ['logs/HEAD']),
+    head.trim(),
+    readText(join(gitDir, tables)),
+    readText(join(commonDir, tables)),
+    // Git allows no `..` in a name. Here it would lead out of the git directory.
+    branch && !branch.includes('..') ? readText(join(commonDir, branch)) : ''
+  ].join('|')
+}
+
+/** Empty when there is no such file, or when it is not one that is safe to read. */
+function readText(file: string): string {
+  const read = readSmallFile(file)
+  return read.ok ? (read.text ?? '') : ''
 }
 
 function fileStamps(gitDir: string, names: readonly string[]): string {
@@ -186,7 +224,7 @@ function fileStamps(gitDir: string, names: readonly string[]): string {
       const stat = statSync(join(gitDir, name))
       return `${stat.mtimeMs}:${stat.size}`
     } catch {
-      // A repository without commits has no log yet, and only one ref format has tables.
+      // The log can be missing, and so can the index.
       return ''
     }
   })

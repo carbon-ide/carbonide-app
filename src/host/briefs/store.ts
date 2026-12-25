@@ -8,7 +8,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
+  readSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -26,7 +26,8 @@ import {
   type BriefTarget
 } from './format'
 
-const MAX_BRIEF_BYTES = 1024 * 1024
+const MAX_FILE_BYTES =1024 * 1024
+const READ_CHUNK_BYTES = 64 * 1024
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 
 export type StoredDoc = { target: BriefTarget; doc: BriefDoc }
@@ -78,6 +79,10 @@ function walk(root: string, path: string, stored: StoredBriefs): void {
       continue
     }
     if (!entry.name.endsWith('.json')) {
+      // It can stand for a folder with briefs, which are not read, so that must not look like no briefs.
+      if (entry.isSymbolicLink()) {
+        stored.problems.set(child, 'is a symlink')
+      }
       continue
     }
     const target = briefTarget(child)
@@ -123,7 +128,7 @@ export function updateBriefDoc(
     return { ok: true, changed: false }
   }
   // A larger file would be written but never read again.
-  if (Buffer.byteLength(text) > MAX_BRIEF_BYTES) {
+  if (Buffer.byteLength(text) > MAX_FILE_BYTES) {
     return { ok: false, error: `${BRIEFS_DIR}/${path} would be too large.` }
   }
   const full = join(root, BRIEFS_DIR, path)
@@ -184,26 +189,56 @@ export function isSameFile(left: string, right: string): boolean {
 }
 
 function readDoc(root: string, path: string, target: BriefTarget): ReadResult {
-  const full = join(root, BRIEFS_DIR, path)
+  const read = readSmallFile(join(root, BRIEFS_DIR, path))
+  if (!read.ok) {
+    return read
+  }
+  if (read.text === null) {
+    return { ok: true, doc: null }
+  }
+  const parsed = parseBriefDoc(read.text, target)
+  return parsed.ok ? { ok: true, doc: parsed.doc } : { ok: false, error: parsed.detail }
+}
+
+/**
+ * Reads a file that the opened project controls. A symlink, a pipe, a device or a large file is
+ * refused, so the read cannot block the host or fill its memory. The text is null without a file.
+ */
+export function readSmallFile(full: string): { ok: true; text: string | null } | { ok: false; error: string } {
   let fd: number | undefined
   try {
     if (lstatSync(full).isSymbolicLink()) {
       return { ok: false, error: 'is a symlink' }
     }
     fd = openSync(full, READ_FLAGS)
-    const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.size > MAX_BRIEF_BYTES) {
-      return { ok: false, error: stat.isFile() ? 'is too large' : 'is not a file' }
+    if (!fstatSync(fd).isFile()) {
+      return { ok: false, error: 'is not a file' }
     }
-    const parsed = parseBriefDoc(readFileSync(fd, 'utf8'), target)
-    return parsed.ok ? { ok: true, doc: parsed.doc } : { ok: false, error: parsed.detail }
+    const text = readBounded(fd)
+    return text === null ? { ok: false, error: 'is too large' } : { ok: true, text }
   } catch (error) {
-    return isMissing(error) ? { ok: true, doc: null } : { ok: false, error: 'could not be read' }
+    return isMissing(error) ? { ok: true, text: null } : { ok: false, error: 'could not be read' }
   } finally {
     if (fd !== undefined) {
       closeSync(fd)
     }
   }
+}
+
+/** Null when there is more than the limit. The reported size is not used, as files in `/proc` can report 0. */
+function readBounded(fd: number): string | null {
+  const chunks: Buffer[] = []
+  let total = 0
+  while (total <= MAX_FILE_BYTES) {
+    const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, MAX_FILE_BYTES + 1 - total))
+    const bytes = readSync(fd, chunk, 0, chunk.length, null)
+    if (bytes === 0) {
+      return Buffer.concat(chunks).toString('utf8')
+    }
+    chunks.push(chunk.subarray(0, bytes))
+    total += bytes
+  }
+  return null
 }
 
 type FolderCheck =
