@@ -16,7 +16,7 @@ export const SKIP_DIRS = [
 export const WATCH_DEBOUNCE_MS = 180
 
 /** The path below the project root, or null when it lies outside. A relative path is returned as it is. */
-function projectRelativePath(root: string, filePath: string): string | null {
+export function projectRelativePath(root: string, filePath: string): string | null {
   const normalizedRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
   const normalizedPath = filePath.replace(/\\/g, '/').replace(/\/+$/, '')
   if (normalizedPath === normalizedRoot) {

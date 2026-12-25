@@ -310,7 +310,7 @@ export function createHostRuntime(options: {
     },
     getBriefs: async () => {
       const response = await request({ id: randomUUID(), type: 'briefs.get' })
-      return response.type === 'briefs.state' ? response.snapshot : null
+      return response.type === 'briefs.state' && isBriefSnapshot(response.snapshot) ? response.snapshot : null
     },
     onBriefsUpdated: (listener) => {
       briefsUpdatedListeners.add(listener)

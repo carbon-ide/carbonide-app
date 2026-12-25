@@ -3,12 +3,11 @@
  * so it must not import Electron, TypeScript, or anything that touches the disk.
  */
 import { createHash } from 'node:crypto'
-import type { BriefStatus } from '../../shared/briefs'
+import { briefLineProblem, type BriefStatus } from '../../shared/briefs'
 
 export const CARBON_DIR = '.carbon'
 export const BRIEFS_DIR = '.carbon/briefs'
 export const BRIEF_FORMAT_VERSION = 1
-export const BRIEF_LINE_LIMIT = 60
 
 export type Brief = {
   line: string
@@ -117,7 +116,7 @@ export function applyDrafts(
       return { ok: false, error: `The draft for ${name} must hold only a line.` }
     }
     const line = typeof draft.line === 'string' ? draft.line.trim() : draft.line
-    const problem = lineProblem(line)
+    const problem = briefLineProblem(line)
     if (problem) {
       return { ok: false, error: `The draft for ${name} ${problem}` }
     }
@@ -224,7 +223,7 @@ function parseBrief(value: unknown): Brief | string {
     return 'must hold only line, inputHash and aiTextHash'
   }
   const { line, inputHash, aiTextHash } = value
-  const problem = lineProblem(line)
+  const problem = briefLineProblem(line)
   if (problem) {
     return problem
   }
@@ -232,16 +231,6 @@ function parseBrief(value: unknown): Brief | string {
     return 'has a hash that is not valid'
   }
   return { line: line as string, inputHash, aiTextHash }
-}
-
-function lineProblem(line: unknown): string | null {
-  if (typeof line !== 'string' || line.trim().length === 0) {
-    return 'needs a line of text'
-  }
-  if (/[\p{Cc}\u2028\u2029]/u.test(line)) {
-    return 'must be a single line'
-  }
-  return [...line].length > BRIEF_LINE_LIMIT ? `is longer than ${BRIEF_LINE_LIMIT} characters` : null
 }
 
 function isInputHash(value: unknown): value is string {

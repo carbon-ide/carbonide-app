@@ -34,9 +34,11 @@ import {
   gitSignature,
   type FileVersion
 } from './git'
+import { createBriefMarks, type MarkPlace } from './marks'
 import { isSameFile, readAllBriefs, renameBriefCase, updateBriefDoc, type StoredBriefs } from './store'
 
 const CLEANUP_DELAY_MS = 30000
+const MARK_DELAY_MS = 30000
 const GIT_POLL_MS = 1000
 const GIT_RETRY_MS = 30000
 const LOCK_WAIT_MS = 50
@@ -62,10 +64,14 @@ export type BriefIndexOptions = {
   /** Called after git finished an update. The caller decides whether the graph has to load first. */
   onGitMoved: () => void
   cleanupDelayMs?: number
+  /** How long code has to stay unchanged before a stale or missing brief is marked. */
+  markDelayMs?: number
   gitPollMs?: number
 }
 
 export type BriefIndex = {
+  /** Paths below the project root whose source just changed. The next `refresh` takes them into account. */
+  sourcesChanged: (paths: readonly string[]) => void
   /** `graphLoaded` says whether the newest load of the graph worked. Briefs only move or go after one that did. */
   refresh: (graphLoaded?: boolean) => Promise<void>
   /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
@@ -102,8 +108,13 @@ type GraphIndex = {
   unreadable: readonly string[]
 }
 
+/** Shared by all projects of this host, so a snapshot of the previous project is always the older one. */
+let revision = 0
+
 export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const { root } = options
+  const marks = createBriefMarks(options.markDelayMs ?? MARK_DELAY_MS)
+  let markTimer: ReturnType<typeof setTimeout> | undefined
   const cleanupDelayMs = options.cleanupDelayMs ?? CLEANUP_DELAY_MS
   const history = createGitHistory(root)
   /** Text of briefed versions seen while the project is open, so a rename before the first commit is found. */
@@ -193,7 +204,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         await pass()
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'unknown error'
-        publish(latest?.briefs ?? {}, false, [`Briefs could not be read: ${reason}`])
+        publish(latest?.briefs ?? {}, latest?.marks ?? [], false, [`Briefs could not be read: ${reason}`])
       }
     }
   }
@@ -257,14 +268,28 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
 
-    const briefs = markAll(shown.graph, stored, graph, readSource, old.committed)
+    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old.committed)
     for (const [path, problem] of stored.problems) {
       notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
     }
     if (ignored) {
       notices.push(`Git ignores ${CARBON_DIR}/ in this project, so teammates will not get its briefs.`)
     }
-    publish(briefs, !(await gitBusy()), notices.sort())
+    const settled = !(await gitBusy())
+    if (closed) {
+      return
+    }
+    const { marked, wait } = marks.update([...places.values()], {
+      settled,
+      head: gitDir ? gitHeadStamp(gitDir) : null
+    })
+    clearTimeout(markTimer)
+    if (wait !== null) {
+      markTimer = setTimeout(() => void refresh(), wait)
+      markTimer.unref?.()
+    }
+    const markedIds = Object.keys(briefs).filter((id) => marked.has(places.get(id)?.key ?? ''))
+    publish(briefs, markedIds, settled, notices.sort())
     if (gitDir && conflicts === null && !closed) {
       // Nothing in the project changes when git works again, so ask once more later.
       clearTimeout(cleanupTimer)
@@ -273,15 +298,21 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
   }
 
-  function publish(briefs: Record<string, NodeBrief>, settled: boolean, notices: string[]): void {
-    const next: BriefSnapshot = { root, hostId: options.hostId, settled, briefs, notices }
+  function publish(
+    briefs: Record<string, NodeBrief>,
+    markedIds: string[],
+    settled: boolean,
+    notices: string[]
+  ): void {
+    const next = { root, hostId: options.hostId, settled, briefs, marks: markedIds, notices }
     const text = JSON.stringify(next)
     if (closed || text === latestText) {
       return
     }
-    latest = next
+    revision += 1
+    latest = { ...next, revision }
     latestText = text
-    options.publish(next)
+    options.publish(latest)
   }
 
   /** Hashes of the committed versions that briefs in changed files were written for. */
@@ -335,14 +366,16 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { committed, unknown }
   }
 
-  function markAll(
+  /** The brief of each node and group, and the place it comes from. */
+  function readStatuses(
     graph: Graph,
     stored: StoredBriefs,
     index: GraphIndex,
     readSource: ReadSource,
     committed: ReadonlyMap<string, SourceFileHashes>
-  ): Record<string, NodeBrief> {
-    const marks: Array<[string, NodeBrief]> = []
+  ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace> } {
+    const briefs: Array<[string, NodeBrief]> = []
+    const places = new Map<string, MarkPlace>()
     for (const node of graph.nodes) {
       const path = node.file
       if (!path) {
@@ -354,13 +387,17 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         const old = brief && committed.get(versionKey(path, brief.inputHash))
         return !!old && source.status === 'ok' && sameCode(old, hashesOf(path, source.id, source.text), node.symbol)
       })
-      marks.push([node.id, { status, line: brief?.line ?? null }])
+      briefs.push([node.id, { status, line: brief?.line ?? null }])
+      places.set(node.id, { key: placeKey(path, node.symbol), status, path, version: '' })
     }
     for (const [id, inputHash] of index.groups) {
       const brief = getBrief(storedDoc(stored, { kind: 'group', id }), null)
-      marks.push([id, { status: briefStatus(brief, inputHash), line: brief?.line ?? null }])
+      const status = briefStatus(brief, inputHash)
+      briefs.push([id, { status, line: brief?.line ?? null }])
+      places.set(id, { key: id, status, path: null, version: inputHash })
     }
-    return Object.fromEntries(marks.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+    briefs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    return { briefs: Object.fromEntries(briefs), places }
   }
 
   /**
@@ -655,6 +692,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
   return {
     refresh,
+    sourcesChanged: marks.filesChanged,
     graphLoading: () => {
       graphLoaded = false
     },
@@ -664,6 +702,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       closed = true
       clearInterval(pollTimer)
       clearTimeout(cleanupTimer)
+      clearTimeout(markTimer)
     }
   }
 }

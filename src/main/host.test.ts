@@ -312,16 +312,61 @@ describe('createHostRuntime', () => {
       root: '/tmp/app',
       hostId: 'host-a',
       settled: true,
-      briefs: { 'file:a.ts': { status: 'current', line: 'Greets' } },
+      briefs: {
+        'file:a.ts': { status: 'current', line: 'Greets' },
+        'file:b.ts': { status: 'stale', line: 'Old' }
+      },
+      marks: ['file:b.ts'],
+      revision: 1,
       notices: []
     }
-    for (const payload of [snapshot, { ...snapshot, briefs: { 'file:a.ts': { status: 'odd', line: null } } }]) {
+    const withBrief = (brief: unknown): unknown => ({ ...snapshot, marks: [], briefs: { 'file:a.ts': brief } })
+    const rejected = [
+      { ...snapshot, marks: ['file:a.ts'] },
+      { ...snapshot, marks: ['file:gone.ts'] },
+      { ...snapshot, marks: undefined },
+      { ...snapshot, revision: 0.5 },
+      withBrief({ status: 'odd', line: null }),
+      withBrief({ status: 'current', line: 'x'.repeat(61) }),
+      withBrief({ status: 'current', line: 'Two\nlines' }),
+      withBrief({ status: 'current', line: null }),
+      withBrief({ status: 'missing', line: 'Greets' }),
+      { ...snapshot, briefs: [] },
+      null
+    ]
+    for (const payload of [snapshot, ...rejected]) {
       port2.emit('message', {
         data: { type: HOST_MESSAGE.event, event: { type: 'briefs.updated', payload } }
       })
     }
     expect(onBriefs).toHaveBeenCalledTimes(1)
     expect(onBriefs).toHaveBeenCalledWith(snapshot)
+  })
+
+  it('checks the briefs that answer a request too', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const ask = (line: string): Promise<unknown> => {
+      const answer = runtime.getBriefs()
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      const snapshot = {
+        root: '/tmp/app',
+        hostId: 'host-a',
+        settled: true,
+        briefs: { 'file:a.ts': { status: 'current', line } },
+        marks: [],
+        revision: 1,
+        notices: []
+      }
+      port2.emit('message', { data: { id: request.id, type: 'briefs.state', snapshot } })
+      return answer
+    }
+    await expect(ask('x'.repeat(60))).resolves.toMatchObject({ root: '/tmp/app' })
+    await expect(ask('x'.repeat(61))).resolves.toBeNull()
   })
 
   it('forwards heartbeat and project.changed events', () => {

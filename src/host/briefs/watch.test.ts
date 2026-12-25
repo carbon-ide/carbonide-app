@@ -1,9 +1,10 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { basename, join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
-import { HOST_MESSAGE, type HostEvent, type HostResponse } from '../../shared/ipc'
+import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } from '../../shared/ipc'
+import { createAgentRunHost } from '../agent-runs'
 import { loadCompiledProject } from '../compilers'
 import { createHostRuntime, type HostRuntimeOptions } from '../runtime'
 import {
@@ -26,6 +27,7 @@ type Host = ReturnType<typeof createHostRuntime>
 type Opened = {
   host: Host
   events: HostEvent[]
+  responses: HostResponse[]
   briefs: () => BriefSnapshot[]
   latest: () => BriefSnapshot | undefined
   count: (type: HostEvent['type']) => number
@@ -71,6 +73,7 @@ async function open(root: string, options: HostRuntimeOptions = {}): Promise<Ope
   return {
     host,
     events,
+    responses,
     briefs,
     latest: () => briefs().at(-1),
     count: (type) => events.filter((event) => event.type === type).length
@@ -197,6 +200,92 @@ describe('watching briefs', () => {
     expect(project.latest()).toMatchObject({ settled: true })
     expect(project.count('adapter.event')).toBe(0)
     expect(git(root, 'status', '--porcelain')).toBe('')
+  })
+
+  it('marks an edited file only once the edits stop, and drops the mark with a new brief', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const project = await open(root, { briefMarkDelayMs: 1500 })
+    const page = 'fn:app/page.tsx::Page:0'
+    let lastEdit = 0
+    for (const word of ['hello', 'hey', 'howdy']) {
+      lastEdit = Date.now()
+      put(root, GREET_PATH, GREET.replace('"hi"', `"${word}"`))
+      await new Promise((resolve) => setTimeout(resolve, 700))
+    }
+    await waitFor(() => project.latest()?.marks.includes(HI) === true)
+    expect(Date.now() - lastEdit).toBeGreaterThanOrEqual(1500)
+    expect(project.latest()?.briefs[HI]).toEqual({ status: 'stale', line: 'Says hi' })
+    expect(project.latest()?.marks).not.toContain(`fn:${GREET_PATH}::bye:0`)
+    // This brief was missing all along.
+    expect(project.latest()?.briefs[page]?.status).toBe('missing')
+    expect(project.latest()?.marks).not.toContain(page)
+
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    await waitFor(() => project.latest()?.marks.length === 0)
+    const revisions = project.briefs().map((snapshot) => snapshot.revision)
+    expect(revisions).toEqual([...new Set(revisions)].sort((left, right) => left - right))
+  })
+
+  it('marks missing and stale cards after a checkout, not current ones, and starts no agent', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'next')
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hello"'))
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    const runs = createAgentRunHost({ runsDir: join(root, '..', `${basename(root)}-runs`) })
+    runFolders.push(join(root, '..', `${basename(root)}-runs`))
+    const start = vi.spyOn(runs, 'start')
+    const project = await open(root, { briefMarkDelayMs: 600, agentRuns: runs })
+    await quiet()
+    expect(project.latest()?.marks).toEqual([])
+
+    git(root, 'switch', '-q', 'next')
+    await waitFor(() => project.latest()?.marks.includes(HI) === true)
+    const { marks = [], briefs = {} } = project.latest() ?? {}
+    expect(marks).toContain(HI)
+    // The route and its file have one brief, so they have one mark.
+    expect(marks).toContain('route:/')
+    expect(marks).toContain('file:app/page.tsx')
+    expect(marks).not.toContain(`fn:${GREET_PATH}::bye:0`)
+    expect(marks).toEqual(Object.keys(briefs).filter((id) => briefs[id]?.status !== 'current'))
+    expect(start).not.toHaveBeenCalled()
+    expect(project.count('adapter.event')).toBe(0)
+  })
+
+  it('gives a route and its file the same brief', async () => {
+    const root = makeProject()
+    writeBriefs(root, 'app/page.tsx', { brief: { line: 'The home page' } })
+    const project = await open(root)
+    const shared = { status: 'current', line: 'The home page' }
+    expect(project.latest()?.briefs['route:/']).toEqual(shared)
+    expect(project.latest()?.briefs['file:app/page.tsx']).toEqual(shared)
+  })
+
+  it('keeps the briefs of a run off the open project until the run is accepted', async () => {
+    const root = makeProject()
+    commitAll(root)
+    const project = await open(root)
+    const ask = async (request: HostRequest): Promise<HostResponse | undefined> => {
+      const from = project.responses.length
+      await project.host.handleRequest(request)
+      return project.responses.slice(from).find((response) => response.id === request.id)
+    }
+    const started = await ask({ id: 'start', type: 'agent-run.start' })
+    if (started?.type !== 'agent-run.started') {
+      throw new Error('The run did not start.')
+    }
+    writeBriefs(started.run.cwd, GREET_PATH, GREET_DRAFTS)
+    await quiet()
+    expect(project.latest()?.briefs[HI]).toEqual({ status: 'missing', line: null })
+
+    const runId = started.run.id
+    expect((await ask({ id: 'stop', type: 'agent-run.stop', runId }))?.type).toBe('agent-run.updated')
+    expect((await ask({ id: 'accept', type: 'agent-run.accept', runId }))?.type).toBe('agent-run.accepted')
+    await waitFor(() => project.latest()?.briefs[HI]?.line === 'Says hi')
   })
 
   it('answers briefs.get with the newest briefs', async () => {
