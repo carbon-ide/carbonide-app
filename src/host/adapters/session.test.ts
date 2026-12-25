@@ -1,7 +1,7 @@
 import { mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
 import { createFakeAdapter } from './fake'
 import { handleAdapterRequest } from './requests'
@@ -539,5 +539,64 @@ describe('handleAdapterRequest', () => {
     const listed = await handleAdapterRequest(host, { id: '2', type: 'adapter.list' })
     expect(listed.type).toBe('adapter.listed')
     expect(JSON.stringify(listed)).not.toMatch(/app-server|claude-agent-sdk|@cursor\/sdk/)
+  })
+
+  it('forwards every field of a start request', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const start = vi.spyOn(host, 'start').mockResolvedValue({ ok: true, sessionId: 's' })
+    const fields = {
+      provider: 'claude' as const,
+      cwd: '/work',
+      prompt: 'Go',
+      permissionMode: 'supervised' as const,
+      model: 'small',
+      effort: 'high' as const,
+      attachments: [{ name: 'a.png', mediaType: 'image/png', data: 'AAAA' }],
+      plan: true,
+      mcpServers: { docs: { type: 'http' as const, url: 'https://example.com/mcp' } },
+      trustProject: true
+    }
+    await handleAdapterRequest(host, { id: '1', type: 'adapter.start', ...fields })
+    expect(start).toHaveBeenCalledWith(fields)
+  })
+
+  it('forwards a steered message with its attachments', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const steer = vi.spyOn(host, 'steer').mockReturnValueOnce({ ok: true })
+    const attachments = [{ name: 'shot.png', mediaType: 'image/png', data: 'AAAA' }]
+    const request = { id: '1', type: 'adapter.steer', sessionId: 's', prompt: 'See this', attachments } as const
+    expect(await handleAdapterRequest(host, { ...request, attachments })).toEqual({ id: '1', type: 'adapter.steered' })
+    expect(steer).toHaveBeenCalledWith('s', 'See this', attachments)
+    steer.mockReturnValueOnce({ ok: false, error: 'No.' })
+    expect(await handleAdapterRequest(host, { ...request, attachments })).toEqual({
+      id: '1',
+      type: 'adapter.rejected',
+      error: 'No.'
+    })
+  })
+
+  it('forwards a compact request', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const compact = vi.spyOn(host, 'compact').mockResolvedValueOnce({ ok: true, sessionId: 's' })
+    const request = { id: '1', type: 'adapter.compact', sessionId: 's' } as const
+    expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.started', sessionId: 's' })
+    expect(compact).toHaveBeenCalledWith('s')
+    compact.mockResolvedValueOnce({ ok: false, error: 'No.' })
+    expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rejected', error: 'No.' })
+  })
+
+  it('forwards a rewind request and returns what it restored', async () => {
+    const host = createSessionHost({ adapters: [] })
+    const rewind = vi.spyOn(host, 'rewind').mockResolvedValueOnce({ ok: true, changed: ['a.ts'], skipped: 2 })
+    const request = { id: '1', type: 'adapter.rewind', sessionId: 's', checkpointId: 'c' } as const
+    expect(await handleAdapterRequest(host, request)).toEqual({
+      id: '1',
+      type: 'adapter.rewound',
+      changed: ['a.ts'],
+      skipped: 2
+    })
+    expect(rewind).toHaveBeenCalledWith('s', 'c')
+    rewind.mockResolvedValueOnce({ ok: false, error: 'No.' })
+    expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rejected', error: 'No.' })
   })
 })
