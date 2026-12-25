@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OnNodeDrag } from '@xyflow/react'
-import type { GraphSnapshot, LayoutFile } from '../../shared/ipc'
+import type { NodeBrief } from '../../shared/briefs'
+import type { BriefSnapshot, GraphSnapshot, LayoutFile } from '../../shared/ipc'
 import { GraphCanvas } from './GraphCanvas'
 import type { CarbonFlowNode } from './CarbonNode'
 
@@ -479,5 +480,126 @@ describe('GraphCanvas', () => {
       expect(screen.queryByText('API')).not.toBeInTheDocument()
     })
     expect(screen.getByText('Pages')).toBeInTheDocument()
+  })
+})
+
+describe('briefs on cards', () => {
+  const PAGE = 'fn:app/page.tsx::Page:0'
+
+  function briefsOf(briefs: Record<string, NodeBrief>, marks: string[] = []): BriefSnapshot {
+    return { root: SNAPSHOT.root, hostId: 'host-a', settled: true, briefs, marks, revision: 1, notices: [] }
+  }
+
+  function graphWithDoc(doc: string | null): GraphSnapshot {
+    const nodes = SNAPSHOT.graph.nodes.map((node) => (node.id === PAGE ? { ...node, doc } : node))
+    nodes.push({ ...nodes[1]!, id: 'file:app/page.tsx', kind: 'module', label: 'page.tsx', showOnApp: false, group: null })
+    return { ...SNAPSHOT, graph: { ...SNAPSHOT.graph, nodes } }
+  }
+
+  const canvas = (briefs: BriefSnapshot | null, snapshot = SNAPSHOT, onLayoutChange = vi.fn()) => (
+    <div style={{ width: 800, height: 600 }}>
+      <GraphCanvas snapshot={snapshot} briefs={briefs} layout={LAYOUT} onLayoutChange={onLayoutChange} />
+    </div>
+  )
+  const card = (id: string): HTMLElement => {
+    const found = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)
+    if (!found) {
+      throw new Error(`No card for ${id}`)
+    }
+    return found
+  }
+  const line = (id: string): Element | null => card(id).querySelector('.graph-canvas__line')
+
+  /** Goes from the app to the function in `app/page.tsx`. */
+  async function openPageFile(): Promise<void> {
+    for (const label of ['Pages', '(root)', '/']) {
+      fireEvent.click(await screen.findByText(label))
+    }
+    await waitFor(() => expect(card(PAGE)).toBeInTheDocument())
+  }
+
+  it('shows the brief, else the doc comment, else the snippet', async () => {
+    const documented = graphWithDoc('Renders the home page.')
+    const brief = briefsOf({ [PAGE]: { status: 'current', line: 'The home page' } })
+    const missing = briefsOf({ [PAGE]: { status: 'missing', line: null } })
+    const { rerender } = render(canvas(brief, documented))
+    await openPageFile()
+    expect(line(PAGE)).toHaveTextContent('The home page')
+    expect(line(PAGE)).toHaveClass('graph-canvas__line--text')
+    expect(screen.getByTitle('The home page')).toContainElement(line(PAGE) as HTMLElement)
+    expect(card(PAGE)).not.toHaveTextContent('Renders the home page.')
+
+    rerender(canvas(missing, documented))
+    expect(line(PAGE)).toHaveTextContent('Renders the home page.')
+    expect(line(PAGE)).toHaveClass('graph-canvas__line--text')
+    expect(card(PAGE)).not.toHaveTextContent('No brief')
+
+    rerender(canvas(missing, { ...graphWithDoc(null), generation: 2 }))
+    expect(line(PAGE)).toHaveTextContent('export default function Page()')
+    expect(line(PAGE)).toHaveClass('graph-canvas__line--code')
+  })
+
+  it('draws the map first, then changes only the affected card and no position', async () => {
+    const onLayoutChange = vi.fn()
+    const { rerender } = render(canvas(null, SNAPSHOT, onLayoutChange))
+    await waitFor(() => expect(line('cap:pages')).toHaveTextContent('2 items'))
+    const before = new Map(flowNodes?.map((node) => [node.id, node]))
+    const styles = [...document.querySelectorAll('.react-flow__node')].map((node) => node.getAttribute('style'))
+
+    const brief: NodeBrief = { status: 'stale', line: 'Every page' }
+    for (const marks of [[], ['cap:pages']]) {
+      rerender(canvas(briefsOf({ 'cap:pages': brief, 'cap:api': { status: 'missing', line: null } }, marks), SNAPSHOT, onLayoutChange))
+      expect(line('cap:pages')).toHaveTextContent('Every page')
+      expect(card('cap:pages').textContent?.includes('Brief out of date')).toBe(marks.length > 0)
+      for (const node of flowNodes ?? []) {
+        expect(node === before.get(node.id)).toBe(node.id !== 'cap:pages')
+        expect(node.position).toEqual(before.get(node.id)?.position)
+      }
+    }
+    expect([...document.querySelectorAll('.react-flow__node')].map((node) => node.getAttribute('style'))).toEqual(styles)
+    expect(onLayoutChange).not.toHaveBeenCalled()
+  })
+
+  it('names the mark on the card that takes keyboard focus, and drops it with the update', async () => {
+    const stale = briefsOf(
+      { 'cap:pages': { status: 'stale', line: 'Every page' }, 'cap:api': { status: 'missing', line: null } },
+      ['cap:api', 'cap:pages']
+    )
+    const { rerender } = render(canvas(stale))
+    const pages = await screen.findByRole('button', { name: /Pages.*Every page Brief out of date$/ })
+    expect(pages).toHaveAttribute('tabindex', '0')
+    expect(screen.getByRole('button', { name: /API.*1 item No brief$/ })).toHaveAttribute('tabindex', '0')
+
+    rerender(canvas(briefsOf({ 'cap:pages': { status: 'current', line: 'All the pages' } })))
+    expect(screen.getByRole('button', { name: /Pages.*All the pages$/ })).toBeInTheDocument()
+    expect(screen.queryByText('Brief out of date')).not.toBeInTheDocument()
+    expect(screen.queryByText('No brief')).not.toBeInTheDocument()
+  })
+
+  it('shows markup in a brief as characters', async () => {
+    const markup = '<img src=x onerror=alert(1)> & <b>bold</b>'
+    render(canvas(briefsOf({ 'cap:pages': { status: 'current', line: markup } })))
+    await waitFor(() => expect(line('cap:pages')?.textContent).toBe(markup))
+    expect(card('cap:pages').querySelector('img, b')).toBeNull()
+  })
+
+  it('adds no strip and no longer text for a focused node', async () => {
+    const briefs = briefsOf({
+      'route:/': { status: 'current', line: 'The home page' },
+      'file:app/page.tsx': { status: 'current', line: 'The home page' },
+      [PAGE]: { status: 'current', line: 'Draws the home page' }
+    })
+    render(canvas(briefs, graphWithDoc('Renders the home page and everything on it.')))
+    await openPageFile()
+    fireEvent.click(screen.getByText('Page'))
+    await waitFor(() => expect(screen.getByRole('navigation')).toHaveTextContent(/Page$/))
+
+    const areas = [...(document.querySelector('.graph-canvas')?.children ?? [])].map((area) => area.className)
+    expect(areas).toEqual(['graph-canvas__crumbs', 'graph-canvas__flow'])
+    expect(document.querySelector('.graph-canvas__crumbs')).not.toHaveTextContent(/home page/)
+    expect(screen.queryByText(/everything on it/)).not.toBeInTheDocument()
+    for (const shown of screen.queryAllByText(/home page/)) {
+      expect(shown).toHaveClass('graph-canvas__line')
+    }
   })
 })

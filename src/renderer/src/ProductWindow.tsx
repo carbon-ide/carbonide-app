@@ -66,6 +66,7 @@ export function ProductWindow(): ReactElement {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
+  const [briefs, setBriefs] = useState<BriefSnapshot | null>(null)
   const [layout, setLayout] = useState<LayoutLoad>(EMPTY_LAYOUT)
   const [layoutRoot, setLayoutRoot] = useState<string | null>(null)
   const [layoutEpoch, setLayoutEpoch] = useState(0)
@@ -83,6 +84,7 @@ export function ProductWindow(): ReactElement {
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
   const reportedBriefs = useRef<{ root: string; notices: string[] } | null>(null)
+  const newestBriefs = useRef<BriefSnapshot | null>(null)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
 
@@ -122,11 +124,15 @@ export function ProductWindow(): ReactElement {
     [pushLine]
   )
 
-  const reportBriefNotices = useCallback(
+  const takeBriefs = useCallback(
     (snapshot: BriefSnapshot | null) => {
-      if (!snapshot) {
+      const newest = newestBriefs.current
+      // A message can be late, also one of the project that was open before.
+      if (!snapshot || (newest?.hostId === snapshot.hostId && newest.revision >= snapshot.revision)) {
         return
       }
+      newestBriefs.current = snapshot
+      setBriefs(snapshot)
       const { root, notices } = snapshot
       const reported = reportedBriefs.current?.root === root ? reportedBriefs.current.notices : []
       reportedBriefs.current = { root, notices }
@@ -296,8 +302,7 @@ export function ProductWindow(): ReactElement {
       setGraphLoading(false)
       pushLine(event.error)
     })
-    const stopBriefs = api.briefs.onUpdated(reportBriefNotices)
-    void api.briefs.get().then(reportBriefNotices)
+    const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
       setAgentRuns(list.runs)
     })
@@ -310,7 +315,12 @@ export function ProductWindow(): ReactElement {
       stopGraphFailed()
       stopRuns()
     }
-  }, [api, applyTheme, pushLine, refreshProject, reportBriefNotices])
+  }, [api, applyTheme, pushLine, refreshProject, takeBriefs])
+
+  // Read them all when the window or a project opens. Updates bring the rest.
+  useEffect(() => {
+    void api?.briefs.get().then(takeBriefs)
+  }, [api, graph?.root, graph?.hostId, takeBriefs])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -484,6 +494,7 @@ export function ProductWindow(): ReactElement {
             graph && layoutRoot === graph.root && projectRoot === graph.root ? (
               <GraphCanvas
                 snapshot={graph}
+                briefs={briefs?.root === graph.root ? briefs : null}
                 layout={layout}
                 layoutEpoch={layoutEpoch}
                 onLayoutChange={saveLayout}

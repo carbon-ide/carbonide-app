@@ -69,4 +69,6 @@ Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/st
 
 Briefs are one-line descriptions of files, symbols and groups. They live in the opened project under `.carbon/briefs` and should be committed. Coding agents write them. Carbonide reads them, marks each one `missing`, `current` or `stale`, moves them when code is renamed, and removes them 30 seconds after their code is gone. A commit or checkout starts that delay again. It writes nothing during a merge, rebase or cherry-pick or while git has unresolved conflicts or cannot check for them, and never overwrites a line a person wrote.
 
+A card shows the brief, or else the first sentence of the doc comment, or else the code snippet. It says "Brief out of date" or "No brief" once the code has been unchanged for 30 seconds. A brief that was missing all along is only marked after its file changes or git moves HEAD, for example with a commit, checkout or pull. Nothing is marked while git is in the middle of an update, and marks never start an agent.
+
 `src/host/briefs/format.ts` holds the file format, the hashes and the rules. It must stay free of Electron and TypeScript parser imports, because the agents' script is built from it.

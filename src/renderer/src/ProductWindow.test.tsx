@@ -2,18 +2,20 @@ import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { GraphSnapshot } from '../../shared/ipc'
+import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
     snapshot,
+    briefs,
     layout,
     layoutEpoch,
     onLayoutChange
   }: {
     snapshot: GraphSnapshot
+    briefs?: BriefSnapshot | null
     layout?: { canvases?: Record<string, Record<string, [number, number]>> }
     layoutEpoch?: number
     onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void | Promise<void>
@@ -47,6 +49,7 @@ vi.mock('./GraphCanvas', () => ({
           Reset layout
         </button>
         <span data-testid="reset-outcome">{resetOutcome}</span>
+        <span data-testid="brief">{briefs?.briefs['cap:pages']?.line ?? 'none'}</span>
         <span data-testid="layout-epoch">{layoutEpoch ?? 0}</span>
         <span data-testid="saved-pages">
           {JSON.stringify(layout?.canvases?.app?.['cap:pages'] ?? null)}
@@ -116,6 +119,10 @@ const SAMPLE_GRAPH: GraphSnapshot = {
     ]
   },
   unreadable: []
+}
+
+function briefsOf(root: string, fields: Partial<BriefSnapshot> = {}): BriefSnapshot {
+  return { root, hostId: 'host-a', settled: true, briefs: {}, marks: [], revision: 1, notices: [], ...fields }
 }
 
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
@@ -218,7 +225,7 @@ describe('ProductWindow', () => {
   it('names each brief notice once and leaves the map alone', async () => {
     stubApi()
     const ignored = 'Git ignores .carbon/ in this project, so teammates will not get its briefs.'
-    const snapshot = { root: '/tmp/mini-next', hostId: 'host-a', settled: true, briefs: {}, notices: [ignored] }
+    const snapshot = briefsOf('/tmp/mini-next', { notices: [ignored] })
     let updated: ((next: typeof snapshot) => void) | undefined
     window.carbonide.briefs.get = vi.fn().mockResolvedValue(snapshot)
     window.carbonide.briefs.onUpdated = vi.fn().mockImplementation((listener) => {
@@ -235,6 +242,51 @@ describe('ProductWindow', () => {
     expect(screen.getAllByText(ignored)).toHaveLength(1)
     expect(screen.getByText('a.json is not valid JSON.')).toBeInTheDocument()
     expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads)
+  })
+
+  it('shows briefs that arrive after the map, and never those of the previous project', async () => {
+    stubApi()
+    const lineOf = (root: string, revision: number, line: string): BriefSnapshot =>
+      briefsOf(root, { revision, briefs: { 'cap:pages': { status: 'current', line } } })
+    let updated: ((next: BriefSnapshot) => void) | undefined
+    window.carbonide.briefs.onUpdated = vi.fn().mockImplementation((listener) => {
+      updated = listener
+      return () => undefined
+    })
+    const send = (snapshot: BriefSnapshot): void => act(() => updated?.(snapshot))
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    expect(await screen.findByTestId('brief')).toHaveTextContent('none')
+
+    send(lineOf('/tmp/mini-next', 1, 'First'))
+    expect(screen.getByTestId('brief')).toHaveTextContent('First')
+    send(lineOf('/tmp/mini-next', 3, 'Third'))
+    send(lineOf('/tmp/mini-next', 2, 'Second'))
+    expect(screen.getByTestId('brief')).toHaveTextContent('Third')
+
+    window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
+    window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
+    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await waitFor(() => expect(screen.getByTestId('brief')).toHaveTextContent('none'))
+    // Late, and nothing of the new project has arrived yet.
+    send(lineOf('/tmp/mini-next', 4, 'Late'))
+    expect(screen.getByTestId('brief')).toHaveTextContent('none')
+    send(lineOf('/tmp/other', 6, 'Other'))
+    send(lineOf('/tmp/mini-next', 5, 'Later'))
+    expect(screen.getByTestId('brief')).toHaveTextContent('Other')
+  })
+
+  it('reads all briefs when a project opens', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    window.carbonide.briefs.get = vi.fn().mockResolvedValue(
+      briefsOf('/tmp/mini-next', { briefs: { 'cap:pages': { status: 'current', line: 'Every page' } } })
+    )
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByTestId('brief')).toHaveTextContent('Every page'))
   })
 
   it('closes the command palette after it was opened from Find a node', async () => {
