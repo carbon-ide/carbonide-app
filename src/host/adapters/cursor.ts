@@ -204,7 +204,10 @@ function permissionOptions(
     }
   }
   if (mode === 'auto') {
-    // Auto-review decides first. The handler receives only the calls it blocks.
+    // Auto-review decides first. The handler receives only the calls it blocks. A team admin can
+    // turn Auto-review off, and the SDK then uses the mode the team allows, which can be Run
+    // Everything. The SDK does not report this. Forcing its sandbox on would contain it, but a run
+    // fails on a computer that cannot sandbox, so the README tells the user instead.
     return { local: { autoReview: true, onToolApproval } }
   }
   if (mode === 'full-access') {
