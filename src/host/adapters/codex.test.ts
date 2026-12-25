@@ -358,23 +358,67 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.params('thread/goal/clear')).toEqual({ threadId: 'thread-1' })
   })
 
-  it('separates a rewind Codex rejected from one it never confirmed', async () => {
-    const rejected = setup({ FAKE_CODEX_REJECT: 'thread/rollback' })
-    const lost = setup({ FAKE_CODEX_HANG: 'thread/rollback' })
-    const [rejectedId, lostId] = await Promise.all([rejected.start('Go'), lost.start('Go')])
-    await Promise.all([rejected.waitFor('session.ended'), lost.waitFor('session.ended')])
+  async function threeTurns(env: Record<string, string>) {
+    const codex = setup(env)
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    for (const nth of [1, 2]) {
+      await codex.host.resume({ sessionId, prompt: 'More' })
+      await codex.waitFor('session.ended', nth)
+    }
+    const rewind = (turns: number) => codex.host.control(sessionId, { type: 'rewind', turns })
+    const rollbacks = () => codex.sent().filter((message) => message.method === 'thread/rollback').length
+    return { ...codex, sessionId, rewind, rollbacks }
+  }
 
-    await expect(rejected.host.control(rejectedId, { type: 'rewind', turns: 1 })).resolves.toEqual({
+  it('passes on a rewind Codex rejected', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_REJECT: 'thread/rollback' })
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: false, error: 'Rejected' })
+  })
+
+  it('does not drop more turns when a rewind that happened is repeated', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'after' })
+    await expect(codex.rewind(1)).resolves.toMatchObject({
       ok: false,
-      error: 'Rejected'
+      error: expect.stringContaining('did not confirm the rewind')
     })
-    const unconfirmed = lost.host.control(lostId, { type: 'rewind', turns: 1 })
-    await lost.until(() => lost.params('thread/rollback'))
-    lost.host.cancel(lostId)
-    await expect(unconfirmed).resolves.toMatchObject({
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    expect(codex.rollbacks()).toBe(1)
+    // The outcome is settled, so the next rewind is a new one.
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    expect(codex.rollbacks()).toBe(2)
+  })
+
+  it('applies a repeated rewind when the first one never happened', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'before' })
+    await expect(codex.rewind(1)).resolves.toMatchObject({ ok: false })
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    expect(codex.rollbacks()).toBe(2)
+  })
+
+  it('reports that an unconfirmed rewind happened before taking a different one', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'after' })
+    await codex.rewind(1)
+    await expect(codex.rewind(2)).resolves.toMatchObject({
       ok: false,
-      error: expect.stringContaining('may have already happened')
+      error: expect.stringContaining('The earlier rewind did happen')
     })
+    expect(codex.rollbacks()).toBe(1)
+  })
+
+  it('treats a rewind after a new turn as a new one', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'after' })
+    await codex.rewind(1)
+    await codex.host.resume({ sessionId: codex.sessionId, prompt: 'More' })
+    await codex.waitFor('session.ended', 3)
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    expect(codex.rollbacks()).toBe(2)
+  })
+
+  it('refuses to rewind when Codex cannot list the turns', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_REJECT: 'thread/read' })
+    await expect(codex.rewind(1)).resolves.toMatchObject({ ok: false })
+    expect(codex.rollbacks()).toBe(0)
   })
 
   it('reports subagents without mixing in their text or ending with their turn', async () => {

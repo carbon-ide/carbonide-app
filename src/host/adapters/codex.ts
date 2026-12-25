@@ -111,7 +111,10 @@ type NotificationParams = {
   rateLimits?: CodexRateLimits
 }
 
-type StoredThread = { threadId: string; planned: boolean }
+/** `firstDropped` is the oldest turn the rewind removes. `kept` is how many turns come before it. */
+type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number }
+
+type StoredThread = { threadId: string; planned: boolean; unconfirmedRewind?: UnconfirmedRewind }
 
 const SILENT_HANDLERS: CodexHandlers = {
   onNotification: () => undefined,
@@ -506,7 +509,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
       const collaboration = planned || stored?.planned
-      threads.set(sessionId, { threadId, planned: planned || (stored?.planned ?? false) })
+      threads.set(sessionId, { ...stored, threadId, planned: planned || (stored?.planned ?? false) })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -575,6 +578,54 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     }
   }
 
+  /**
+   * Codex takes a relative turn count, so repeating a rewind whose reply was lost could drop more turns.
+   * Each rewind is remembered until Codex confirms it, and the next one first checks whether it happened.
+   */
+  async function rewind(
+    connection: CodexConnection,
+    sessionId: string,
+    stored: StoredThread,
+    turns: number
+  ): Promise<void> {
+    const { threadId, planned, unconfirmedRewind: earlier } = stored
+    const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
+      threadId,
+      includeTurns: true
+    })
+    const turnIds = (thread.turns ?? []).map((turn) => turn.id)
+    if (earlier && !thread.turns) {
+      throw new Error('Codex did not list the turns, so the earlier rewind could not be checked.')
+    }
+    if (earlier && !turnIds.includes(earlier.firstDropped)) {
+      threads.set(sessionId, { threadId, planned })
+      if (earlier.turns === turns && earlier.kept === turnIds.length) {
+        return
+      }
+      throw new Error('The earlier rewind did happen. Rewind again only if you want to drop more turns.')
+    }
+    const kept = Math.max(0, turnIds.length - turns)
+    const firstDropped = turnIds[kept]
+    if (firstDropped === undefined) {
+      throw new Error('Codex did not list any turns to rewind.')
+    }
+    threads.set(sessionId, { threadId, planned, unconfirmedRewind: { turns, firstDropped, kept } })
+    try {
+      await connection.request('thread/rollback', { threadId, numTurns: turns })
+    } catch (error) {
+      if (error instanceof CodexRpcError) {
+        throw error
+      }
+      // A process that is still stopping could apply the rewind after the next one checks for it.
+      connection.close()
+      await connection.exited
+      throw new Error(
+        'Codex did not confirm the rewind. Send the same rewind again to finish it. It will not drop more turns.'
+      )
+    }
+    threads.set(sessionId, { threadId, planned })
+  }
+
   async function control(context: AdapterControlContext, action: AdapterControl): Promise<void> {
     const stored = threads.get(context.sessionId)
     if (!stored) {
@@ -610,17 +661,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     try {
       await connection.request('thread/resume', { threadId, cwd: context.cwd, sandbox: 'read-only' })
       if (action.type === 'rewind') {
-        try {
-          await connection.request('thread/rollback', { threadId, numTurns: action.turns })
-        } catch (error) {
-          if (error instanceof CodexRpcError) {
-            throw error
-          }
-          // The count is relative, so repeating a rewind that did happen would drop more turns.
-          throw new Error(
-            'Codex did not confirm the rewind, so it may have already happened. Check the conversation before you rewind again.'
-          )
-        }
+        await rewind(connection, context.sessionId, stored, action.turns)
         return
       }
       if (action.type === 'goal') {

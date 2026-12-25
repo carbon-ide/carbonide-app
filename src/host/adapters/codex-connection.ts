@@ -25,6 +25,8 @@ export type CodexConnection = {
   respond: (id: RpcId, result: unknown) => void
   refuse: (id: RpcId, message: string) => void
   close: () => void
+  /** Resolves once the process is gone and can no longer change a thread. */
+  exited: Promise<void>
 }
 
 export class CodexMissingError extends Error {}
@@ -70,6 +72,7 @@ export async function connectCodex(
 ): Promise<CodexConnection> {
   options.signal?.throwIfAborted()
   const child = spawnCodex(launch, options.cwd)
+  const processExited = new Promise<void>((resolve) => child.once('close', () => resolve()))
   const pending = new Map<RpcId, { resolve: (result: unknown) => void; reject: (error: Error) => void }>()
   let nextId = 1
   let buffer = ''
@@ -95,11 +98,14 @@ export async function connectCodex(
     closed = true
     options.signal?.removeEventListener('abort', close)
     rejectPending(new Error('Codex was stopped.'))
-    // The app-server exits when its input ends. The signal is for one that does not.
+    // The app-server exits when its input ends. The signals are for one that does not.
     child.stdin?.end()
-    const timer = setTimeout(() => child.kill('SIGTERM'), EXIT_GRACE_MS)
-    timer.unref?.()
-    child.once('close', () => clearTimeout(timer))
+    const timers = [
+      setTimeout(() => child.kill('SIGTERM'), EXIT_GRACE_MS),
+      setTimeout(() => child.kill('SIGKILL'), EXIT_GRACE_MS * 2)
+    ]
+    timers.forEach((timer) => timer.unref?.())
+    child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
   }
 
   function exited(error: Error): void {
@@ -209,6 +215,7 @@ export async function connectCodex(
     request,
     respond: (id, result) => write({ id, result }),
     refuse: (id, message) => write({ id, error: { code: METHOD_NOT_FOUND, message } }),
-    close
+    close,
+    exited: processExited
   }
 }

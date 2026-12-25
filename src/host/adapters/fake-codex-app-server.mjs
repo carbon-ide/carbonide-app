@@ -1,10 +1,14 @@
 // A stand-in for `codex app-server`. Tests run it as a real child process over stdio.
 // FAKE_CODEX_LOG receives every client message, one JSON object per line, after a first line with the process cwd.
 // The text of a turn picks what it does.
-import { appendFileSync, existsSync } from 'node:fs'
+// FAKE_CODEX_LOSE_ROLLBACK stops the first rollback 'before' or 'after' it is applied, without a reply.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG, FAKE_CODEX_REJECT } = process.env
+const { FAKE_CODEX_LOSE_ROLLBACK } = process.env
+const HISTORY = `${FAKE_CODEX_LOG}.turns`
+const LOST = `${FAKE_CODEX_LOG}.lost`
 const THREAD = 'thread-1'
 const CHILD = 'thread-child'
 const waiting = new Map()
@@ -26,9 +30,23 @@ function ask(method, params) {
   return new Promise((resolve) => waiting.set(id, resolve))
 }
 
+// Turn ids outlive the process, as they do in a real Codex thread.
+const history = () => (existsSync(HISTORY) ? JSON.parse(readFileSync(HISTORY, 'utf8')) : [])
+const saveHistory = (ids) => FAKE_CODEX_LOG && writeFileSync(HISTORY, JSON.stringify(ids))
+
+function rollback({ numTurns }) {
+  const lose = existsSync(LOST) ? undefined : FAKE_CODEX_LOSE_ROLLBACK
+  if (lose) writeFileSync(LOST, '')
+  if (lose === 'before') process.exit(3)
+  saveHistory(history().slice(0, -numTurns))
+  if (lose === 'after') process.exit(3)
+  return { thread: { id: THREAD } }
+}
+
 function beginTurn() {
   turns += 1
   activeTurn = `turn-${process.pid}-${turns}`
+  saveHistory([...history(), activeTurn])
   return { id: activeTurn, status: 'inProgress', items: [], error: null }
 }
 
@@ -158,7 +176,8 @@ const methods = {
   }),
   'thread/start': opened,
   'thread/resume': opened,
-  'thread/rollback': () => ({ thread: { id: THREAD } }),
+  'thread/read': () => ({ thread: { id: THREAD, turns: history().map((id) => ({ id })) } }),
+  'thread/rollback': rollback,
   'thread/goal/set': ({ objective }) => {
     goal = objective
     setTimeout(runGoal, 0)
