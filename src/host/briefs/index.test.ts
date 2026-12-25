@@ -14,11 +14,12 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { loadCompiledProject } from '../compilers'
 import { inventory } from '../graph/discover'
+import { HASH_TEXT_LIMIT, HASH_TURN_MS } from '../graph/sourceHash'
 import { createBriefIndex, type BriefIndex } from './index'
 import {
   GREET,
@@ -32,6 +33,20 @@ import {
   waitFor,
   writeBriefs
 } from './testkit'
+
+/** Called with the path of each file the index hashes. A spy would keep the source text in memory. */
+const hashing = vi.hoisted((): { onFile: (path: string) => void } => ({ onFile: () => undefined }))
+
+vi.mock('../graph/sourceHash', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../graph/sourceHash')>()
+  return {
+    ...original,
+    hashSourceFile: (path: string, source: string) => {
+      hashing.onFile(path)
+      return original.hashSourceFile(path, source)
+    }
+  }
+})
 
 const GREET_PATH = 'lib/greet.ts'
 const FILE = `file:${GREET_PATH}`
@@ -48,6 +63,7 @@ type Opened = BriefIndex & {
 const indexes: BriefIndex[] = []
 
 afterEach(() => {
+  hashing.onFile = () => undefined
   for (const index of indexes.splice(0)) {
     index.close()
   }
@@ -391,6 +407,54 @@ describe('moving briefs', () => {
     await index.reload()
     expect(index.snapshot()?.briefs['fn:lib/part0.ts::renamed:0']).toEqual({ status: 'current', line: 'Part 0' })
   }, 20000)
+
+  it('hashes an oversized briefed file only when its brief is lost, and still moves the brief', async () => {
+    const large = (name: string): string =>
+      `export function ${name}() { return null }\n/* ${'x'.repeat(HASH_TEXT_LIMIT)} */\n`
+    const root = makeProject({ 'lib/big.ts': large('big'), 'lib/small.ts': 'export function small() { return 1 }\n' })
+    writeBriefs(root, 'lib/big.ts', { symbols: { big: { line: 'Big' } } })
+    writeBriefs(root, 'lib/small.ts', { symbols: { small: { line: 'Small' } } })
+    const hashed: string[] = []
+    hashing.onFile = (path) => hashed.push(path)
+    const index = await open(root)
+    await waitFor(() => hashed.includes('lib/small.ts'), 'the small file to be hashed')
+    // Both files get their turn in here, whichever comes first.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(hashed).toEqual(['lib/small.ts'])
+
+    put(root, 'lib/big.ts', large('renamed'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/big.ts::renamed:0']).toEqual({ status: 'current', line: 'Big' })
+  }, 20000)
+
+  it('lets other work run between the briefed files it hashes, and stops when it is closed', async () => {
+    const files = 10
+    const root = makeProject()
+    for (let idx = 0; idx < files; idx += 1) {
+      put(root, `lib/part${idx}.ts`, `export function part${idx}() { return ${idx} }\n`)
+      writeBriefs(root, `lib/part${idx}.ts`, { symbols: { [`part${idx}`]: { line: `Part ${idx}` } } })
+    }
+    let hashed = 0
+    let hashedAtClose: number | undefined
+    hashing.onFile = () => {
+      hashed += 1
+      if (hashed === 1) {
+        setImmediate(() => {
+          hashedAtClose = hashed
+          indexes.at(-1)?.close()
+        })
+      }
+      const end = performance.now() + HASH_TURN_MS + 5
+      while (performance.now() < end) {
+        // Keeps the thread busy, like hashing a larger file does.
+      }
+    }
+    await open(root)
+    await waitFor(() => hashedAtClose !== undefined, 'other work to run')
+    expect(hashedAtClose).toBeLessThan(files)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(hashed).toBe(hashedAtClose)
+  })
 
   it('follows a rename that only changes case on a disk that ignores case', async () => {
     const button = 'export function Button() { return null }\n'
