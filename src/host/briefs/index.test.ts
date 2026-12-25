@@ -1132,6 +1132,28 @@ exec '${real}' "$@"
     })
   }
 
+  it('keeps the brief of a renamed stylesheet until its import is fixed, and removes it with the file', async () => {
+    const page = 'import "./page.css"\nexport default function Page() { return null }\n'
+    const root = makeProject({ 'app/page.css': 'a { color: red }\n', 'app/page.tsx': page })
+    writeBriefs(root, 'app/page.css', { brief: { line: 'Red links' } })
+    const index = await open(root, 0)
+    renameSync(join(root, 'app/page.css'), join(root, 'app/home.css'))
+    await index.reload()
+    await index.refresh()
+    expect(existsSync(join(root, briefFile('app/page.css')))).toBe(true)
+
+    put(root, 'app/page.tsx', page.replace('page.css', 'home.css'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['style:app/home.css']).toEqual({ status: 'current', line: 'Red links' })
+    expect(existsSync(join(root, briefFile('app/page.css')))).toBe(false)
+
+    rmSync(join(root, 'app/home.css'))
+    // Another stylesheet that nothing imports does not hold the brief back.
+    put(root, 'app/other.css', 'a { color: blue }\n')
+    await index.reload()
+    expect(existsSync(join(root, briefFile('app/home.css')))).toBe(false)
+  })
+
   it('keeps briefs after a failed load and while the file has syntax errors', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)

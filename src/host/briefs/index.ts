@@ -612,16 +612,35 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    * one either: only `findMoves` hashes the project in turns, and that does not run for groups alone.
    */
   function returnCheck(graph: GraphIndex, readSource: ReadSource): (item: LostBrief) => boolean {
+    let files: string[] | undefined
     let behind: boolean | undefined
-    return ({ target }) => target.kind === 'file' && (behind ??= graphIsBehind(graph, readSource))
+    return ({ target, brief }) => {
+      if (target.kind === 'group') {
+        return false
+      }
+      files ??= inventory(root).files
+      if (isCode(target.path)) {
+        return (behind ??= graphIsBehind(files, graph, readSource))
+      }
+      // A stylesheet or MDX file is only in the graph while something imports it, so one that stays out of
+      // it is normal. Only the same text counts, and only files of the same kind are read for it.
+      const extension = extensionOf(target.path)
+      return files.some((path) => {
+        if (graph.files.has(path) || extensionOf(path) !== extension) {
+          return false
+        }
+        const source = readSource(path)
+        return source.status === 'ok' && source.id === brief.inputHash
+      })
+    }
   }
 
   /**
    * Whether the disk has a code file, or a symbol in one, that the graph does not have yet. A stash, a
    * checkout of some paths or a script can put lost code there under a new name.
    */
-  function graphIsBehind(graph: GraphIndex, readSource: ReadSource): boolean {
-    return inventory(root).files.filter(isCode).some((path) => {
+  function graphIsBehind(files: readonly string[], graph: GraphIndex, readSource: ReadSource): boolean {
+    return files.filter(isCode).some((path) => {
       const symbols = graph.files.get(path)
       if (!symbols) {
         return true
@@ -951,7 +970,11 @@ function readSourceFile(full: string): Source {
 
 /** The extension decides how the text is parsed. The rest of the path does not matter. */
 function versionKey(path: string, id: string): string {
-  return `${path.slice(path.lastIndexOf('.'))}:${id}`
+  return `${extensionOf(path)}:${id}`
+}
+
+function extensionOf(path: string): string {
+  return path.slice(path.lastIndexOf('.'))
 }
 
 function sameCode(old: SourceFileHashes, current: SourceFileHashes, symbol: string | null): boolean {
