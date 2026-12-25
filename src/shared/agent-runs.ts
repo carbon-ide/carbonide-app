@@ -7,16 +7,16 @@ export const AGENT_RUN_STATUSES = ['running', 'review'] as const
 export type AgentRunStatus = (typeof AGENT_RUN_STATUSES)[number]
 
 export const NON_GIT_WARNING =
-  'This folder is not a git repository. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
+  'This folder is not a git repository. Carbonide copied the files the agent may edit.'
 
 export const GIT_MISSING_WARNING =
-  'Git is not installed, so Carbonide copied the files instead of creating a worktree. Accept or discard before the open project changes.'
+  'Git is not installed, so Carbonide copied the files instead of creating a worktree.'
 
 export const NO_COMMITS_WARNING =
-  'This git repository has no commits, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
+  'This git repository has no commits, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit.'
 
 export const IGNORED_FOLDER_WARNING =
-  'This folder is ignored by the enclosing git repository, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit. Accept or discard before the open project changes.'
+  'This folder is ignored by the enclosing git repository, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit.'
 
 const IGNORED_FILES_PREFIX = 'These ignored files will not be copied:'
 
@@ -47,6 +47,10 @@ export type AgentRunSnapshot = {
   changes: AgentRunChange[]
   canonicalRoot: string
   settled: 'accepted' | 'discarded' | null
+  /** Files in which the agent's version replaced someone else's change. The warning says where the backups are. */
+  backups: string[]
+  /** The project folder is gone, so the run can only be discarded until it is back. */
+  projectMissing: boolean
 }
 
 export type AgentRunList = {
@@ -95,7 +99,10 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     ) &&
     typeof run.canonicalRoot === 'string' &&
     run.canonicalRoot.length > 0 &&
-    (run.settled === null || run.settled === 'accepted' || run.settled === 'discarded')
+    (run.settled === null || run.settled === 'accepted' || run.settled === 'discarded') &&
+    Array.isArray(run.backups) &&
+    run.backups.every((path) => typeof path === 'string') &&
+    typeof run.projectMissing === 'boolean'
   )
 }
 

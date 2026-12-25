@@ -1,444 +1,537 @@
-import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  backupsOf,
+  newProject,
+  newRunsDir,
+  readTree,
+  startRun,
+  stopRun,
+  writeFiles,
+  type Files,
+  type StartedRun
+} from './accept.fixtures'
+import { createAgentRunHost } from './agent-runs'
+import { canCreateSymlink, git } from './agent-runs.fixtures'
+import { disk } from './disk.fixtures'
 
-const faults = {
-  failBackup: false,
-  failRenameTo: '' as string,
-  failRestoreTo: '' as string,
-  failRestore: false,
-  beforeCopy: null as ((to: string) => void) | null
-}
+vi.mock('node:fs', async (original) => (await import('./disk.fixtures')).watchDisk(await original()))
 
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>()
-  return {
-    ...actual,
-    copyFileSync: (from: string, to: string) => {
-      faults.beforeCopy?.(String(to))
-      if (faults.failBackup && String(to).includes('accept-backup')) {
-        const error = new Error('ENOSPC') as NodeJS.ErrnoException
-        error.code = 'ENOSPC'
-        throw error
-      }
-      return actual.copyFileSync(from, to)
-    },
-    renameSync: (from: string, to: string) => {
-      if (faults.failRenameTo && String(to) === faults.failRenameTo) {
-        faults.failRestore = true
-        if (!faults.failRestoreTo) {
-          faults.failRenameTo = ''
-        }
-        const error = new Error('ENOSPC') as NodeJS.ErrnoException
-        error.code = 'ENOSPC'
-        throw error
-      }
-      if (faults.failRestore && faults.failRestoreTo && String(to) === faults.failRestoreTo) {
-        const error = new Error('ENOSPC') as NodeJS.ErrnoException
-        error.code = 'ENOSPC'
-        throw error
-      }
-      return actual.renameSync(from, to)
+const START = 'one\ntwo\nthree\nfour\nfive\n'
+const PNG = (name: string): Buffer => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0]), Buffer.from(name)])
+
+/** Applies a set of changes, where null deletes the file. */
+function change(root: string, files: Record<string, string | Buffer | null>): void {
+  for (const [path, content] of Object.entries(files)) {
+    if (content === null) {
+      rmSync(join(root, path), { recursive: true })
+    } else {
+      writeFiles(root, { [path]: content })
     }
   }
+}
+
+function accept(run: StartedRun, project: string): string {
+  const accepted = run.host.accept(run.id, project)
+  if (!accepted.ok) {
+    throw new Error(accepted.error)
+  }
+  return accepted.run?.warning ?? ''
+}
+
+function refused(run: StartedRun, project: string): string {
+  const accepted = run.host.accept(run.id, project)
+  expect(accepted.ok).toBe(false)
+  return accepted.ok ? '' : accepted.error
+}
+
+afterEach(() => {
+  disk.before = null
 })
 
-import { createAgentRunHost } from './agent-runs'
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+type Rule = {
+  label: string
+  start: Files
+  agent: Record<string, string | Buffer | null>
+  other: Record<string, string | Buffer | null>
+  /** The project afterwards, without the files that stay as they were. */
+  result: Record<string, string | Buffer | null>
+  backups?: Record<string, string | Buffer>
 }
 
-function initProject(): string {
-  const root = mkdtempSync(join(tmpdir(), 'carbonide-accept-'))
-  mkdirSync(join(root, 'app'), { recursive: true })
-  mkdirSync(join(root, 'lib'), { recursive: true })
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
-  writeFileSync(join(root, 'app/page.tsx'), 'export default function Open() { return null }\n')
-  writeFileSync(join(root, 'lib/value.ts'), 'export const value = 1\n')
-  git(root, ['init'])
-  git(root, ['config', 'user.email', 'carbonide@example.com'])
-  git(root, ['config', 'user.name', 'Carbonide'])
-  git(root, ['add', '.'])
-  git(root, ['commit', '-m', 'init'])
-  return root
-}
+const RULES: Rule[] = [
+  {
+    label: 'uses the agent version of a file that only the agent changed',
+    start: { 'a.txt': START, 'b.txt': START },
+    agent: { 'a.txt': 'agent\n' },
+    other: { 'b.txt': 'other\n' },
+    result: { 'a.txt': 'agent\n', 'b.txt': 'other\n' }
+  },
+  {
+    label: 'keeps both changes when they are in different parts',
+    start: { 'a.txt': START },
+    agent: { 'a.txt': 'ONE\ntwo\nthree\nfour\nfive\n' },
+    other: { 'a.txt': 'one\ntwo\nthree\nfour\nFIVE\nsix\n' },
+    result: { 'a.txt': 'ONE\ntwo\nthree\nfour\nFIVE\nsix\n' }
+  },
+  {
+    label: 'uses the agent lines where both changed the same ones, and keeps the rest',
+    start: { 'a.txt': START },
+    agent: { 'a.txt': 'one\nagent\nthree\nfour\nfive\n' },
+    other: { 'a.txt': 'one\nother\nthree\nfour\nFIVE\n' },
+    result: { 'a.txt': 'one\nagent\nthree\nfour\nFIVE\n' },
+    backups: { 'a.txt': 'one\nother\nthree\nfour\nFIVE\n' }
+  },
+  {
+    label: 'needs no backup when both made the same change',
+    start: { 'a.txt': START },
+    agent: { 'a.txt': 'same\n' },
+    other: { 'a.txt': 'same\n' },
+    result: { 'a.txt': 'same\n' }
+  },
+  {
+    label: 'deletes a file that nobody else changed without a backup',
+    start: { 'folder/a.txt': START },
+    agent: { 'folder/a.txt': null },
+    other: {},
+    result: { 'folder/a.txt': null }
+  },
+  {
+    label: 'deletes a file that someone else changed, with a backup',
+    start: { 'a.txt': START },
+    agent: { 'a.txt': null },
+    other: { 'a.txt': 'other\n' },
+    result: { 'a.txt': null },
+    backups: { 'a.txt': 'other\n' }
+  },
+  {
+    label: 'writes a changed file that someone else deleted',
+    start: { 'folder/a.txt': START },
+    agent: { 'folder/a.txt': 'agent\n' },
+    other: { folder: null },
+    result: { 'folder/a.txt': 'agent\n' }
+  },
+  {
+    label: 'accepts a deletion that someone else made too',
+    start: { 'a.txt': START },
+    agent: { 'a.txt': null },
+    other: { 'a.txt': null },
+    result: { 'a.txt': null }
+  },
+  {
+    label: 'leaves a folder alone that took the place of a deleted file',
+    start: { 'a.txt': START },
+    agent: { 'a.txt': null },
+    other: { 'a.txt': null, 'a.txt/inside': 'other\n' },
+    result: { 'a.txt': null, 'a.txt/inside': 'other\n' }
+  },
+  {
+    label: 'uses the agent version of an image, with a backup',
+    start: { 'logo.png': PNG('start') },
+    agent: { 'logo.png': PNG('agent') },
+    other: { 'logo.png': PNG('other') },
+    result: { 'logo.png': PNG('agent') },
+    backups: { 'logo.png': PNG('other') }
+  },
+  {
+    label: 'uses the agent version of a file that is new on both sides, with a backup',
+    start: {},
+    agent: { 'new.txt': 'one\nagent\n' },
+    other: { 'new.txt': 'one\nother\n' },
+    result: { 'new.txt': 'one\nagent\n' },
+    backups: { 'new.txt': 'one\nother\n' }
+  },
+  {
+    label: 'keeps Windows line endings, also when someone else converted them',
+    start: { 'a.txt': 'one\r\ntwo\r\nthree\r\n', 'b.txt': 'one\ntwo\nthree\n' },
+    agent: { 'a.txt': 'ONE\r\ntwo\r\nthree\r\n', 'b.txt': 'ONE\ntwo\nthree\n' },
+    other: { 'a.txt': 'one\r\ntwo\r\nTHREE\r\n', 'b.txt': 'one\r\ntwo\r\nTHREE\r\n' },
+    result: { 'a.txt': 'ONE\r\ntwo\r\nTHREE\r\n', 'b.txt': 'ONE\r\ntwo\r\nTHREE\r\n' }
+  },
+  {
+    label: 'keeps the backups of a file and of the folder that replaced it',
+    start: { 'swap/a.txt': START, 'other.txt': START },
+    agent: { swap: null, 'other.txt': null },
+    other: { 'swap/a.txt': 'other\n', 'other.txt': null, 'other.txt/a.txt': 'inside\n' },
+    result: { 'swap/a.txt': null, 'other.txt': null, 'other.txt/a.txt': 'inside\n' },
+    backups: { 'swap/a.txt': 'other\n' }
+  }
+]
 
-describe('accept rollback', () => {
-  beforeEach(() => {
-    faults.failBackup = false
-    faults.failRenameTo = ''
-    faults.failRestoreTo = ''
-    faults.failRestore = false
-    faults.beforeCopy = null
+describe.each([
+  ['a git worktree', true],
+  ['a project without git', false]
+])('accept combines changes in %s', (_kind, useGit) => {
+  it.each(RULES)('$label', ({ start, agent, other, result, backups = {} }) => {
+    const project = newProject(start, { git: useGit })
+    const run = startRun(project)
+    change(run.cwd, agent)
+    change(project, other)
+    const expected = readTree(project)
+    for (const [path, content] of Object.entries(result)) {
+      if (content === null) {
+        delete expected[path]
+      } else {
+        expected[path] = Buffer.from(content).toString('latin1')
+      }
+    }
+    stopRun(run)
+    const warning = accept(run, project)
+
+    expect(readTree(project)).toEqual(expected)
+    expect(backupsOf(run)).toHaveLength(Object.keys(backups).length)
+    for (const [path, content] of Object.entries(backups)) {
+      expect(backupsOf(run, path)).toEqual([Buffer.from(content).toString('latin1')])
+      expect(warning).toContain(path)
+      expect(warning).toContain(join('backups', run.id))
+    }
+    expect(run.host.list()).toHaveLength(Object.keys(backups).length > 0 ? 1 : 0)
+    expect(existsSync(run.cwd)).toBe(false)
+  })
+})
+
+describe('accept', () => {
+  it('starts from the edits that were not committed yet', () => {
+    const project = newProject({ 'a.txt': START }, { git: true })
+    writeFileSync(join(project, 'a.txt'), 'uncommitted\ntwo\nthree\nfour\nfive\n')
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'uncommitted\ntwo\nthree\nfour\nagent\n')
+    git(project, ['commit', '-am', 'later'])
+    writeFileSync(join(project, 'a.txt'), 'uncommitted\nother\nthree\nfour\nfive\n')
+    stopRun(run)
+    accept(run, project)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('uncommitted\nother\nthree\nfour\nagent\n')
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('keeps what a git pull brought in during the run', () => {
+    const project = newProject({ 'a.txt': START, 'b.txt': START }, { git: true })
+    const branch = git(project, ['branch', '--show-current'])
+    git(project, ['checkout', '-b', 'upstream'])
+    writeFiles(project, { 'a.txt': 'one\ntwo\nthree\nfour\npulled\n', 'b.txt': 'pulled\n', 'c.txt': 'pulled\n' })
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'upstream'])
+    git(project, ['checkout', branch])
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\ntwo\nthree\nfour\nfive\n')
+    git(project, ['merge', 'upstream'])
+    stopRun(run)
+    accept(run, project)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\ntwo\nthree\nfour\npulled\n')
+    expect(readFileSync(join(project, 'b.txt'), 'utf8')).toBe('pulled\n')
+    expect(readFileSync(join(project, 'c.txt'), 'utf8')).toBe('pulled\n')
+  })
+
+  it('combines two runs that are accepted one after the other', () => {
+    const project = newProject({ 'parts.txt': START, 'same.txt': START }, { git: true })
+    const runsDir = newRunsDir()
+    const first = startRun(project, runsDir)
+    const second = startRun(project, runsDir, first.host)
+    writeFiles(first.cwd, { 'parts.txt': 'first\ntwo\nthree\nfour\nfive\n', 'same.txt': 'one\nfirst\nthree\nfour\nfive\n' })
+    writeFiles(second.cwd, { 'parts.txt': 'one\ntwo\nthree\nfour\nsecond\n', 'same.txt': 'one\nsecond\nthree\nfour\nfive\n' })
+    stopRun(first)
+    stopRun(second)
+    expect(accept(first, project)).toBe('')
+    const warning = accept(second, project)
+    expect(readFileSync(join(project, 'parts.txt'), 'utf8')).toBe('first\ntwo\nthree\nfour\nsecond\n')
+    expect(readFileSync(join(project, 'same.txt'), 'utf8')).toBe('one\nsecond\nthree\nfour\nfive\n')
+    expect(backupsOf(second)).toEqual(['one\nfirst\nthree\nfour\nfive\n'])
+    expect(warning).toContain('same.txt')
+    expect(warning).not.toContain('parts.txt')
+  })
+
+  it.skipIf(process.platform === 'win32')('combines a change of the mode with a change of the content', () => {
+    const project = newProject({ 'agent.sh': START, 'other.sh': START })
+    const run = startRun(project)
+    chmodSync(join(run.cwd, 'agent.sh'), 0o755)
+    writeFileSync(join(run.cwd, 'other.sh'), 'agent\n')
+    writeFileSync(join(project, 'agent.sh'), 'other\n')
+    chmodSync(join(project, 'other.sh'), 0o755)
+    stopRun(run)
+    accept(run, project)
+    expect(readFileSync(join(project, 'agent.sh'), 'utf8')).toBe('other\n')
+    expect(statSync(join(project, 'agent.sh')).mode & 0o777).toBe(0o755)
+    expect(readFileSync(join(project, 'other.sh'), 'utf8')).toBe('agent\n')
+    expect(statSync(join(project, 'other.sh')).mode & 0o777).toBe(0o755)
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('uses the agent version, with a backup, for a run that was saved without its starting content', () => {
+    const project = newProject({ 'changed.txt': START, 'same.txt': START })
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'changed.txt': 'agent\ntwo\nthree\nfour\nfive\n', 'same.txt': 'agent\n' })
+    writeFileSync(join(project, 'changed.txt'), 'one\ntwo\nthree\nfour\nother\n')
+    stopRun(run)
+    rmSync(join(run.runsDir, run.id, 'start'), { recursive: true })
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    accept({ ...run, host }, project)
+    expect(readFileSync(join(project, 'changed.txt'), 'utf8')).toBe('agent\ntwo\nthree\nfour\nfive\n')
+    expect(readFileSync(join(project, 'same.txt'), 'utf8')).toBe('agent\n')
+    expect(backupsOf(run)).toEqual(['one\ntwo\nthree\nfour\nother\n'])
+  })
+
+  it.runIf(canCreateSymlink())('replaces a link that took the place of a file, not what it points to', () => {
+    const project = newProject({ 'a.txt': START, 'target.txt': 'target\n' })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    stopRun(run)
+    rmSync(join(project, 'a.txt'))
+    symlinkSync('target.txt', join(project, 'a.txt'))
+    expect(accept(run, project)).toContain('a.txt')
+    expect(lstatSync(join(project, 'a.txt')).isFile()).toBe(true)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
+    expect(readFileSync(join(project, 'target.txt'), 'utf8')).toBe('target\n')
+    expect(readlinkSync(join(run.runsDir, 'backups', run.id, '1/a.txt'))).toBe('target.txt')
+  })
+
+  it('changes nothing when a folder now stands where a parent file or the agent file goes', () => {
+    const project = newProject({ 'a.txt': START, 'lib/b.txt': START })
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'lib/b.txt': 'agent\n' })
+    stopRun(run)
+    change(project, { 'a.txt': null, 'a.txt/inside': 'other\n' })
+    const before = readTree(project)
+    expect(refused(run, project)).toContain('a.txt')
+    expect(readTree(project)).toEqual(before)
+    change(project, { 'a.txt': null, lib: null })
+    writeFileSync(join(project, 'lib'), 'a file\n')
+    expect(refused(run, project)).toContain('lib is not a folder')
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', lib: 'a file\n' })
+  })
+
+  it('keeps a backup-only run listed until it is dismissed, also after a restart', () => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    writeFileSync(join(project, 'a.txt'), 'other\n')
+    stopRun(run)
+    accept(run, project)
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toMatchObject([{ id: run.id, settled: 'accepted', backups: ['a.txt'] }])
+    expect(host.list()[0]?.warning).toContain(join(run.runsDir, 'backups', run.id))
+    writeFileSync(join(project, 'a.txt'), 'edited after the accept\n')
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.list()).toEqual([])
+    expect(backupsOf(run)).toEqual(['other\n'])
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('edited after the accept\n')
+  })
+})
+
+describe('a file that changes while accept runs', () => {
+  it.each([
+    ['different lines', 'one\ntwo\nthree\nfour\nsaved\n', 'agent\ntwo\nthree\nfour\nsaved\n', []],
+    ['the same line', 'saved\ntwo\nthree\nfour\nfive\n', 'agent\ntwo\nthree\nfour\nfive\n', ['saved\ntwo\nthree\nfour\nfive\n']]
+  ])('combines a save on %s between working out the result and writing it', (_label, saved, expected, backups) => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\ntwo\nthree\nfour\nfive\n')
+    stopRun(run)
+    let saves = 0
+    disk.before = (path) => {
+      // The temporary file next to a.txt holds the result that was already worked out.
+      if (saves === 0 && path.startsWith(join(project, '.carbonide-accept-'))) {
+        saves += 1
+        writeFileSync(join(project, 'a.txt'), saved)
+      }
+    }
+    const warning = accept(run, project)
+    expect(saves).toBe(1)
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': expected })
+    expect(backupsOf(run)).toEqual(backups)
+    expect(warning.includes('a.txt')).toBe(backups.length > 0)
+  })
+
+  it.each(['deleted', 'saved'])('handles a file that is %s while its backup is made', (kind) => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    writeFileSync(join(project, 'a.txt'), 'other\n')
+    stopRun(run)
+    let changes = 0
+    disk.before = (path) => {
+      if (changes === 0 && path.startsWith(join(run.runsDir, 'backups'))) {
+        changes += 1
+        if (kind === 'deleted') {
+          rmSync(join(project, 'a.txt'))
+        } else {
+          writeFileSync(join(project, 'a.txt'), 'saved\n')
+        }
+      }
+    }
+    accept(run, project)
+    expect(changes).toBe(1)
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'agent\n' })
+    if (kind === 'saved') {
+      expect(backupsOf(run)).toContain('saved\n')
+    }
+  })
+
+  it('stops when a file never stops changing', () => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\ntwo\nthree\nfour\nfive\n')
+    stopRun(run)
+    let saves = 0
+    disk.before = (path, operation) => {
+      if (operation === 'fsyncSync' || path.startsWith(join(project, '.carbonide-accept-'))) {
+        saves += 1
+        writeFileSync(join(project, 'a.txt'), `one\ntwo\nthree\nfour\nsaved ${saves}\n`)
+      }
+    }
+    expect(refused(run, project)).toContain('a.txt keeps changing')
+    disk.before = null
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toContain('saved')
+    accept(run, project)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toMatch(/^agent\ntwo\nthree\nfour\nsaved \d+\n$/)
   })
 
   it.each([
-    ['refuses an edit made just before the reviewed files are copied', 'accept-staged', false, 'Open'],
-    ['applies the reviewed bytes when the isolated copy changes during accept', 'accept-backup', true, 'Reviewed']
-  ])('%s', (_label, folder, ok, expected) => {
-    const project = initProject()
-    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
-    }
-    const isolated = join(started.run.cwd, 'app/page.tsx')
-    writeFileSync(isolated, 'export default function Reviewed() { return null }\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    let wrote = false
-    faults.beforeCopy = (to) => {
-      if (!wrote && to.includes(folder)) {
-        wrote = true
-        writeFileSync(isolated, 'export default function Unreviewed() { return null }\n')
+    ['refuses an agent edit made just before the reviewed files are copied', 'accept-agent', false, 'one'],
+    ['applies the reviewed content when the isolated copy changes after that', '.carbonide-accept-', true, 'reviewed']
+  ])('%s', (_label, trigger, ok, firstLine) => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'reviewed\ntwo\nthree\nfour\nfive\n')
+    stopRun(run)
+    let edits = 0
+    disk.before = (path, operation) => {
+      if (edits === 0 && operation === 'copyFileSync' && path.includes(trigger)) {
+        edits += 1
+        writeFileSync(join(run.cwd, 'a.txt'), 'unreviewed\n')
       }
     }
-    const accepted = host.accept(started.run.id, project)
-    faults.beforeCopy = null
-    expect(wrote).toBe(true)
-    expect(accepted.ok).toBe(ok)
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain(`function ${expected}(`)
-    if (!ok) {
-      host.discard(started.run.id)
-    }
+    expect(run.host.accept(run.id, project).ok).toBe(ok)
+    expect(edits).toBe(1)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8').split('\n')[0]).toBe(firstLine)
   })
+})
 
-  it('keeps an unchanged case-variant file when the isolated copy loses it during accept', () => {
-    const project = initProject()
-    writeFileSync(join(project, 'lib/Button.tsx'), 'export const upper = 1\n')
-    if (existsSync(join(project, 'lib/button.tsx'))) {
-      // A disk that ignores case cannot hold both spellings.
-      return
-    }
-    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
-    }
-    writeFileSync(join(started.run.cwd, 'lib/button.tsx'), 'export const lower = 1\n')
-    const stopped = host.stop(started.run.id)
-    expect(stopped.ok && stopped.run.changed).toEqual(['lib/button.tsx'])
-    faults.beforeCopy = (to) => {
-      if (to.includes('accept-staged')) {
-        rmSync(join(started.run.cwd, 'lib/Button.tsx'), { force: true })
-      }
-    }
-    const accepted = host.accept(started.run.id, project)
-    expect(existsSync(join(started.run.cwd, 'lib/Button.tsx'))).toBe(false)
-    expect(accepted.ok, accepted.ok ? '' : accepted.error).toBe(true)
-    expect(readFileSync(join(project, 'lib/Button.tsx'), 'utf8')).toContain('upper')
-    expect(readFileSync(join(project, 'lib/button.tsx'), 'utf8')).toContain('lower')
-  })
-
-  it('leaves the open project unchanged when a backup copy fails', () => {
-    const project = initProject()
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
-    }
-    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    faults.failBackup = true
-    const accepted = host.accept(started.run.id, project)
-    faults.failBackup = false
-    expect(accepted.ok).toBe(false)
-    if (!accepted.ok) {
-      expect(accepted.error).toContain('back up')
-    }
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
-    expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
-    host.discard(started.run.id)
-  })
-
-  it('restores files already written when a later accept write fails', () => {
-    const project = initProject()
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
-    }
-    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    faults.failRenameTo = join(project, 'lib/value.ts')
-    const accepted = host.accept(started.run.id, project)
-    faults.failRenameTo = ''
-    expect(accepted.ok).toBe(false)
-    if (!accepted.ok) {
-      expect(accepted.error).toContain('The open project is unchanged.')
-      expect(accepted.error).not.toContain('Already written')
-    }
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
-    expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
-    host.discard(started.run.id)
-  })
-
-  it('keeps an edit saved during accept when a later accept write fails', () => {
-    const project = initProject()
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
-    }
-    const page = join(project, 'app/page.tsx')
-    const value = join(project, 'lib/value.ts')
-    writeFileSync(join(started.run.cwd, 'app/new.tsx'), 'export const added = 1\n')
-    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    let saved = false
-    faults.beforeCopy = (to) => {
-      if (!saved && to.startsWith(join(project, 'lib'))) {
-        saved = true
-        expect(readFileSync(page, 'utf8')).toContain('Edited')
-        writeFileSync(page, 'export default function Later() { return null }\n')
-      }
-    }
-    faults.failRenameTo = value
-    const accepted = host.accept(started.run.id, project)
-    faults.beforeCopy = null
-    expect(saved).toBe(true)
-    expect(accepted.ok).toBe(false)
-    if (!accepted.ok) {
-      expect(accepted.error).toContain('Could not restore: app/page.tsx.')
-      expect(accepted.error).not.toContain('The open project is unchanged.')
-    }
-    expect(readFileSync(page, 'utf8')).toContain('Later')
-    expect(readFileSync(value, 'utf8')).toContain('value = 1')
-    expect(existsSync(join(project, 'app/new.tsx'))).toBe(false)
-    const runDir = join(runsDir, started.run.id)
-    expect(JSON.parse(readFileSync(join(runDir, 'run.json'), 'utf8')).applying).toBe(true)
-    expect(readFileSync(join(runDir, 'accept-backup/app/page.tsx'), 'utf8')).toContain('Open')
-    expect(host.discard(started.run.id).ok).toBe(false)
-    expect(host.discard(started.run.id).ok).toBe(true)
-    expect(readFileSync(page, 'utf8')).toContain('Later')
-  })
-
-  it.each(['discard', 'restart', 'second restart'])('does not undo work done after a partial rollback on %s', (kind) => {
-    const project = initProject()
-    writeFileSync(join(project, 'lib/old.ts'), 'export const old = 1\n')
-    git(project, ['add', '.'])
-    git(project, ['commit', '-m', 'old'])
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
-    }
-    const page = join(project, 'app/page.tsx')
-    const added = join(project, 'app/new.tsx')
-    const value = join(project, 'lib/value.ts')
-    const old = join(project, 'lib/old.ts')
-    writeFileSync(join(started.run.cwd, 'app/new.tsx'), 'export const added = 1\n')
-    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    rmSync(join(started.run.cwd, 'lib/old.ts'))
-    expect(host.stop(started.run.id).ok).toBe(true)
-    faults.beforeCopy = (to) => {
-      if (to.startsWith(join(project, 'lib'))) {
-        faults.beforeCopy = null
-        writeFileSync(page, 'export default function Later() { return null }\n')
-      }
-    }
-    faults.failRenameTo = value
-    expect(host.accept(started.run.id, project).ok).toBe(false)
-    expect(readFileSync(old, 'utf8')).toContain('old = 1')
-    expect(readFileSync(value, 'utf8')).toContain('value = 1')
-    const metaPath = join(runsDir, started.run.id, 'run.json')
-    if (kind === 'second restart') {
-      // The app stopped before the rollback was saved, so the first launch finds every target in the record.
-      const record = JSON.parse(readFileSync(metaPath, 'utf8')) as { applyTargets: string[] }
-      record.applyTargets = ['lib/old.ts', 'app/new.tsx', 'app/page.tsx', 'lib/value.ts']
-      writeFileSync(metaPath, `${JSON.stringify(record, null, 2)}\n`)
-      createAgentRunHost({ runsDir })
-    }
-
-    // The user applies the other edits by hand.
-    writeFileSync(added, 'export const added = 1\n')
-    writeFileSync(value, 'export const value = 2\n')
-    rmSync(old)
-    if (kind === 'discard') {
-      expect(host.discard(started.run.id).ok).toBe(false)
+describe('a project folder that is not the same any more', () => {
+  it.each([true, false])('asks before the first accept into a folder that was cloned again (git: %s)', (useGit) => {
+    const project = newProject({ 'a.txt': START, '.gitignore': 'ignored.txt\n' }, { git: useGit })
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\ntwo\nthree\nfour\nfive\n', ...(useGit ? { 'ignored.txt': 'ignored\n' } : {}) })
+    stopRun(run)
+    const old = `${project}-old`
+    renameSync(project, old)
+    if (useGit) {
+      git(old, ['clone', '--no-hardlinks', old, project])
     } else {
-      createAgentRunHost({ runsDir })
+      cpSync(old, project, { recursive: true })
     }
-    expect(readFileSync(page, 'utf8')).toContain('Later')
-    expect(existsSync(added)).toBe(true)
-    expect(readFileSync(value, 'utf8')).toContain('value = 2')
-    expect(existsSync(old)).toBe(false)
-    expect(JSON.parse(readFileSync(metaPath, 'utf8')).applyTargets).toEqual(['app/page.tsx'])
+    writeFileSync(join(project, 'a.txt'), 'one\ntwo\nthree\nfour\nnew clone\n')
+    const before = readTree(project)
+    expect(refused(run, project)).toContain('Choose Accept again')
+    expect(readTree(project)).toEqual(before)
+    accept(run, project)
+    expect(readTree(project)).toEqual({ ...before, 'a.txt': 'agent\ntwo\nthree\nfour\nnew clone\n' })
+    expect(readFileSync(join(old, 'a.txt'), 'utf8')).toBe(START)
   })
 
-  it('reports an unchanged project when a failed accept had started to replace a folder with a file', () => {
-    const project = initProject()
-    mkdirSync(join(project, 'config'))
-    writeFileSync(join(project, 'config/value.ts'), 'export const config = 1\n')
-    git(project, ['add', '.'])
-    git(project, ['commit', '-m', 'config'])
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
+  it.each([true, false])('asks before the first accept into a folder that was moved (git: %s)', (useGit) => {
+    const project = newProject({ 'a.txt': START }, { git: useGit })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    stopRun(run)
+    const moved = `${project}-moved`
+    renameSync(project, moved)
+    expect(run.host.relation(run.id, moved)).toBe('moved')
+    expect(refused(run, moved)).toContain(`moved to ${moved}`)
+    accept(run, moved)
+    expect(readFileSync(join(moved, 'a.txt'), 'utf8')).toBe('agent\n')
+    expect(existsSync(project)).toBe(false)
+    if (useGit) {
+      expect(git(moved, ['worktree', 'list'])).not.toContain(run.runsDir)
     }
-    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
-    rmSync(join(started.run.cwd, 'config'), { recursive: true })
-    writeFileSync(join(started.run.cwd, 'config'), 'file\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    let folderRemoved = false
-    faults.beforeCopy = (to) => {
-      if (to.startsWith(join(project, 'app'))) {
-        folderRemoved = !existsSync(join(project, 'config'))
-      }
-    }
-    faults.failRenameTo = join(project, 'app/page.tsx')
-    const accepted = host.accept(started.run.id, project)
-    expect(folderRemoved).toBe(true)
-    expect(accepted.ok ? '' : accepted.error).toContain('The open project is unchanged.')
-    expect(readFileSync(join(project, 'config/value.ts'), 'utf8')).toContain('config = 1')
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
-    expect(host.list()[0]?.warning ?? '').not.toContain('Later edits were left in place')
-    expect(JSON.parse(readFileSync(join(runsDir, started.run.id, 'run.json'), 'utf8')).applying).toBe(false)
-    expect(host.discard(started.run.id).ok).toBe(true)
   })
 
-  it('removes an added file on rollback when the isolated copy changed after staging', () => {
-    const project = initProject()
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
+  it('asks again when the folder was replaced once more after the question', () => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    stopRun(run)
+    for (const name of ['first', 'second']) {
+      renameSync(project, `${project}-${name}`)
+      cpSync(`${project}-${name}`, project, { recursive: true })
+      expect(refused(run, project)).toContain('Choose Accept again')
     }
-    const added = join(started.run.cwd, 'app/new.tsx')
-    writeFileSync(added, 'export const added = 1\n')
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    faults.beforeCopy = (to) => {
-      if (to.includes('accept-backup')) {
-        writeFileSync(added, 'export const added = 2\n')
-      }
-    }
-    faults.failRenameTo = join(project, 'lib/value.ts')
-    const accepted = host.accept(started.run.id, project)
-    expect(readFileSync(added, 'utf8')).toContain('added = 2')
-    expect(accepted.ok).toBe(false)
-    if (!accepted.ok) {
-      expect(accepted.error).toContain('The open project is unchanged.')
-    }
-    expect(existsSync(join(project, 'app/new.tsx'))).toBe(false)
-    expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
-    expect(existsSync(join(runsDir, started.run.id, 'accept-staged'))).toBe(false)
-    host.discard(started.run.id)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(START)
+    accept(run, project)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
   })
 
-  it('recovers an interrupted accept after a restart when the isolated copy changed after staging', () => {
-    const project = initProject()
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
+  it.each(['moved', 'deleted', 'replaced'])('discards a run whose project folder was %s', (kind) => {
+    const project = newProject({ 'a.txt': START }, { git: true })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    stopRun(run)
+    if (kind === 'deleted') {
+      rmSync(project, { recursive: true })
+    } else {
+      renameSync(project, `${project}-moved`)
     }
-    const isolated = join(started.run.cwd, 'app/page.tsx')
-    writeFileSync(isolated, 'export default function Reviewed() { return null }\n')
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    faults.beforeCopy = (to) => {
-      if (to.includes('accept-backup')) {
-        writeFileSync(isolated, 'export default function Unreviewed() { return null }\n')
-      }
+    if (kind === 'replaced') {
+      mkdirSync(project)
     }
-    faults.failRenameTo = join(project, 'lib/value.ts')
-    faults.failRestoreTo = join(project, 'app/page.tsx')
-    expect(host.accept(started.run.id, project).ok).toBe(false)
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Reviewed')
-    faults.beforeCopy = null
-    faults.failRenameTo = ''
-    faults.failRestoreTo = ''
-    faults.failRestore = false
-    const restarted = createAgentRunHost({ runsDir })
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
-    expect(restarted.discard(started.run.id).ok).toBe(true)
+    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(existsSync(run.cwd)).toBe(false)
+  })
+})
+
+describe('the review list', () => {
+  it.each(['with', 'without'])('shows the kind of every change %s a saved review', (saved) => {
+    const project = newProject({ 'edited.txt': START, 'deleted.txt': START })
+    const run = startRun(project)
+    change(run.cwd, { 'edited.txt': 'agent\n', 'deleted.txt': null, 'added.txt': 'agent\n' })
+    stopRun(run)
+    if (saved === 'without') {
+      const path = join(run.runsDir, run.id, 'run.json')
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), reviewSnapshot: null }))
+      // The review cannot be saved again while the disk refuses it.
+      const hidden = `${run.cwd}-hidden`
+      renameSync(run.cwd, hidden)
+      run.host = createAgentRunHost({ runsDir: run.runsDir })
+      renameSync(hidden, run.cwd)
+      expect(JSON.parse(readFileSync(path, 'utf8')).reviewSnapshot).toBeNull()
+    }
+    expect(run.host.list()[0]?.changes).toEqual([
+      { path: 'added.txt', kind: 'added' },
+      { path: 'deleted.txt', kind: 'deleted' },
+      { path: 'edited.txt', kind: 'edited' }
+    ])
   })
 
-  it('restores a file mode when a later accept write fails', () => {
-    if (process.platform === 'win32') {
-      return
+  it.each([true, false])('names new files in tool folders before the only copy is deleted (git: %s)', (useGit) => {
+    const project = newProject({ 'a.txt': START, '.vercel/kept.json': '{}\n' }, { git: useGit })
+    const run = startRun(project)
+    writeFiles(run.cwd, { '.vercel/project.json': '{}\n', 'node_modules/pkg/index.js': 'x\n' })
+    for (let index = 0; index < 8; index += 1) {
+      writeFiles(run.cwd, { [`.turbo/cache/${index}.log`]: 'log\n' })
     }
-    const project = initProject()
-    const originalMode = statSync(join(project, 'app/page.tsx')).mode & 0o777
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
+    const warning = stopRun(run).warning ?? ''
+    expect(warning).toContain('.vercel/project.json')
+    expect(warning).toContain('.turbo (8 files)')
+    expect(warning).toContain('node_modules')
+    expect(warning).not.toContain('node_modules/pkg')
+    if (useGit) {
+      expect(warning.split('deleted with the isolated copy')[1]).not.toContain('kept.json')
     }
-    chmodSync(join(started.run.cwd, 'app/page.tsx'), 0o755)
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    faults.failRenameTo = join(project, 'lib/value.ts')
-    const accepted = host.accept(started.run.id, project)
-    faults.failRenameTo = ''
-    expect(accepted.ok).toBe(false)
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Open')
-    expect(statSync(join(project, 'app/page.tsx')).mode & 0o777).toBe(originalMode)
-    host.discard(started.run.id)
-  })
-
-  it('names the backup folder when a failed accept cannot restore a file', () => {
-    const project = initProject()
-    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
-    const host = createAgentRunHost({ runsDir })
-    const started = host.start(project)
-    expect(started.ok).toBe(true)
-    if (!started.ok) {
-      return
-    }
-    writeFileSync(join(started.run.cwd, 'app/page.tsx'), 'export default function Edited() { return null }\n')
-    writeFileSync(join(started.run.cwd, 'lib/value.ts'), 'export const value = 2\n')
-    expect(host.stop(started.run.id).ok).toBe(true)
-    faults.failRenameTo = join(project, 'lib/value.ts')
-    faults.failRestoreTo = join(project, 'app/page.tsx')
-    const accepted = host.accept(started.run.id, project)
-    expect(accepted.ok).toBe(false)
-    if (!accepted.ok) {
-      expect(accepted.error).toContain('Could not restore')
-      expect(accepted.error).toContain('app/page.tsx')
-      expect(accepted.error).toContain('accept-backup')
-      expect(accepted.error).not.toContain('Could not restore: lib/value.ts')
-    }
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Edited')
-    expect(readFileSync(join(project, 'lib/value.ts'), 'utf8')).toContain('value = 1')
-    faults.failRenameTo = ''
-    faults.failRestoreTo = ''
-    faults.failRestore = false
-    writeFileSync(join(project, 'app/page.tsx'), 'export default function Later() { return null }\n')
-    const firstDiscard = host.discard(started.run.id)
-    expect(firstDiscard.ok).toBe(false)
-    if (!firstDiscard.ok) {
-      expect(firstDiscard.error).toContain('Discard again')
-    }
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
-    expect(readFileSync(join(runsDir, started.run.id, 'accept-backup/app/page.tsx'), 'utf8')).toContain('Open')
-    expect(host.discard(started.run.id).ok).toBe(true)
-    expect(readFileSync(join(project, 'app/page.tsx'), 'utf8')).toContain('Later')
+    accept(run, project)
+    expect(existsSync(join(project, '.vercel/project.json'))).toBe(false)
   })
 })

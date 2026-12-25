@@ -1,0 +1,546 @@
+import { randomUUID } from 'node:crypto'
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
+import { canMergeLines, mergeLines } from './merge'
+import {
+  canonicalPath,
+  caseInsensitiveMatch,
+  copyFile,
+  ensureParent,
+  exactEntry,
+  flushFile,
+  hashContent,
+  hashFile,
+  isSameFolder,
+  pathPresent,
+  removeEmptyParents,
+  removeFileOrLink,
+  writeJson,
+  type FolderIdentity
+} from './run-files'
+
+/** What Accept needs to know about a run. */
+export type AcceptRun = {
+  /** The project folder, with every link resolved. */
+  root: string
+  rootIdentity: FolderIdentity | null
+  runDir: string
+  /** Backups outlive the run, so this folder is not inside `runDir`. */
+  backupRoot: string
+  /** Hashes of the files when the run started, and when it was reviewed. */
+  started: Record<string, string>
+  reviewed: Record<string, string>
+}
+
+type PlannedFile = {
+  path: string
+  /** Hash of the agent's saved version, or null when the agent deleted the file. */
+  agent: string | null
+  /** Hash the project file has once it is finished, or null when it is gone. */
+  result: string | null
+  /** Name of the temporary file next to the project file. Cleanup removes only this name. */
+  temp: string
+}
+
+export type AcceptBackup = {
+  path: string
+  file: string
+  told: boolean
+}
+
+/** The saved record of an Accept. It is on the disk before the first project file changes. */
+export type AcceptState = {
+  files: PlannedFile[]
+  backups: AcceptBackup[]
+  left: string[]
+  problem: string | null
+}
+
+type ProjectFile = {
+  /** The path as the disk spells it. */
+  path: string
+  kind: 'absent' | 'file' | 'link' | 'folder'
+  /** Hash of the content and mode, or null when no file is there. */
+  signature: string | null
+}
+
+type Outcome = {
+  /** A file to copy, or combined content. Null deletes the project file. */
+  source: string | Buffer | null
+  mode: number
+  result: string | null
+  /** True when someone else's change is lost, so it needs a backup first. */
+  replaced: boolean
+}
+
+export const ACCEPT_STATE_NAME = 'accept.json'
+const TEMP_NAME = /^\.carbonide-accept-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+/** Larger files are not combined line by line. The agent's version is used, with a backup. */
+const MAX_MERGE_BYTES = 16 * 1024 * 1024
+const MAX_ATTEMPTS = 20
+
+export function startCopyRoot(runDir: string): string {
+  return join(runDir, 'start')
+}
+
+function agentCopyRoot(runDir: string): string {
+  return join(runDir, 'accept-agent')
+}
+
+export function readAcceptState(runDir: string): AcceptState | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(runDir, ACCEPT_STATE_NAME), 'utf8')) as Partial<AcceptState>
+    const isHash = (value: unknown): boolean => value === null || typeof value === 'string'
+    const valid =
+      Array.isArray(raw.files) &&
+      raw.files.every(
+        (file) => isSafePath(file.path) && isHash(file.agent) && isHash(file.result) && TEMP_NAME.test(file.temp)
+      ) &&
+      Array.isArray(raw.backups) &&
+      raw.backups.every((backup) => isSafePath(backup.path) && isSafePath(backup.file))
+    if (!valid) {
+      return null
+    }
+    return {
+      files: raw.files as PlannedFile[],
+      backups: (raw.backups as AcceptBackup[]).map((backup) => ({ ...backup, told: backup.told === true })),
+      left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
+      problem: typeof raw.problem === 'string' ? raw.problem : null
+    }
+  } catch {
+    return null
+  }
+}
+
+function isSafePath(path: unknown): path is string {
+  return typeof path === 'string' && path.length > 0 && !isAbsolute(path) && !path.split(/[\\/]/).includes('..')
+}
+
+export function saveAcceptState(runDir: string, state: AcceptState): void {
+  writeJson(join(runDir, ACCEPT_STATE_NAME), state)
+}
+
+/**
+ * Works out every result and saves the plan. It throws, with the project untouched, when a file cannot be applied.
+ * The isolated copy can still change, so the agent's files are copied and checked against the review first.
+ */
+export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string[]): AcceptState {
+  const agentRoot = agentCopyRoot(run.runDir)
+  rmSync(agentRoot, { recursive: true, force: true })
+  try {
+    const deletions = changed.filter((path) => !run.reviewed[path]).sort((left, right) => right.length - left.length)
+    const deleted = new Set(deletions)
+    const files: PlannedFile[] = []
+    for (const path of [...deletions, ...changed.filter((entry) => !deleted.has(entry))]) {
+      const agent = run.reviewed[path] ?? null
+      if (agent !== null) {
+        copyFile(join(isolatedRoot, path), join(agentRoot, path))
+        if (hashFile(join(agentRoot, path)) !== agent) {
+          throw new Error(`${path} changed after it was reviewed.`)
+        }
+      }
+      const file: PlannedFile = { path, agent, result: null, temp: `.carbonide-accept-${randomUUID()}` }
+      const current = readProjectFile(run, file, deleted)
+      if (agent !== null || current.signature !== null) {
+        file.result = combine(run, file, current).result
+        if (file.result !== current.signature && !folderIsWritable(run.root, current.path, deleted)) {
+          throw new Error(`Could not apply ${path}: the open project folder is not writable.`)
+        }
+      }
+      files.push(file)
+    }
+    const state: AcceptState = { files, backups: [], left: [], problem: null }
+    saveAcceptState(run.runDir, state)
+    return state
+  } catch (error) {
+    rmSync(agentRoot, { recursive: true, force: true })
+    throw error
+  }
+}
+
+/** Applies the plan. It can be called again after any interruption, and files that already have their result stay as they are. */
+export function finishAccept(run: AcceptRun, state: AcceptState): { ok: true } | { ok: false; error: string } {
+  let position = 0
+  try {
+    checkRoot(run)
+    removeTemps(run, state)
+    for (const file of state.files) {
+      applyFile(run, state, file)
+      position += 1
+    }
+    return { ok: true }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The project could not be updated'
+    const problem = message.endsWith('.') ? message : `${message}.`
+    state.problem = problem
+    state.left = state.files
+      .slice(position)
+      .filter((file) => !hasResult(run, file))
+      .map((file) => file.path)
+    try {
+      saveAcceptState(run.runDir, state)
+    } catch {
+      // The earlier record is still complete enough to finish from.
+    }
+    return { ok: false, error: problem }
+  }
+}
+
+export function removeTemps(run: AcceptRun, state: AcceptState): void {
+  if (!rootIsSame(run)) {
+    return
+  }
+  for (const file of state.files) {
+    removeTemp(run, file, file.path)
+  }
+}
+
+function removeTemp(run: AcceptRun, file: PlannedFile, nextTo: string): void {
+  const parent = dirname(nextTo)
+  try {
+    const temp = locate(run.root, parent === '.' ? file.temp : `${parent}/${file.temp}`)
+    if (temp.kind === 'file') {
+      removeFileOrLink(join(run.root, temp.path))
+    }
+  } catch {
+    // Behind a link the file is no longer in the project, and a file that cannot be removed is tried again later.
+  }
+}
+
+function rootIsSame(run: AcceptRun): boolean {
+  return canonicalPath(run.root) === run.root && isSameFolder(run.root, run.rootIdentity)
+}
+
+function checkRoot(run: AcceptRun): void {
+  if (!rootIsSame(run)) {
+    throw new Error(
+      existsSync(run.root)
+        ? `${run.root} is no longer the folder this run was accepted into.`
+        : `The project folder ${run.root} is missing.`
+    )
+  }
+}
+
+function hasResult(run: AcceptRun, file: PlannedFile): boolean {
+  try {
+    return rootIsSame(run) && readProjectFile(run, file).signature === file.result
+  } catch {
+    return false
+  }
+}
+
+function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile): void {
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+    checkRoot(run)
+    const current = readProjectFile(run, file)
+    if (current.signature === file.result) {
+      if (file.result === null && current.kind === 'absent') {
+        // An interruption can come between deleting the file and removing the folder it emptied.
+        removeEmptyParents(run.root, current.path)
+      }
+      return
+    }
+    const target = join(run.root, current.path)
+    const temp = join(dirname(target), file.temp)
+    const hasChanged = (): boolean => {
+      const latest = readProjectFile(run, file)
+      return latest.signature !== current.signature || latest.kind !== current.kind || latest.path !== current.path
+    }
+    try {
+      const outcome = combine(run, file, current)
+      if (outcome.result !== null && outcome.result === current.signature) {
+        file.result = outcome.result
+        return
+      }
+      const backedUp = outcome.replaced ? backUp(run, state, file, current) : 'known'
+      if (backedUp === 'changed') {
+        continue
+      }
+      if (outcome.source !== null) {
+        writeTemp(temp, outcome.source, outcome.mode)
+        // Some disks ignore the mode, so the finished file is recognised by what the disk really kept.
+        outcome.result = hashFile(temp)
+      }
+      if (file.result !== outcome.result || backedUp === 'new') {
+        file.result = outcome.result
+        saveAcceptState(run.runDir, state)
+      }
+      checkRoot(run)
+      // The project file is read again right before it is replaced.
+      if (hasChanged()) {
+        continue
+      }
+      if (outcome.source === null) {
+        removeFileOrLink(target)
+        removeEmptyParents(run.root, current.path)
+        return
+      }
+      if (current.kind === 'folder') {
+        removeEmptyFolders(target)
+      }
+      renameSync(temp, target)
+      return
+    } catch (error) {
+      // The file can also disappear while it is being read or copied.
+      if (!rootIsSame(run) || !hasChanged()) {
+        throw error
+      }
+    } finally {
+      removeTemp(run, file, current.path)
+    }
+  }
+  throw new Error(`${file.path} keeps changing.`)
+}
+
+/** The three-way rules for one file: how it started, the agent's version, and the project file now. */
+function combine(run: AcceptRun, file: PlannedFile, current: ProjectFile): Outcome {
+  const startHash = run.started[file.path]
+  const changedByOthers = current.signature !== null && current.signature !== startHash
+  if (file.agent === null) {
+    return { source: null, mode: 0, result: null, replaced: changedByOthers }
+  }
+  const agentPath = join(agentCopyRoot(run.runDir), file.path)
+  if (hashFile(agentPath) !== file.agent) {
+    throw new Error(`The saved version of ${file.path} is missing or damaged.`)
+  }
+  const agentMode = lstatSync(agentPath).mode & 0o777
+  const agentVersion = { source: agentPath, mode: agentMode, result: file.agent }
+  if (!changedByOthers || current.kind !== 'file') {
+    return { ...agentVersion, replaced: changedByOthers }
+  }
+
+  const currentPath = join(run.root, current.path)
+  const agentContent = hashFile(agentPath, null)
+  const currentContent = hashFile(currentPath, null)
+  const startPath = join(startCopyRoot(run.runDir), file.path)
+  // A run saved by an older version has no starting content, and a file that is new on both sides never had one.
+  if (startHash === undefined || hashFile(startPath) !== startHash) {
+    return { ...agentVersion, replaced: agentContent !== currentContent }
+  }
+  const startMode = lstatSync(startPath).mode & 0o777
+  const currentMode = lstatSync(currentPath).mode & 0o777
+  const mode = agentMode === startMode ? currentMode : agentMode
+  const modeReplaced = mode !== currentMode && currentMode !== startMode
+  const use = (source: string | Buffer, replaced: boolean): Outcome => ({
+    source,
+    mode,
+    result: typeof source === 'string' ? hashFile(source, mode) : hashContent(source, mode),
+    replaced: replaced || modeReplaced
+  })
+  const startContent = hashFile(startPath, null)
+  if (currentContent === startContent || currentContent === agentContent) {
+    return use(agentPath, false)
+  }
+  if (agentContent === startContent) {
+    return use(currentPath, false)
+  }
+  const paths = [startPath, agentPath, currentPath]
+  if (paths.every((path) => lstatSync(path).size <= MAX_MERGE_BYTES)) {
+    const [start, agent, open] = paths.map((path) => readFileSync(path)) as [Buffer, Buffer, Buffer]
+    if ([start, agent, open].every(canMergeLines)) {
+      const merged = mergeLines(start, agent, open)
+      return use(merged.content, merged.replaced)
+    }
+  }
+  return use(agentPath, true)
+}
+
+/** Pass the planned deletions while planning. They are applied first, so they do not stand in the way of a new file. */
+function readProjectFile(run: AcceptRun, file: PlannedFile, plannedDeletions?: Set<string>): ProjectFile {
+  const found = locate(run.root, file.path)
+  const absent: ProjectFile = { path: found.path, kind: 'absent', signature: null }
+  // Only a disk that ignores case finds a file under another spelling.
+  const otherSpelling = found.kind !== 'absent' && found.path !== file.path
+  if (file.agent === null) {
+    // The agent kept or wrote the other spelling, or the file made way for a folder. Either way it is already gone.
+    if (found.kind === 'folder' || (otherSpelling && run.reviewed[found.path])) {
+      return absent
+    }
+  } else {
+    if (found.blockedBy && !plannedDeletions?.has(found.blockedBy)) {
+      throw new Error(`Could not apply ${file.path}: ${found.blockedBy} is not a folder in the open project.`)
+    }
+    if (otherSpelling && found.kind !== 'folder') {
+      if (run.reviewed[found.path]) {
+        throw new Error(`Could not apply ${file.path}: this disk cannot keep it next to ${found.path}.`)
+      }
+      if (plannedDeletions?.has(found.path)) {
+        return absent
+      }
+    }
+    if (found.kind === 'folder' && holdsOtherFiles(join(run.root, found.path), found.path, plannedDeletions)) {
+      throw new Error(`Could not apply ${file.path}: the open project has a folder there with files the run did not change.`)
+    }
+  }
+  if (found.kind === 'absent' || found.kind === 'folder') {
+    return { path: found.path, kind: found.kind, signature: null }
+  }
+  const absolute = join(run.root, found.path)
+  if (found.kind === 'link') {
+    return { path: found.path, kind: 'link', signature: `link:${readlinkSync(absolute)}` }
+  }
+  const signature = hashFile(absolute)
+  if (signature === null) {
+    if (!pathPresent(absolute)) {
+      return absent
+    }
+    throw new Error(`${file.path} in the open project could not be read.`)
+  }
+  return { path: found.path, kind: 'file', signature }
+}
+
+/** Finds a path without ever following a link, and throws when a folder on the way is one. */
+function locate(root: string, relativePath: string): Omit<ProjectFile, 'signature'> & { blockedBy: string | null } {
+  const parts = relativePath.split('/').filter(Boolean)
+  const resolved: string[] = []
+  for (const [index, part] of parts.entries()) {
+    const folder = join(root, ...resolved)
+    const name =
+      exactEntry(folder, part) ??
+      (pathPresent(join(folder, part)) ? (caseInsensitiveMatch(folder, part) ?? part) : null)
+    const stat = name === null ? undefined : lstatSync(join(folder, name), { throwIfNoEntry: false })
+    if (name === null || !stat) {
+      return { path: [...resolved, ...parts.slice(index)].join('/'), kind: 'absent', blockedBy: null }
+    }
+    resolved.push(name)
+    const path = resolved.join('/')
+    if (index === parts.length - 1) {
+      if (!stat.isFile() && !stat.isDirectory() && !stat.isSymbolicLink()) {
+        throw new Error(`The open project path ${path} is not a file.`)
+      }
+      return { path, kind: stat.isFile() ? 'file' : stat.isDirectory() ? 'folder' : 'link', blockedBy: null }
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`The open project path ${relativePath} is not safe to update, because ${path} is a link.`)
+    }
+    if (!stat.isDirectory()) {
+      return { path: [...resolved, ...parts.slice(index + 1)].join('/'), kind: 'absent', blockedBy: path }
+    }
+  }
+  throw new Error('That project path is empty.')
+}
+
+function holdsOtherFiles(folder: string, relativePath: string, plannedDeletions?: Set<string>): boolean {
+  return readdirSync(folder, { withFileTypes: true }).some((entry) => {
+    const path = `${relativePath}/${entry.name}`
+    return entry.isDirectory()
+      ? holdsOtherFiles(join(folder, entry.name), path, plannedDeletions)
+      : !plannedDeletions?.has(path)
+  })
+}
+
+// rmdir refuses a folder with a file in it, so a file saved in the meantime is never deleted.
+function removeEmptyFolders(folder: string): void {
+  for (const name of readdirSync(folder)) {
+    removeEmptyFolders(join(folder, name))
+  }
+  rmdirSync(folder)
+}
+
+function folderIsWritable(root: string, relativePath: string, plannedDeletions: Set<string>): boolean {
+  let folder = dirname(relativePath)
+  while (folder !== '.' && (plannedDeletions.has(folder) || !pathPresent(join(root, folder)))) {
+    folder = dirname(folder)
+  }
+  try {
+    accessSync(join(root, folder), constants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function writeTemp(temp: string, source: string | Buffer, mode: number): void {
+  ensureParent(temp)
+  if (typeof source === 'string') {
+    copyFileSync(source, temp, constants.COPYFILE_EXCL)
+  } else {
+    writeFileSync(temp, source, { flag: 'wx' })
+  }
+  flushFile(temp)
+  try {
+    chmodSync(temp, mode)
+  } catch {
+    // Keep the content even if this disk cannot store the mode.
+  }
+}
+
+/** Copies the project file away. `known` means that the same content already has a recorded backup. */
+function backUp(
+  run: AcceptRun,
+  state: AcceptState,
+  file: PlannedFile,
+  current: ProjectFile
+): 'new' | 'known' | 'changed' {
+  const source = join(run.root, current.path)
+  const read = (path: string): string | null => {
+    try {
+      return lstatSync(path).isSymbolicLink() ? `link:${readlinkSync(path)}` : hashFile(path)
+    } catch {
+      return null
+    }
+  }
+  // Several versions of one file can need a backup when an Accept is interrupted, so each goes into the first free set.
+  for (let set = 1; ; set += 1) {
+    const name = `${set}/${file.path}`
+    const dest = join(run.backupRoot, name)
+    if (pathPresent(dest)) {
+      if (read(dest) !== current.signature) {
+        continue
+      }
+    } else {
+      if (setIsBlocked(run.backupRoot, name)) {
+        continue
+      }
+      ensureParent(dest)
+      if (current.kind === 'link') {
+        symlinkSync(readlinkSync(source), dest)
+      } else {
+        // An interruption must not leave half a copy among the backups, so it is made inside the run's own folder.
+        const copy = join(run.runDir, 'accept-backup')
+        copyFile(source, copy)
+        flushFile(copy)
+        renameSync(copy, dest)
+      }
+      const kept = read(dest)
+      if (kept !== current.signature && readProjectFile(run, file).signature !== current.signature) {
+        rmSync(dest, { force: true })
+        return 'changed'
+      }
+    }
+    if (state.backups.some((backup) => backup.file === name)) {
+      return 'known'
+    }
+    state.backups.push({ path: file.path, file: name, told: false })
+    return 'new'
+  }
+}
+
+/** A run can replace a file with a folder, and then the backups of both do not fit into one set. */
+function setIsBlocked(backupRoot: string, name: string): boolean {
+  let folder = backupRoot
+  for (const part of dirname(name).split('/')) {
+    folder = join(folder, part)
+    const stat = lstatSync(folder, { throwIfNoEntry: false })
+    if (!stat?.isDirectory()) {
+      return stat !== undefined
+    }
+  }
+  return false
+}
