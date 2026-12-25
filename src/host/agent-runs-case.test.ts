@@ -188,6 +188,23 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
     expect(spellings(project, 'button.tsx')).toEqual(['button.tsx'])
   }, 30_000)
 
+  it('does not write into node_modules through another spelling', () => {
+    const root = newRoot()
+    const project = newProject(root, { 'a.txt': 'start\n' })
+    mkdirSync(join(project, 'node_modules/next'), { recursive: true })
+    writeFileSync(join(project, 'node_modules/next/index.js'), 'installed\n')
+    // The isolated copy has no node_modules of its own, so this also works when it is on the same disk.
+    const { host, id, cwd } = startRun(project, join(root, 'runs'))
+    writeFileSync(join(cwd, 'a.txt'), 'agent\n')
+    mkdirSync(join(cwd, 'Node_Modules/next'), { recursive: true })
+    writeFileSync(join(cwd, 'Node_Modules/next/index.js'), 'planted\n')
+    expect(host.stop(id).ok).toBe(true)
+    const accepted = host.accept(id, project)
+    expect(accepted.ok ? '' : accepted.error).toContain('node_modules folder of the open project')
+    expect(readFileSync(join(project, 'node_modules/next/index.js'), 'utf8')).toBe('installed\n')
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('start\n')
+  }, 30_000)
+
   // The isolated copy can hold a second spelling only when its own disk tells case apart, as with WSL and a Windows drive.
   const runsKeepBothSpellings = realpathSync(tmpdir()) !== base
 

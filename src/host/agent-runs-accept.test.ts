@@ -4,6 +4,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
@@ -59,8 +60,26 @@ function refused(run: StartedRun, project: string): string {
   return accepted.ok ? '' : accepted.error
 }
 
+/** Acts out a Windows or macOS disk for one folder, so these tests also run where the real disk tells case apart. */
+function ignoreCaseIn(root: string, shortNames: Record<string, string> = {}): void {
+  disk.resolve = (path) => {
+    if (!path.startsWith(`${root}/`)) {
+      return path
+    }
+    let current = root
+    for (const part of path.slice(root.length + 1).split('/')) {
+      const names = existsSync(current) && lstatSync(current).isDirectory() ? readdirSync(current) : []
+      const wanted = shortNames[part] ?? part
+      const name = names.includes(part) ? part : names.find((entry) => entry.toLowerCase() === wanted.toLowerCase())
+      current = join(current, name ?? part)
+    }
+    return current
+  }
+}
+
 afterEach(() => {
   disk.before = null
+  disk.resolve = null
 })
 
 type Rule = {
@@ -320,6 +339,38 @@ describe('accept', () => {
     writeFiles(run.cwd, { 'a.txt': 'agent\n', 'lib/.GIT/config': 'planted\n' })
     stopRun(run)
     expect(refused(run, project)).toContain('.git folder of the open project')
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': START })
+  })
+
+  it('does not write into a tool folder that the project disk finds under another spelling', () => {
+    const project = newProject({ 'a.txt': START, 'node_modules/next/index.js': 'installed\n' })
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'Node_Modules/next/index.js': 'planted\n' })
+    stopRun(run)
+    ignoreCaseIn(project)
+    const before = readTree(project)
+    expect(refused(run, project)).toContain('node_modules folder of the open project')
+    expect(readTree(project)).toEqual(before)
+  })
+
+  it.for([
+    { label: 'two files', paths: ['Button.tsx', 'button.tsx'] },
+    { label: 'two files in new folders', paths: ['New/Button.tsx', 'new/button.tsx'] },
+    { label: 'a file and a folder', paths: ['Button', 'button/index.tsx'] }
+  ])('changes nothing when the project disk cannot keep the names of $label apart', ({ paths }, { skip }) => {
+    const project = newProject({ 'a.txt': START })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
+    try {
+      writeFiles(run.cwd, Object.fromEntries(paths.map((path) => [path, `${path}\n`])))
+    } catch {
+      // A disk that ignores case cannot hold a file and a folder of the same name.
+    }
+    // The real disk of the isolated copy must keep both names, which it does on Linux.
+    skip(paths.some((path) => readTree(run.cwd)[path] === undefined), 'this disk ignores case itself')
+    stopRun(run)
+    ignoreCaseIn(project)
+    expect(refused(run, project)).toContain('this disk cannot keep it next to')
     expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': START })
   })
 
