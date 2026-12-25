@@ -518,6 +518,23 @@ describe('an interrupted accept', () => {
       expect(backupsOf(run)).toEqual([])
     })
 
+    it.each([
+      { label: 'edit', same: text({ 2: 'same' }) },
+      { label: 'deletion', same: null }
+    ])('keeps the $label of someone else that the agent made too and then took back', ({ same }) => {
+      const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
+      const run = { ...startRun(project), project }
+      change(run.cwd, { 'a.txt': same, 'z-last.txt': 'agent\n' })
+      change(project, { 'a.txt': same })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      change(run.cwd, { 'a.txt': text() })
+      const expected = { ...readTree(project), 'z-last.txt': 'agent\n' }
+      const host = refuse(run)
+      expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+      expect(readTree(project)).toEqual(expected)
+    })
+
     it('uses only the newest edit in a project folder that was replaced', () => {
       const run = prepareHalfApplied()
       writeFiles(run.cwd, { 'code.ts': CODE, 'last.txt': 'later\n' })

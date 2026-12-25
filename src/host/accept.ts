@@ -412,6 +412,11 @@ export function planAccept(
 
 /** What a newer version of the agent is combined from, or null when the project file has no version of the agent yet. */
 function baseAfter(run: AcceptRun, file: PlannedFile): PlannedFile['base'] {
+  // Someone else can have made the same edit. The project file is theirs then, even though it has the agent's version.
+  const written = [file.applied, file.writing].find((step) => step !== null && step.before !== file.result)
+  if (!written) {
+    return file.base
+  }
   // Nothing is written here, so a path that a file or folder still blocks is only empty. A deletion is read like that.
   const progress = progressOf(run, file, readProjectFile(run, { ...file, agent: null }), true)
   if (progress === 'open') {
