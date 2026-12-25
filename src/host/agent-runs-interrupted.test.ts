@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
@@ -495,7 +495,7 @@ describe('an interrupted accept', () => {
     const planted = {
       files: [
         {
-          path: `../${victim.split('/').at(-1)}/file.txt`,
+          path: `../${basename(victim)}/file.txt`,
           agent: null,
           result: null,
           // A valid name, so only the path can be the reason to refuse the record.

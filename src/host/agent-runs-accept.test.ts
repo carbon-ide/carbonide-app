@@ -13,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   backupsOf,
@@ -63,11 +63,12 @@ function refused(run: StartedRun, project: string): string {
 /** Acts out a Windows or macOS disk for one folder, so these tests also run where the real disk tells case apart. */
 function ignoreCaseIn(root: string, shortNames: Record<string, string> = {}): void {
   disk.resolve = (path) => {
-    if (!path.startsWith(`${root}/`)) {
+    const inside = relative(root, path)
+    if (inside === '' || inside.split(sep)[0] === '..' || isAbsolute(inside)) {
       return path
     }
     let current = root
-    for (const part of path.slice(root.length + 1).split('/')) {
+    for (const part of inside.split(sep)) {
       const names = existsSync(current) && lstatSync(current).isDirectory() ? readdirSync(current) : []
       const wanted = shortNames[part] ?? part
       const name = names.includes(part) ? part : names.find((entry) => entry.toLowerCase() === wanted.toLowerCase())
