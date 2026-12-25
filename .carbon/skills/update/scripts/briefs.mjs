@@ -459,6 +459,7 @@ function writeSafely(full, text) {
 		renameSync(temp, full);
 	} catch (error) {
 		rmSync(temp, { force: true });
+		if (error instanceof Error) error.message = error.message.replace(/, \w+ '.*$/s, "");
 		throw error;
 	}
 }

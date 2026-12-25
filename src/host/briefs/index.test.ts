@@ -22,7 +22,7 @@ import { loadCompiledProject } from '../compilers'
 import { inventory } from '../graph/discover'
 import { HASH_TEXT_LIMIT, HASH_TURN_MS } from '../graph/sourceHash'
 import { gitHeadStamp } from './git'
-import { createBriefIndex, type BriefIndex } from './index'
+import { createBriefIndex, type BriefIndex, type BriefIndexOptions } from './index'
 import {
   GREET,
   GREET_DRAFTS,
@@ -76,7 +76,8 @@ async function open(
   root: string,
   cleanupDelayMs = 60000,
   change: (graph: Graph) => Graph = (graph) => graph,
-  markDelayMs?: number
+  markDelayMs?: number,
+  timing: Pick<BriefIndexOptions, 'gitPollMs' | 'gitRetryMs'> = {}
 ): Promise<Opened> {
   let shown: { graph: Graph; unreadable: string[] } | null = null
   const updates: BriefSnapshot[] = []
@@ -88,7 +89,8 @@ async function open(
     onGitMoved: () => void index.refresh(),
     cleanupDelayMs,
     markDelayMs,
-    gitPollMs: 20
+    gitPollMs: 20,
+    ...timing
   })
   indexes.push(index)
   const reload = async (): Promise<void> => {
@@ -106,6 +108,26 @@ async function open(
 
 function read(root: string, path: string): string {
   return readFileSync(join(root, path), 'utf8')
+}
+
+/** Puts a git first in PATH that runs a shell script before command number `turn` that fits the pattern. */
+function interruptGit(pattern: string, turn: number, script: string): void {
+  const path = process.env.PATH ?? ''
+  const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+  const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+  put(
+    tools,
+    'git',
+    `#!/bin/sh
+case "$*" in ${pattern})
+  echo >> '${tools}/turns'
+  if [ $(wc -l < '${tools}/turns') -eq ${turn} ]; then ${script}; fi;;
+esac
+exec '${real}' "$@"
+`
+  )
+  chmodSync(join(tools, 'git'), 0o755)
+  vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
 }
 
 describe('saving briefs', () => {
@@ -353,6 +375,24 @@ describe('marking briefs', () => {
     rmSync(join(root, groupFile))
     await index.refresh()
     await waitFor(() => [FILE, HI, BYE, group].every((id) => index.snapshot()?.marks.includes(id)))
+  })
+
+  it('does not mark a stylesheet that never had a brief when its import goes and comes back', async () => {
+    const page = 'import "./page.css"\nexport default function Page() { return null }\n'
+    const root = makeProject({ 'app/page.css': 'a { color: red }\n', 'app/page.tsx': page })
+    const index = await open(root, 60000, undefined, 50)
+    const style = 'style:app/page.css'
+    expect(index.status(style)).toBe('missing')
+    for (const text of [page.replace('import "./page.css"\n', ''), page]) {
+      put(root, 'app/page.tsx', text)
+      index.sourcesChanged(['app/page.tsx'])
+      await index.reload()
+      expect(index.status(style)).toBe(text === page ? 'missing' : undefined)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await index.refresh()
+    expect(index.snapshot()?.marks).toContain('file:app/page.tsx')
+    expect(index.snapshot()?.marks).not.toContain(style)
   })
 
   it('names a symlinked folder of briefs, and does not mark its briefs as missing', async () => {
@@ -800,6 +840,92 @@ describe('moving briefs', () => {
     })
   }
 
+  it('reports a move that keeps failing for the same reason once', async (context) => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) {
+      context.skip()
+    }
+    const root = makeProject({ 'other/one.ts': 'export function one() { return 1 }\n' })
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    writeBriefs(root, 'other/one.ts', { symbols: { one: { line: 'One' } } })
+    const index = await open(root)
+    const folder = join(root, '.carbon/briefs/files/other')
+    chmodSync(folder, 0o555)
+    try {
+      renameSync(join(root, GREET_PATH), join(root, 'other/hello.ts'))
+      await index.reload()
+      const updates = index.updates.length
+      expect(index.snapshot()?.notices).toEqual([
+        `${briefFile('other/hello.ts')} could not be written: EACCES: permission denied`
+      ])
+      await index.refresh()
+      await index.refresh()
+      expect(index.updates).toHaveLength(updates)
+    } finally {
+      chmodSync(folder, 0o755)
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('leaves a brief with its file when the code returns while its move waits for git', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const before = read(root, briefFile(GREET_PATH))
+    const index = await open(root)
+    const [old, moved] = [join(root, GREET_PATH), join(root, 'lib/hello.ts')]
+    // The second conflict check is the last thing before the move.
+    interruptGit('*ls-files*', 2, `cp '${moved}' '${old}'`)
+    renameSync(old, moved)
+    await index.reload()
+    expect(existsSync(old)).toBe(true)
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+    expect(existsSync(join(root, briefFile('lib/hello.ts')))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')('drops a planned move when a new graph arrives while it waits for git', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const before = read(root, briefFile(GREET_PATH))
+    let graphs = 0
+    const index = await open(root, 60000, (graph) => {
+      graphs += 1
+      return graph
+    })
+    const signals = mkdtempSync(join(tmpdir(), 'carbonide-signals-'))
+    const [waiting, go] = [join(signals, 'waiting'), join(signals, 'go')]
+    interruptGit('*ls-files*', 2, `touch '${waiting}'; while [ ! -f '${go}' ]; do sleep 0.02; done`)
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    const first = index.reload()
+    await waitFor(() => existsSync(waiting), 'the move to wait')
+    // With a second copy nobody can tell where the brief belongs.
+    put(root, 'lib/two.ts', GREET)
+    const second = index.reload()
+    await waitFor(() => graphs === 3, 'the new graph')
+    put(signals, 'go', '')
+    await Promise.all([first, second])
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+    expect(existsSync(join(root, briefFile('lib/hello.ts')))).toBe(false)
+  })
+
+  for (const [name, pattern, turn] of [
+    ['first conflict check', '*ls-files*', 1],
+    ['conflict check before writing', '*ls-files*', 2],
+    ['search for old versions', '*batch-check*', 1]
+  ] as const) {
+    it.skipIf(process.platform === 'win32')(`tries a move again on its own when only the ${name} failed`, async () => {
+      const root = makeProject()
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      commitAll(root)
+      renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+      put(root, 'lib/hello.ts', GREET.replace('"bye"', '"see you"'))
+      interruptGit(pattern, turn, 'exit 128')
+      // Without the poll, only the retry can start another pass.
+      const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+      expect(index.status('fn:lib/hello.ts::greet:0')).toBe('missing')
+      await waitFor(() => index.status('fn:lib/hello.ts::greet:0') === 'current')
+    })
+  }
+
   it('moves nothing when two places match', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
@@ -931,6 +1057,24 @@ exec '${real}' "$@"
     await index.reload()
     expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
   })
+
+  for (const place of ['lib/hello.ts', 'lib/other.ts']) {
+    const known = place === 'lib/other.ts'
+    it(`keeps a brief while its code is back in a ${known ? 'known' : 'new'} file, until the graph has it`, async () => {
+      const other = 'export function other() { return 1 }\n'
+      const root = makeProject({ 'lib/other.ts': other })
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      const index = await open(root, 300)
+      rmSync(join(root, GREET_PATH))
+      await index.reload()
+      put(root, place, known ? `${other}${GREET}` : GREET)
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      expect(read(root, briefFile(GREET_PATH))).toContain('Says hi')
+      await index.reload()
+      expect(index.snapshot()?.briefs[`fn:${place}::greet:0`]).toEqual({ status: 'current', line: 'Says hi' })
+      expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+    })
+  }
 
   it('keeps briefs after a failed load and while the file has syntax errors', async () => {
     const root = makeProject()

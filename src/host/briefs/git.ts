@@ -292,6 +292,8 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   committed: (versions: Iterable<FileVersion>) => Promise<CommittedVersions>
   /** A version that is left out could not be read. */
   read: (ids: Iterable<string>) => Promise<Map<string, string>>
+  /** Whether the walk failed for this HEAD, so it is not repeated until HEAD moves. */
+  gaveUp: () => boolean
 } {
   /** The blobs of versions that git stores under another id than the brief has. */
   const blobs = new Map<string, string>()
@@ -330,12 +332,18 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
       if (!current) {
         return { found: new Set(), unknown: new Set() }
       }
+      const answer = (): CommittedVersions => ({
+        found: new Set([...wanted].filter((id) => known.get(id))),
+        unknown: new Set([...wanted].filter((id) => !known.has(id)))
+      })
       const open = new Set([...wanted].filter((id) => !known.has(id)))
       if (open.size > 0 && !walkFailed) {
         // An id that is not in this clone would make the walk go through the whole history for nothing.
         const local = await findLocal(root, open)
-        walkFailed = !local
-        if (local && local.size > 0) {
+        if (!local) {
+          return answer()
+        }
+        if (local.size > 0) {
           const { found, complete } = await findInHistory(root, current, local, timeoutMs)
           walkFailed = !complete
           for (const id of found) {
@@ -357,10 +365,7 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
           known.set(id, known.has(id))
         }
       }
-      return {
-        found: new Set([...wanted].filter((id) => known.get(id))),
-        unknown: new Set([...wanted].filter((id) => !known.has(id)))
-      }
+      return answer()
     },
     read: async (ids) => {
       const list = [...new Set(ids)]
@@ -371,7 +376,8 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
           return content ? [[id, content.toString('utf8')]] : []
         })
       )
-    }
+    },
+    gaveUp: () => walkFailed
   }
 }
 

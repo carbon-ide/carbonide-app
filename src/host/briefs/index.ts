@@ -70,6 +70,8 @@ export type BriefIndexOptions = {
   /** How long code has to stay unchanged before a stale or missing brief is marked. */
   markDelayMs?: number
   gitPollMs?: number
+  /** How long to wait after git failed before everything is looked at again. */
+  gitRetryMs?: number
 }
 
 export type BriefIndex = {
@@ -144,6 +146,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   let queued = false
   let running: Promise<void> | null = null
   let cleanupTimer: ReturnType<typeof setTimeout> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  /** Git failed to answer something since the newest pass began. */
+  let gitFailed = false
 
   let signature = ''
   let signatureMoved = false
@@ -181,6 +186,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     const state = await checkGitBusy(root, gitDir)
     conflicts = state.conflicts
+    gitFailed ||= conflicts === null
     if (state.updating) {
       return 'updating'
     }
@@ -267,6 +273,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (!shown) {
       return
     }
+    clearTimeout(retryTimer)
+    gitFailed = false
     await locateGit()
     if (gitDir) {
       await waitForIndexLock(gitDir)
@@ -279,6 +287,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (closed) {
       return
     }
+    // A walk that ran out of time is not repeated for this HEAD, so another pass would not help.
+    gitFailed ||= old.unknown.size > 0 && !history.gaveUp()
 
     const notices: string[] = []
     clearTimeout(cleanupTimer)
@@ -313,7 +323,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
           return false
         })
         const moved = applyMoves(ready, undecided, notices)
-        removeOld(stillLost.filter((item) => !moved.has(item)), undecided, notices, now)
+        const left = stillLost.filter((item) => !moved.has(item))
+        removeOld(left, undecided, notices, now, () => graphIsBehind(graph, readAgain))
         stored = readAllBriefs(root)
       }
     } else {
@@ -332,6 +343,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     // HEAD comes first, so an update that starts in between is still seen as one.
     const head = gitDir ? await gitHead(root) : null
+    gitFailed ||= gitDir !== null && head === null
     const activity = await gitActivity()
     const settled = activity === 'idle'
     if (closed) {
@@ -349,11 +361,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     const markedIds = Object.keys(briefs).filter((id) => marked.has(places.get(id)?.key ?? ''))
     publish(briefs, markedIds, settled, notices.sort())
-    if (gitDir && conflicts === null && !closed) {
+    if (gitFailed && !closed) {
       // Nothing in the project changes when git works again, so ask once more later.
-      clearTimeout(cleanupTimer)
-      cleanupTimer = setTimeout(() => void refresh(), GIT_RETRY_MS)
-      cleanupTimer.unref?.()
+      retryTimer = setTimeout(() => void refresh(), options.gitRetryMs ?? GIT_RETRY_MS)
+      retryTimer.unref?.()
     }
   }
 
@@ -562,6 +573,24 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 
   /**
+   * Whether the disk has a code file, or a symbol in one, that the graph does not have yet. A stash, a
+   * checkout of some paths or a script can put lost code there under a new name.
+   */
+  function graphIsBehind(graph: GraphIndex, readSource: ReadSource): boolean {
+    return inventory(root).files.filter(isCode).some((path) => {
+      const symbols = graph.files.get(path)
+      if (!symbols) {
+        return true
+      }
+      const source = readSource(path)
+      return (
+        source.status === 'ok' &&
+        [...hashesOf(path, source.id, source.text).symbols.keys()].some((symbol) => !symbols.has(symbol))
+      )
+    })
+  }
+
+  /**
    * The rule: a brief moves when exactly one node without a brief has the same code. If more than one
    * could match, nothing moves. Same code means the source hash of the version the brief was written
    * for, which is found from the brief's own `inputHash`, in memory or as a git blob.
@@ -682,7 +711,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     lost: readonly LostBrief[],
     undecided: ReadonlySet<LostBrief>,
     notices: string[],
-    now: number
+    now: number,
+    isBehind: () => boolean
   ): void {
     const keys = new Set(lost.map(lostKey))
     for (const key of lostSince.keys()) {
@@ -701,9 +731,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         due.push(item)
       }
     }
-    removeBriefs(due, notices)
-    for (const item of due) {
-      lostSince.delete(lostKey(item))
+    // Without a newer graph these stay due, and the load of that graph brings the next pass.
+    if (due.length > 0 && !isBehind()) {
+      removeBriefs(due, notices)
+      for (const item of due) {
+        lostSince.delete(lostKey(item))
+      }
     }
     if (next < Infinity) {
       cleanupTimer = setTimeout(() => void refresh(), next)
@@ -794,6 +827,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       closed = true
       clearInterval(pollTimer)
       clearTimeout(cleanupTimer)
+      clearTimeout(retryTimer)
       clearTimeout(markTimer)
     }
   }
