@@ -661,6 +661,54 @@ describe('moving briefs', () => {
     })
   }
 
+  for (const described of [false, true]) {
+    it(`moves a person's line to a name that had other code and an agent's line${described ? ' for the new code' : ''}`, async () => {
+      const [oldCard, newCard, dates] = ['components/Card.tsx', 'components/NewCard.tsx', 'lib/date.ts']
+      const card = (text: string): string => `export function Card() { return "${text}" }\n`
+      const date = (name: string, day: number): string => `export function ${name}() {\n  return ${day}\n}\n`
+      const root = makeProject({
+        [oldCard]: card('old'),
+        [newCard]: card('new'),
+        [dates]: `${date('formatDate', 1)}\n${date('formatDateV2', 2)}`
+      })
+      writeBriefs(root, oldCard, { symbols: { Card: { line: 'Old card' } } })
+      writeBriefs(root, newCard, { symbols: { Card: { line: 'New card' } } })
+      writeBriefs(root, dates, { symbols: { formatDate: { line: 'Old date' }, formatDateV2: { line: 'New date' } } })
+      commitAll(root)
+      put(root, briefFile(newCard), read(root, briefFile(newCard)).replace('New card', 'My card'))
+      put(root, briefFile(dates), read(root, briefFile(dates)).replace('New date', 'My date'))
+      const index = await open(root, 0)
+
+      renameSync(join(root, newCard), join(root, oldCard))
+      put(root, dates, date('formatDate', 2))
+      if (described) {
+        writeBriefs(root, oldCard, { symbols: { Card: { line: 'Described again' } } })
+      }
+      await index.reload()
+      await index.refresh()
+      const line = (id: string): unknown => index.snapshot()?.briefs[id]
+      expect(line(`fn:${oldCard}::Card:0`)).toEqual({ status: 'current', line: 'My card' })
+      expect(line(`fn:${dates}::formatDate:0`)).toEqual({ status: 'current', line: 'My date' })
+      expect(existsSync(join(root, briefFile(newCard)))).toBe(false)
+    })
+  }
+
+  it("keeps a person's line when nothing shows which code the other place had before", async () => {
+    const [first, second] = ['lib/first.ts', 'lib/second.ts']
+    const one = (value: number): string => `export function one() {\n  return ${value}\n}\n`
+    const root = makeProject({ [first]: one(1), [second]: one(2) })
+    writeBriefs(root, first, { symbols: { one: { line: 'First' } } })
+    put(root, briefFile(first), read(root, briefFile(first)).replace('First', 'My line'))
+    // The second file has no brief yet, so its version is not remembered.
+    const index = await open(root, 0)
+    renameSync(join(root, first), join(root, second))
+    writeBriefs(root, second, { symbols: { one: { line: 'Returns one' } } })
+    await index.reload()
+    await index.refresh()
+    expect(read(root, briefFile(first))).toContain('My line')
+    expect(read(root, briefFile(second))).toContain('Returns one')
+  })
+
   it('moves the briefs of a file that replaces another one and changes with it', async () => {
     const card = (name: string): string =>
       `export function ${name}() { return "new" }\n\nexport function CardHeader() { return null }\n`

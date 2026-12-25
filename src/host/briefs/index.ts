@@ -122,6 +122,9 @@ type GraphIndex = {
   unreadable: readonly string[]
 }
 
+/** `versions` has the versions on disk at the time of the graph, by path, for the files that had briefs. */
+type PastGraph = { graph: GraphIndex; versions: ReadonlyMap<string, string> }
+
 /** Shared by all projects of this host, so a snapshot of the previous project is always the older one. */
 let revision = 0
 
@@ -144,9 +147,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   /** Where HEAD was when `lostSince` was last used. */
   let lostHead = ''
   /** The graph of the newest pass that looked for lost briefs. */
-  let lastGraph: GraphIndex | null = null
+  let lastGraph: PastGraph | null = null
   /** The graph from right before each brief lost its code. Null when no graph had that code. */
-  const graphBeforeLoss = new Map<string, GraphIndex | null>()
+  const graphBeforeLoss = new Map<string, PastGraph | null>()
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
   /** Null when git could not tell. */
@@ -311,7 +314,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const now = Date.now()
     const lost = mayWrite ? findLost(stored, graph, readSource) : []
     if (mayWrite) {
-      rememberGraph(lost, graph)
+      rememberGraph(lost, stored, graph, readSource)
     }
     if (lost.length > 0) {
       const { moves, undecided } = await findMoves(lost, stored, graph, readSource, old)
@@ -588,7 +591,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 
   /** Keeps what `findMoves` needs to tell a new place from a copy that was there next to the lost code. */
-  function rememberGraph(lost: readonly LostBrief[], graph: GraphIndex): void {
+  function rememberGraph(
+    lost: readonly LostBrief[],
+    stored: StoredBriefs,
+    graph: GraphIndex,
+    readSource: ReadSource
+  ): void {
     const keys = new Set(lost.map(lostKey))
     for (const key of graphBeforeLoss.keys()) {
       if (!keys.has(key)) {
@@ -599,11 +607,46 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const key = lostKey(item)
       if (!graphBeforeLoss.has(key)) {
         // A project can open after the code went, and a merge can bring a brief whose code is gone already.
-        const hadCode = lastGraph !== null && hasPlace(lastGraph, targetName(item.target), item.symbol)
+        const hadCode = lastGraph !== null && hasPlace(lastGraph.graph, targetName(item.target), item.symbol)
         graphBeforeLoss.set(key, hadCode ? lastGraph : null)
       }
     }
-    lastGraph = graph
+    const versions = new Map<string, string>()
+    for (const { target } of stored.docs.values()) {
+      if (target.kind !== 'file') {
+        continue
+      }
+      const source = readSource(target.path)
+      if (source.status === 'ok') {
+        versions.set(target.path, source.id)
+      }
+    }
+    lastGraph = { graph, versions }
+  }
+
+  /** Whether a place already had the code it has now. Null when its old version is not known. */
+  function hadSameCode(
+    before: PastGraph,
+    file: OpenFile,
+    symbol: string | null,
+    old: OldVersions
+  ): boolean | null {
+    if (!hasPlace(before.graph, file.path, symbol)) {
+      return false
+    }
+    const id = before.versions.get(file.path)
+    if (id === undefined) {
+      return null
+    }
+    if (id === file.id) {
+      return true
+    }
+    if (!isCode(file.path)) {
+      return false
+    }
+    const key = versionKey(file.path, id)
+    const hashes = old.committed.get(key) ?? knownHashes(key)
+    return hashes ? codeOf({ id, hashes }, symbol) === codeOf(file, symbol) : null
   }
 
   /**
@@ -660,8 +703,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    *
    * Agents describe renamed code under its new name right away. So when every match has a brief, a line
    * that a person wrote still moves to the only new one with an agent's line, and replaces that line. A
-   * copy that was there next to the old code keeps its own line. When no graph shows which of the two it
-   * is, such as after a rename while the project was closed, both lines stay where they are.
+   * copy that was there next to the old code keeps its own line. A place that had other code before is
+   * new as well. When nothing shows which of the two it is, such as after a rename while the project was
+   * closed, both lines stay where they are.
    *
    * Two limits are accepted on purpose, to keep this simple:
    * - A brief may move to an identical copy without a brief that already existed, because its text still fits.
@@ -741,10 +785,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       if (places.length === 0 && isHumanBrief(from.brief)) {
         const described = placesIn('byAgent')
         const before = graphBeforeLoss.get(lostKey(from))
-        if (before) {
-          places = described.filter(({ file, symbol }) => !hasPlace(before, file.path, symbol))
-        } else if (described.length > 0) {
+        const had = described.map(({ file, symbol }) => (before ? hadSameCode(before, file, symbol, old) : null))
+        if (had.includes(null)) {
           undecided.add(from)
+        } else {
+          places = described.filter((_place, at) => !had[at])
         }
       }
       const matches = places
