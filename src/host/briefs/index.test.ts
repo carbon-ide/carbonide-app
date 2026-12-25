@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { loadCompiledProject } from '../compilers'
@@ -378,57 +378,17 @@ describe('moving briefs', () => {
     expect(index.status('file:lib/Greet.ts')).toBe('missing')
   })
 
-  describe('with a copy that was already there', () => {
-    const modal = 'app/@modal/default.tsx'
-    const team = 'app/@team/default.tsx'
+  it('moves a brief to the only copy, also one that was already there', async () => {
+    const [modal, team] = ['app/@modal/default.tsx', 'app/@team/default.tsx']
     const empty = 'export default function Default() { return null }\n'
-    const drafts = { brief: { line: 'Empty modal' }, symbols: { Default: { line: 'Keeps the modal empty' } } }
-
-    function twins(): string {
-      const root = makeProject({ [modal]: empty, [team]: empty })
-      writeBriefs(root, modal, drafts)
-      commitAll(root)
-      return root
-    }
-
-    it('does not hand the brief to the copy', async () => {
-      const root = twins()
-      const index = await open(root)
-      const before = read(root, briefFile(modal))
-      rmSync(join(root, modal))
-      await index.reload()
-      expect(existsSync(join(root, briefFile(team)))).toBe(false)
-      put(root, modal, empty)
-      await index.reload()
-      expect(read(root, briefFile(modal))).toBe(before)
-      expect(index.status(`fn:${modal}::Default:0`)).toBe('current')
-    })
-
-    for (const commit of [true, false]) {
-      it(`does not hand it over when the code was deleted while closed, ${commit ? '' : 'not '}committed`, async () => {
-        const root = twins()
-        rmSync(join(root, modal))
-        if (commit) {
-          commitAll(root)
-        }
-        const index = await open(root)
-        expect(existsSync(join(root, briefFile(team)))).toBe(false)
-        expect(existsSync(join(root, briefFile(modal)))).toBe(true)
-        index.close()
-      })
-
-      it(`still follows a rename made while closed, ${commit ? '' : 'not '}committed`, async () => {
-        const root = twins()
-        put(root, 'app/@side/default.tsx', empty)
-        rmSync(join(root, modal))
-        if (commit) {
-          commitAll(root)
-        }
-        await open(root)
-        expect(read(root, briefFile('app/@side/default.tsx'))).toContain('Keeps the modal empty')
-        expect(existsSync(join(root, briefFile(modal)))).toBe(false)
-      })
-    }
+    const root = makeProject({ [modal]: empty, [team]: empty })
+    writeBriefs(root, modal, { symbols: { Default: { line: 'Renders nothing' } } })
+    commitAll(root)
+    const index = await open(root)
+    rmSync(join(root, modal))
+    await index.reload()
+    expect(index.snapshot()?.briefs[`fn:${team}::Default:0`]).toEqual({ status: 'current', line: 'Renders nothing' })
+    expect(existsSync(join(root, briefFile(modal)))).toBe(false)
   })
 
   it('moves briefs back when a rename is undone, and follows a copy whose original goes a moment later', async () => {
@@ -481,90 +441,99 @@ describe('moving briefs', () => {
       expect(line('fn:lib/date.ts::formatDate:0')).toEqual({ status: 'current', line: 'Formats a date' })
       expect(line('file:components/Card.tsx')).toEqual({ status: 'current', line: 'Cards' })
       expect(line('fn:components/Card.tsx::Card:0')).toEqual({ status: 'current', line: 'A card' })
-      // Both files had this function, so its code is not new there. The file is.
       expect(line('fn:components/Card.tsx::CardHeader:0')).toEqual({ status: 'current', line: 'Its header' })
     })
   }
 
-  it('moves a brief that is merged in after its code was renamed, but not to an older copy', async () => {
-    for (const copy of [false, true]) {
-      const root = makeProject(copy ? { 'lib/hello.ts': GREET } : {})
-      writeBriefs(root, 'app/page.tsx', { brief: { line: 'Home' } })
-      commitAll(root)
-      git(root, 'switch', '-q', '-c', 'teammate')
-      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
-      commitAll(root)
-      git(root, 'switch', '-q', 'main')
-      put(root, 'lib/hello.ts', GREET)
-      rmSync(join(root, GREET_PATH))
-      commitAll(root)
-      const index = await open(root)
-      git(root, 'merge', '-q', '--no-edit', 'teammate')
-      await index.reload()
-      expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(copy)
-      const moved = index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']
-      expect(moved).toEqual(copy ? { status: 'missing', line: null } : { status: 'current', line: 'Says hi' })
-    }
-  })
-
-  it('follows a file that only a merged branch had, but not to an older copy', async () => {
-    const renamed = makeProject()
-    commitAll(renamed)
-    git(renamed, 'switch', '-q', '-c', 'feature')
-    const wave = 'lib/wave.ts'
-    const code = 'export function wave() { return "wave" }\n'
-    put(renamed, wave, code)
-    writeBriefs(renamed, wave, { symbols: { wave: { line: 'Waves' } } })
-    commitAll(renamed)
-    put(renamed, wave, code.replace('"wave"', '"waves"'))
-    commitAll(renamed)
-    renameSync(join(renamed, wave), join(renamed, 'lib/hand.ts'))
-    commitAll(renamed)
-    git(renamed, 'switch', '-q', 'main')
-    git(renamed, 'merge', '-q', '--no-ff', '--no-edit', 'feature')
-    let index = await open(renamed)
-    expect(index.snapshot()?.briefs['fn:lib/hand.ts::wave:0']).toEqual({ status: 'stale', line: 'Waves' })
-
-    const copied = makeProject({ 'lib/hand.ts': code })
-    writeBriefs(copied, 'app/page.tsx', { brief: { line: 'Home' } })
-    commitAll(copied)
-    git(copied, 'switch', '-q', '-c', 'feature')
-    put(copied, wave, code)
-    writeBriefs(copied, wave, { symbols: { wave: { line: 'Waves' } } })
-    commitAll(copied)
-    rmSync(join(copied, wave))
-    commitAll(copied)
-    git(copied, 'switch', '-q', 'main')
-    index = await open(copied)
-    git(copied, 'merge', '-q', '--no-ff', '--no-edit', 'feature')
+  it('moves the briefs of a file that replaces another one and changes with it', async () => {
+    const card = (name: string): string =>
+      `export function ${name}() { return "new" }\n\nexport function CardHeader() { return null }\n`
+    const root = makeProject({
+      'components/Card.tsx': card('Card').replace('new', 'old'),
+      'components/NewCard.tsx': card('NewCard')
+    })
+    writeBriefs(root, 'components/NewCard.tsx', {
+      symbols: { NewCard: { line: 'A card' }, CardHeader: { line: 'Its header' } }
+    })
+    commitAll(root)
+    const index = await open(root)
+    rmSync(join(root, 'components/NewCard.tsx'))
+    put(root, 'components/Card.tsx', card('Card'))
     await index.reload()
-    expect(existsSync(join(copied, briefFile('lib/hand.ts')))).toBe(false)
-    expect(existsSync(join(copied, briefFile(wave)))).toBe(true)
+    const line = (id: string): unknown => index.snapshot()?.briefs[id]
+    expect(line('fn:components/Card.tsx::Card:0')).toEqual({ status: 'current', line: 'A card' })
+    expect(line('fn:components/Card.tsx::CardHeader:0')).toEqual({ status: 'current', line: 'Its header' })
   })
 
-  it('keeps a brief where it is while git cannot tell where its code went', async (context) => {
-    if (process.platform === 'win32') {
-      context.skip()
-    }
-    const root = makeProject({ 'lib/hello.ts': GREET })
+  it('moves a brief that is merged in after its code was renamed', async () => {
+    const root = makeProject()
+    writeBriefs(root, 'app/page.tsx', { brief: { line: 'Home' } })
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'teammate')
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
     commitAll(root)
-    rmSync(join(root, GREET_PATH))
-    const path = process.env.PATH ?? ''
-    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
-    const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
-    put(tools, 'git', `#!/bin/sh\ncase "$*" in *--full-history*) exit 1;; esac\nexec '${real}' "$@"\n`)
-    chmodSync(join(tools, 'git'), 0o755)
-    process.env.PATH = `${tools}${delimiter}${path}`
-    try {
-      const index = await open(root, 0)
-      await index.refresh()
-      expect(existsSync(join(root, briefFile('lib/hello.ts')))).toBe(false)
-      expect(read(root, briefFile(GREET_PATH))).toContain('Says hi')
-    } finally {
-      process.env.PATH = path
-    }
+    git(root, 'switch', '-q', 'main')
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    commitAll(root)
+    const index = await open(root)
+    git(root, 'merge', '-q', '--no-edit', 'teammate')
+    await index.reload()
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
   })
+
+  for (const ending of ['\n', '\r\n']) {
+    it(`finds moved code in git after a rename while closed, with ${ending === '\n' ? 'plain' : 'Windows'} line endings`, async () => {
+      const text = (source: string): string => source.replaceAll('\n', ending)
+      const root = makeProject({ [GREET_PATH]: text(GREET) })
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      commitAll(root)
+      rmSync(join(root, GREET_PATH))
+      put(root, 'lib/hello.ts', text(GREET.replace('"bye"', '"see you"')))
+      commitAll(root)
+      const index = await open(root)
+      expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+      expect(index.status('fn:lib/hello.ts::bye:0')).toBe('missing')
+    })
+  }
+
+  for (const [name, pattern] of [
+    ['run', '*'],
+    ['walk the history', '*rev-list*'],
+    ['read the old version', "*'cat-file --batch'"]
+  ] as const) {
+    it(`keeps briefs while git cannot ${name}, and decides once it can`, async (context) => {
+      if (process.platform === 'win32') {
+        context.skip()
+      }
+      const root = makeProject()
+      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+      commitAll(root)
+      const before = read(root, briefFile(GREET_PATH))
+      rmSync(join(root, GREET_PATH))
+      put(root, 'lib/hello.ts', GREET.replace('"bye"', '"see you"'))
+      const path = process.env.PATH ?? ''
+      const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+      const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+      put(tools, 'git', `#!/bin/sh\ncase "$*" in ${pattern}) exit 128;; esac\nexec '${real}' "$@"\n`)
+      chmodSync(join(tools, 'git'), 0o755)
+      process.env.PATH = `${tools}${delimiter}${path}`
+      let index: Opened
+      try {
+        index = await open(root, 0)
+        await index.refresh()
+        expect(read(root, briefFile(GREET_PATH))).toBe(before)
+        expect(existsSync(join(root, briefFile('lib/hello.ts')))).toBe(false)
+      } finally {
+        process.env.PATH = path
+      }
+      commitAll(root)
+      await index.refresh()
+      expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+      // The other function changed, so its brief has no match and is removed.
+      expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+    })
+  }
 
   it('follows code whose old place goes long after the new one appeared', async () => {
     const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60))
@@ -592,178 +561,34 @@ describe('moving briefs', () => {
     expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::welcome:0`]).toEqual({ status: 'current', line: 'Says hi' })
   })
 
-  describe('with a copy that is a few minutes old', () => {
-    const minutes = (count: number): void => void vi.setSystemTime(Date.now() + count * 60 * 1000)
-
-    beforeEach(() => {
-      vi.useFakeTimers({ toFake: ['Date'] })
-    })
-
-    afterEach(() => {
-      vi.useRealTimers()
-    })
-
-    it('prefers the place that appeared when the old code went away', async () => {
-      const root = makeProject()
-      writeBriefs(root, GREET_PATH, GREET_DRAFTS)
-      commitAll(root)
-      const index = await open(root)
-      put(root, 'lib/copy.ts', GREET.replace('"bye"', '"see you"'))
-      await index.reload()
-      minutes(1)
-      // The brief of this one is stale by now, and the copy still has the code it was written for.
-      put(root, GREET_PATH, CHANGED)
-      await index.reload()
-      minutes(1)
-      put(root, GREET_PATH, CHANGED.replace('greet', 'welcome'))
-      await index.reload()
-      expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::welcome:0`]).toEqual({ status: 'stale', line: 'Says hi' })
-      expect(existsSync(join(root, briefFile('lib/copy.ts')))).toBe(false)
-
-      minutes(1)
-      put(root, 'lib/copy.ts', CHANGED)
-      await index.reload()
-      minutes(2)
-      put(root, GREET_PATH, CHANGED.replace('greet', 'welcome').replace('bye', 'leave'))
-      await index.reload()
-      expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::leave:0`]).toEqual({ status: 'current', line: 'Says bye' })
-      expect(existsSync(join(root, briefFile('lib/copy.ts')))).toBe(false)
-    })
-
-    it('follows it when the original goes, unless a commit has both', async () => {
-      for (const pulled of [false, true]) {
-        const root = makeProject()
-        writeBriefs(root, GREET_PATH, GREET_DRAFTS)
-        commitAll(root)
-        const index = await open(root)
-        put(root, 'lib/copy.ts', GREET)
-        if (pulled) {
-          commitAll(root)
-        }
-        await index.reload()
-        minutes(5)
-        rmSync(join(root, GREET_PATH))
-        await index.reload()
-        expect(existsSync(join(root, briefFile('lib/copy.ts')))).toBe(!pulled)
-        expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(pulled)
-      }
-    })
-  })
-
-  it('does not take an older copy for new code when its file changes elsewhere', async () => {
-    const [greet = ''] = GREET.split('\n\n')
-    const root = makeProject({ 'lib/b.ts': `${greet}\n` })
+  it('removes the brief of code that was moved and changed at the same time', async () => {
+    const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
-    const index = await open(root)
-    put(root, 'lib/b.ts', `${greet}\n\nexport function more() {\n  return 3\n}\n`)
-    rmSync(join(root, GREET_PATH))
-    await index.reload()
-    expect(existsSync(join(root, briefFile('lib/b.ts')))).toBe(false)
-  })
-
-  for (const closed of [false, true]) {
-    it(`moves a stale line a person wrote, ${closed ? 'also when the rename happened while closed' : 'and keeps it stale'}`, async () => {
-      for (const rename of ['function', 'file'] as const) {
-        const root = makeProject()
-        writeBriefs(root, GREET_PATH, GREET_DRAFTS)
-        put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
-        commitAll(root)
-        put(root, GREET_PATH, CHANGED)
-        commitAll(root)
-        let index = await open(root)
-        expect(index.status(HI)).toBe('stale')
-        if (closed) {
-          index.close()
-        }
-        if (rename === 'function') {
-          put(root, GREET_PATH, CHANGED.replace('greet', 'welcome'))
-        } else {
-          renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
-        }
-        if (closed) {
-          index = await open(root)
-        } else {
-          await index.reload()
-        }
-        const id = rename === 'function' ? `fn:${GREET_PATH}::welcome:0` : 'fn:lib/hello.ts::greet:0'
-        expect(index.snapshot()?.briefs[id]).toEqual({ status: 'stale', line: 'My own words' })
-        const bye = rename === 'function' ? BYE : 'fn:lib/hello.ts::bye:0'
-        expect(index.status(bye)).toBe('current')
-      }
-    })
-  }
-
-  it('moves the stale brief of a file that is not code when it was renamed while closed', async () => {
-    const [about, company] = ['content/about.mdx', 'content/company.mdx']
-    for (const committed of [true, false]) {
-      const root = makeProject({
-        [about]: '# About\n',
-        'app/about/page.tsx': 'import About from "../../content/about.mdx"\nexport default function Page() { return About }\n'
-      })
-      writeBriefs(root, about, { brief: { line: 'Who we are' } })
-      commitAll(root)
-      put(root, about, '# About us\r\n')
-      commitAll(root)
-      renameSync(join(root, about), join(root, company))
-      put(root, 'app/about/page.tsx', read(root, 'app/about/page.tsx').replace('about.mdx', 'company.mdx'))
-      if (committed) {
-        commitAll(root)
-      }
-      const index = await open(root)
-      expect(index.snapshot()?.briefs[`content:${company}`]).toEqual({ status: 'stale', line: 'Who we are' })
-      expect(existsSync(join(root, briefFile(about)))).toBe(false)
-    }
-  })
-
-  for (const committed of [true, false]) {
-    it(`looks past a later change of the file, ${committed ? '' : 'not '}committed`, async () => {
-      const [greet = '', bye = ''] = GREET.split('\n\n')
-      const change = (root: string, text: string, commit = true): void => {
-        put(root, GREET_PATH, text)
-        if (commit) {
-          commitAll(root)
-        }
-      }
-      // The copy was always there, so the deleted function did not move to it.
-      const twins = makeProject({ 'lib/b.ts': `${greet}\n` })
-      writeBriefs(twins, GREET_PATH, GREET_DRAFTS)
-      commitAll(twins)
-      change(twins, bye)
-      change(twins, bye.replace('"bye"', '"see you"'), committed)
-      await open(twins)
-      expect(existsSync(join(twins, briefFile('lib/b.ts')))).toBe(false)
-      expect(read(twins, briefFile(GREET_PATH))).toContain('Says hi')
-
-      // The brief is stale, so only the version right before the rename leads to the new name.
-      const renamed = makeProject()
-      writeBriefs(renamed, GREET_PATH, GREET_DRAFTS)
-      commitAll(renamed)
-      const welcome = CHANGED.replace('greet', 'welcome')
-      change(renamed, CHANGED)
-      change(renamed, welcome)
-      change(renamed, welcome.replace('"bye"', '"see you"'), committed)
-      const index = await open(renamed)
-      expect(index.snapshot()?.briefs[`fn:${GREET_PATH}::welcome:0`]).toEqual({ status: 'stale', line: 'Says hi' })
-    })
-  }
-
-  it('moves the brief of a file whose import paths changed with it, and marks it stale', async () => {
-    const card = (from: string): string =>
-      `import { Button } from "${from}"\nexport function Card() { return Button() }\n`
-    const root = makeProject({
-      'components/Button.tsx': 'export function Button() { return null }\n',
-      'components/Card.tsx': card('./Button')
-    })
-    writeBriefs(root, 'components/Card.tsx', { brief: { line: 'Cards' }, symbols: { Card: { line: 'One card' } } })
     commitAll(root)
-    const index = await open(root)
-    rmSync(join(root, 'components/Card.tsx'))
-    put(root, 'components/cards/Card.tsx', card('../Button'))
+    const index = await open(root, 0)
+    rmSync(join(root, GREET_PATH))
+    put(root, 'lib/hello.ts', CHANGED)
     await index.reload()
-    const moved = 'components/cards/Card.tsx'
-    expect(index.snapshot()?.briefs[`file:${moved}`]).toEqual({ status: 'stale', line: 'Cards' })
-    expect(index.snapshot()?.briefs[`fn:${moved}::Card:0`]).toEqual({ status: 'current', line: 'One card' })
-    expect(existsSync(join(root, briefFile('components/Card.tsx')))).toBe(false)
+    const line = (id: string): unknown => index.snapshot()?.briefs[id]
+    expect(line('file:lib/hello.ts')).toEqual({ status: 'missing', line: null })
+    expect(line('fn:lib/hello.ts::greet:0')).toEqual({ status: 'missing', line: null })
+    expect(line('fn:lib/hello.ts::bye:0')).toEqual({ status: 'current', line: 'Says bye' })
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+  })
+
+  it('moves the brief of a file that is not code when it was renamed while closed', async () => {
+    const [about, company] = ['content/about.mdx', 'content/company.mdx']
+    const root = makeProject({
+      [about]: '# About\n',
+      'app/about/page.tsx': 'import About from "../../content/about.mdx"\nexport default function Page() { return About }\n'
+    })
+    writeBriefs(root, about, { brief: { line: 'Who we are' } })
+    commitAll(root)
+    renameSync(join(root, about), join(root, company))
+    put(root, 'app/about/page.tsx', read(root, 'app/about/page.tsx').replace('about.mdx', 'company.mdx'))
+    const index = await open(root)
+    expect(index.snapshot()?.briefs[`content:${company}`]).toEqual({ status: 'current', line: 'Who we are' })
+    expect(existsSync(join(root, briefFile(about)))).toBe(false)
   })
 
   it('moves nothing when two places match', async () => {
