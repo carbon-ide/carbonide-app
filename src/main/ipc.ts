@@ -35,6 +35,14 @@ function fail(error: string): ProjectOpenResult {
   return { ok: false, canceled: false, error }
 }
 
+function rememberProject(context: IpcContext, root: string): void {
+  try {
+    rememberOpenedProject(context.userDataDir, root)
+  } catch {
+    // The host already opened the project. A settings write failure is separate.
+  }
+}
+
 export async function openProjectPath(
   context: IpcContext,
   path: unknown
@@ -44,15 +52,11 @@ export async function openProjectPath(
   }
 
   try {
-    const result = await context.host.openProject(path)
+    const result = await context.host.openProject(path, (root) => rememberProject(context, root))
     if (!result.ok) {
       return fail(result.error)
     }
-    try {
-      rememberOpenedProject(context.userDataDir, result.root)
-    } catch {
-      // The host already opened the project. A settings write failure is separate.
-    }
+    rememberProject(context, result.root)
     return { ok: true, root: result.root }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
@@ -172,7 +176,9 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
   const settings = readSettings(context.userDataDir)
   if (settings.lastProjectPath) {
     try {
-      const opened = await context.host.openProject(settings.lastProjectPath)
+      const opened = await context.host.openProject(settings.lastProjectPath, (root) =>
+        rememberProject(context, root)
+      )
       if (!opened.ok) {
         const latest = readSettings(context.userDataDir)
         if (
@@ -186,11 +192,7 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
         }
         return readSettings(context.userDataDir)
       }
-      try {
-        rememberOpenedProject(context.userDataDir, opened.root)
-      } catch {
-        // Keep the live project even if recents cannot be saved.
-      }
+      rememberProject(context, opened.root)
     } catch {
       return readSettings(context.userDataDir)
     }

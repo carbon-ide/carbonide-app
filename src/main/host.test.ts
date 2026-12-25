@@ -180,6 +180,61 @@ describe('createHostRuntime', () => {
     }
   })
 
+  it('reports an open that the host finishes after the timeout, once and only for that request', async () => {
+    vi.useFakeTimers()
+    try {
+      const children: FakeChild[] = []
+      const ports: FakePort[] = []
+      const runtime = createHostRuntime({
+        fork: () => {
+          const child = new FakeChild()
+          children.push(child)
+          return child
+        },
+        createChannel: () => {
+          const port2 = new FakePort()
+          ports.push(port2)
+          return { port1: new FakePort() as never, port2: port2 as never }
+        }
+      })
+      const openRequests = (port: FakePort | undefined): Array<{ id: string; path?: string }> =>
+        (port?.sent ?? [])
+          .map((message) => (message as { request: { id: string; type: string; path?: string } }).request)
+          .filter((request) => request.type === 'project.open')
+
+      runtime.start()
+      const onRejected = vi.fn()
+      const onLate = vi.fn()
+      const rejected = expect(runtime.openProject('/tmp/broken', onRejected)).rejects.toThrow(
+        'Host request timed out'
+      )
+      const opened = expect(runtime.openProject('/tmp/slow-next', onLate)).rejects.toThrow(
+        'Host request timed out'
+      )
+      // Both opens time out, and so does the lookup that follows each of them.
+      await vi.advanceTimersByTimeAsync(35000)
+      await rejected
+      await opened
+      expect(onLate).not.toHaveBeenCalled()
+
+      const [broken, slow] = openRequests(ports[0])
+      ports[0]?.emit('message', {
+        data: { id: broken?.id, type: 'project.rejected', error: 'Not a Next.js app.' }
+      })
+      const reply = { data: { id: slow?.id, type: 'project.opened', root: '/tmp/slow-next' } }
+      ports[0]?.emit('message', reply)
+      ports[0]?.emit('message', reply)
+      expect(onRejected).not.toHaveBeenCalled()
+      expect(onLate).toHaveBeenCalledTimes(1)
+      expect(onLate).toHaveBeenCalledWith('/tmp/slow-next')
+
+      children[0]?.emit('exit', 1)
+      expect(openRequests(ports[1]).map((request) => request.path)).toEqual(['/tmp/slow-next'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the remembered root when a rejected reopen leaves the project open', async () => {
     const children: FakeChild[] = []
     const ports: FakePort[] = []

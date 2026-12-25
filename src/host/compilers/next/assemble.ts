@@ -1,6 +1,8 @@
 import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeKind } from '../../../shared/graph'
 import { isAsset, isCode, isStyle } from '../../graph/discover'
+import { fileHeaderDoc } from '../../graph/docs'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
+import { listBriefSymbols } from '../../graph/symbols'
 import { applyNextGroups } from './groups'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
@@ -9,11 +11,19 @@ type PlacedFn = {
   parent: string
   file: string
   fun: ParsedFn
+  symbol: string
+  doc: string | null
 }
 
-export function assemble(files: string[], sources: Array<[string, string]>, tsconfig: string): Graph {
+export function assemble(
+  files: string[],
+  sources: Array<[string, string]>,
+  tsconfig: string,
+  texts: Array<[string, string]> = sources
+): Graph {
   const known = new Set(files)
   const aliases = loadAliases(tsconfig)
+  const textByPath = new Map(texts)
   const parsed = sources.map(([path, source]) => parseFile(path, source))
   const parsedByPath = new Map(parsed.map((file) => [file.path, file]))
 
@@ -23,7 +33,17 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
   }
   for (const file of files) {
     if (isConfigFile(file)) {
-      pushNode(graph, simpleNode('config', `config:${file}`, file, file, true))
+      pushNode(
+        graph,
+        simpleNode(
+          'config',
+          `config:${file}`,
+          file,
+          file,
+          true,
+          isCode(file) ? (parsedByPath.get(file)?.doc ?? null) : fileDoc(file, textByPath)
+        )
+      )
     }
   }
 
@@ -31,7 +51,10 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
   const structuralFiles = new Set(structural.map((item) => item.file))
   for (const file of files) {
     if (isMdx(file) && !structuralFiles.has(file)) {
-      pushNode(graph, simpleNode('content', `content:${file}`, file, file, true))
+      pushNode(
+        graph,
+        simpleNode('content', `content:${file}`, file, file, true, fileDoc(file, textByPath))
+      )
     }
   }
 
@@ -53,7 +76,9 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
       badges,
       parent: null,
       showOnApp: true,
-      group: null
+      group: null,
+      doc: file ? file.doc : fileDoc(item.file, textByPath),
+      symbol: null
     }
     canvasForFile.set(item.file, node.id)
     if (item.layout) {
@@ -103,6 +128,7 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
       .filter((file): file is string => file !== null)
   )
 
+  const styled = new Set<string>()
   for (const file of parsed) {
     const showStyles = structuralFiles.has(file.path) || shownModules.has(file.path)
     if (!showStyles) {
@@ -112,11 +138,28 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
     for (const target of resolvedImports.get(file.path) ?? []) {
       if (isStyle(target)) {
         const id = `style:${target}`
-        pushNode(graph, simpleNode('style', id, target.split('/').pop() ?? target, target, true))
+        // Read a shared stylesheet's doc once, not once per import.
+        if (!styled.has(target)) {
+          styled.add(target)
+          pushNode(
+            graph,
+            simpleNode(
+              'style',
+              id,
+              target.split('/').pop() ?? target,
+              target,
+              true,
+              fileDoc(target, textByPath)
+            )
+          )
+        }
         pushEdge(graph, { kind: 'styles', from, to: id, label: '' })
       } else if (isAsset(target)) {
         const id = `asset:${target}`
-        pushNode(graph, simpleNode('asset', id, target.split('/').pop() ?? target, target, true))
+        pushNode(
+          graph,
+          simpleNode('asset', id, target.split('/').pop() ?? target, target, true, null)
+        )
         pushEdge(graph, { kind: 'imports', from, to: id, label: '' })
       } else if (isCode(target) || isMdx(target)) {
         const to =
@@ -132,10 +175,15 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
   for (const file of parsed) {
     const seen = new Map<string, number>()
     const classIndex = new Map<string, number>()
+    const symbols = listBriefSymbols(file)
+    let classSymbol = 0
+    let functionSymbol = file.classes.length
     for (const cls of file.classes) {
       const idx = classIndex.get(cls.name) ?? 0
       classIndex.set(cls.name, idx + 1)
       const id = `class:${file.path}:${cls.name}:${idx}`
+      const listed = symbols[classSymbol]
+      classSymbol += 1
       pushNode(graph, {
         id,
         kind: 'class',
@@ -146,7 +194,9 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
         badges: ['class'],
         parent: `file:${file.path}`,
         showOnApp: false,
-        group: null
+        group: null,
+        doc: cls.doc,
+        symbol: listed?.symbol ?? cls.name
       })
       pushEdge(graph, { kind: 'contains', from: `file:${file.path}`, to: id, label: '' })
     }
@@ -162,7 +212,16 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
               node.kind === 'class' && node.file === file.path && node.label === fun.className
           )?.id ?? `file:${file.path}`)
         : `file:${file.path}`
-      functions.push({ id, parent, file: file.path, fun })
+      const listed = symbols[functionSymbol]
+      functionSymbol += 1
+      functions.push({
+        id,
+        parent,
+        file: file.path,
+        fun,
+        symbol: listed?.symbol ?? fun.name,
+        doc: fun.doc
+      })
     }
   }
 
@@ -182,7 +241,9 @@ export function assemble(files: string[], sources: Array<[string, string]>, tsco
       badges,
       parent: placed.parent,
       showOnApp: false,
-      group: null
+      group: null,
+      doc: placed.doc,
+      symbol: placed.symbol
     })
     pushEdge(graph, { kind: 'contains', from: placed.parent, to: placed.id, label: '' })
   }
@@ -230,7 +291,9 @@ function moduleNode(file: ParsedFile): GraphNode {
     badges: runtimeBadges(file.client),
     parent: null,
     showOnApp: false,
-    group: null
+    group: null,
+    doc: file.doc,
+    symbol: null
   }
 }
 
@@ -239,7 +302,8 @@ function simpleNode(
   id: string,
   label: string,
   file: string | null,
-  showOnApp: boolean
+  showOnApp: boolean,
+  doc: string | null
 ): GraphNode {
   return {
     id,
@@ -251,8 +315,15 @@ function simpleNode(
     badges: [],
     parent: null,
     showOnApp,
-    group: null
+    group: null,
+    doc,
+    symbol: null
   }
+}
+
+function fileDoc(path: string, texts: Map<string, string>): string | null {
+  const source = texts.get(path)
+  return source === undefined ? null : fileHeaderDoc(path, source)
 }
 
 function runtimeBadges(client: boolean): string[] {

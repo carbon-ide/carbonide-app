@@ -33,7 +33,9 @@ describe('compiler list', () => {
                 badges: [],
                 parent: null,
                 showOnApp: true,
-                group: null
+                group: null,
+                doc: null,
+                symbol: null
               }
             ],
             edges: [],
