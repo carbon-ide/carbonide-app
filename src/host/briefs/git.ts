@@ -171,8 +171,17 @@ export function gitIndexLocked(gitDir: string): boolean {
  * resolved in the index only, so the index counts while there are any.
  */
 export function gitSignature(gitDir: string, conflicts: boolean): string {
-  const files = ['logs/HEAD', 'reftable/tables.list', ...(conflicts ? ['index'] : [])]
-  const stamps = files.map((name) => {
+  const index = conflicts ? fileStamps(gitDir, ['index']) : ''
+  return [gitOperationInProgress(gitDir), gitIndexLocked(gitDir), gitHeadStamp(gitDir), index].join('|')
+}
+
+/** Changes when HEAD moves for any reason. */
+export function gitHeadStamp(gitDir: string): string {
+  return fileStamps(gitDir, ['logs/HEAD', 'reftable/tables.list'])
+}
+
+function fileStamps(gitDir: string, names: readonly string[]): string {
+  const stamps = names.map((name) => {
     try {
       const stat = statSync(join(gitDir, name))
       return `${stat.mtimeMs}:${stat.size}`
@@ -181,7 +190,7 @@ export function gitSignature(gitDir: string, conflicts: boolean): string {
       return ''
     }
   })
-  return [gitOperationInProgress(gitDir), gitIndexLocked(gitDir), ...stamps].join('|')
+  return stamps.join('|')
 }
 
 export async function gitIgnoresBriefs(root: string): Promise<boolean> {

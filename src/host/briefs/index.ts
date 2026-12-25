@@ -2,8 +2,8 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
-import { sharedGroupHasFiles } from '../compilers/next/groups'
-import { isCode } from '../graph/discover'
+import { groupHasFiles } from '../compilers/next/groups'
+import { inventory, isCode, type Inventory } from '../graph/discover'
 import { groupMembers, hashSourceFile, type SourceFileHashes } from '../graph/sourceHash'
 import {
   BRIEFS_DIR,
@@ -26,6 +26,7 @@ import {
   createGitHistory,
   findGitDir,
   gitHasConflicts,
+  gitHeadStamp,
   gitIgnoresBriefs,
   gitIndexLocked,
   gitOperationInProgress,
@@ -98,8 +99,6 @@ type OldVersions = {
 type GraphIndex = {
   files: Map<string, Set<string>>
   groups: Map<string, string>
-  /** Whether a group that is not in the graph still has files in the project. */
-  groupHasFiles: (id: string) => boolean
   unreadable: readonly string[]
 }
 
@@ -111,6 +110,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   const seen = new Map<string, string>()
   /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
+  /** Where HEAD was when `lostSince` was last used. */
+  let lostHead = ''
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
   /** Null when git could not tell. */
@@ -205,7 +206,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     await locateGit()
     await waitForIndexLock()
     const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
-    const graph = indexGraph(root, shown.graph, shown.unreadable)
+    const graph = indexGraph(shown.graph, shown.unreadable)
     const readSource = sourceReader(root)
     let stored = readAllBriefs(root)
     const old = await loadOldVersions(stored, readSource)
@@ -229,6 +230,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       } else {
         // The sources were read before waiting for git, which can have put them back. Nothing waits from here on.
         const readAgain = sourceReader(root)
+        const head = gitDir ? gitHeadStamp(gitDir) : ''
+        if (head !== lostHead) {
+          // A checkout can bring the code back in a place the graph does not have yet, so the delay starts again.
+          lostHead = head
+          lostSince.clear()
+        }
         const gone = new Set(findLost(stored, graph, readAgain).map(lostKey))
         const stillLost = lost.filter((item) => gone.has(lostKey(item)))
         const ready = moves.filter(({ from, path, inputHash }) => {
@@ -387,12 +394,19 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   /** Briefs whose file, symbol or group is really gone. The disk decides, because the graph can be older. */
   function findLost(stored: StoredBriefs, graph: GraphIndex, readSource: ReadSource): LostBrief[] {
     const lost: LostBrief[] = []
+    /** Listed only when needed, and again for each call, because git can put files back in between. */
+    let disk: Inventory | undefined
+    const groupMayExist = (id: string): boolean => {
+      // A file that cannot be read may belong to the group, or import the files that do.
+      if (graph.groups.has(id) || graph.unreadable.length > 0) {
+        return true
+      }
+      disk ??= inventory(root)
+      return disk.unreadable.length > 0 || groupHasFiles(disk.files, id)
+    }
     for (const { target, doc } of stored.docs.values()) {
       if (target.kind === 'group') {
-        // A file that cannot be read may belong to the group, or import the files that do.
-        const mayExist =
-          graph.groups.has(target.id) || graph.unreadable.length > 0 || graph.groupHasFiles(target.id)
-        if (doc.brief && !mayExist) {
+        if (doc.brief && !groupMayExist(target.id)) {
           lost.push({ target, symbol: null, brief: doc.brief })
         }
         continue
@@ -618,7 +632,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const source = sourceReader(root)(target.path)
       inputHash = source.status === 'ok' ? source.id : undefined
     } else {
-      inputHash = indexGraph(root, shown.graph, shown.unreadable).groups.get(target.id)
+      inputHash = indexGraph(shown.graph, shown.unreadable).groups.get(target.id)
     }
     if (!inputHash) {
       return { ok: false, error: `${targetName(target)} is not in the project.` }
@@ -654,7 +668,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 }
 
-function indexGraph(root: string, graph: Graph, unreadable: readonly string[]): GraphIndex {
+function indexGraph(graph: Graph, unreadable: readonly string[]): GraphIndex {
   const files = new Map<string, Set<string>>()
   for (const node of graph.nodes) {
     if (!node.file) {
@@ -667,7 +681,7 @@ function indexGraph(root: string, graph: Graph, unreadable: readonly string[]): 
     }
   }
   const groups = new Map([...groupMembers(graph)].map(([id, members]) => [id, groupInputHash(members)]))
-  return { files, groups, groupHasFiles: (id) => sharedGroupHasFiles(root, graph, id), unreadable }
+  return { files, groups, unreadable }
 }
 
 /** Reads each source file at most once, so one pass sees one version of it. */

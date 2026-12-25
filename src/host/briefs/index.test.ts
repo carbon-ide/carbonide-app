@@ -710,6 +710,73 @@ describe('removing briefs', () => {
     expect(read(root, briefFile(GREET_PATH))).toBe(before)
   })
 
+  it('keeps the brief of a group whose files come back right before it is removed', async (context) => {
+    if (process.platform === 'win32') {
+      context.skip()
+    }
+    const root = makeProject({
+      'app/blog/page.tsx': 'export default function Blog() { return null }\n',
+      'app/api/users/route.ts': 'export function GET() { return null }\n'
+    })
+    commitAll(root)
+    const first = await open(root)
+    const files = ['pages/blog', 'api/users'].map((name) => `.carbon/briefs/groups/feat/${name}.json`)
+    for (const id of ['feat:pages:blog', 'feat:api:users']) {
+      expect((await first.save({ target: { kind: 'group', id }, drafts: { brief: { line: 'One' } } })).ok).toBe(true)
+    }
+    first.close()
+    const path = process.env.PATH ?? ''
+    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+    const [away, checked] = [join(tools, 'away'), join(tools, 'checked')]
+    // The second conflict check is the last thing before the removal.
+    put(
+      tools,
+      'git',
+      `#!/bin/sh
+case "$*" in *ls-files*)
+  if [ -f '${checked}' ] && [ -d '${away}' ]; then mv '${away}'/* '${join(root, 'app')}' && rmdir '${away}'; fi
+  touch '${checked}';;
+esac
+exec '${real}' "$@"
+`
+    )
+    chmodSync(join(tools, 'git'), 0o755)
+    mkdirSync(away)
+    for (const name of ['blog', 'api']) {
+      renameSync(join(root, 'app', name), join(away, name))
+    }
+    process.env.PATH = `${tools}${delimiter}${path}`
+    try {
+      await open(root, 0)
+    } finally {
+      process.env.PATH = path
+    }
+    expect(existsSync(away)).toBe(false)
+    expect(files.map((file) => existsSync(join(root, file)))).toEqual([true, true])
+  })
+
+  it('starts the delay again after a checkout, which can bring the code back under a new name', async () => {
+    const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+    const root = makeProject()
+    commitAll(root)
+    git(root, 'switch', '-q', '-c', 'renamed')
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    commitAll(root)
+    git(root, 'switch', '-q', 'main')
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const index = await open(root, 1500)
+    rmSync(join(root, GREET_PATH))
+    await index.reload()
+    await pause(900)
+    git(root, 'switch', '-q', 'renamed')
+    // The first delay is over after this, and the graph does not have the new file yet.
+    await pause(900)
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(true)
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
+  })
+
   it('keeps briefs after a failed load and while the file has syntax errors', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
