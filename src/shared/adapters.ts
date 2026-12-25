@@ -23,7 +23,22 @@ export type AdapterCapabilities = {
   rewind: boolean
   questions: boolean
   resume: boolean
+  subagents: boolean
+  mcpServers: boolean
 }
+
+export type AdapterAttachment = {
+  name: string
+  mimeType: string
+  /** Base64 file contents, without a data URL prefix. */
+  data: string
+}
+
+export type AdapterMcpServer =
+  | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
+  | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }
+
+export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
 export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
 
@@ -51,19 +66,38 @@ export type AdapterStartRequest = {
   prompt: string
   permissionMode: PermissionMode
   model?: string
+  attachments?: AdapterAttachment[]
+  mcpServers?: AdapterMcpServers
 }
 
 export type AdapterResumeRequest = {
   sessionId: string
   prompt: string
+  attachments?: AdapterAttachment[]
 }
+
+export type SubagentStatus = 'running' | 'completed' | 'error'
 
 export type PermissionDecision = 'allow' | 'deny'
 
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
   | { type: 'text'; sessionId: string; text: string }
-  | { type: 'tool'; sessionId: string; name: string; target: string | null }
+  | {
+      type: 'tool'
+      sessionId: string
+      /** A later event with the same id replaces this one. Absent when the adapter reports a call once. */
+      callId?: string
+      name: string
+      target: string | null
+    }
+  | {
+      type: 'subagent'
+      sessionId: string
+      subagentId: string
+      status: SubagentStatus
+      description: string
+    }
   | {
       type: 'permission'
       sessionId: string
@@ -81,7 +115,9 @@ export const EMPTY_CAPABILITIES: AdapterCapabilities = {
   attachments: false,
   rewind: false,
   questions: false,
-  resume: false
+  resume: false,
+  subagents: false,
+  mcpServers: false
 }
 
 export const FAKE_CAPABILITIES: AdapterCapabilities = {
@@ -91,7 +127,9 @@ export const FAKE_CAPABILITIES: AdapterCapabilities = {
   attachments: false,
   rewind: false,
   questions: true,
-  resume: true
+  resume: true,
+  subagents: false,
+  mcpServers: false
 }
 
 export const VENDOR_LOGIN_HINTS: Record<VendorProvider, string> = {
@@ -137,7 +175,65 @@ export function isAdapterCapabilities(value: unknown): value is AdapterCapabilit
     typeof capabilities.attachments === 'boolean' &&
     typeof capabilities.rewind === 'boolean' &&
     typeof capabilities.questions === 'boolean' &&
-    typeof capabilities.resume === 'boolean'
+    typeof capabilities.resume === 'boolean' &&
+    typeof capabilities.subagents === 'boolean' &&
+    typeof capabilities.mcpServers === 'boolean'
+  )
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'string')
+  )
+}
+
+export function isAdapterAttachments(value: unknown): value is AdapterAttachment[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry: AdapterAttachment | null) =>
+        !!entry &&
+        typeof entry === 'object' &&
+        typeof entry.name === 'string' &&
+        typeof entry.mimeType === 'string' &&
+        entry.mimeType.length > 0 &&
+        typeof entry.data === 'string' &&
+        entry.data.length > 0
+    )
+  )
+}
+
+function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const server = value as AdapterMcpServer
+  if (server.type === 'stdio') {
+    return (
+      typeof server.command === 'string' &&
+      server.command.length > 0 &&
+      (server.args === undefined ||
+        (Array.isArray(server.args) && server.args.every((arg) => typeof arg === 'string'))) &&
+      (server.env === undefined || isStringRecord(server.env))
+    )
+  }
+  return (
+    (server.type === 'http' || server.type === 'sse') &&
+    typeof server.url === 'string' &&
+    /^https?:\/\//.test(server.url) &&
+    (server.headers === undefined || isStringRecord(server.headers))
+  )
+}
+
+export function isAdapterMcpServers(value: unknown): value is AdapterMcpServers {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(([name, server]) => name.length > 0 && isAdapterMcpServer(server))
   )
 }
 
@@ -181,7 +277,19 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     return typeof event.text === 'string'
   }
   if (event.type === 'tool') {
-    return typeof event.name === 'string' && (event.target === null || typeof event.target === 'string')
+    return (
+      (event.callId === undefined || (typeof event.callId === 'string' && event.callId.length > 0)) &&
+      typeof event.name === 'string' &&
+      (event.target === null || typeof event.target === 'string')
+    )
+  }
+  if (event.type === 'subagent') {
+    return (
+      typeof event.subagentId === 'string' &&
+      event.subagentId.length > 0 &&
+      (event.status === 'running' || event.status === 'completed' || event.status === 'error') &&
+      typeof event.description === 'string'
+    )
   }
   if (event.type === 'permission') {
     return (

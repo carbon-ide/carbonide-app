@@ -18,8 +18,10 @@ import type {
   PermissionDecision
 } from './adapters'
 import {
+  isAdapterAttachments,
   isAdapterDescriptor,
   isAdapterEvent,
+  isAdapterMcpServers,
   isAdapterProvider,
   isPermissionDecision,
   isPermissionMode
@@ -189,8 +191,17 @@ export type HostRequest =
       prompt: string
       permissionMode: AdapterStartRequest['permissionMode']
       model?: string
+      attachments?: AdapterStartRequest['attachments']
+      mcpServers?: AdapterStartRequest['mcpServers']
     }
-  | { id: string; type: 'adapter.resume'; sessionId: string; prompt: string }
+  | {
+      id: string
+      type: 'adapter.resume'
+      sessionId: string
+      prompt: string
+      attachments?: AdapterResumeRequest['attachments']
+    }
+  | { id: string; type: 'adapter.steer'; sessionId: string; text: string }
   | { id: string; type: 'adapter.cancel'; sessionId: string }
   | {
       id: string
@@ -220,6 +231,7 @@ export type HostResponse =
   | { id: string; type: 'adapter.rejected'; error: string }
   | { id: string; type: 'adapter.cancelled' }
   | { id: string; type: 'adapter.answered' }
+  | { id: string; type: 'adapter.steered' }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
@@ -309,11 +321,21 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       request.cwd.length > 0 &&
       typeof request.prompt === 'string' &&
       isPermissionMode(request.permissionMode) &&
-      (request.model === undefined || typeof request.model === 'string')
+      (request.model === undefined || typeof request.model === 'string') &&
+      (request.attachments === undefined || isAdapterAttachments(request.attachments)) &&
+      (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers))
     )
   }
   if (request.type === 'adapter.resume') {
-    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && typeof request.prompt === 'string'
+    return (
+      typeof request.sessionId === 'string' &&
+      request.sessionId.length > 0 &&
+      typeof request.prompt === 'string' &&
+      (request.attachments === undefined || isAdapterAttachments(request.attachments))
+    )
+  }
+  if (request.type === 'adapter.steer') {
+    return typeof request.sessionId === 'string' && request.sessionId.length > 0 && typeof request.text === 'string'
   }
   if (request.type === 'adapter.cancel') {
     return typeof request.sessionId === 'string' && request.sessionId.length > 0

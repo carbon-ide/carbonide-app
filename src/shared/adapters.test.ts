@@ -55,6 +55,10 @@ describe('adapter shared types', () => {
         detail: 'Write a file'
       })
     ).toBe(true)
+    const tool = { type: 'tool', sessionId: 's1', name: 'shell', target: null }
+    expect(isAdapterEvent(tool)).toBe(true)
+    expect(isAdapterEvent({ ...tool, callId: 'c1' })).toBe(true)
+    expect(isAdapterEvent({ ...tool, callId: '' })).toBe(false)
     expect(isAdapterEvent({ type: 'text', sessionId: 's1' })).toBe(false)
   })
 })

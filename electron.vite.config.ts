@@ -29,7 +29,12 @@ function launchTokenPlugin(): Plugin {
 }
 
 export default defineConfig({
-  main: {},
+  main: {
+    build: {
+      // The Cursor SDK finds its platform binaries next to its own files, so it cannot be bundled.
+      externalizeDeps: { include: ['@cursor/sdk'] }
+    }
+  },
   preload: {},
   renderer: {
     resolve: {
