@@ -26,6 +26,7 @@ import {
   createGitHistory,
   findGitDir,
   gitHasConflicts,
+  gitHead,
   gitHeadStamp,
   gitIgnoresBriefs,
   gitIndexLocked,
@@ -285,6 +286,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (ignored) {
       notices.push(`Git ignores ${CARBON_DIR}/ in this project, so teammates will not get its briefs.`)
     }
+    // HEAD comes first, so an update that starts in between is still seen as one.
+    const head = gitDir ? await gitHead(root) : null
     const activity = await gitActivity()
     const settled = activity === 'idle'
     if (closed) {
@@ -293,7 +296,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const { marked, wait } = marks.update([...places.values()], {
       // Marks write nothing, so they only wait for an update that was really seen. Git may never run here.
       settled: activity !== 'updating',
-      head: gitDir ? gitHeadStamp(gitDir) : null
+      head
     })
     clearTimeout(markTimer)
     if (wait !== null) {

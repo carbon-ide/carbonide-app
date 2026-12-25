@@ -14,7 +14,7 @@ export type MarkPlace = {
 export type GitState = {
   /** False while an update is in progress. */
   settled: boolean
-  /** Moves with HEAD. Null without a repository. */
+  /** The branch and commit of HEAD. Null without a repository, or when git could not tell. */
   head: string | null
 }
 

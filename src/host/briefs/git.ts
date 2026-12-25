@@ -175,7 +175,23 @@ export function gitSignature(gitDir: string, conflicts: boolean): string {
   return [gitOperationInProgress(gitDir), gitIndexLocked(gitDir), gitHeadStamp(gitDir), index].join('|')
 }
 
-/** Changes when HEAD moves for any reason. */
+/** The branch and commit that HEAD points to. Null when git could not tell. */
+export async function gitHead(root: string): Promise<string | null> {
+  const results = await Promise.all([
+    runGit(root, ['symbolic-ref', '--quiet', 'HEAD']),
+    runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+  ])
+  // Git answers 1 for a detached HEAD, and for a branch without commits.
+  if (results.some(({ code }) => code !== 0 && code !== 1)) {
+    return null
+  }
+  return results.map(({ output }) => output.toString('utf8').trim()).join(' ')
+}
+
+/**
+ * Changes when HEAD moves for any reason. It can also change when HEAD stays, such as after a stash,
+ * a hard reset or, with the reftable format, a fetch. `gitHead` tells whether it really moved.
+ */
 export function gitHeadStamp(gitDir: string): string {
   return fileStamps(gitDir, ['logs/HEAD', 'reftable/tables.list'])
 }

@@ -19,6 +19,7 @@ import type { BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { loadCompiledProject } from '../compilers'
 import { inventory } from '../graph/discover'
+import { gitHeadStamp } from './git'
 import { createBriefIndex, type BriefIndex } from './index'
 import {
   GREET,
@@ -1036,6 +1037,35 @@ describe('git operations', () => {
     git(root, 'cherry-pick', '--skip')
     await waitFor(() => index.snapshot()?.settled === true)
   })
+
+  for (const format of ['files', 'reftable'] as const) {
+    it(`marks briefs that were missing all along only when HEAD really moves, with ${format} refs`, async (context) => {
+      const root = makeProject()
+      if (format === 'reftable') {
+        try {
+          git(root, 'init', '-q', '-b', 'main', '--ref-format=reftable')
+        } catch {
+          // Git before 2.45 does not know this format.
+          context.skip()
+        }
+      }
+      commitAll(root)
+      const gitDir = join(root, '.git')
+      const index = await open(root, 60000, undefined, 50)
+      const stamp = gitHeadStamp(gitDir)
+      // The first one is logged for HEAD. The second one rewrites the tables, as a fetch does.
+      git(root, 'reset', '-q', '--hard')
+      git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+      expect(gitHeadStamp(gitDir)).not.toBe(stamp)
+      await index.refresh()
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      await index.refresh()
+      expect(index.snapshot()?.marks).toEqual([])
+
+      git(root, 'commit', '-q', '--allow-empty', '-m', 'Empty')
+      await waitFor(() => index.snapshot()?.marks.includes(HI) === true)
+    })
+  }
 
   it('marks an edited file when git cannot run, but not during an operation', async () => {
     const root = conflicted()
