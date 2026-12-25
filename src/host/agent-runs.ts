@@ -29,13 +29,17 @@ import {
   type AgentRunStatus
 } from '../shared/agent-runs'
 import {
+  ACCEPT_PROGRESS_NAME,
   ACCEPT_STATE_NAME,
+  filesLeft,
   findBackups,
   finishAccept,
+  markStale,
   planAccept,
   readAcceptState,
   removeTemps,
-  saveAcceptState,
+  restartAccept,
+  rootIsSame,
   startCopyRoot,
   type AcceptBackup,
   type AcceptRun,
@@ -1395,7 +1399,7 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
     return
   }
   for (const name of readdirSync(runDir)) {
-    if (name === META_NAME || (keepRecord && name === ACCEPT_STATE_NAME)) {
+    if (name === META_NAME || (keepRecord && [ACCEPT_STATE_NAME, ACCEPT_PROGRESS_NAME].includes(name))) {
       continue
     }
     rmSync(join(runDir, name), { recursive: true, force: true })
@@ -1541,7 +1545,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (typeof saved === 'string') {
         record.acceptUnreadable = saved
         try {
-          record.accept = { finished: false, files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null, progress: null }
+          record.accept = {
+            finished: false,
+            files: [],
+            backups: findBackups(backupRootFor(record)),
+            left: [],
+            problem: null,
+            stale: false,
+            progress: null
+          }
         } catch {
           // Discard could not name the backups before it deletes them, so the run is not offered.
           unreadable?.push(name)
@@ -1550,9 +1562,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       } else {
         record.accept = saved
       }
-      if (!record.settled && isAccepting(record) && finishAccept(acceptRun(record), record.accept, false).ok) {
-        // When this cannot be saved, the run stays listed as an Accept that is not finished.
-        markAccepted(record, record.accept)
+      if (!record.settled && isAccepting(record)) {
+        finishAtLaunch(record, record.accept)
       }
       if (record.settled) {
         runs.set(record.id, record)
@@ -1737,12 +1748,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     askedFolders.delete(record.id)
     if (relation !== 'moved' && record.accept) {
       // Nothing was applied to this folder yet, even if an unfinished Accept already changed the old one.
-      record.accept.finished = false
-      for (const file of record.accept.files) {
-        file.applied = null
-        file.writing = null
-      }
-      saveAcceptState(runDirFor(runsDir, record), record.accept)
+      restartAccept(acceptRun(record), record.accept)
     }
     record.projectRoot = openRoot
     record.canonicalRoot = path
@@ -1750,6 +1756,74 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     repairWorktree(record, path)
     persist(record)
     return null
+  }
+
+  /**
+   * Compares the isolated copy with its review, because Accept deletes the copy. Returns the paths to apply, or why
+   * nothing may be applied. After a difference the new review is used, so the next Accept includes it.
+   */
+  function checkCopy(record: RunRecord): { ok: true; changed: string[] } | { ok: false; error: string } {
+    try {
+      if (record.isolation === 'worktree') {
+        record.ignoredFiles = ignoredEntriesFor(record, 'cwd')
+      }
+      const isolatedLinks = visibleChanges(
+        record,
+        linkChanges(record.cwd, record.startLinks, (path) =>
+          pathIsIgnored(path, record.ignoredFiles ?? ignoredEntriesFor(record, 'cwd'))
+        ),
+        'cwd'
+      )
+      if (isolatedLinks.length > 0) {
+        return {
+          ok: false,
+          error: `This run changed a symbolic link (${isolatedLinks[0]}). Discard it or restore the file before accepting.`
+        }
+      }
+      const current = snapshotRecordTree(record, record.cwd, 'cwd', true)
+      const differing = changedPathsFromSnapshots(record.snapshot, current)
+      record.keptDeletedPaths = keptDeletedPathsFor(record, differing)
+      const changed = visibleChanges(record, differing, 'cwd')
+      if (!record.reviewSnapshot || !sameSnapshot(current, record.reviewSnapshot)) {
+        const error = 'The isolated edits changed after this run was reviewed. Check the updated list, then accept again.'
+        if (isAccepting(record)) {
+          // This is saved before the new review, which would otherwise make the earlier plan look up to date.
+          markStale(acceptRun(record), record.accept, error)
+        }
+        takeReview(record)
+        try {
+          persist(record)
+        } catch {
+          // The list is updated either way. After a restart the earlier review differs again, and this is said again.
+        }
+        return { ok: false, error }
+      }
+      const extra = extraWorktreeChanges(record)
+      if (extra.length > 0) {
+        return { ok: false, error: `This run edited files outside the opened folder: ${extra.join(', ')}.` }
+      }
+      return { ok: true, changed }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The isolated copy could not be read.' }
+    }
+  }
+
+  function finishAtLaunch(record: RunRecord, state: AcceptState): void {
+    const run = acceptRun(record)
+    // Without the project folder nothing can be finished, and finishAccept says so.
+    if (rootIsSame(run) && existsSync(record.cwd)) {
+      const checked = checkCopy(record)
+      if (!checked.ok) {
+        state.problem = checked.error
+        state.left = state.stale ? [] : filesLeft(run, state)
+        return
+      }
+    }
+    // Only an Accept from the user can include the edits that a stale plan does not have.
+    if (!state.stale && finishAccept(run, state, false).ok) {
+      // When this cannot be saved, the run stays listed as an Accept that is not finished.
+      markAccepted(record, state)
+    }
   }
 
   /** Names the backups once, and says that Discard deletes them. Discard does that only after this message. */
@@ -1983,63 +2057,31 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (blocked) {
         return { ok: false, error: blocked }
       }
-      if (isAccepting(record)) {
-        return completeAccept(record, record.accept)
-      }
-      if (record.status !== 'review') {
+      const unfinished = isAccepting(record) ? record.accept : null
+      if (!unfinished && record.status !== 'review') {
         return { ok: false, error: 'Stop this run and review its edits before accepting.' }
       }
       if (!existsSync(record.cwd)) {
-        return { ok: false, error: 'The isolated copy for this run no longer exists.' }
+        // An unfinished Accept has its own copies of the agent's files.
+        return unfinished
+          ? completeAccept(record, unfinished)
+          : { ok: false, error: 'The isolated copy for this run no longer exists.' }
       }
-      let changed: string[]
-      try {
-        if (record.isolation === 'worktree') {
-          record.ignoredFiles = ignoredEntriesFor(record, 'cwd')
-        }
-        const isolatedLinks = visibleChanges(
-          record,
-          linkChanges(record.cwd, record.startLinks, (path) =>
-            pathIsIgnored(path, record.ignoredFiles ?? ignoredEntriesFor(record, 'cwd'))
-          ),
-          'cwd'
-        )
-        if (isolatedLinks.length > 0) {
-          return {
-            ok: false,
-            error: `This run changed a symbolic link (${isolatedLinks[0]}). Discard it or restore the file before accepting.`
-          }
-        }
-        const current = snapshotRecordTree(record, record.cwd, 'cwd', true)
-        const differing = changedPathsFromSnapshots(record.snapshot, current)
-        record.keptDeletedPaths = keptDeletedPathsFor(record, differing)
-        changed = visibleChanges(record, differing, 'cwd')
-        if (!record.reviewSnapshot || !sameSnapshot(current, record.reviewSnapshot)) {
-          takeReview(record)
-          persist(record)
-          return {
-            ok: false,
-            error: 'The isolated edits changed after this run was reviewed. Check the updated list, then accept again.'
-          }
-        }
-        const extra = extraWorktreeChanges(record)
-        if (extra.length > 0) {
-          return {
-            ok: false,
-            error: `This run edited files outside the opened folder: ${extra.join(', ')}.`
-          }
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          error: error instanceof Error ? error.message : 'The isolated copy could not be read.'
-        }
+      const checked = checkCopy(record)
+      if (!checked.ok) {
+        return checked
+      }
+      if (unfinished && !unfinished.stale) {
+        return completeAccept(record, unfinished)
       }
       try {
-        record.accept = planAccept(acceptRun(record), record.cwd, changed)
+        const listed = new Set(checked.changed)
+        const putBack = unfinished?.files.map((file) => file.path).filter((path) => !listed.has(path)) ?? []
+        const paths = [...checked.changed, ...visibleChanges(record, putBack, 'cwd')]
+        record.accept = planAccept(acceptRun(record), record.cwd, paths, record.accept)
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'The edits could not be prepared.'
-        return { ok: false, error: `${reason} The open project is unchanged.` }
+        return { ok: false, error: unfinished ? reason : `${reason} The open project is unchanged.` }
       }
       return completeAccept(record, record.accept)
     },

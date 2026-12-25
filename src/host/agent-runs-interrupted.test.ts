@@ -421,6 +421,153 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
   })
 
+  describe.each(['Accept', 'launch'])('when the isolated copy was edited after a failed Accept, on the next %s', (next) => {
+    const CHANGED = 'The isolated edits changed after this run was reviewed'
+
+    /** Says that the copy changed, without a change to the project, and returns the host that said it. */
+    function refuse(run: StartedRun & { project: string }): AgentRunHost {
+      const project = readTree(run.project)
+      const copy = readTree(run.cwd)
+      const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+      if (next === 'Accept') {
+        const refused = host.accept(run.id, run.project)
+        expect(refused.ok ? '' : refused.error).toContain(CHANGED)
+      }
+      expect(host.list()).toMatchObject([{ settled: null }])
+      expect(host.list()[0]?.warning).toContain(CHANGED)
+      // Another launch is no answer either.
+      expect(createAgentRunHost({ runsDir: run.runsDir }).list()[0]?.warning).toContain(CHANGED)
+      expect(readTree(run.project)).toEqual(project)
+      expect(readTree(run.cwd)).toEqual(copy)
+      return host
+    }
+
+    it.each([false, true])('keeps the run, and includes the edit after another Accept (git: %s)', (useGit) => {
+      const run = prepareHalfApplied(useGit)
+      const edited = WITH_ADDED.replace('function b', 'function renamed')
+      writeFiles(run.cwd, { 'code.ts': edited, 'last.txt': 'agent, later\n', 'more.txt': 'more\n' })
+      const host = refuse(run)
+      expect(host.list()[0]?.changed).toEqual(['code.ts', 'last.txt', 'more.txt'])
+      // Someone else's edit on top of the first version is combined with the second one.
+      writeFileSync(join(run.project, 'code.ts'), WITH_ADDED.replace('import x', 'import y'))
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+      expect(readTree(run.project)).toEqual({
+        'package.json': '{}\n',
+        'code.ts': edited.replace('import x', 'import y'),
+        'last.txt': 'agent, later\n',
+        'more.txt': 'more\n'
+      })
+      expect(existsSync(run.cwd)).toBe(false)
+      expect(backupsOf(run)).toEqual([])
+    })
+
+    it('takes back an applied edit that the agent put back', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'code.ts': CODE, 'last.txt': 'start\n' })
+      const host = refuse(run)
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null, changed: ['code.ts'] })
+      expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': CODE, 'last.txt': 'start\n' })
+    })
+
+    it('keeps later project edits when every file was already applied', () => {
+      const run = prepare()
+      failRecord(run)
+      expect(run.host.accept(run.id, run.project).ok).toBe(false)
+      disk.before = null
+      writeFiles(run.project, { 'app/same.txt': text({ 2: 'other' }), 'logo.png': 'mine\0' })
+      const project = readTree(run.project)
+      writeFiles(run.cwd, { 'more.txt': 'more\n' })
+      const host = refuse(run)
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true })
+      expect(readTree(run.project)).toEqual({ ...project, 'more.txt': 'more\n' })
+      expect(backupsOf(run).sort()).toEqual(REPLACED)
+    })
+
+    it('backs up a file when it is unclear which version it has', () => {
+      const run = prepareHalfApplied()
+      const mine = WITH_ADDED.replace('function added', 'function mine')
+      writeFileSync(join(run.project, 'code.ts'), mine)
+      const newer = WITH_ADDED.replace('function added', 'function newer')
+      writeFiles(run.cwd, { 'code.ts': newer })
+      const host = refuse(run)
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true })
+      expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(newer)
+      expect(backupsOf(run)).toEqual([mine])
+    })
+
+    it('uses only the newest edit in a project folder that was replaced', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'code.ts': CODE, 'last.txt': 'later\n' })
+      const host = refuse(run)
+      failDisk(run, 'last.txt', 'renameSync')
+      expect(host.accept(run.id, run.project).ok).toBe(false)
+      disk.before = null
+      renameSync(run.project, `${run.project}-old`)
+      const other = CODE.replace('import x', 'import other')
+      writeFiles(run.project, { 'code.ts': other, 'last.txt': 'start\n' })
+      expect(host.accept(run.id, run.project).ok).toBe(false)
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+      expect(readTree(run.project)).toEqual({ 'code.ts': other, 'last.txt': 'later\n' })
+    })
+  })
+
+  it('finishes with the newer edits when the app stops at any write of the second Accept', () => {
+    let change = 0
+    for (; change < 500; change += 1) {
+      const run = prepareHalfApplied()
+      const edited = WITH_ADDED.replace('function b', 'function renamed')
+      writeFiles(run.cwd, { 'code.ts': edited, 'more.txt': 'more\n' })
+      expect(run.host.accept(run.id, run.project).ok).toBe(false)
+      if (!crashAt(change, () => run.host.accept(run.id, run.project))) {
+        break
+      }
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      if (host.list().length > 0) {
+        expect(host.accept(run.id, run.project), `stopped at change ${change}`).toMatchObject({ ok: true })
+      }
+      expect(readTree(run.project), `stopped at change ${change}`).toEqual({
+        'package.json': '{}\n',
+        'code.ts': edited,
+        'last.txt': 'agent\n',
+        'more.txt': 'more\n'
+      })
+      expect(backupsOf(run)).toEqual([])
+    }
+    expect(change).toBeGreaterThan(30)
+  }, 60_000)
+
+  it('does not lose the edit when the difference cannot be saved', () => {
+    const run = prepareHalfApplied()
+    writeFiles(run.cwd, { 'last.txt': 'later\n' })
+    disk.before = (_path, operation) => {
+      if (operation === 'writeFileSync') {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    }
+    expect(run.host.accept(run.id, run.project).ok).toBe(false)
+    disk.before = null
+    const refused = run.host.accept(run.id, run.project)
+    expect(refused.ok ? '' : refused.error).toContain('Check the updated list')
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    expect(readFileSync(join(run.project, 'last.txt'), 'utf8')).toBe('later\n')
+  })
+
+  it('still lists the backups when only the run could be saved as accepted', () => {
+    const run = prepare()
+    let saves = 0
+    disk.before = (path, operation) => {
+      saves += operation === 'renameSync' && path.endsWith('accept.json') ? 1 : 0
+      if (saves > 0 && operation === 'writeFileSync' && path.includes('accept.json')) {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    }
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    disk.before = null
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([
+      { settled: 'accepted', backups: ['app/same.txt', 'gone.txt', 'logo.png'] }
+    ])
+  })
+
   it('applies every file again when the project was replaced after the first try', () => {
     const run = prepareHalfApplied()
     renameSync(run.project, `${run.project}-old`)
