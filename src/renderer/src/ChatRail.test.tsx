@@ -102,6 +102,36 @@ describe('the chat rail', () => {
     expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
   })
 
+  it('collects several choices before it answers, and sends a single choice at once', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    const options = ['Unit', 'E2E', 'Lint'].map((label) => ({ label, description: '' }))
+    emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which checks?', options, multiSelect: true })
+    expect(screen.getByRole('button', { name: 'Answer' })).toBeDisabled()
+    for (const name of ['Lint', 'E2E', 'Unit', 'E2E']) {
+      await user.click(screen.getByRole('checkbox', { name }))
+    }
+    await user.type(screen.getByLabelText('Your answer'), 'Types')
+    expect(api.answer).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Answer' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'q1', answer: 'Unit, Lint, Types' })
+
+    emit(chatId, { type: 'question', requestId: 'q2', prompt: 'Which one?', options, multiSelect: false })
+    await user.click(screen.getByRole('button', { name: 'E2E' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'q2', answer: 'E2E' })
+  })
+
+  it('takes an empty answer only for an optional question', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Name' })
+    expect(screen.getByRole('button', { name: 'Answer' })).toBeDisabled()
+    emit(chatId, { type: 'request.resolved', requestId: 'q1' })
+    emit(chatId, { type: 'question', requestId: 'q2', prompt: 'Note', optional: true })
+    await user.click(screen.getByRole('button', { name: 'Answer' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'q2', answer: '' })
+  })
+
   it('shows a plan written as text as a message of its own, and no progress updates', async () => {
     const { send, emit } = setup()
     const chatId = await send('Plan it')

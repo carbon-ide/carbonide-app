@@ -1,9 +1,10 @@
 import { useState, type ReactElement } from 'react'
 import type { Chat, ChatAsk } from './chat'
-import { Button, Field } from './ui'
+import { Button, Checkbox, Field } from './ui'
 
 function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer'] }): ReactElement {
   const [text, setText] = useState('')
+  const [picked, setPicked] = useState<string[]>([])
   if (ask.type === 'permission') {
     return (
       <section className="chat-rail__ask" aria-label="Permission request">
@@ -20,41 +21,59 @@ function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer']
       </section>
     )
   }
+  const chosen = (ask.options ?? []).map((option) => option.label).filter((label) => picked.includes(label))
+  const answer = chosen.length > 0 ? [...chosen, text.trim()].filter(Boolean).join(', ') : text
+  const ready = ask.optional === true || answer.trim().length > 0
   return (
     <section className="chat-rail__ask" aria-label="Question from the agent">
       <p className="chat-rail__item">{ask.prompt}</p>
       {ask.options?.length ? (
         <div className="chat-rail__actions">
-          {ask.options.map((option) => (
-            <Button
-              key={option.label}
-              size="small"
-              kind="secondary"
-              title={option.description || undefined}
-              onClick={() => onAnswer(ask, { answer: option.label })}
-            >
-              {option.label}
-            </Button>
-          ))}
+          {ask.options.map((option) =>
+            ask.multiSelect ? (
+              <Checkbox
+                key={option.label}
+                checked={picked.includes(option.label)}
+                onChange={(event) => {
+                  const { checked } = event.target
+                  setPicked((current) =>
+                    checked ? [...current, option.label] : current.filter((label) => label !== option.label)
+                  )
+                }}
+              >
+                <span title={option.description || undefined}>{option.label}</span>
+              </Checkbox>
+            ) : (
+              <Button
+                key={option.label}
+                size="small"
+                kind="secondary"
+                title={option.description || undefined}
+                onClick={() => onAnswer(ask, { answer: option.label })}
+              >
+                {option.label}
+              </Button>
+            )
+          )}
         </div>
       ) : null}
       <form
         className="chat-rail__form"
         onSubmit={(event) => {
           event.preventDefault()
-          if (text.trim()) {
-            onAnswer(ask, { answer: text })
+          if (ready) {
+            onAnswer(ask, { answer })
           }
         }}
       >
         <Field
-          label="Your answer"
+          label={ask.optional ? 'Your answer (optional)' : 'Your answer'}
           type={ask.secret ? 'password' : 'text'}
           autoComplete="off"
           value={text}
           onChange={(event) => setText(event.target.value)}
         />
-        <Button type="submit" size="small" disabled={!text.trim()}>
+        <Button type="submit" size="small" disabled={!ready}>
           Answer
         </Button>
       </form>

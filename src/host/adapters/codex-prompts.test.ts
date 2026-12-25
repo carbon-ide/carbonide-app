@@ -34,11 +34,13 @@ const FORM = {
 
 describe('createCodexPrompts', () => {
   it('answers an MCP form with typed values and leaves out an empty optional field', () => {
-    const { responses, prompts, answer } = setup()
+    const { events, responses, prompts, answer } = setup()
     prompts.receive(1, 'mcpServer/elicitation/request', FORM)
+    expect(events.at(-1)).not.toHaveProperty('optional')
     answer('3')
     answer('yes')
     expect(responses).toEqual([])
+    expect(events.at(-1)).toMatchObject({ type: 'question', optional: true })
     answer('')
     expect(responses).toEqual([{ action: 'accept', content: { count: 3, draft: true }, _meta: null }])
   })

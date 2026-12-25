@@ -188,6 +188,8 @@ export type AdapterEvent =
       options?: AdapterQuestionOption[]
       multiSelect?: boolean
       secret?: boolean
+      /** An empty answer leaves the question out. Every other question needs one. */
+      optional?: boolean
     }
   /** The vendor withdrew a permission request or question, or a cancel dropped it. It no longer takes an answer. */
   | { type: 'request.resolved'; sessionId: string; requestId: string }
@@ -477,7 +479,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
             (option) => !!option && typeof option.label === 'string' && typeof option.description === 'string'
           ))) &&
       (event.multiSelect === undefined || typeof event.multiSelect === 'boolean') &&
-      (event.secret === undefined || typeof event.secret === 'boolean')
+      (event.secret === undefined || typeof event.secret === 'boolean') &&
+      (event.optional === undefined || typeof event.optional === 'boolean')
     )
   }
   if (event.type === 'request.resolved') {
