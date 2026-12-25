@@ -1,0 +1,686 @@
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import type {
+  CanUseTool,
+  Options,
+  PermissionMode as ClaudePermissionMode,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
+  SettingSource
+} from '@anthropic-ai/claude-agent-sdk'
+import {
+  EMPTY_CAPABILITIES,
+  PERMISSION_MODES,
+  VENDOR_LOGIN_HINTS,
+  isAdapterEffort,
+  type AdapterCapabilities,
+  type AdapterQuestionOption,
+  type AdapterSubagentStatus,
+  type PermissionMode
+} from '../../shared/adapters'
+import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
+import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { detectVendorLogin, envForVendor } from './login'
+import type {
+  AdapterRewindRequest,
+  AdapterSessionContext,
+  AdapterSessionHandle,
+  AgentAdapter,
+  CommandRunner
+} from './types'
+
+export type ClaudeSdk = {
+  query: (params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => Query
+  BUILTIN_TOOL_NAMES: readonly string[]
+}
+
+type Conversation = {
+  /** Claude's own session id. Null until Claude reports it, and after a rewind to the first prompt. */
+  claudeSessionId: string | null
+  /** Set by a rewind: the last entry the next turn keeps. */
+  resumeAt: string | null
+  lastEntry: string | null
+  checkpoints: Array<{ id: string; keep: string | null }>
+}
+
+type Ask = { requestId: string; settle: (answer: string | null) => void }
+
+const CLAUDE_MODES: Record<PermissionMode, ClaudePermissionMode> = {
+  supervised: 'default',
+  'accept-edits': 'acceptEdits',
+  auto: 'auto',
+  'full-access': 'bypassPermissions'
+}
+
+/** `project` lets the session find CLAUDE.md and the project's skills. */
+const SETTING_SOURCES: SettingSource[] = ['user', 'project', 'local']
+
+const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
+const PROBE_TIMEOUT_MS = 20000
+const CANCEL_GRACE_MS = 3000
+const MAX_DETAIL = 4000
+
+function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+  })
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
+
+function toolTarget(input: unknown): string | null {
+  if (!input || typeof input !== 'object') {
+    return null
+  }
+  const fields = input as Record<string, unknown>
+  for (const key of ['file_path', 'notebook_path', 'command', 'path', 'pattern', 'url', 'query', 'description']) {
+    const value = fields[key]
+    if (typeof value === 'string' && value.length > 0) {
+      return value
+    }
+  }
+  return null
+}
+
+function permissionDetail(input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): string {
+  const target = toolTarget(input) ?? JSON.stringify(input).slice(0, MAX_DETAIL)
+  const lines = [
+    options.title,
+    options.description,
+    target,
+    options.blockedPath,
+    options.decisionReason,
+    options.autoModeUnchecked ? 'The automatic safety check did not run for this call.' : undefined
+  ]
+  return [...new Set(lines.filter((line): line is string => !!line))].join('\n')
+}
+
+type ClaudeQuestion = { question: string; options: AdapterQuestionOption[]; multiSelect: boolean }
+
+function readQuestions(input: Record<string, unknown>): ClaudeQuestion[] {
+  if (!Array.isArray(input.questions)) {
+    return []
+  }
+  return (input.questions as Array<Partial<ClaudeQuestion> | null>).flatMap((entry) =>
+    typeof entry?.question === 'string'
+      ? [
+          {
+            question: entry.question,
+            multiSelect: entry.multiSelect === true,
+            options: (Array.isArray(entry.options) ? entry.options : []).map((option) => ({
+              label: String(option.label),
+              description: String(option.description ?? '')
+            }))
+          }
+        ]
+      : []
+  )
+}
+
+export function createClaudeAdapter(
+  options: {
+    env?: NodeJS.ProcessEnv
+    run?: CommandRunner
+    loadSdk?: () => Promise<ClaudeSdk>
+    resolveBinary?: (env: NodeJS.ProcessEnv) => ClaudeBinary | null
+    cancelGraceMs?: number
+  } = {}
+): AgentAdapter {
+  const env = options.env ?? process.env
+  const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
+  const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
+  const cancelGraceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
+  const conversations = new Map<string, Conversation>()
+  let capabilities = EMPTY_CAPABILITIES
+  let probing: Promise<void> | null = null
+  let probed = false
+
+  function login(): ReturnType<NonNullable<AgentAdapter['login']>> {
+    return detectVendorLogin('claude', { env, run: options.run, command: resolveBinary(env)?.path })
+  }
+
+  function processOptions(): Options {
+    const binary = resolveBinary(env)
+    if (!binary) {
+      throw new Error(INSTALL_HINT)
+    }
+    return {
+      // A turn ends with its result, so work must not outlive it in the background.
+      env: { ...envForVendor('claude', env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' },
+      ...(binary.source === 'path' ? { pathToClaudeCodeExecutable: binary.path } : {})
+    }
+  }
+
+  /** Opens Claude without a prompt, so nothing is sent to a model, and records what it says it supports. */
+  async function probe(): Promise<void> {
+    const sdk = await loadSdk()
+    const input = createPromptInput()
+    const query = sdk.query({
+      prompt: input,
+      options: {
+        ...processOptions(),
+        cwd: tmpdir(),
+        settingSources: ['user'],
+        settings: { disableAllHooks: true },
+        settingsDelivery: 'argv',
+        strictMcpConfig: true,
+        persistSession: false,
+        permissionMode: 'default',
+        allowDangerouslySkipPermissions: true,
+        canUseTool: async () => ({ behavior: 'deny', message: 'This session only reads capabilities.' })
+      }
+    })
+    try {
+      capabilities = await withTimeout(
+        readCapabilities(sdk, query),
+        PROBE_TIMEOUT_MS,
+        'Claude did not report its capabilities in time.'
+      )
+    } finally {
+      input.end()
+      query.close()
+    }
+  }
+
+  async function accepts(query: Query, mode: ClaudePermissionMode): Promise<boolean> {
+    try {
+      return (await query.setPermissionMode(mode))?.mode === mode
+    } catch {
+      return false
+    }
+  }
+
+  async function readCapabilities(sdk: ClaudeSdk, query: Query): Promise<AdapterCapabilities> {
+    const declared = await query.initializationResult()
+    const permissionModes: PermissionMode[] = []
+    for (const mode of PERMISSION_MODES) {
+      if (await accepts(query, CLAUDE_MODES[mode])) {
+        permissionModes.push(mode)
+      }
+    }
+    const streams = typeof query.streamInput === 'function'
+    return {
+      permissionModes,
+      models: declared.models.map((model) => {
+        const efforts = model.supportsEffort ? model.supportedEffortLevels?.filter(isAdapterEffort) : undefined
+        return { id: model.value, label: model.displayName, ...(efforts?.length ? { efforts } : {}) }
+      }),
+      steer: streams,
+      attachments: streams,
+      rewind: typeof query.rewindFiles === 'function',
+      questions: sdk.BUILTIN_TOOL_NAMES.includes('AskUserQuestion'),
+      resume: true,
+      compact: declared.commands.some((command) => command.name === 'compact'),
+      plans: sdk.BUILTIN_TOOL_NAMES.includes('ExitPlanMode') && (await accepts(query, 'plan')),
+      subagents: declared.agents.length > 0,
+      mcpServers: typeof query.setMcpServers === 'function'
+    }
+  }
+
+  function prepare({ refresh }: { refresh: boolean }): Promise<void> {
+    if (probing) {
+      return probing
+    }
+    if (probed && !refresh) {
+      return Promise.resolve()
+    }
+    probing = probe()
+      .then(
+        () => {
+          probed = true
+        },
+        (error: unknown) => {
+          probed = false
+          capabilities = EMPTY_CAPABILITIES
+          throw error
+        }
+      )
+      .finally(() => {
+        probing = null
+      })
+    return probing
+  }
+
+  async function runTurn(
+    context: AdapterSessionContext,
+    conversation: Conversation,
+    compacting = false
+  ): Promise<AdapterSessionHandle> {
+    const { sessionId, emit } = context
+    if (context.plan && context.permissionMode === 'full-access') {
+      // Claude does not hold back edits while planning once full access is unlocked.
+      throw new Error('Choose a permission mode other than full access to plan first.')
+    }
+    const checkpointId = randomUUID()
+    const first = userMessage(context.prompt, context.attachments ?? [], checkpointId)
+    if ((await login()).state === 'missing') {
+      throw new Error(VENDOR_LOGIN_HINTS.claude)
+    }
+    const sdk = await loadSdk()
+
+    const targetMode = CLAUDE_MODES[context.permissionMode]
+    const openingMode = context.plan ? 'plan' : targetMode
+    const append = extraInstructions(context.instructions)
+    const input = createPromptInput()
+    const unanswered = new Set<string>()
+    const subagents = new Map<string, string>()
+    const opensConversation = conversation.claudeSessionId === null
+    const keep = conversation.resumeAt ?? conversation.lastEntry
+    let pending: Ask | null = null
+    let asking: Promise<unknown> = Promise.resolve()
+    let cancelled = false
+    let ended = false
+    let cancelTimer: ReturnType<typeof setTimeout> | undefined
+    let modeChecked = false
+    let checkpointed = false
+    let streamedText = false
+    let failure: string | null = null
+
+    /** Shows one request at a time and waits for the user. Resolves null when nobody can answer any more. */
+    function ask(signal: AbortSignal, show: (requestId: string) => void): Promise<string | null> {
+      const answer = asking.then(
+        () =>
+          new Promise<string | null>((resolve) => {
+            if (cancelled || ended || signal.aborted) {
+              resolve(null)
+              return
+            }
+            const requestId = randomUUID()
+            const abort = (): void => settle(null)
+            const settle = (value: string | null): void => {
+              signal.removeEventListener('abort', abort)
+              if (pending?.requestId === requestId) {
+                pending = null
+              }
+              resolve(value)
+            }
+            pending = { requestId, settle }
+            signal.addEventListener('abort', abort, { once: true })
+            show(requestId)
+          })
+      )
+      asking = answer
+      return answer
+    }
+
+    function unansweredResult(): PermissionResult {
+      return { behavior: 'deny', message: 'The request was cancelled.', interrupt: cancelled }
+    }
+
+    async function askQuestions(
+      toolInput: Record<string, unknown>,
+      signal: AbortSignal
+    ): Promise<PermissionResult> {
+      const answers: Record<string, string> = {}
+      for (const entry of readQuestions(toolInput)) {
+        const answer = await ask(signal, (requestId) =>
+          emit({
+            type: 'question',
+            sessionId,
+            requestId,
+            prompt: entry.question,
+            options: entry.options,
+            multiSelect: entry.multiSelect
+          })
+        )
+        if (answer === null) {
+          return unansweredResult()
+        }
+        answers[entry.question] = answer
+      }
+      return { behavior: 'allow', updatedInput: { ...toolInput, answers } }
+    }
+
+    const canUseTool: CanUseTool = async (tool, toolInput, request) => {
+      if (tool === 'AskUserQuestion') {
+        return askQuestions(toolInput, request.signal)
+      }
+      const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
+      const decision = await ask(request.signal, (requestId) => {
+        if (plan !== null) {
+          emit({ type: 'plan', sessionId, plan })
+        }
+        emit({
+          type: 'permission',
+          sessionId,
+          requestId,
+          tool,
+          detail: plan ?? permissionDetail(toolInput, request)
+        })
+      })
+      if (decision === null) {
+        return unansweredResult()
+      }
+      if (decision !== 'allow') {
+        return {
+          behavior: 'deny',
+          message: 'The user denied this request.',
+          decisionClassification: 'user_reject'
+        }
+      }
+      return {
+        behavior: 'allow',
+        updatedInput: toolInput,
+        decisionClassification: 'user_temporary',
+        ...(tool === 'ExitPlanMode'
+          ? { updatedPermissions: [{ type: 'setMode', mode: targetMode, destination: 'session' }] }
+          : {})
+      }
+    }
+
+    const query = sdk.query({
+      prompt: input,
+      options: {
+        ...processOptions(),
+        cwd: context.cwd,
+        settingSources: SETTING_SOURCES,
+        systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
+        permissionMode: openingMode,
+        ...(targetMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
+        canUseTool,
+        askWhenAutoModeCannotCheck: true,
+        includePartialMessages: true,
+        enableFileCheckpointing: true,
+        extraArgs: { 'replay-user-messages': null },
+        ...(context.model ? { model: context.model } : {}),
+        ...(context.effort ? { effort: context.effort } : {}),
+        ...(context.mcpServers ? { mcpServers: context.mcpServers } : {}),
+        ...(conversation.claudeSessionId ? { resume: conversation.claudeSessionId } : {}),
+        ...(conversation.claudeSessionId && conversation.resumeAt
+          ? { resumeSessionAt: conversation.resumeAt }
+          : {})
+      }
+    })
+
+    function send(message: SDKUserMessage): void {
+      if (message.uuid) {
+        unanswered.add(message.uuid)
+      }
+      input.push(message)
+    }
+
+    function finish(error: string | null): void {
+      if (ended) {
+        return
+      }
+      ended = true
+      clearTimeout(cancelTimer)
+      pending?.settle(null)
+      input.end()
+      query.close()
+      for (const [subagentId, description] of subagents) {
+        emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
+      }
+      if (cancelled) {
+        emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
+      } else if (error !== null) {
+        emit({ type: 'session.ended', sessionId, reason: 'error', error })
+      } else {
+        emit({ type: 'session.ended', sessionId, reason: 'completed' })
+      }
+    }
+
+    function endSubagent(subagentId: string, status: AdapterSubagentStatus): void {
+      const description = subagents.get(subagentId)
+      if (description !== undefined) {
+        subagents.delete(subagentId)
+        emit({ type: 'subagent', sessionId, subagentId, status, description })
+      }
+    }
+
+    function onSystemMessage(message: Extract<SDKMessage, { type: 'system' }>): void {
+      if (message.subtype === 'init') {
+        // Claude can fall back to another mode, for example when a policy or the model rules this one out.
+        if (!modeChecked && message.permissionMode !== openingMode) {
+          finish('Claude did not accept that permission mode, so the session was stopped.')
+        }
+        modeChecked = true
+      } else if (message.subtype === 'compact_boundary') {
+        // Claude cannot return to a point before the summary.
+        conversation.checkpoints = []
+        conversation.lastEntry = null
+        emit({ type: 'compacted', sessionId, trigger: message.compact_metadata.trigger })
+      } else if (message.subtype === 'status' && message.compact_result === 'failed') {
+        failure = message.compact_error ?? 'Claude could not compact the session.'
+      } else if (message.subtype === 'task_started' && message.subagent_type) {
+        subagents.set(message.task_id, message.description)
+        emit({
+          type: 'subagent',
+          sessionId,
+          subagentId: message.task_id,
+          status: 'started',
+          description: message.description
+        })
+      } else if (message.subtype === 'task_notification') {
+        endSubagent(message.task_id, message.status)
+      } else if (message.subtype === 'task_updated') {
+        const status = message.patch.status
+        if (status === 'completed' || status === 'failed') {
+          endSubagent(message.task_id, status)
+        } else if (status === 'killed') {
+          endSubagent(message.task_id, 'stopped')
+        }
+      }
+    }
+
+    function onAssistantMessage(message: Extract<SDKMessage, { type: 'assistant' }>): void {
+      if (message.error === 'authentication_failed' || message.error === 'oauth_org_not_allowed') {
+        failure = VENDOR_LOGIN_HINTS.claude
+      }
+      for (const block of message.message.content) {
+        if (block.type === 'text' && message.parent_tool_use_id === null) {
+          // The stream already carried this text, except when Claude sends a message whole.
+          if (!streamedText && block.text) {
+            emit({ type: 'text', sessionId, text: block.text })
+          }
+          streamedText = false
+        } else if (
+          block.type === 'tool_use' &&
+          block.name !== 'AskUserQuestion' &&
+          block.name !== 'ExitPlanMode'
+        ) {
+          emit({
+            type: 'tool',
+            sessionId,
+            name: block.name,
+            target: toolTarget(block.input),
+            ...(message.agent_id ? { subagentId: message.agent_id } : {})
+          })
+        }
+      }
+    }
+
+    function onResult(message: Extract<SDKMessage, { type: 'result' }>): void {
+      for (const uuid of message.user_message_uuids ??
+        (message.user_message_uuid ? [message.user_message_uuid] : [...unanswered])) {
+        unanswered.delete(uuid)
+      }
+      if (cancelled) {
+        finish(null)
+        return
+      }
+      if (message.subtype !== 'success' || message.is_error) {
+        const reported = message.subtype === 'success' ? message.result : message.errors.join('\n')
+        finish(failure ?? (reported || 'Claude stopped with an error.'))
+        return
+      }
+      if (failure !== null) {
+        finish(failure)
+        return
+      }
+      // A message sent while this turn was ending still gets its own turn.
+      if (unanswered.size === 0 && !message.queued_turn_count) {
+        finish(null)
+      }
+    }
+
+    function onMessage(message: SDKMessage): void {
+      if (typeof message.session_id === 'string' && message.session_id) {
+        conversation.claudeSessionId = message.session_id
+      }
+      if (
+        (message.type === 'assistant' || message.type === 'user') &&
+        message.parent_tool_use_id === null &&
+        message.uuid
+      ) {
+        conversation.lastEntry = message.uuid
+        conversation.resumeAt = null
+      }
+      if (message.type === 'system') {
+        onSystemMessage(message)
+      } else if (message.type === 'stream_event') {
+        const event = message.event
+        if (
+          message.parent_tool_use_id === null &&
+          event.type === 'content_block_delta' &&
+          event.delta.type === 'text_delta' &&
+          event.delta.text
+        ) {
+          streamedText = true
+          emit({ type: 'text', sessionId, text: event.delta.text })
+        }
+      } else if (message.type === 'assistant') {
+        onAssistantMessage(message)
+      } else if (message.type === 'user') {
+        if (!checkpointed && !compacting && message.uuid === checkpointId && (opensConversation || keep)) {
+          checkpointed = true
+          conversation.checkpoints.push({ id: checkpointId, keep: opensConversation ? null : keep })
+          emit({ type: 'checkpoint', sessionId, checkpointId })
+        }
+      } else if (message.type === 'result') {
+        onResult(message)
+      }
+    }
+
+    async function consume(): Promise<void> {
+      try {
+        for await (const message of query) {
+          if (ended) {
+            break
+          }
+          onMessage(message)
+        }
+        finish(failure ?? 'Claude stopped before the turn finished.')
+      } catch (error) {
+        finish(failure ?? (error instanceof Error ? error.message : 'Claude stopped with an error.'))
+      }
+    }
+
+    send(first)
+    void consume()
+
+    return {
+      sessionId,
+      cwd: context.cwd,
+      answerPermission: (requestId, decision) => {
+        if (pending?.requestId === requestId) {
+          pending.settle(decision)
+        }
+      },
+      answerQuestion: (requestId, answer) => {
+        if (pending?.requestId === requestId) {
+          pending.settle(answer)
+        }
+      },
+      steer: (prompt, attachments) => {
+        send(userMessage(prompt, attachments, randomUUID(), 'next'))
+      },
+      cancel: () => {
+        if (cancelled || ended) {
+          return
+        }
+        cancelled = true
+        pending?.settle(null)
+        // Let Claude stop its tools before the session is reported as ended.
+        cancelTimer = setTimeout(() => finish(null), cancelGraceMs)
+        query.interrupt().catch(() => undefined)
+      }
+    }
+  }
+
+  function savedConversation(sessionId: string): Conversation {
+    const conversation = conversations.get(sessionId)
+    if (!conversation) {
+      throw new Error('Claude has no saved conversation for that session.')
+    }
+    return conversation
+  }
+
+  /** Restores files with the vendor's checkpoints, then drops the same turns from the conversation. */
+  async function rewind({
+    sessionId,
+    cwd,
+    checkpointId
+  }: AdapterRewindRequest): ReturnType<NonNullable<AgentAdapter['rewind']>> {
+    const conversation = savedConversation(sessionId)
+    const index = conversation.checkpoints.findIndex((entry) => entry.id === checkpointId)
+    const checkpoint = conversation.checkpoints[index]
+    if (!checkpoint || !conversation.claudeSessionId) {
+      throw new Error('That checkpoint is no longer available.')
+    }
+    const sdk = await loadSdk()
+    const input = createPromptInput()
+    const query = sdk.query({
+      prompt: input,
+      options: {
+        ...processOptions(),
+        cwd,
+        settingSources: SETTING_SOURCES,
+        permissionMode: 'default',
+        enableFileCheckpointing: true,
+        resume: conversation.claudeSessionId,
+        canUseTool: async () => ({ behavior: 'deny', message: 'This session only restores files.' })
+      }
+    })
+    try {
+      const restore = async (): Promise<{ changed: string[]; skipped: number }> => {
+        const preview = await query.rewindFiles(checkpointId, { dryRun: true })
+        const result = preview.canRewind ? await query.rewindFiles(checkpointId) : preview
+        if (!result.canRewind) {
+          throw new Error(result.error ?? 'Claude could not restore the files.')
+        }
+        return {
+          changed: result.filesChanged ?? preview.filesChanged ?? [],
+          skipped: result.skippedLinks ?? 0
+        }
+      }
+      const restored = await withTimeout(
+        restore(),
+        PROBE_TIMEOUT_MS,
+        'Claude did not restore the files in time.'
+      )
+      conversation.checkpoints.splice(index)
+      conversation.resumeAt = checkpoint.keep
+      conversation.lastEntry = checkpoint.keep
+      if (checkpoint.keep === null) {
+        conversation.claudeSessionId = null
+      }
+      return restored
+    } finally {
+      input.end()
+      query.close()
+    }
+  }
+
+  return {
+    provider: 'claude',
+    capabilities: () => capabilities,
+    prepare,
+    login,
+    start: (context) => {
+      const conversation: Conversation = {
+        claudeSessionId: null,
+        resumeAt: null,
+        lastEntry: null,
+        checkpoints: []
+      }
+      conversations.set(context.sessionId, conversation)
+      return runTurn(context, conversation)
+    },
+    resume: async (context) => runTurn(context, savedConversation(context.sessionId)),
+    compact: async (context) => runTurn(context, savedConversation(context.sessionId), true),
+    rewind
+  }
+}

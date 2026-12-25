@@ -1,0 +1,114 @@
+import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { AdapterAttachment, InstructionFile } from '../../shared/adapters'
+
+type UserContent = Exclude<SDKUserMessage['message']['content'], string>
+type UserBlock = UserContent[number]
+
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
+
+export type PromptInput = AsyncIterable<SDKUserMessage> & {
+  push: (message: SDKUserMessage) => void
+  end: () => void
+}
+
+/** A prompt stream that stays open, so the host can steer and answer while Claude works. */
+export function createPromptInput(): PromptInput {
+  const queued: SDKUserMessage[] = []
+  let wake: (() => void) | null = null
+  let ended = false
+
+  function notify(): void {
+    wake?.()
+    wake = null
+  }
+
+  return {
+    push: (message) => {
+      if (!ended) {
+        queued.push(message)
+        notify()
+      }
+    },
+    end: () => {
+      ended = true
+      notify()
+    },
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        const next = queued.shift()
+        if (next) {
+          yield next
+        } else if (ended) {
+          return
+        } else {
+          await new Promise<void>((resolve) => {
+            wake = resolve
+          })
+        }
+      }
+    }
+  }
+}
+
+function attachmentBlock(attachment: AdapterAttachment): UserBlock {
+  const image = IMAGE_TYPES.find((type) => type === attachment.mediaType)
+  if (image) {
+    return { type: 'image', source: { type: 'base64', media_type: image, data: attachment.data } }
+  }
+  if (attachment.mediaType === 'application/pdf') {
+    return {
+      type: 'document',
+      title: attachment.name,
+      source: { type: 'base64', media_type: 'application/pdf', data: attachment.data }
+    }
+  }
+  if (attachment.mediaType.startsWith('text/') || attachment.mediaType === 'application/json') {
+    return {
+      type: 'document',
+      title: attachment.name,
+      source: {
+        type: 'text',
+        media_type: 'text/plain',
+        data: Buffer.from(attachment.data, 'base64').toString('utf8')
+      }
+    }
+  }
+  throw new Error(`Claude cannot read ${attachment.name}. Attach an image, a PDF, or a text file.`)
+}
+
+export function userMessage(
+  prompt: string,
+  attachments: AdapterAttachment[],
+  uuid: NonNullable<SDKUserMessage['uuid']>,
+  priority?: SDKUserMessage['priority']
+): SDKUserMessage {
+  return {
+    type: 'user',
+    uuid,
+    parent_tool_use_id: null,
+    ...(priority ? { priority } : {}),
+    message: {
+      role: 'user',
+      content:
+        attachments.length === 0
+          ? prompt
+          : [...attachments.map(attachmentBlock), { type: 'text', text: prompt }]
+    }
+  }
+}
+
+/** Claude reads CLAUDE.md and .claude/rules itself. This carries the other project instruction files. */
+export function extraInstructions(files: InstructionFile[]): string | undefined {
+  const native = files.find((file) => file.path === 'CLAUDE.md')?.text ?? ''
+  const extra = files.filter(
+    (file) =>
+      file.path !== 'CLAUDE.md' &&
+      !file.path.startsWith('.claude/') &&
+      !native.includes(`@${file.path}`) &&
+      !native.includes(`@./${file.path}`)
+  )
+  if (extra.length === 0) {
+    return undefined
+  }
+  return ['Project instruction files:', ...extra.map((file) => `# ${file.path}\n\n${file.text}`)].join('\n\n')
+}

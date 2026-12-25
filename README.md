@@ -35,6 +35,15 @@ The app opens a graphite Carbonide window. The host heartbeat appears in the sta
 
 An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. The open project, map, and briefs stay unchanged until you accept or discard. Accept copies the isolated files onto the open project. Ignored files created by the run stay out of that copy. Discard removes the isolated copy. Carbonide does not commit.
 
+### Claude
+
+The host drives Claude through `@anthropic-ai/claude-agent-sdk`. There is no chat screen for it yet.
+
+- **Binary.** The SDK runs the binary from its own platform package. If that package is missing, Carbonide passes the `claude` on your `PATH` to the SDK as `pathToClaudeCodeExecutable`. On Windows that must be `claude.exe`, because the SDK cannot start an npm `.cmd` shim.
+- **Login.** Carbonide has no Claude sign-in. Set `ANTHROPIC_API_KEY`, or sign in with the vendor tool. Carbonide asks `claude auth status` and never reads a credential file.
+- **Project settings.** A session loads the user, project, and local settings, so the project's `CLAUDE.md`, skills, hooks, and permission rules apply. Other instruction files, such as `AGENTS.md`, are added to the system prompt.
+- **Rewind.** Rewinding restores files that Claude edited with its file tools and drops the later turns from the conversation. It does not undo shell commands or most subagent edits, and it cannot go back past a compaction.
+
 The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 ## Scripts
