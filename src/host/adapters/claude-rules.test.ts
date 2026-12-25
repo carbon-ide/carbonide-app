@@ -1,5 +1,18 @@
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { rulePath } from './claude-rules'
+import { projectRestrictions, rulePath } from './claude-rules'
+
+function folder(): string {
+  return realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-rules-')))
+}
+
+function writeRules(root: string, file: string, permissions: Record<string, string[]>, prefix = ''): void {
+  const path = join(root, '.claude', file)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, prefix + JSON.stringify({ permissions }))
+}
 
 describe('rulePath', () => {
   it('starts at the filesystem root and escapes pattern characters', () => {
@@ -11,5 +24,38 @@ describe('rulePath', () => {
   it('turns a Windows path into the form Claude matches', () => {
     expect(rulePath('C:\\Users\\me\\app', 'win32')).toBe('//c/Users/me/app')
     expect(rulePath('d:\\work\\[app]', 'win32')).toBe('//d/work/\\[app\\]')
+  })
+})
+
+describe('projectRestrictions', () => {
+  it('reads a settings file that starts with a byte order mark', () => {
+    const cwd = folder()
+    writeRules(cwd, 'settings.json', { deny: ['Bash(git push *)'] }, '\uFEFF')
+    expect(projectRestrictions(cwd)).toEqual({ rules: { deny: ['Bash(git push *)'] }, unusable: [] })
+  })
+
+  it('follows a linked settings folder inside the repository, and reports one that leaves it', () => {
+    const root = folder()
+    mkdirSync(join(root, '.git'))
+    writeRules(root, 'settings.json', { deny: ['Bash(git push *)'] })
+    const inside = join(root, 'apps/web')
+    mkdirSync(inside, { recursive: true })
+    symlinkSync(join(root, '.claude'), join(inside, '.claude'), 'junction')
+    expect(projectRestrictions(inside)).toEqual({ rules: { deny: ['Bash(git push *)'] }, unusable: [] })
+
+    const outside = folder()
+    symlinkSync(join(root, '.claude'), join(outside, '.claude'), 'junction')
+    expect(projectRestrictions(outside)).toEqual({
+      rules: {},
+      unusable: [join(outside, '.claude/settings.json')]
+    })
+  })
+
+  it('does not report settings files that are missing or empty', () => {
+    const cwd = folder()
+    expect(projectRestrictions(cwd)).toEqual({ rules: {}, unusable: [] })
+    mkdirSync(join(cwd, '.claude'))
+    writeFileSync(join(cwd, '.claude/settings.json'), '')
+    expect(projectRestrictions(cwd)).toEqual({ rules: {}, unusable: [] })
   })
 })

@@ -57,6 +57,8 @@ describe('adapter shared types', () => {
       })
     ).toBe(true)
     expect(isAdapterEvent({ type: 'text', sessionId: 's1' })).toBe(false)
+    expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'A file was skipped.' })).toBe(true)
+    expect(isAdapterEvent({ type: 'warning', sessionId: 's1' })).toBe(false)
   })
 
   it('checks the optional parts of a start request', () => {

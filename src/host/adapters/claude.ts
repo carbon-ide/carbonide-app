@@ -277,11 +277,20 @@ export function createClaudeAdapter(
     const targetMode = CLAUDE_MODES[context.permissionMode]
     const openingMode = context.plan ? 'plan' : targetMode
     const append = extraInstructions(context.instructions, context.trustProject === true)
-    const restrictions = context.trustProject ? {} : projectRestrictions(context.cwd)
+    const { rules, unusable } = context.trustProject
+      ? { rules: {}, unusable: [] }
+      : projectRestrictions(context.cwd)
+    for (const file of unusable) {
+      emit({
+        type: 'warning',
+        sessionId,
+        message: `${file} could not be read, so its deny and ask rules do not apply to this session.`
+      })
+    }
     const settings: Exclude<Options['settings'], string | undefined> = {
       // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
       ...(context.permissionMode === 'auto' ? {} : { useAutoModeDuringPlan: false }),
-      ...(restrictions.deny || restrictions.ask ? { permissions: restrictions } : {})
+      ...(Object.keys(rules).length > 0 ? { permissions: rules } : {})
     }
     const input = createPromptInput()
     const unanswered = new Set<string>()

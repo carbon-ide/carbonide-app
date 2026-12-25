@@ -467,6 +467,8 @@ describe('createClaudeAdapter', () => {
     writeFileSync(join(cwd, '.claude/settings.json'), '{ not json')
     writeFileSync(join(cwd, '.claude/settings.local.json'), 'null')
     await start({ cwd })
+    expect((await waitFor('warning')).message).toContain(join('.claude', 'settings.json'))
+    expect((await waitFor('warning', 2)).message).toContain(join('.claude', 'settings.local.json'))
     expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
     expect(calls.at(-1)?.settings).toEqual({ useAutoModeDuringPlan: false })
   })

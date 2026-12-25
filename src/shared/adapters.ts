@@ -109,6 +109,8 @@ export type PermissionDecision = 'allow' | 'deny'
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
   | { type: 'text'; sessionId: string; text: string }
+  /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
+  | { type: 'warning'; sessionId: string; message: string }
   | { type: 'tool'; sessionId: string; name: string; target: string | null; subagentId?: string }
   | {
       type: 'permission'
@@ -316,6 +318,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   }
   if (event.type === 'text') {
     return typeof event.text === 'string'
+  }
+  if (event.type === 'warning') {
+    return typeof event.message === 'string'
   }
   if (event.type === 'tool') {
     return (
