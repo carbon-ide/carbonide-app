@@ -1526,7 +1526,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       record.accept = readAcceptState(runDirFor(runsDir, record))
       if (!record.settled && isAccepting(record) && finishAccept(acceptRun(record), record.accept, false).ok) {
-        markSettled(record, 'accepted')
+        // When this cannot be saved, the run stays listed as an Accept that is not finished.
+        markAccepted(record, record.accept)
       }
       if (record.settled) {
         runs.set(record.id, record)
@@ -1622,18 +1623,32 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return toSnapshot(record, backupRootFor(record), copiesLeft.has(record.id))
   }
 
-  /** The saved state decides what the next launch does, so it is written before anything is removed. */
-  function markSettled(record: RunRecord, settled: 'accepted' | 'discarded'): void {
+  /**
+   * The saved state decides what the next launch does, so it is written before anything is removed. Returns why it could
+   * not be saved. The run is then not settled, and the caller must keep all of it so the user can try again.
+   */
+  function markSettled(record: RunRecord, settled: 'accepted' | 'discarded'): string | null {
+    const before = record.settled
     record.settled = settled
     try {
       persist(record)
-    } catch {
-      try {
-        rmSync(join(runDirFor(runsDir, record), META_NAME), { force: true })
-      } catch {
-        // Continue with cleanup even if the record cannot be removed yet.
-      }
+      return null
+    } catch (error) {
+      record.settled = before
+      const reason = error instanceof Error ? error.message : 'The run record could not be written'
+      return reason.endsWith('.') ? reason : `${reason}.`
     }
+  }
+
+  function markAccepted(record: RunRecord, state: AcceptState): string | null {
+    const failed = markSettled(record, 'accepted')
+    if (failed === null) {
+      return null
+    }
+    // The run list shows this instead of the problem of an earlier try.
+    state.left = []
+    state.problem = `The edits were applied, but the run could not be saved as accepted: ${failed}`
+    return state.problem
   }
 
   /** Removes the isolated copy. An accepted run with backups stays listed until the user dismisses it. */
@@ -1641,6 +1656,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     // This stays set when anything below throws.
     copiesLeft.add(record.id)
     if (record.settled === 'discarded') {
+      if (record.accept) {
+        // A leftover temporary file shows that its project file was not written, so it stays until the run is settled.
+        removeTemps(acceptRun(record), record.accept)
+      }
       const backups = backupRootFor(record)
       if (existsSync(backups) && canonicalPath(backups) === backups) {
         rmSync(backups, { recursive: true, force: true })
@@ -1727,7 +1746,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         error: `The edits could not all be applied: ${finished.error} ${unfinishedText(state)}${tellBackups(record)}`
       }
     }
-    markSettled(record, 'accepted')
+    const failed = markAccepted(record, state)
+    if (failed !== null) {
+      return { ok: false, error: `${failed} ${unfinishedText(state)}${tellBackups(record)}` }
+    }
     try {
       removeSettled(record)
     } catch (error) {
@@ -1998,16 +2020,19 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!isInside(runDirFor(runsDir, record), record.cwd)) {
         return { ok: false, error: 'That agent run record is not valid.' }
       }
-      if (record.settled !== 'accepted') {
-        // A run that is already discarded has no backups left to ask about.
-        const untold = record.settled === null ? tellBackups(record) : ''
+      // A run that is already discarded has no backups left to ask about.
+      if (record.settled === null) {
+        const untold = tellBackups(record)
         if (untold) {
           return { ok: false, error: `This run was not discarded yet.${untold} Discard again to delete them.` }
         }
-        if (record.accept) {
-          removeTemps(acceptRun(record), record.accept)
+        const failed = markSettled(record, 'discarded')
+        if (failed !== null) {
+          return {
+            ok: false,
+            error: `This run was not discarded, because that could not be saved: ${failed} Discard again to retry.`
+          }
         }
-        markSettled(record, 'discarded')
       }
       try {
         removeSettled(record, true)

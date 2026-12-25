@@ -547,6 +547,92 @@ describe('an interrupted accept', () => {
     expect(existsSync(run.cwd)).toBe(false)
   })
 
+  /** Fails every save of the run record, and also its removal. */
+  function failRecord(run: StartedRun): void {
+    const recordPath = join(run.runsDir, run.id, 'run.json')
+    disk.before = (path) => {
+      if (path.startsWith(recordPath)) {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    }
+  }
+
+  it.each(['Accept', 'launch'])('keeps an applied run that cannot be saved as accepted, until the next %s', (next) => {
+    const run = prepare()
+    // The message of this first failure must not stay in the list.
+    failAt(run, 'app/same.txt')
+    const recordPath = join(run.runsDir, run.id, 'run.json')
+    const saved = readFileSync(recordPath, 'utf8')
+    failRecord(run)
+    const failed = run.host.accept(run.id, run.project)
+    const relaunched = createAgentRunHost({ runsDir: run.runsDir })
+    disk.before = null
+
+    const error = failed.ok ? '' : failed.error
+    expect(error).toContain('The edits were applied, but the run could not be saved as accepted: ENOSPC')
+    expect(error).toContain('Accept again to finish')
+    expect(error).toContain('logo.png')
+    for (const host of [run.host, relaunched]) {
+      expect(host.list()).toMatchObject([{ settled: null, backups: ['app/same.txt', 'gone.txt', 'logo.png'] }])
+      expect(host.list()[0]?.warning).toContain('could not be saved as accepted')
+      expect(host.list()[0]?.warning).not.toContain('Still to apply')
+    }
+    expect(readFileSync(recordPath, 'utf8')).toBe(saved)
+    expect(existsSync(run.cwd)).toBe(true)
+    expect(readTree(run.project)).toEqual(FINISHED)
+
+    let host = run.host
+    if (next === 'Accept') {
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    } else {
+      host = createAgentRunHost({ runsDir: run.runsDir })
+    }
+    expect(host.list()).toMatchObject([{ settled: 'accepted', copyLeft: false }])
+    expect(readTree(run.project)).toEqual(FINISHED)
+    expect(backupsOf(run).sort()).toEqual(REPLACED)
+  })
+
+  it('keeps the run and its backups when it cannot be saved as discarded', () => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    const kept = readTree(join(run.runsDir, run.id))
+    const backups = backupsOf(run)
+    failRecord(run)
+    const failed = run.host.discard(run.id)
+    disk.before = null
+    expect(failed.ok ? '' : failed.error).toContain('This run was not discarded, because that could not be saved: ENOSPC')
+    expect(run.host.list()).toMatchObject([{ settled: null, copyLeft: false }])
+    expect(readTree(join(run.runsDir, run.id))).toEqual(kept)
+    expect(backups).not.toEqual([])
+    expect(backupsOf(run)).toEqual(backups)
+
+    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('removes a leftover temporary file from the project only after the discard is saved', () => {
+    const project = newProject({ 'a.txt': 'a\nb\n' })
+    const run = startRun(project)
+    writeFileSync(join(run.cwd, 'a.txt'), 'a\nagent\nb\n')
+    stopRun(run)
+    stopAround(run, join(project, 'a.txt'), 'before')
+    const stopped = readTree(project)
+    expect(Object.keys(stopped).some((path) => path.startsWith('.carbonide-accept-'))).toBe(true)
+    // Finishing fails at once, so the temporary file is still there when the run is discarded.
+    disk.before = () => {
+      throw new Error('ENOSPC')
+    }
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    disk.before = null
+    failRecord(run)
+    expect(host.discard(run.id).ok).toBe(false)
+    disk.before = null
+    expect(readTree(project)).toEqual(stopped)
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'a\nb\n' })
+  })
+
   it('keeps the original files of an accept that an older version did not finish', () => {
     const run = prepare()
     const recordPath = join(run.runsDir, run.id, 'run.json')
