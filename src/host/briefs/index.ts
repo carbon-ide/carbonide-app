@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { groupHasFiles } from '../compilers/next/groups'
-import { inventory, isCode, type Inventory } from '../graph/discover'
+import { inventory, isCode, isStyle, type Inventory } from '../graph/discover'
 import {
   HASH_TEXT_LIMIT,
   HASH_TURN_MS,
@@ -667,9 +667,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       }
       // A stylesheet or MDX file is only in the graph while something imports it, so one that stays out of
       // it is normal. Only the same text counts, and only files of the same kind are read for it.
-      const extension = extensionOf(target.path)
       return files.some((path) => {
-        if (graph.files.has(path) || extensionOf(path) !== extension) {
+        if (graph.files.has(path) || !isSameKind(path, target.path)) {
           return false
         }
         const source = readSource(path)
@@ -1021,6 +1020,11 @@ function versionKey(path: string, id: string): string {
 
 function extensionOf(path: string): string {
   return path.slice(path.lastIndexOf('.'))
+}
+
+/** A stylesheet can change its extension, such as from `.css` to `.scss`, and still have the same text. */
+function isSameKind(left: string, right: string): boolean {
+  return extensionOf(left) === extensionOf(right) || (isStyle(left) && isStyle(right))
 }
 
 function sameCode(old: SourceFileHashes, current: SourceFileHashes, symbol: string | null): boolean {
