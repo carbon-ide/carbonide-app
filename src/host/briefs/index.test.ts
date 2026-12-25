@@ -228,6 +228,16 @@ describe('marking briefs', () => {
     })
   }
 
+  it('finds the old version of a file whose line endings changed together with its code', async () => {
+    const root = makeProject({ [GREET_PATH]: GREET.replaceAll('\n', '\r\n') })
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, GREET_PATH, CHANGED)
+    commitAll(root)
+    const index = await open(root)
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'current'])
+  })
+
   it('marks the whole file when the old version was never committed or there is no git', async () => {
     const plain = makeProject()
     const repository = makeProject()

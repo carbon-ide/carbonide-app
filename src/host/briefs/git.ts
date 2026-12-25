@@ -270,20 +270,20 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   }
 }
 
-/** Reads blobs by id or by another name git knows, such as `HEAD:./path`. Names without a blob are left out. */
+/** Reads blobs by id. Ids without a blob are left out. */
 async function readBlobs(
   root: string,
-  names: readonly string[]
+  ids: readonly string[]
 ): Promise<{ blobs: Map<string, Buffer>; complete: boolean }> {
   const blobs = new Map<string, Buffer>()
-  const list = [...new Set(names)].filter((name) => !name.includes('\n'))
+  const list = [...new Set(ids)]
   if (list.length === 0) {
     return { blobs, complete: true }
   }
   const { code, output } = await runGit(root, ['cat-file', '--batch'], `${list.join('\n')}\n`)
   let offset = 0
-  // Git answers in the order of the names, with one line and then the content if there is any.
-  for (const name of list) {
+  // Git answers in the order of the ids, with one line and then the content if there is any.
+  for (const id of list) {
     const end = output.indexOf(0x0a, offset)
     if (end < 0) {
       break
@@ -295,7 +295,7 @@ async function readBlobs(
     }
     const length = Number(header[2])
     if (header[1] === 'blob' && offset + length <= output.length) {
-      blobs.set(name, output.subarray(offset, offset + length))
+      blobs.set(id, output.subarray(offset, offset + length))
     }
     offset += length + 1
   }
@@ -314,16 +314,8 @@ async function findStoredDifferently(
   timeoutMs: number
 ): Promise<{ found: Map<string, string>; complete: boolean }> {
   const found = new Map<string, string>()
-  let paths = [...new Set(versions.map(({ path }) => path))]
-  if (head.length === 40) {
-    const names = new Map(paths.map((path) => [path, `${head}:./${path}`]))
-    const now = await readBlobs(root, [...names.values()])
-    if (!now.complete) {
-      return { found, complete: false }
-    }
-    // A file that is gone from this commit can have had either kind of line endings.
-    paths = paths.filter((path) => now.blobs.get(names.get(path) ?? '')?.includes('\r\n') !== false)
-  }
+  // The line endings in this commit say nothing about older ones, so no file is left out.
+  const paths = [...new Set(versions.map(({ path }) => path))]
   const ids = new Set(versions.map(({ id }) => id))
   for (let start = 0; start < paths.length; start += PATHS_PER_COMMAND) {
     const { code, output } = await runGit(
