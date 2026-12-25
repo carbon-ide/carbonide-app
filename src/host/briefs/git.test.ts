@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createGitHistory, gitHeadStamp, resolveGit } from './git'
+import { createGitHistory, findGitDir, gitHeadStamp, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -16,6 +16,18 @@ describe('finding git', () => {
     expect(resolveGit({ Path: tools }, 'win32')).toBe(join(tools, 'git.exe'))
     expect(resolveGit({ PATH: '.;;bin' }, 'win32')).toBeNull()
     expect(resolveGit({}, 'linux')).toBe('git')
+  })
+})
+
+describe('finding the git directory', () => {
+  it('does not follow a .git file that is too large', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-git-file-'))
+    put(root, 'elsewhere/HEAD', 'ref: refs/heads/main\n')
+    put(root, '.git', 'gitdir: elsewhere\n')
+    // Git refuses this folder because it is not a whole repository, so the file is read here.
+    expect(await findGitDir(root)).toBe(join(root, 'elsewhere'))
+    put(root, '.git', `gitdir: elsewhere\n${'a'.repeat(1024 * 1024)}`)
+    expect(await findGitDir(root)).toBeNull()
   })
 })
 
@@ -50,6 +62,18 @@ describe('noticing that HEAD moved', () => {
     const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-large-'))
     put(gitDir, 'HEAD', 'ref: refs/heads/main\n')
     put(gitDir, 'refs/heads/main', 'a'.repeat(1024 * 1024 + 1))
+    expect(gitHeadStamp(gitDir)).toMatch(/\|$/)
+  })
+
+  it('does not read a file that is too large through a symlinked folder', () => {
+    const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-linked-'))
+    const elsewhere = mkdtempSync(join(tmpdir(), 'carbonide-elsewhere-'))
+    put(gitDir, 'refs/heads/other', '')
+    symlinkSync(elsewhere, join(gitDir, 'refs/heads/x'), 'junction')
+    put(gitDir, 'HEAD', 'ref: refs/heads/x/main\n')
+    put(elsewhere, 'main', 'a'.repeat(1024 * 1024))
+    expect(gitHeadStamp(gitDir)).toMatch(/\|a+$/)
+    put(elsewhere, 'main', 'a'.repeat(1024 * 1024 + 1))
     expect(gitHeadStamp(gitDir)).toMatch(/\|$/)
   })
 

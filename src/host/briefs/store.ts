@@ -8,7 +8,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
+  readSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -27,6 +27,7 @@ import {
 } from './format'
 
 const MAX_FILE_BYTES =1024 * 1024
+const READ_CHUNK_BYTES = 64 * 1024
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 
 export type StoredDoc = { target: BriefTarget; doc: BriefDoc }
@@ -210,11 +211,11 @@ export function readSmallFile(full: string): { ok: true; text: string | null } |
       return { ok: false, error: 'is a symlink' }
     }
     fd = openSync(full, READ_FLAGS)
-    const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
-      return { ok: false, error: stat.isFile() ? 'is too large' : 'is not a file' }
+    if (!fstatSync(fd).isFile()) {
+      return { ok: false, error: 'is not a file' }
     }
-    return { ok: true, text: readFileSync(fd, 'utf8') }
+    const text = readBounded(fd)
+    return text === null ? { ok: false, error: 'is too large' } : { ok: true, text }
   } catch (error) {
     return isMissing(error) ? { ok: true, text: null } : { ok: false, error: 'could not be read' }
   } finally {
@@ -222,6 +223,22 @@ export function readSmallFile(full: string): { ok: true; text: string | null } |
       closeSync(fd)
     }
   }
+}
+
+/** Null when there is more than the limit. The reported size is not used, as files in `/proc` can report 0. */
+function readBounded(fd: number): string | null {
+  const chunks: Buffer[] = []
+  let total = 0
+  while (total <= MAX_FILE_BYTES) {
+    const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, MAX_FILE_BYTES + 1 - total))
+    const bytes = readSync(fd, chunk, 0, chunk.length, null)
+    if (bytes === 0) {
+      return Buffer.concat(chunks).toString('utf8')
+    }
+    chunks.push(chunk.subarray(0, bytes))
+    total += bytes
+  }
+  return null
 }
 
 type FolderCheck =

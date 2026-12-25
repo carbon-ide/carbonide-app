@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR, fileInputHash } from './format'
@@ -122,7 +122,8 @@ function findGitDirOnDisk(root: string): string | null {
   for (let folder = root; ; folder = dirname(folder)) {
     const entry = join(folder, '.git')
     try {
-      const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readFileSync(entry, 'utf8')) : null
+      // Git follows a `.git` that is a symlink, but the helper refuses one, so it gets the real path.
+      const link = statSync(entry).isFile() ? /^gitdir: (.+)/.exec(readText(realpathSync(entry))) : null
       const gitDir = link?.[1] ? resolvePath(folder, link[1].trim()) : entry
       if (existsSync(join(gitDir, 'HEAD'))) {
         return gitDir
