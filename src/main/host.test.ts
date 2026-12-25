@@ -536,6 +536,18 @@ describe('createHostRuntime', () => {
         { ok: false, error: expect.stringContaining('The edits were applied, but the isolated copy') }
       ],
       ['accept', [{ id: 'run-1', settled: null }], [], { ok: false, error: expect.stringContaining('choose Accept again') }],
+      [
+        'accept',
+        [{ id: 'run-1', settled: null, acceptUnreadable: true }],
+        [],
+        { ok: false, error: expect.stringMatching(/saved state of the Accept cannot be read(?!.*Accept again)/) }
+      ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: null, acceptUnreadable: true }],
+        [],
+        { ok: false, error: expect.stringContaining('choose Discard again') }
+      ],
       ['discard', [], [], { ok: true, run: null }],
       ['discard', [], null, { ok: false, error: expect.stringContaining('not known if the discard finished') }],
       [

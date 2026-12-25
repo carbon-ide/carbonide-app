@@ -288,6 +288,13 @@ export function createHostRuntime(options: {
             : 'Choose Remove copy to try again.'
         return { ok: false, error: `${done}, but the isolated copy could not be removed. ${retry}` }
       }
+      if (action === 'accept' && run.acceptUnreadable) {
+        return {
+          ok: false,
+          error:
+            'The host restarted before it finished this accept, and the saved state of the Accept cannot be read. The open project can have some of the edits already. The message on the run says what to do next.'
+        }
+      }
       return {
         ok: false,
         error: `The host restarted before it finished this ${action}. The run is still here, so you can choose ${action === 'accept' ? 'Accept' : 'Discard'} again.`
