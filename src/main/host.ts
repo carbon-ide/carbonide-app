@@ -25,7 +25,13 @@ import {
   type HostResponse,
   type ProjectChangedEvent
 } from '../shared/ipc'
-import type { SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from '../shared/skills'
+import {
+  SKILLS_CHECK_FAILED,
+  type SkillsHostRequest,
+  type SkillsRefusal,
+  type SkillsResult,
+  type SkillsState
+} from '../shared/skills'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -504,7 +510,7 @@ export function createHostRuntime(options: {
     },
     checkSkills: async (root) => {
       const response = await request({ id: randomUUID(), type: 'skills.check', root })
-      return response.type === 'skills.state' ? response.state : null
+      return response.type === 'skills.state' ? response.state : { error: SKILLS_CHECK_FAILED }
     },
     addSkills: (root, folder, paths) => changeSkills({ type: 'skills.add', root, folder, paths }),
     removeSkills: (root, folder) => changeSkills({ type: 'skills.remove', root, folder }),

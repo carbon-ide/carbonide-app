@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { SkillsApi, SkillsCheck, SkillsRefusal, SkillsResult } from '../../shared/skills'
+import {
+  SKILLS_CHECK_FAILED,
+  type SkillsApi,
+  type SkillsCheck,
+  type SkillsRefusal,
+  type SkillsResult
+} from '../../shared/skills'
 
 export type SkillsDialogKind = 'offer' | 'remove'
 
@@ -30,13 +36,16 @@ export function useSkills(
   const [asking, setAsking] = useState<Skills['asking']>(null)
   const shownRoot = useRef<string | null>(null)
 
-  /** Null when no project is showing, or when the answer came after the user left it. */
+  /**
+   * Null when no project is showing, or when the answer came after the user left it. The host can close the project
+   * before the window shows the next one, and that is no error either.
+   */
   const check = useCallback(async (): Promise<SkillsCheck | SkillsRefusal | null> => {
     if (!api || !root) {
       return null
     }
-    const next = (await api.check(root).catch(() => null)) ?? { error: 'The brief skills could not be checked.' }
-    if (shownRoot.current !== root) {
+    const next = await api.check(root).catch((): SkillsRefusal => ({ error: SKILLS_CHECK_FAILED }))
+    if (!next || shownRoot.current !== root) {
       return null
     }
     if (!('error' in next)) {

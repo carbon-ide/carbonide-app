@@ -107,16 +107,26 @@ describe('SkillsDialog', () => {
   })
 
   it.each([
-    ['the reason of the host', { error: 'Open the project again.' }, 'Open the project again.'],
-    ['that the check failed', null, 'The brief skills could not be checked.']
+    ['the reason of the host', () => Promise.resolve({ error: 'Open the project again.' }), 'Open the project again.'],
+    ['that the check failed', () => Promise.reject(new Error('No answer')), 'The brief skills could not be checked.']
   ])('says %s when a command cannot open its question', async (_what, answer, error) => {
-    api.check.mockResolvedValue(answer)
+    api.check.mockImplementation(answer)
     render(<Window root={ROOT} />)
     await act(async () => undefined)
     expect(fail).not.toHaveBeenCalled()
     act(() => ask('remove'))
     await waitFor(() => expect(fail).toHaveBeenCalledExactlyOnceWith(error))
     expect(report).toHaveBeenCalledExactlyOnceWith(error)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('shows no error when the host closed the project before the window left it', async () => {
+    api.check.mockResolvedValue(null)
+    render(<Window root={ROOT} />)
+    await act(async () => ask('remove'))
+    expect(api.check).toHaveBeenCalledTimes(2)
+    expect(fail).not.toHaveBeenCalled()
+    expect(report).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 

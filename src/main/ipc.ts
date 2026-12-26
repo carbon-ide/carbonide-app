@@ -14,7 +14,13 @@ import {
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
-import { isSkillPaths, type SkillsCheck, type SkillsRefusal, type SkillsResult } from '../shared/skills'
+import {
+  SKILLS_CHECK_FAILED,
+  isSkillPaths,
+  type SkillsCheck,
+  type SkillsRefusal,
+  type SkillsResult
+} from '../shared/skills'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
@@ -138,7 +144,7 @@ export function registerIpc(context: IpcContext): void {
       checkedFolders.add(state.folder)
       return { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, state.folder)) }
     } catch {
-      return null
+      return { error: SKILLS_CHECK_FAILED }
     }
   })
 

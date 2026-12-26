@@ -122,10 +122,15 @@ describe('skills IPC', () => {
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toMatchObject({ ask: false })
   })
 
+  it('gives no error for a project that is not open', async () => {
+    host.checkSkills.mockResolvedValue(null)
+    expect(await call(IPC_CHANNELS.skillsCheck, root)).toBeNull()
+  })
+
   it('returns a host failure instead of throwing, and passes on no paths that are not text', async () => {
     host.checkSkills.mockRejectedValue(new Error('Host process exited'))
     host.removeSkills.mockRejectedValue(new Error('Host process exited'))
-    expect(await call(IPC_CHANNELS.skillsCheck, root)).toBeNull()
+    expect(await call(IPC_CHANNELS.skillsCheck, root)).toEqual({ error: 'The brief skills could not be checked.' })
     expect(await call(IPC_CHANNELS.skillsRemove, root, root)).toMatchObject({ ok: false, error: expect.stringContaining('exited') })
     await call(IPC_CHANNELS.skillsAdd, root, root, [1])
     expect(host.addSkills).toHaveBeenCalledWith(root, root, [])

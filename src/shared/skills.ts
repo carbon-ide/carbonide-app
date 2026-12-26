@@ -40,8 +40,11 @@ export type SkillsState = {
   notices: string[]
 }
 
-/** Why the host did not look at the files of the open project. */
+/** Why there is no answer about the files of the open project. */
 export type SkillsRefusal = { error: string }
+
+/** The error when the host did not answer a check. */
+export const SKILLS_CHECK_FAILED = 'The brief skills could not be checked.'
 
 /** `ask` is false once the user said "Not now". */
 export type SkillsCheck = SkillsState & { ask: boolean }
@@ -50,7 +53,7 @@ export type SkillsCheck = SkillsState & { ask: boolean }
 export type SkillsResult = { ok: true; changed: string[] } | { ok: false; changed: string[]; error: string }
 
 export type SkillsApi = {
-  /** Null when that project is not open, or when the host did not answer. */
+  /** Null when that project is not open. */
   check: (root: string) => Promise<SkillsCheck | SkillsRefusal | null>
   /** Writes only the changes whose paths the user saw, and only in the `folder` the user was asked about. */
   add: (root: string, folder: string, paths: string[]) => Promise<SkillsResult>
