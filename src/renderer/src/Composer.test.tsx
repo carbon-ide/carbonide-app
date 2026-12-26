@@ -814,6 +814,22 @@ describe('the thread', () => {
     expect(within(dialog).getByRole('listitem')).toHaveTextContent('one')
   })
 
+  it('previews an HTML page in a sandbox that allows nothing', async () => {
+    const { files, user } = setup()
+    const text = '<script>parent.carbonide</script>'
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/page.html')], errors: [] })
+    files.preview.mockResolvedValueOnce({
+      ok: true,
+      preview: { kind: 'html', path: '/tmp/page.html', name: 'page.html', outside: true, text, truncated: false }
+    })
+    await user.click(button('Attach files'))
+    await user.click(await attached('page.html'))
+    const frame = await screen.findByTitle('page.html')
+    expect(frame).toHaveAttribute('srcdoc', text)
+    // Any word in here gives the page a right, and without the attribute it can reach Carbonide.
+    expect(frame).toHaveAttribute('sandbox', '')
+  })
+
   it('previews an attached file before it is sent', async () => {
     const { files, user } = setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/data.csv')], errors: [] })
