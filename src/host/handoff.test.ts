@@ -383,6 +383,28 @@ describe('selectMessages', () => {
       }
     })
 
+    const older = (count: number) => Array.from({ length: count }, (_, index) => user(`H${index}`, 250))
+    it.each([
+      ['fits next to the history', older(5), referred('B', 3, 600)],
+      ['is too long', older(5), referred('B', 4, 900)],
+      ['is next to a history that is too long', older(30), referred('B', 3, 600)],
+      ['is next to a long thread in the history', [user('Refers'), ...referred('C', 9, 600)], referred('B', 4, 900)]
+    ])('takes no room for the rest of an earlier prompt from a new thread that %s', (_, history, fresh) => {
+      const old = 'o'.repeat(1500)
+      const lengthOf = (lines: string[], sign: string) => lines.join('').split(sign).length - 1
+      const select = (added: HistoryMessage[]) =>
+        selectMessages(history, { limit: LIMIT, unit: 'characters', added, leftOut: () => '' })
+      const alone = select(fresh)
+      for (const messages of [[side(old)], [...referred('A', 0, 0), { ...side(old), linked: true as const }]]) {
+        const both = select([...messages.map((message) => ({ ...message, rest: true as const })), ...fresh])
+        expect(lengthOf(both.addedLines, 'x')).toBeGreaterThanOrEqual(lengthOf(alone.addedLines, 'x'))
+        // The history makes room for the rest instead.
+        expect(lengthOf(both.addedLines, 'o')).toBeGreaterThan(LIMIT / 6)
+        expect(both.lines.join('').length).toBeLessThan(alone.lines.join('').length)
+        expect([...both.lines, ...both.addedLines].join('').length).toBeLessThanOrEqual(LIMIT)
+      }
+    })
+
     it('shares what is left between the side chat results and the threads of an earlier prompt', () => {
       const result = side(`Old ${'x'.repeat(200)}`)
       const rest = [result, ...referred('A', 4, 700)].map((message) => ({ ...message, rest: true as const }))
