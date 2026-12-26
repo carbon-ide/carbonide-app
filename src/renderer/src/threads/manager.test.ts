@@ -288,6 +288,30 @@ describe('sending', () => {
     expect(status(id)).toBe('idle')
   })
 
+  it.each([
+    ['ends the snooze of a thread whose turn is refused', false, 'Active'],
+    ['keeps the snooze when the user stopped the turn', true, 'Snoozed']
+  ])('%s', async (_name, stops, place) => {
+    const { manager, api, section, openId } = await setup()
+    let refuse: (() => void) | undefined
+    api.send.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          refuse = () => resolve({ ok: false, error: 'No agent is ready.' })
+        })
+    )
+    const id = openId()
+    manager.setDraft(id, { text: 'Work' })
+    manager.send(id, 'background')
+    manager.snooze(id, Date.now() + HOUR)
+    if (stops) {
+      manager.stop(id)
+    }
+    refuse?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(section(id)).toBe(place)
+  })
+
   it('shows the note of a restarted host in a thread whose turn is over', async () => {
     const { emit, get, talk } = await setup()
     const id = await talk('Work')

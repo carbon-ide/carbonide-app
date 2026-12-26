@@ -268,7 +268,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         if (find(id)?.running) {
           const stopped = state.live[id]?.stopping === true
           updateChat(id, (current) => ({ ...withItem(current, 'error', error), asks: [], status: 'idle' }), {
-            unread: !stopped && !isSeen(id)
+            unread: !stopped && !isSeen(id),
+            ...(stopped ? {} : { snoozedUntil: null })
           })
         }
       },
