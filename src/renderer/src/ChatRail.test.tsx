@@ -1,48 +1,67 @@
+import { useState } from 'react'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { AdapterEvent } from '../../shared/adapters'
-import type { ChatApi, ChatEvent, ChatResult } from '../../shared/chat'
-import { useChat } from './chat'
-import { ChatInput, ChatTranscript } from './ChatRail'
+import { PERMISSION_MODES, PERMISSION_MODE_LABELS, type AdapterEvent } from '../../shared/adapters'
+import { TOO_MANY_FILES, type ChatAgent, type ChatApi, type ChatEvent, type ChatResult } from '../../shared/chat'
+import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/ipc'
+import { useChat, type ChatOptions } from './chat'
+import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
+import { Dialog } from './ui'
 
 type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
-function Rail({ api, root }: { api: ChatApi; root: string | null }) {
-  const chat = useChat(api, root)
+type RailOptions = ChatOptions & { agent?: ChatAgent; preferences?: Partial<ChatPreferences> }
+
+function Rail({ api, root, options }: { api: ChatApi; root: string | null; options: RailOptions }) {
+  const chat = useChat(api, root, options)
+  const preferences = { ...DEFAULT_CHAT_PREFERENCES, ...options.preferences }
+  const [display, setDisplay] = useState(preferences.toolDisplay)
   return (
     <>
-      <ChatTranscript chat={chat} />
+      <ChatTranscript chat={chat} display={display} onDisplayChange={setDisplay} />
       <ChatInput chat={chat} enabled={root !== null} />
+      <ChatAnnouncer chat={chat} preferences={preferences} />
     </>
   )
 }
 
-function setup(root: string | null = '/tmp/one') {
+const FAKE_AGENT: ChatAgent = {
+  provider: 'claude',
+  label: 'Claude',
+  permissionModes: [...PERMISSION_MODES],
+  resume: true
+}
+
+function setup(root: string | null = '/tmp/one', options: RailOptions = {}) {
+  const { agent } = options
   const listeners = new Set<(event: ChatEvent) => void>()
   const api = {
     send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
     stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
     answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
-    agent: vi.fn<ChatApi['agent']>(async () => ({ ok: false, error: 'No agent is ready.' })),
+    agent: vi.fn<ChatApi['agent']>(async () =>
+      agent ? { ok: true, agent } : { ok: false, error: 'No agent is ready.' }
+    ),
     pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
     onEvent: (listener: (event: ChatEvent) => void) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
     }
   }
-  const view = render(<Rail api={api} root={root} />)
+  const view = render(<Rail api={api} root={root} options={options} />)
   const user = userEvent.setup()
   return {
     api,
     user,
+    unmount: view.unmount,
     release: (chatId: string) =>
       act(() => {
         for (const listener of [...listeners]) {
           listener({ chatId, event: { type: 'chat.released' } })
         }
       }),
-    open: (next: string | null) => view.rerender(<Rail api={api} root={next} />),
+    open: (next: string | null) => view.rerender(<Rail api={api} root={next} options={options} />),
     send: async (text: string): Promise<string> => {
       await user.type(screen.getByLabelText('Message'), text)
       await user.click(screen.getByRole('button', { name: 'Send' }))
@@ -64,7 +83,12 @@ describe('the chat rail', () => {
   it('sends a turn, shows the text as it streams, and can send again when it ends', async () => {
     const { api, send, emit } = setup()
     const chatId = await send('Explain the Pages node')
-    expect(api.send).toHaveBeenCalledWith({ chatId, root: '/tmp/one', prompt: 'Explain the Pages node' })
+    expect(api.send).toHaveBeenCalledWith({
+      chatId,
+      root: '/tmp/one',
+      prompt: 'Explain the Pages node',
+      permissionMode: 'supervised'
+    })
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
 
     emit(chatId, { type: 'text', text: 'It lists ' })
@@ -289,5 +313,386 @@ describe('the chat rail', () => {
     setup(null)
     expect(screen.getByLabelText('Message')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+})
+
+type Rig = ReturnType<typeof setup>
+
+/** One call that worked, one that failed, and a file change that worked. */
+function emitCalls({ emit }: Rig, chatId: string): void {
+  emit(chatId, { type: 'text', text: 'Looking around.' })
+  emit(chatId, { type: 'tool', callId: 'c1', name: 'Grep', target: 'getStaticProps' })
+  emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', output: 'two matches' })
+  emit(chatId, { type: 'tool', callId: 'c2', name: 'Bash', target: 'npm test' })
+  emit(chatId, { type: 'tool.ended', callId: 'c2', status: 'error', output: '1 test failed', exitCode: 1 })
+  emit(chatId, { type: 'tool', callId: 'c3', name: 'Edit', target: 'app/page.tsx' })
+  emit(chatId, { type: 'tool.ended', callId: 'c3', status: 'completed', diff: '-old line\n+new line' })
+}
+
+async function choose(user: Rig['user'], label: string | RegExp, option: string): Promise<void> {
+  await user.click(screen.getByRole('combobox', { name: label }))
+  await user.click(screen.getByRole('option', { name: option }))
+}
+
+describe('the activity log', () => {
+  it('groups calls into a summary that opens to outputs, exit codes and diffs', async () => {
+    const rig = setup()
+    const { user, send } = rig
+    emitCalls(rig, await send('Work'))
+    const summary = screen.getByRole('button', { name: '1 search, 1 command, 1 file edit, 1 failed' })
+    expect(summary).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('1 test failed')).not.toBeInTheDocument()
+
+    await user.click(summary)
+    await user.click(screen.getByRole('button', { name: /Bash npm test Failed, exit code 1/ }))
+    expect(screen.getByText('1 test failed')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Edit app\/page\.tsx Done/ }))
+    await user.click(screen.getByRole('button', { name: 'Open diff' }))
+    const dialog = screen.getByRole('dialog', { name: 'File change' })
+    expect(within(dialog).getByText('+new line')).toHaveClass('is-added')
+    expect(within(dialog).getByText('-old line')).toHaveClass('is-removed')
+  })
+
+  it('shows the output of a command while it runs, and closes it when it ends', async () => {
+    const { send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'npm test' })
+    emit(chatId, { type: 'tool.output', callId: 'c1', text: 'first ' })
+    emit(chatId, { type: 'tool.output', callId: 'c1', text: 'second' })
+    expect(screen.getByText('first second')).toBeInTheDocument()
+    emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', output: 'all', exitCode: 0 })
+    expect(screen.queryByText('all')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Done, exit code 0/ })).toBeInTheDocument()
+  })
+
+  it('streams reasoning open, and closes it when the agent goes on', async () => {
+    const { send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'reasoning', text: 'I should ' })
+    emit(chatId, { type: 'reasoning', text: 'look first.' })
+    expect(screen.getByText('I should look first.')).toBeInTheDocument()
+    emit(chatId, { type: 'text', text: 'Here it is.' })
+    expect(screen.queryByText('I should look first.')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reasoning' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it.each(['Hide successful', 'Hide all', 'Zen'])(
+    'keeps approvals, questions and errors visible with %s',
+    async (display) => {
+      const rig = setup()
+      const { user, send, emit } = rig
+      const chatId = await send('Work')
+      await choose(user, 'Tool calls', display)
+      emitCalls(rig, chatId)
+      emit(chatId, { type: 'text', text: 'Now I need you.' })
+      emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'rm a.ts' })
+      emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which file?' })
+      expect(screen.getByRole('region', { name: 'Permission request' })).toBeInTheDocument()
+      expect(screen.getByRole('region', { name: 'Question from the agent' })).toBeInTheDocument()
+      expect(screen.queryByText('getStaticProps')).not.toBeInTheDocument()
+      expect(screen.queryAllByText('npm test')).toHaveLength(display === 'Hide successful' ? 1 : 0)
+      expect(screen.queryAllByText('Looking around.')).toHaveLength(display === 'Zen' ? 0 : 1)
+      expect(screen.getByText('Now I need you.')).toBeInTheDocument()
+
+      emit(chatId, { type: 'session.ended', reason: 'error', error: 'Model overloaded' })
+      expect(screen.getByText('Model overloaded')).toBeInTheDocument()
+    }
+  )
+
+  it('reveals hidden messages and calls only while Find matches them', async () => {
+    const rig = setup('/tmp/one', { preferences: { toolDisplay: 'zen' } })
+    const { user, send, emit } = rig
+    const chatId = await send('Work')
+    emitCalls(rig, chatId)
+    emit(chatId, { type: 'text', text: 'All done.' })
+    expect(lines()).toEqual(['Work', 'All done.'])
+
+    const find = screen.getByLabelText('Find in chat')
+    await user.type(find, 'looking')
+    expect(lines()).toEqual(['Work', 'Looking around.', 'All done.'])
+    expect(screen.getByText('1 of 1')).toBeInTheDocument()
+    await user.clear(find)
+    await user.type(find, 'two matches')
+    expect(log()).toHaveTextContent('two matches')
+    await user.clear(find)
+    expect(lines()).toEqual(['Work', 'All done.'])
+  })
+})
+
+describe('approvals', () => {
+  it('names the subagent that asks', async () => {
+    const { send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'ls', subagent: 'Test writer' })
+    expect(screen.getByText('The subagent Test writer asks to use Bash.')).toBeInTheDocument()
+  })
+
+  it('are declined by a typed reply, which goes to the agent and stays when it is refused', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    api.answer.mockResolvedValueOnce({ ok: false, error: 'The agent is still starting.' })
+    await user.type(screen.getByLabelText('Message'), 'Use pnpm{Enter}')
+    expect(screen.getByLabelText('Message')).toHaveValue('Use pnpm')
+
+    await user.click(screen.getByRole('button', { name: 'Decline and send' }))
+    expect(api.answer).toHaveBeenLastCalledWith({
+      chatId,
+      requestId: 'p1',
+      decision: 'deny',
+      feedback: 'Use pnpm'
+    })
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
+    expect(lines()).toContain('Use pnpm')
+  })
+})
+
+describe('files in an answer', () => {
+  const question = (requestId: string, setId = 'set'): Unsent => ({
+    type: 'question',
+    requestId,
+    setId,
+    prompt: requestId,
+    files: true
+  })
+
+  const cards = () =>
+    screen.getAllByRole('region', { name: 'Question from the agent' }).map((card) => within(card))
+
+  it('stay with their question and go to the host as paths', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, question('q1'))
+    emit(chatId, question('q2'))
+    const [first, second] = cards()
+    api.pickFiles.mockResolvedValueOnce(['/tmp/a.png', '/tmp/b.txt'])
+    await user.click(first!.getByRole('button', { name: 'Attach files' }))
+    api.pickFiles.mockResolvedValueOnce(['/tmp/c.txt'])
+    await user.click(second!.getByRole('button', { name: 'Attach files' }))
+    expect(first!.getAllByRole('listitem')).toHaveLength(2)
+    expect(second!.getAllByRole('listitem')).toHaveLength(1)
+
+    await user.click(first!.getByRole('button', { name: 'Remove b.txt' }))
+    await user.type(first!.getByLabelText('Your answer'), 'Like this{Enter}')
+    expect(api.answer).toHaveBeenLastCalledWith({
+      chatId,
+      requestId: 'q1',
+      answer: 'Like this',
+      files: ['/tmp/a.png']
+    })
+    expect(second!.getByText('c.txt')).toBeInTheDocument()
+    // A file alone is an answer too.
+    await user.click(second!.getByRole('button', { name: 'Answer' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'q2', answer: '', files: ['/tmp/c.txt'] })
+  })
+
+  it('are limited to 100 across the set, also after a part of it was sent', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, question('q1'))
+    emit(chatId, question('q2'))
+    const paths = (count: number, name: string): string[] =>
+      Array.from({ length: count }, (_, index) => `/tmp/${name}${index}`)
+    const [first, second] = cards()
+    api.pickFiles.mockResolvedValueOnce(paths(99, 'a'))
+    await user.click(first!.getByRole('button', { name: 'Attach files' }))
+    await user.click(first!.getByRole('button', { name: 'Answer' }))
+    api.pickFiles.mockResolvedValueOnce(paths(2, 'b'))
+    await user.click(second!.getByRole('button', { name: 'Attach files' }))
+    expect(second!.getAllByRole('listitem')).toHaveLength(1)
+    expect(second!.getByRole('alert')).toHaveTextContent(TOO_MANY_FILES)
+  })
+
+  it('are not offered when the agent cannot take them', async () => {
+    const { send, emit } = setup()
+    emit(await send('Work'), { type: 'question', requestId: 'q1', prompt: 'Which?' })
+    expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument()
+  })
+})
+
+describe('permission modes', () => {
+  const picker = (): Promise<HTMLElement> => screen.findByRole('combobox', { name: 'Permissions for Claude' })
+
+  it.each(PERMISSION_MODES)('starts a turn in %s when the agent declares it', async (mode) => {
+    const { api, user, send } = setup('/tmp/one', { agent: FAKE_AGENT })
+    expect(await picker()).toHaveTextContent('Supervised')
+    await choose(user, 'Permissions for Claude', PERMISSION_MODE_LABELS[mode])
+    await send('Work')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: mode, provider: 'claude' }))
+    expect(await picker()).toBeDisabled()
+  })
+
+  it.each(PERMISSION_MODES)('does not offer %s when the agent does not declare it', async (mode) => {
+    const permissionModes = PERMISSION_MODES.filter((other) => other !== mode)
+    const { user } = setup('/tmp/one', { agent: { ...FAKE_AGENT, permissionModes } })
+    await user.click(await picker())
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(
+      permissionModes.map((other) => PERMISSION_MODE_LABELS[other])
+    )
+  })
+
+  it('starts in the default of the project, or in Supervised when the agent does not have that', async () => {
+    const { api, send } = setup('/tmp/one', { agent: FAKE_AGENT, defaultMode: 'full-access' })
+    expect(await picker()).toHaveTextContent('Full access')
+    await send('Work')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'full-access' }))
+  })
+
+  it('falls back to Supervised, and asks the user when that is missing too', async () => {
+    const agent: ChatAgent = { ...FAKE_AGENT, permissionModes: ['supervised', 'auto'] }
+    const { unmount } = setup('/tmp/one', { agent, defaultMode: 'full-access' })
+    expect(await picker()).toHaveTextContent('Supervised')
+    unmount()
+
+    const { api, user } = setup('/tmp/one', { agent: { ...agent, permissionModes: ['auto'] } })
+    expect(await picker()).toHaveTextContent('Choose a permission mode')
+    await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+    expect(api.send).not.toHaveBeenCalled()
+    await choose(user, 'Permissions for Claude', 'Auto')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'auto' }))
+  })
+})
+
+describe('Escape', () => {
+  it('stops the turn unless a text field has the focus', async () => {
+    const { api, user, send } = setup()
+    await send('Work')
+    await user.click(screen.getByLabelText('Message'))
+    await user.keyboard('{Escape}')
+    expect(api.stop).not.toHaveBeenCalled()
+    await user.click(document.body)
+    await user.keyboard('{Escape}')
+    expect(api.stop).toHaveBeenCalledOnce()
+  })
+
+  it('does not stop the turn while a dialog is open or when nothing runs', async () => {
+    const { api, user, send } = setup()
+    await user.click(document.body)
+    await user.keyboard('{Escape}')
+    await send('Work')
+    const dialog = render(<Dialog open title="Settings" />)
+    await user.keyboard('{Escape}')
+    expect(api.stop).not.toHaveBeenCalled()
+    dialog.unmount()
+  })
+})
+
+describe('a plan', () => {
+  it('can be cited in the next message, and the citation removed', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Plan it')
+    emit(chatId, { type: 'plan', explanation: '1. Edit a.ts\n2. Test', steps: [] })
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    const cite = screen.getByRole('button', { name: 'Cite' })
+    await user.click(cite)
+    await user.click(screen.getByRole('button', { name: 'Remove citation' }))
+    await user.click(cite)
+    await send('Skip the test')
+    expect(api.send.mock.lastCall?.[0].prompt).toBe('> 1. Edit a.ts\n> 2. Test\n\nSkip the test')
+    expect(screen.queryByRole('list', { name: 'Cited in your message' })).not.toBeInTheDocument()
+  })
+})
+
+describe('going on after a turn that ended early', () => {
+  it('sends a message again whose turn never began', async () => {
+    const { api, user, send } = setup()
+    api.send.mockResolvedValueOnce({ ok: false, error: 'The project folder is missing.' })
+    await send('Work')
+    expect(await screen.findByText('The project folder is missing.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send.mock.lastCall?.[0].prompt).toBe('Work')
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
+
+  it.each([true, false])('offers Resume at a usage limit only when the agent can (%s)', async (resume) => {
+    const { api, user, send, emit } = setup('/tmp/one', { agent: { ...FAKE_AGENT, resume } })
+    const chatId = await send('Work')
+    emit(chatId, { type: 'text', text: 'Half' })
+    emit(chatId, {
+      type: 'session.ended',
+      reason: 'error',
+      error: 'Usage limit reached',
+      usagePause: { resetsAt: 1_800_000_000 }
+    })
+    expect(screen.getByText(/It resets on/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    const button = screen.queryByRole('button', { name: 'Resume' })
+    if (!resume) {
+      expect(button).not.toBeInTheDocument()
+      return
+    }
+    await user.click(button!)
+    expect(api.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId, prompt: 'Continue where you stopped.' })
+    )
+  })
+
+  it('offers nothing after the user stopped the turn', async () => {
+    const { user, send, emit } = setup()
+    const chatId = await send('Work')
+    await user.click(screen.getByRole('button', { name: 'Stop turn' }))
+    emit(chatId, { type: 'session.ended', reason: 'cancelled' })
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the chat when its project closes, and opens the project again', async () => {
+    const reopen = vi.fn<(root: string) => Promise<string | null>>().mockResolvedValueOnce('No such folder.')
+    const { api, user, send, open } = setup('/tmp/one', { reopen })
+    const chatId = await send('Work')
+    open(null)
+    expect(api.stop).toHaveBeenCalledExactlyOnceWith(chatId)
+    expect(lines()[0]).toBe('Work')
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(reopen).toHaveBeenLastCalledWith('/tmp/one')
+    expect(await screen.findByText(/No such folder\./)).toBeInTheDocument()
+
+    reopen.mockResolvedValueOnce(null)
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    open('/tmp/one')
+    expect(lines()).toEqual(['Work'])
+  })
+})
+
+describe('the status for a screen reader', () => {
+  const status = (): HTMLElement => screen.getByRole('status', { name: 'Chat status' })
+
+  it('says start, approval, input and done, but no messages or steps by default', async () => {
+    const { send, emit } = setup()
+    const chatId = await send('Work')
+    expect(status()).toHaveTextContent('The agent started.')
+    emit(chatId, { type: 'text', text: 'Hello.' })
+    emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'npm test' })
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'ls' })
+    expect(status()).toHaveTextContent('Approval needed. The agent asks to use Bash.')
+    emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which file?' })
+    expect(status()).toHaveTextContent('The agent asks: Which file?')
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    expect(status()).toHaveTextContent('The agent is done.')
+    expect(status()).not.toHaveTextContent('Hello.')
+    expect(status()).not.toHaveTextContent('npm test')
+    expect(document.title).toBe('Carbonide')
+  })
+
+  it('says whole messages and the current step, and shows the status in the title, when wanted', async () => {
+    const { send, emit } = setup('/tmp/one', {
+      preferences: { announceMessages: true, announceSteps: true, titleStatus: true }
+    })
+    const chatId = await send('Work')
+    expect(document.title).toBe('Working · Carbonide')
+    emit(chatId, { type: 'text', text: 'Hel' })
+    expect(status()).not.toHaveTextContent('Hel')
+    emit(chatId, { type: 'text', text: 'lo.' })
+    emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'npm test' })
+    expect(within(status()).getByText('Hello.')).toBeInTheDocument()
+    expect(within(status()).getByText('Bash npm test')).toBeInTheDocument()
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'ls' })
+    expect(document.title).toBe('Needs approval · Carbonide')
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    expect(document.title).toBe('Done · Carbonide')
   })
 })
