@@ -351,6 +351,8 @@ body,
 }
 
 .ui-checkbox {
+  /* Keeps the hidden input at its label. Otherwise a focus can scroll the whole window to it. */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
