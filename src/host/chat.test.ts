@@ -920,6 +920,28 @@ describe('several threads', () => {
       expect(codex.turns[0]?.context.prompt.includes('was sent before')).toBe(false)
     })
 
+    it('tells the missing part of an earlier message from new context, and names its thread', async () => {
+      const agent = scripted((context) => say(context, 'Hi'))
+      const { send, waitFor } = await openChat([agent])
+      const withId = ([title, ...messages]: ChatMessage[], threadId: string) => [{ ...title!, threadId }, ...messages]
+      const first = await send('Go on', { added: withId(thread, 'plan-b') })
+      await waitFor('session.ended')
+      const lost = (first.ok && first.leftOut) || []
+      expect(lost).toMatchObject([{ thread: 'Plan B', threadId: 'plan-b' }])
+      expect(lost[0]).not.toHaveProperty('again')
+
+      const fresh = [
+        linked('The user refers to the thread "Plan C". Its messages follow.'),
+        ...Array.from({ length: 8 }, (_, index) => linked(`C${index} ${'x'.repeat(24_000)}`))
+      ]
+      const rest = lost.flatMap(({ messages }) => messages)
+      const second = await send('And this', { added: [...rest, ...withId(fresh, 'plan-c')] })
+      await waitFor('session.ended', 1)
+      const prompt = agent.turns[1]?.context.prompt ?? ''
+      expect(fresh.every(({ text }) => prompt.includes(text))).toBe(true)
+      expect(second.ok && second.leftOut).toMatchObject([{ thread: 'Plan B', threadId: 'plan-b', again: true }])
+    })
+
     it('keeps the request that refers to it in a handoff', async () => {
       const answering = (provider: VendorProvider) =>
         vendor(provider, 'ready', (context) => say(context, `${provider} answers`))
