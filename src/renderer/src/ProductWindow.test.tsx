@@ -632,7 +632,8 @@ describe('ProductWindow', () => {
       ['it is refused', GIT_UNREADABLE],
       ['the host exits', 'It is not known which files were changed: Host process exited'],
       ['another project is opened', null],
-      ['another project is opened, with the old answer before its map', null]
+      ['another project is opened, with the old answer before its map', null],
+      ['another project is opened, with the old answer before it renders', null]
     ])('offers neither command until %s', async (end, error) => {
       stubApi()
       const check = vi.fn().mockImplementation(async (root: string) => ({
@@ -667,23 +668,35 @@ describe('ProductWindow', () => {
 
       if (end.startsWith('another project is opened')) {
         const late = 'That project is no longer open.'
-        const answerLate = async (): Promise<void> => {
-          await act(async () => answer({ ok: false, changed: [], error: late }))
+        const answerLate = async (answerFirst = (): void => undefined): Promise<void> => {
+          await act(async () => {
+            answerFirst()
+            answer({ ok: false, changed: [], error: late })
+          })
           expect(screen.getByText(`/tmp/mini-next: ${late}`)).toBeInTheDocument()
           expect(screen.queryByText(late)).not.toBeInTheDocument()
           expect(screen.getByText('Ready')).toBeInTheDocument()
         }
         await user.keyboard('{Escape}')
         const other = { root: '/tmp/other' }
-        window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, ...other })
+        let answerOpen = (): void => undefined
+        window.carbonide.project.open = vi.fn().mockReturnValue(
+          new Promise((resolve) => (answerOpen = () => resolve({ ok: true, ...other })))
+        )
         window.carbonide.project.get = vi.fn().mockResolvedValue(other)
         let showMap = (): void => undefined
         window.carbonide.graph.get = vi.fn().mockReturnValue(
           new Promise((resolve) => (showMap = () => resolve({ ...SAMPLE_GRAPH, ...other })))
         )
         await user.click(screen.getByRole('button', { name: 'Open folder' }))
+        if (end.endsWith('before it renders')) {
+          // The host sends both answers together, and React renders only after them.
+          await answerLate(() => answerOpen())
+        } else {
+          await act(async () => answerOpen())
+        }
         await screen.findByText('/tmp/other')
-        if (end !== 'another project is opened') {
+        if (end.endsWith('before its map')) {
           await answerLate()
         }
         expect(check).not.toHaveBeenCalledWith('/tmp/other')

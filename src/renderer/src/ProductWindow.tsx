@@ -68,6 +68,8 @@ export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(EMPTY_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
+  /** The same as `projectRoot`, for answers that arrive before the next render. */
+  const currentProject = useRef<string | null>(null)
   // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
   const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
   const error = shownError?.text ?? null
@@ -104,6 +106,11 @@ export function ProductWindow(): ReactElement {
     document.documentElement.dataset.theme = theme
   }, [])
 
+  const showProject = useCallback((root: string | null) => {
+    currentProject.current = root
+    setProjectRoot(root)
+  }, [])
+
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
@@ -118,7 +125,7 @@ export function ProductWindow(): ReactElement {
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
   const skillsRoot = mapShown ? projectRoot : null
-  const skills = useSkills(api?.skills, skillsRoot, projectRoot, pushLine, setError, clearGitCheckError)
+  const skills = useSkills(api?.skills, skillsRoot, currentProject, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
 
   // The commands depend on which files are there now.
@@ -278,7 +285,7 @@ export function ProductWindow(): ReactElement {
     }
     const snapshot = await api.project.get()
     if (!snapshot.unknown) {
-      setProjectRoot(snapshot.root)
+      showProject(snapshot.root)
     }
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
@@ -320,7 +327,7 @@ export function ProductWindow(): ReactElement {
       return
     }
     await loadGraph(Boolean(current))
-  }, [api, loadGraph])
+  }, [api, loadGraph, showProject])
 
   useEffect(() => {
     applyTheme(settings.theme)
@@ -415,11 +422,11 @@ export function ProductWindow(): ReactElement {
       return
     }
     setError(null)
-    setProjectRoot(result.root)
+    showProject(result.root)
     pushLine(`Opened ${result.root}`)
     setRecents(await api.project.recents())
     await loadGraph()
-  }, [api, loadGraph, pushLine, setError])
+  }, [api, loadGraph, pushLine, setError, showProject])
 
   const openRecent = useCallback(
     async (path: string) => {
@@ -435,12 +442,12 @@ export function ProductWindow(): ReactElement {
         return
       }
       setError(null)
-      setProjectRoot(result.root)
+      showProject(result.root)
       pushLine(`Opened ${result.root}`)
       setRecents(await api.project.recents())
       await loadGraph()
     },
-    [api, loadGraph, pushLine, setError]
+    [api, loadGraph, pushLine, setError, showProject]
   )
 
   const saveLayout = useCallback(

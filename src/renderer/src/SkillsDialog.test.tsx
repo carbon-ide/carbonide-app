@@ -1,5 +1,6 @@
 import { act, renderHook, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useRef } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SkillsApi, SkillsCheck } from '../../shared/skills'
 import { SkillsDialog } from './SkillsDialog'
@@ -54,7 +55,9 @@ let refresh: () => void
 let shown: () => SkillsCheck | null
 
 function Window({ root }: { root: string | null }): React.ReactElement {
-  const skills = useSkills(api, root, root, report, fail, clearGitCheckError)
+  const currentProject = useRef(root)
+  currentProject.current = root
+  const skills = useSkills(api, root, currentProject, report, fail, clearGitCheckError)
   ask = skills.ask
   refresh = skills.refresh
   shown = () => skills.state
@@ -388,9 +391,10 @@ describe('SkillsDialog', () => {
     let answer: (state: SkillsCheck) => void = () => undefined
     api.check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     api.check.mockResolvedValue({ ...THERE, root: '/tmp/other' })
-    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, root, report, fail, clearGitCheckError), {
-      initialProps: { root: ROOT }
-    })
+    const { result, rerender } = renderHook(
+      ({ root }) => useSkills(api, root, { current: root }, report, fail, clearGitCheckError),
+      { initialProps: { root: ROOT } }
+    )
     rerender({ root: '/tmp/other' })
     await act(async () => answer(MISSING))
     expect(result.current.asking).toBeNull()

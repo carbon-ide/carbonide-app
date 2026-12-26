@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import {
   SKILLS_CHECK_FAILED,
   approvalsOf,
@@ -26,15 +26,15 @@ export type Skills = {
 const PASTE_HINT = 'Choose "Add brief skills" in the command palette to see the text to paste.'
 
 /**
- * The brief skills of the project whose map is showing. `root` is null until then, and `projectRoot` is the project in
- * the window also before its map shows. `report` writes to the console. `fail` shows an error, or clears it with null,
- * and is told when the error is a git error that a check found. `clearGitCheckError` clears only such an error, and
- * leaves any other one on screen.
+ * The brief skills of the project whose map is showing. `root` is null until then. `currentProject` is the project in
+ * the window also before its map shows, and changes as soon as another one opens, before React renders it. `report`
+ * writes to the console. `fail` shows an error, or clears it with null, and is told when the error is a git error that
+ * a check found. `clearGitCheckError` clears only such an error, and leaves any other one on screen.
  */
 export function useSkills(
   api: SkillsApi | undefined,
   root: string | null,
-  projectRoot: string | null,
+  currentProject: RefObject<string | null>,
   report: (line: string) => void,
   fail: (error: string | null, fromGitCheck?: boolean) => void,
   clearGitCheckError: () => void
@@ -45,8 +45,6 @@ export function useSkills(
   /** The same as `running`, for answers that come after a later render. */
   const currentRun = useRef<Skills['running']>(null)
   const shownRoot = useRef<string | null>(null)
-  const currentProject = useRef(projectRoot)
-  currentProject.current = projectRoot
   /** How many Adds and Removes were answered for each project. A check that was sent before the last one is too old. */
   const answeredRuns = useRef(new Map<string, number>())
 
