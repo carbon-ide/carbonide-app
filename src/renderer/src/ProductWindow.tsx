@@ -15,6 +15,8 @@ import logoMark from './assets/logo-mark.svg'
 import { useChat } from './chat'
 import { ChatInput, ChatTranscript } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
+import { useSkills } from './skills'
+import { SkillsDialog } from './SkillsDialog'
 import {
   Button,
   CommandPalette,
@@ -98,6 +100,17 @@ export function ProductWindow(): ReactElement {
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
+
+  const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
+  const skills = useSkills(api?.skills, mapShown ? projectRoot : null, pushLine, setError)
+  const refreshSkills = skills.refresh
+
+  // The commands depend on which files are there now.
+  useEffect(() => {
+    if (paletteOpen) {
+      refreshSkills()
+    }
+  }, [paletteOpen, refreshSkills])
 
   const reportLayoutNotices = useCallback(
     (root: string | null, notices: string[]) => {
@@ -423,12 +436,26 @@ export function ProductWindow(): ReactElement {
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
+  const offerTitle =
+    skills.state?.offer === 'update'
+      ? 'Update brief skills'
+      : skills.state?.offer === 'add' || skills.state?.paste
+        ? 'Add brief skills'
+        : null
+  const canRemoveSkills = (skills.state?.present.length ?? 0) > 0
+
   const commands = useMemo(() => {
     const items: CommandItem[] = [
       { id: 'open', title: 'Open project', shortcut: '⌘O', group: 'Project' },
       { id: 'settings', title: 'Settings', group: 'App' },
       { id: 'about', title: 'About Carbonide', group: 'App' }
     ]
+    if (offerTitle) {
+      items.push({ id: 'skills:offer', title: offerTitle, group: 'Project' })
+    }
+    if (canRemoveSkills) {
+      items.push({ id: 'skills:remove', title: 'Remove brief skills', group: 'Project' })
+    }
     for (const path of recents) {
       items.push({
         id: `recent:${path}`,
@@ -441,7 +468,7 @@ export function ProductWindow(): ReactElement {
       items.push({ id: 'galleries', title: 'Open component galleries', group: 'Dev' })
     }
     return items
-  }, [recents])
+  }, [canRemoveSkills, offerTitle, recents])
 
   const onCommand = (id: string): void => {
     if (id === 'open') {
@@ -450,6 +477,10 @@ export function ProductWindow(): ReactElement {
     }
     if (id === 'settings') {
       setSettingsOpen(true)
+      return
+    }
+    if (id === 'skills:offer' || id === 'skills:remove') {
+      skills.ask(id === 'skills:remove' ? 'remove' : 'offer')
       return
     }
     if (id === 'about') {
@@ -512,7 +543,7 @@ export function ProductWindow(): ReactElement {
       <div className="product-shell__mid">
         <section className="product-shell__center" aria-label="Canvas">
           {projectRoot ? (
-            graph && layoutRoot === graph.root && projectRoot === graph.root ? (
+            mapShown ? (
               <GraphCanvas
                 snapshot={graph}
                 briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
@@ -660,6 +691,7 @@ export function ProductWindow(): ReactElement {
         onOpenChange={setPaletteOpen}
         onSelect={onCommand}
       />
+      <SkillsDialog skills={skills} hidden={paletteOpen || settingsOpen} />
       <Dialog
         open={settingsOpen}
         title="Settings"

@@ -1,0 +1,144 @@
+import { act, renderHook, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SkillsApi, SkillsCheck } from '../../shared/skills'
+import { SkillsDialog } from './SkillsDialog'
+import { useSkills, type SkillsDialogKind } from './skills'
+
+const ROOT = '/tmp/mini-next'
+const TEXT = 'Follow the `update` skill.'
+const MISSING: SkillsCheck = {
+  root: ROOT,
+  version: 2,
+  offer: 'add',
+  ask: true,
+  changes: [
+    { path: '.carbon/skills/update/SKILL.md', action: 'create', text: 'The update skill' },
+    { path: 'AGENTS.md', action: 'append', text: TEXT }
+  ],
+  paste: null,
+  agentsLocked: null,
+  present: [],
+  notices: ['Codex reads AGENTS.override.md instead.']
+}
+const THERE: SkillsCheck = { ...MISSING, offer: 'none', ask: false, changes: [], present: ['.carbon/skills/update/SKILL.md', 'AGENTS.md'] }
+
+const api = {
+  check: vi.fn<SkillsApi['check']>(),
+  add: vi.fn<SkillsApi['add']>(),
+  remove: vi.fn<SkillsApi['remove']>(),
+  notNow: vi.fn<SkillsApi['notNow']>()
+}
+const report = vi.fn<(line: string) => void>()
+const fail = vi.fn<(error: string | null) => void>()
+let ask: (kind: SkillsDialogKind) => void
+
+function Window({ root }: { root: string | null }): React.ReactElement {
+  const skills = useSkills(api, root, report, fail)
+  ask = skills.ask
+  return <SkillsDialog skills={skills} hidden={false} />
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  api.check.mockResolvedValue(MISSING)
+  api.add.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
+  api.remove.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
+  api.notNow.mockResolvedValue(undefined)
+})
+
+describe('SkillsDialog', () => {
+  it('waits for the map, then lists the files with their exact text', async () => {
+    const { rerender } = render(<Window root={null} />)
+    expect(api.check).not.toHaveBeenCalled()
+    rerender(<Window root={ROOT} />)
+    const dialog = await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })
+    expect(dialog).toHaveTextContent('on your own plan. Carbonide itself sends no code anywhere.')
+    expect(dialog).toHaveTextContent('.carbon/skills/update/SKILL.md new file')
+    expect(dialog).toHaveTextContent('AGENTS.md adds this at the end')
+    expect(within(dialog).getByText(TEXT)).toBeVisible()
+    expect(within(dialog).getByText('The update skill')).toBeInTheDocument()
+    expect(dialog).toHaveTextContent('Codex reads AGENTS.override.md instead.')
+    expect(within(dialog).getAllByRole('button').map((button) => button.textContent)).toEqual(['Not now', 'Add files'])
+    expect(api.add).not.toHaveBeenCalled()
+  })
+
+  it('adds the files it showed after a yes', async () => {
+    render(<Window root={ROOT} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
+    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, ['.carbon/skills/update/SKILL.md', 'AGENTS.md'])
+    await waitFor(() => expect(report).toHaveBeenCalledWith('Added AGENTS.md'))
+    expect(api.notNow).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each(['Not now', 'Escape'])('changes nothing after %s and remembers it', async (answer) => {
+    render(<Window root={ROOT} />)
+    const button = await screen.findByRole('button', { name: 'Not now' })
+    await (answer === 'Escape' ? userEvent.keyboard('{Escape}') : userEvent.click(button))
+    expect(api.notNow).toHaveBeenCalledExactlyOnceWith(ROOT, 2)
+    expect(api.add).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says what was added when a write fails', async () => {
+    const error = 'AGENTS.md could not be written: EACCES. These were added: a.'
+    api.add.mockResolvedValue({ ok: false, changed: ['a'], error })
+    render(<Window root={ROOT} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
+    await waitFor(() => expect(fail).toHaveBeenCalledWith(error))
+  })
+
+  it('does not ask by itself when the files are there or the answer was no', async () => {
+    api.check.mockResolvedValue(THERE)
+    const { rerender } = render(<Window root={ROOT} />)
+    await waitFor(() => expect(report).toHaveBeenCalledWith('Codex reads AGENTS.override.md instead.'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    api.check.mockResolvedValue({ ...MISSING, ask: false })
+    rerender(<Window root="/tmp/other" />)
+    await waitFor(() => expect(api.check).toHaveBeenCalledWith('/tmp/other'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    act(() => ask('offer'))
+    expect(await screen.findByRole('button', { name: 'Add files' })).toBeInTheDocument()
+  })
+
+  it('offers an update, and removes only after a yes', async () => {
+    api.check.mockResolvedValue({ ...THERE, ask: true, offer: 'update', changes: MISSING.changes })
+    render(<Window root={ROOT} />)
+    expect(await screen.findByRole('button', { name: 'Update files' })).toBeInTheDocument()
+    act(() => ask('remove'))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
+    expect(dialog).toHaveTextContent('AGENTS.md (only the Carbonide block)')
+    expect(api.remove).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove files' }))
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT)
+  })
+
+  it('shows the text to paste when AGENTS.md is left alone', async () => {
+    const paste = { path: 'AGENTS.md', reason: 'it is a link to a file outside the project', text: TEXT }
+    api.check.mockResolvedValue({ ...THERE, paste, agentsLocked: paste.reason })
+    render(<Window root={ROOT} />)
+    await waitFor(() => expect(report).toHaveBeenCalled())
+    act(() => ask('offer'))
+    const dialog = await screen.findByRole('dialog', { name: 'Add the text to AGENTS.md yourself' })
+    expect(dialog).toHaveTextContent('because it is a link to a file outside the project')
+    expect(within(dialog).getByText(TEXT)).toBeVisible()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+    expect(api.add).not.toHaveBeenCalled()
+  })
+
+  it('closes when the project changes, and ignores a late answer about the old one', async () => {
+    let answer: (state: SkillsCheck) => void = () => undefined
+    api.check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    api.check.mockResolvedValue({ ...THERE, root: '/tmp/other' })
+    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, report, fail), {
+      initialProps: { root: ROOT }
+    })
+    rerender({ root: '/tmp/other' })
+    await act(async () => answer(MISSING))
+    expect(result.current.asking).toBeNull()
+    expect(result.current.state?.root).toBe('/tmp/other')
+    expect(api.notNow).not.toHaveBeenCalled()
+  })
+})

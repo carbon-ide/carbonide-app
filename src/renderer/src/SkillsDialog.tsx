@@ -1,0 +1,100 @@
+import type { ReactElement } from 'react'
+import type { SkillFileChange, SkillsCheck } from '../../shared/skills'
+import type { Skills } from './skills'
+import { Dialog } from './ui'
+
+const ABOUT =
+  'Coding agents write the short descriptions on your cards. These files tell them how, and when. Your agent does this work on your own plan. Carbonide itself sends no code anywhere.'
+
+const ACTIONS: Record<SkillFileChange['action'], string> = {
+  create: 'new file',
+  append: 'adds this at the end',
+  replace: 'replaces the older Carbonide text'
+}
+
+export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boolean }): ReactElement | null {
+  const { asking, confirm, cancel } = skills
+  if (!asking || hidden) {
+    return null
+  }
+  const { kind, state } = asking
+  if (kind === 'remove') {
+    return (
+      <Dialog
+        open
+        kind="form"
+        className="skills-dialog"
+        title="Remove the brief skills?"
+        description="This removes only what Carbonide added. The briefs stay."
+        confirmLabel="Remove files"
+        confirmKind="danger"
+        onConfirm={confirm}
+        onCancel={cancel}
+      >
+        <ul className="skills-dialog__notes">
+          {state.present.map((path) => (
+            <li key={path}>{path.startsWith('.') ? path : `${path} (only the Carbonide block)`}</li>
+          ))}
+        </ul>
+        {state.agentsLocked ? (
+          <p className="skills-dialog__note">
+            AGENTS.md is left alone, because {state.agentsLocked}. If it has the Carbonide text, take it out yourself.
+          </p>
+        ) : null}
+      </Dialog>
+    )
+  }
+  const pasteOnly = state.changes.length === 0
+  return (
+    <Dialog
+      open
+      kind="form"
+      className="skills-dialog"
+      title={
+        pasteOnly
+          ? 'Add the text to AGENTS.md yourself'
+          : state.offer === 'update'
+            ? 'Update the brief skills in this project?'
+            : 'Add the brief skills to this project?'
+      }
+      description={ABOUT}
+      confirmLabel={pasteOnly ? 'Done' : state.offer === 'update' ? 'Update files' : 'Add files'}
+      cancelLabel={pasteOnly ? 'Close' : 'Not now'}
+      onConfirm={confirm}
+      onCancel={cancel}
+    >
+      <Offer state={state} />
+    </Dialog>
+  )
+}
+
+function Offer({ state }: { state: SkillsCheck }): ReactElement {
+  return (
+    <>
+      {state.changes.map(({ path, action, text }) => (
+        // The pointers are what every agent loads, so they are open. The skills are long.
+        <details key={path} className="skills-dialog__file" open={!path.startsWith('.carbon/')}>
+          <summary>
+            {path} <span>{ACTIONS[action]}</span>
+          </summary>
+          <pre>{text}</pre>
+        </details>
+      ))}
+      {state.paste ? (
+        <div className="skills-dialog__file">
+          <p className="skills-dialog__note">
+            Carbonide does not change {state.paste.path}, because {state.paste.reason}. You can paste this text into it:
+          </p>
+          <pre>{state.paste.text}</pre>
+        </div>
+      ) : null}
+      {state.notices.length > 0 ? (
+        <ul className="skills-dialog__notes">
+          {state.notices.map((notice) => (
+            <li key={notice}>{notice}</li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  )
+}

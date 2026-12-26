@@ -159,6 +159,12 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       get: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
+    skills: {
+      check: vi.fn().mockResolvedValue(null),
+      add: vi.fn().mockResolvedValue({ ok: true, changed: [] }),
+      remove: vi.fn().mockResolvedValue({ ok: true, changed: [] }),
+      notNow: vi.fn().mockResolvedValue(undefined)
+    },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
@@ -360,6 +366,37 @@ describe('ProductWindow', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     await waitFor(() => expect(screen.getByTestId('brief')).toHaveTextContent('Every page'))
+  })
+
+  it('asks about the brief skills after the map shows, and has the same actions in the palette', async () => {
+    stubApi()
+    const state = {
+      root: '/tmp/mini-next',
+      version: 1,
+      offer: 'add' as const,
+      ask: true,
+      changes: [{ path: 'AGENTS.md', action: 'create' as const, text: 'Text' }],
+      paste: null,
+      agentsLocked: null,
+      present: ['.carbon/skills/update/SKILL.md'],
+      notices: []
+    }
+    window.carbonide.skills.check = vi.fn().mockResolvedValue(state)
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(window.carbonide.skills.check).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await user.click(await screen.findByRole('button', { name: 'Not now' }))
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText('Remove brief skills'))
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText('Add brief skills'))
+    await user.click(await screen.findByRole('button', { name: 'Add files' }))
+    expect(window.carbonide.skills.add).toHaveBeenCalledWith('/tmp/mini-next', ['AGENTS.md'])
+    expect(window.carbonide.skills.remove).not.toHaveBeenCalled()
   })
 
   it('closes the command palette after it was opened from Find a node', async () => {

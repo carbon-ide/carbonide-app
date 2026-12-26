@@ -106,3 +106,21 @@ A card shows the brief, or else the first sentence of the doc comment, or else t
 `src/host/briefs/format.ts` holds the file format, the hashes and the rules. It must stay free of Electron and TypeScript parser imports, because the agents' script is built from it.
 
 Two skills tell coding agents how to write briefs. `.carbon/skills/update` is for after an edit, and `.carbon/skills/initialize` fills missing and stale briefs. Both save through `.carbon/skills/update/scripts/briefs.mjs`, which has no dependencies. `briefs.mjs status <files>` lists the version and saved briefs of each file, and `briefs.mjs write <draft.json>` checks a draft and saves it. Carbonide never runs this script. It is built from `src/host/briefs/script.ts`, so run `npm run build:skills` and commit the result after changing the brief code. A test fails when it is out of date.
+
+### Skills in the opened project
+
+No agent looks in `.carbon` on its own. After the map shows, Carbonide asks once per project whether it may add the two skills and the text that points to them. The dialog lists the files with their exact text, and nothing is written before a yes. The agents then write briefs on your own plan. Carbonide itself sends no code anywhere.
+
+| File | Who reads it |
+| --- | --- |
+| `.carbon/skills/update/`, `.carbon/skills/initialize/` | Any agent that is sent there |
+| `AGENTS.md` | Codex, Cursor, and Claude Code when there is no `CLAUDE.md` or `CLAUDE.local.md`. Carbonide only adds or changes the block between its markers |
+| `.claude/rules/carbonide-briefs.md` | Claude Code and the Claude Agent SDK, also next to a `CLAUDE.md` |
+
+- **Answer.** "Not now" is kept in Carbonide's app data, for you and this project. The command palette has **Add brief skills**, **Update brief skills** and **Remove brief skills**. If the files are already there, for example from a teammate's commit, nobody is asked.
+- **Left alone.** Carbonide never edits `CLAUDE.md` and never stages or commits. If `AGENTS.md` is a link inside the project, the file it leads to is edited. If it leads outside or to a `CLAUDE.md`, or if the markers are damaged, the dialog shows the text to paste.
+- **Warnings.** Carbonide names what keeps an agent from seeing the text: an `AGENTS.override.md`, git rules that ignore one of the files, or an `AGENTS.md` longer than Codex reads.
+- **Versions.** Both `SKILL.md` files and the markers carry one version. Carbonide offers an update when its own is newer, and never replaces a newer one. After changing a skill, the script or the pointer text, raise `version` in both `SKILL.md` files. A test fails until the version and the text match.
+- **Remove.** This deletes only the files above, the folders that are empty afterwards, and the block. The briefs stay.
+
+`src/host/skills` holds the texts and the file changes.
