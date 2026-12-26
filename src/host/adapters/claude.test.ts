@@ -779,6 +779,25 @@ describe('createClaudeAdapter', () => {
     expect(options?.env).not.toHaveProperty('OPENAI_API_KEY')
   })
 
+  it('does not ask before a tool of Carbonide itself, which asks the user where it matters', async () => {
+    const answers: unknown[] = []
+    const { events, turns, waitFor, start } = setup({
+      script: async (turn) => {
+        await vi.waitFor(() => expect(turn.options.canUseTool).toBeDefined())
+        const request = { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' }
+        answers.push(await turn.options.canUseTool!('mcp__carbonide__delegate_task', { prompt: 'x' }, request))
+        turn.result()
+      }
+    })
+    const url = 'http://127.0.0.1:4000/mcp'
+    await start({ mcpServers: { carbonide: { type: 'http', url, trusted: true } } })
+    await waitFor('session.ended')
+    expect(answers).toEqual([{ behavior: 'allow', updatedInput: { prompt: 'x' } }])
+    expect(events.some((event) => event.type === 'permission')).toBe(false)
+    expect(turns[0]?.options.allowedTools).toEqual(['mcp__carbonide'])
+    expect(turns[0]?.options.mcpServers).toEqual({ carbonide: { type: 'http', url, alwaysLoad: true } })
+  })
+
   it('keeps the settings of an untrusted project out, but still passes its instructions', async () => {
     const { host, calls, waitFor, start } = setup({ script: (turn) => turn.result() })
     const cwd = worktree()
@@ -869,6 +888,54 @@ describe('createClaudeAdapter', () => {
     const none = setup({}, { resolveBinary: () => null })
     await expect(none.start()).rejects.toThrow('Install Claude and sign in with the vendor tool')
     expect(none.calls).toHaveLength(0)
+  })
+
+  it.each([
+    ['2.1.325 (Claude Code)', false],
+    ['2.1.326 (Claude Code)', true],
+    ['2.2.0 (Claude Code)', true],
+    ['1.9.999 (Claude Code)', false],
+    ['', false]
+  ])('with an installed binary of version "%s", taking MCP servers is %s', async (stdout, expected) => {
+    const { host } = setup(
+      {},
+      {
+        resolveBinary: () => ({ path: '/usr/bin/claude', source: 'path' }),
+        run: async (command, args, options) => ({
+          ...(await signedIn(command, args, options)),
+          ...(args.includes('--version') ? { stdout } : {})
+        })
+      }
+    )
+    await expect(host.describe('claude')).resolves.toMatchObject({
+      available: true,
+      capabilities: { mcpServers: expected }
+    })
+    expect(host.takesMcpServers('claude')).toBe(expected)
+  })
+
+  it('keeps taking MCP servers when a later version check gives no answer, until an old version is read', async () => {
+    let version: string | null = '2.1.326 (Claude Code)'
+    const { host } = setup(
+      {},
+      {
+        resolveBinary: () => ({ path: '/usr/bin/claude', source: 'path' }),
+        run: async (command, args, options) => ({
+          ...(await signedIn(command, args, options)),
+          ...(args.includes('--version')
+            ? { code: version === null ? null : 0, stdout: version ?? '', timedOut: version === null }
+            : {})
+        })
+      }
+    )
+    await host.describe('claude')
+    expect(host.takesMcpServers('claude')).toBe(true)
+    version = null
+    await expect(host.describe('claude', { refresh: true })).resolves.toMatchObject({ available: true })
+    expect(host.takesMcpServers('claude')).toBe(true)
+    version = '2.1.325 (Claude Code)'
+    await host.describe('claude', { refresh: true })
+    expect(host.takesMcpServers('claude')).toBe(false)
   })
 
   it('offers only what the SDK declares', async () => {
@@ -1138,10 +1205,14 @@ describe('createClaudeAdapter', () => {
             description: 'Look around'
           })
           turn.send(
-            assistant([{ type: 'tool_use', name: 'Read', input: { file_path: 'b.ts' } }], {
-              parent_tool_use_id: 'agent-call',
-              agent_id: 'sub-1'
-            })
+            assistant(
+              [
+                { type: 'thinking', thinking: 'Which file?' },
+                { type: 'text', text: 'Reading b.ts.' },
+                { type: 'tool_use', name: 'Read', input: { file_path: 'b.ts' } }
+              ],
+              { parent_tool_use_id: 'agent-call', agent_id: 'sub-1' }
+            )
           )
           turn.send({ type: 'system', subtype: 'task_notification', task_id: 'sub-1', status: 'completed' })
         }
@@ -1157,6 +1228,9 @@ describe('createClaudeAdapter', () => {
       { subagentId: 'sub-1', status: 'running' },
       { subagentId: 'sub-1', status: 'completed' }
     ])
+    expect(turns[0]?.options.forwardSubagentText).toBe(true)
+    expect(events).toContainEqual({ type: 'reasoning', sessionId, text: 'Which file?', subagentId: 'sub-1' })
+    expect(events).toContainEqual({ type: 'text', sessionId, text: 'Reading b.ts.', subagentId: 'sub-1' })
     expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Read', target: 'b.ts', subagentId: 'sub-1' })
 
     await host.resume({ sessionId, prompt: 'Again' })

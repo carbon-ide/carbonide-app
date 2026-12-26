@@ -46,7 +46,10 @@ export function matches(item: ChatItem, query: string): boolean {
     return false
   }
   const texts = item.kind === 'tool' ? [item.name, item.target, item.output, item.diff] : [item.text]
-  return texts.some((text) => text?.toLowerCase().includes(wanted))
+  return (
+    texts.some((text) => text?.toLowerCase().includes(wanted)) ||
+    (item.kind === 'subagent' && (item.items ?? []).some((step) => matches(step, query)))
+  )
 }
 
 /** What the transcript shows. A search also shows the hidden items it finds, for as long as it is there. */
