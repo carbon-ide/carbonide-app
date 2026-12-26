@@ -545,6 +545,7 @@ describe('createCursorAdapter', () => {
     const fake = fakeSdk(({ signal }) => untilAborted(signal), {}, { steer })
     const { host, start, next } = open(fake.sdk)
     const sessionId = await start()
+    expect((await host.describe('cursor')).capabilities).toMatchObject({ steer: true, steerTextOnly: true })
     // The start is confirmed only once the run can be steered, so this needs no wait.
     expect(await host.steer(sessionId, 'Cover errors')).toEqual({ ok: true })
     expect(steer).toHaveBeenCalledWith('Cover errors')

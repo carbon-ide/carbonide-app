@@ -31,6 +31,8 @@ export type AdapterCapabilities = {
   permissionModes: PermissionMode[]
   models: AdapterModel[]
   steer: boolean
+  /** A running turn takes a message only without attachments. */
+  steerTextOnly?: boolean
   attachments: boolean
   rewind: boolean
   questions: boolean
@@ -46,7 +48,15 @@ export type AdapterCapabilities = {
   customModels?: boolean
 }
 
-const OPTIONAL_CAPABILITIES = ['effort', 'compact', 'goals', 'plans', 'usageLimits', 'customModels'] as const
+const OPTIONAL_CAPABILITIES = [
+  'steerTextOnly',
+  'effort',
+  'compact',
+  'goals',
+  'plans',
+  'usageLimits',
+  'customModels'
+] as const
 
 /** File contents the caller already holds, or a file on this computer named by its absolute path. */
 export type AdapterAttachment =

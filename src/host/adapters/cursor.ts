@@ -529,6 +529,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       // Until the models are listed, `chooseModel` checks the level.
       effort: models.length === 0 || models.some((model) => parameterOf(model, EFFORT_PARAMETER)),
       steer: features.steer,
+      steerTextOnly: true,
       attachments: features.attachments,
       rewind: features.rewind,
       questions: false,

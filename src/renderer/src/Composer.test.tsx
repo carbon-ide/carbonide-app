@@ -557,17 +557,177 @@ describe('follow-ups', () => {
     expect(api.send).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['completed', 'error', 'stopped'] as const)(
+  const sendNow = (user: ReturnType<typeof setup>['user'], text: string) =>
+    user.click(
+      within(within(queue()).getByText(text).closest('li') as HTMLElement).getByRole('button', { name: 'Send now' })
+    )
+  const steered = (api: ReturnType<typeof setup>['api']) => api.steer.mock.calls.map(([request]) => request.prompt)
+  const sent = (api: ReturnType<typeof setup>['api']) => api.send.mock.calls.map(([request]) => request.prompt)
+  /** Queues a message with an image. */
+  const queueImage = async ({ files, user }: ReturnType<typeof setup>, text: string) => {
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/shot.png')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('shot.png')
+    await user.type(message(), `${text}{Enter}`)
+  }
+
+  it('steers with all messages that were sent now before the turn had a name, in the order of the clicks', async () => {
+    const rail = setup()
+    const { api, user, nameTurn } = rail
+    await startUnnamed(rail, 'A', 'B', 'C')
+    api.stop.mockClear()
+    await sendNow(user, 'C')
+    await sendNow(user, 'A')
+    expect(waiting()).toEqual(['C', 'A', 'B'])
+    nameTurn('turn-2')
+    await waitFor(() => expect(waiting()).toEqual(['B']))
+    expect(steered(api)).toEqual(['C', 'A'])
+    expect(api.stop).not.toHaveBeenCalled()
+    expect(button('Resume')).toBeInTheDocument()
+  })
+
+  it('stops an unnamed turn at once for a message with an attachment that the agent cannot take', async () => {
+    const rail = setup({ capabilities: { steerTextOnly: true } })
+    const { api, user, begin, end, nameTurn } = rail
+    await begin()
+    await queueImage(rail, 'Look')
+    await user.type(message(), 'Text{Enter}')
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), 'Direct{Enter}')
+    api.stop.mockClear()
+    await sendNow(user, 'Look')
+    expect(api.stop).toHaveBeenCalledOnce()
+    await sendNow(user, 'Text')
+    expect(waiting()).toEqual(['Look', 'Text'])
+    end('cancelled')
+    await waitFor(() => expect(waiting()).toEqual(['Text']))
+    expect(api.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ prompt: 'Look', attachments: [{ kind: 'image', path: '/tmp/shot.png' }] })
+    )
+    // The one after it joins the turn that it started.
+    nameTurn('turn-3')
+    await waitFor(() => expect(steered(api)).toEqual(['Text']))
+    expect(api.stop).toHaveBeenCalledOnce()
+  })
+
+  it('stops a turn once for each message that the agent cannot take, after it took the one before', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    await begin()
+    await user.type(message(), 'A{Enter}')
+    await user.type(message(), 'B{Enter}')
+    await sendNow(user, 'A')
+    await sendNow(user, 'B')
+    expect(api.stop).toHaveBeenCalledOnce()
+    let take: (result: ChatResult) => void = () => undefined
+    api.send.mockReturnValueOnce(new Promise((resolve) => (take = resolve)))
+    end('cancelled')
+    expect(sent(api)).toEqual(['Work', 'A'])
+    expect(api.stop).toHaveBeenCalledOnce()
+    await act(async () => take({ ok: true }))
+    expect(api.stop).toHaveBeenCalledTimes(2)
+    end('cancelled')
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'A', 'B']))
+  })
+
+  it.each([
+    ['stops the turn that still runs', false],
+    ['starts at once when the turn has ended', true]
+  ])('sends a message next that was refused as a steer, and %s, also when the queue is paused', async (_name, over) => {
+    const rail = setup()
+    const { api, user, end, nameTurn } = rail
+    await startUnnamed(rail, 'A', 'B', 'C')
+    api.stop.mockClear()
+    let refuse: (result: ChatResult) => void = () => undefined
+    api.steer.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)))
+    await sendNow(user, 'A')
+    await sendNow(user, 'B')
+    nameTurn('turn-2')
+    await waitFor(() => expect(steered(api)).toEqual(['A']))
+    if (over) {
+      end()
+    }
+    await act(async () => refuse({ ok: false, error: 'The agent is busy.' }))
+    expect(lines()).toContain('The agent is busy. The message is sent next.')
+    expect(api.stop).toHaveBeenCalledTimes(over ? 0 : 1)
+    if (!over) {
+      expect(waiting()).toEqual(['A', 'B', 'C'])
+      end('cancelled')
+    }
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Direct', 'A']))
+    // The refused one was not steered again, and the next one joins the new turn.
+    expect(steered(api)).toEqual(['A'])
+    nameTurn('turn-3')
+    await waitFor(() => expect(steered(api)).toEqual(['A', 'B']))
+    expect(waiting()).toEqual(['C'])
+    expect(button('Resume')).toBeInTheDocument()
+  })
+
+  it('lets messages that were sent now wait for Resume after a Stop, also one that comes back', async () => {
+    const rail = setup()
+    const { api, user, end, nameTurn } = rail
+    await startUnnamed(rail, 'A', 'B')
+    let refuse: (result: ChatResult) => void = () => undefined
+    api.steer.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)))
+    await sendNow(user, 'B')
+    await sendNow(user, 'A')
+    nameTurn('turn-2')
+    await waitFor(() => expect(steered(api)).toEqual(['B']))
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await act(async () => refuse({ ok: false, error: 'No turn is running.' }))
+    expect(lines()).toContain('No turn is running. The message stays in the queue.')
+    expect(waiting()).toEqual(['B', 'A'])
+    expect(api.send).toHaveBeenCalledTimes(2)
+    await user.click(button('Resume'))
+    expect(sent(api)).toEqual(['Work', 'Direct', 'B'])
+  })
+
+  it('goes on with the others when a message that was sent now is removed', async () => {
+    const rail = setup()
+    const { api, user, nameTurn } = rail
+    await startUnnamed(rail, 'A', 'B')
+    await sendNow(user, 'A')
+    await sendNow(user, 'B')
+    await user.click(within(queue()).getAllByRole('button', { name: 'Remove' })[0] as HTMLElement)
+    nameTurn('turn-2')
+    await waitFor(() => expect(steered(api)).toEqual(['B']))
+  })
+
+  it('keeps a message sent now when the turn cannot be stopped, and sends it when the turn ends', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    await begin()
+    await user.type(message(), 'Later{Enter}')
+    await user.type(message(), 'Now{Enter}')
+    api.stop.mockResolvedValueOnce({ ok: false, error: 'The host did not answer.' })
+    await sendNow(user, 'Now')
+    await waitFor(() => expect(lines()).toContain('The host did not answer.'))
+    expect(api.stop).toHaveBeenCalledOnce()
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Now']))
+  })
+
+  it('waits for Resume when the turn of a message that was sent now does not start', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    await begin()
+    await user.type(message(), 'Now{Enter}')
+    await sendNow(user, 'Now')
+    api.send.mockResolvedValueOnce({ ok: false, error: 'The disk is full.' })
+    end('cancelled')
+    await waitFor(() => expect(waiting()).toEqual(['Now']))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    await user.click(button('Resume'))
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['completed', 'error'] as const)(
     'sends a message that was sent now next when the turn is %s before it has a name, and keeps the pause',
     async (how) => {
       const rail = setup()
       const { api, user, emit, end } = rail
       await startUnnamed(rail, 'Later', 'Now')
       await sendSecondNow(user)
-      if (how === 'stopped') {
-        await user.click(button('Stop turn'))
-      }
-      emit({ type: 'session.ended', reason: how === 'stopped' ? 'cancelled' : how })
+      emit({ type: 'session.ended', reason: how })
       await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Now' })))
       end()
       expect(api.send).toHaveBeenCalledTimes(3)
@@ -637,20 +797,19 @@ describe('follow-ups', () => {
     expect(lines()).toEqual(['Work', 'Stopped.', 'Print $HOME here'])
   })
 
-  it('keeps a queued message in its place when the agent refuses to take it now', async () => {
-    const { api, user, begin } = setup()
-    api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+  it('steers a refused message again once the agent went on to another turn', async () => {
+    const { api, user, begin, nameTurn } = setup()
+    let refuse: (result: ChatResult) => void = () => undefined
+    api.steer.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)))
     await begin()
-    await user.type(message(), 'First{Enter}')
-    await user.type(message(), 'Second{Enter}')
-    const sendSecond = () =>
-      user.click(within(queue()).getAllByRole('button', { name: 'Send now' })[1] as HTMLElement)
-    await sendSecond()
-    await waitFor(() => expect(waiting()).toEqual(['First', 'Second']))
-    expect(lines()).toEqual(['Work', 'The agent is busy. The message stays in the queue.'])
-    await sendSecond()
-    await waitFor(() => expect(lines()).toContain('Second'))
-    expect(waiting()).toEqual(['First'])
+    await user.type(message(), 'Now{Enter}')
+    await sendNow(user, 'Now')
+    // An agent with a goal goes on to its next turn by itself.
+    nameTurn('turn-2')
+    await act(async () => refuse({ ok: false, error: 'The agent went on to another turn.' }))
+    await waitFor(() => expect(api.steer).toHaveBeenCalledTimes(2))
+    expect(api.steer).toHaveBeenLastCalledWith(expect.objectContaining({ turnId: 'turn-2', prompt: 'Now' }))
+    expect(api.stop).not.toHaveBeenCalled()
   })
 })
 
