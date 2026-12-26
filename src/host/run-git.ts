@@ -6,6 +6,9 @@ const GIT_SAFE_ARGS = [
   'core.fsmonitor=false',
   '-c',
   'core.hooksPath=/dev/null',
+  // `git log` would run the project's own `gpg.program`, and print the signature before the commit.
+  '-c',
+  'log.showSignature=false',
   // git-lfs runs commands named in the project's own .git/config.
   '-c',
   'filter.lfs.process=',
