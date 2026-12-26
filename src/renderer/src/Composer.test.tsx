@@ -29,8 +29,10 @@ type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? O
 const ROOT = '/tmp/one'
 const BASES = [ROOT]
 
-function Rail({ api, files, settings }: { api: ChatApi; files: FilesApi; settings: ChatSettings }) {
-  const chat = useChat(api, ROOT)
+type RailProps = { api: ChatApi; files: FilesApi; settings: ChatSettings; root?: string }
+
+function Rail({ api, files, settings, root = ROOT }: RailProps) {
+  const chat = useChat(api, root)
   const [preview, setPreview] = useState<string | null>(null)
   return (
     <>
@@ -51,7 +53,10 @@ function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Parti
   const { api, listeners } = stubChatApi()
   const files = stubFilesApi()
   const user = userEvent.setup()
-  render(<Rail api={api} files={files} settings={{ ...DEFAULT_CHAT_SETTINGS, ...options.settings }} />)
+  const rail = (root?: string) => (
+    <Rail api={api} files={files} settings={{ ...DEFAULT_CHAT_SETTINGS, ...options.settings }} root={root} />
+  )
+  const { rerender } = render(rail())
   const chatId = (): string => api.send.mock.lastCall?.[0].chatId ?? ''
   const emit = (event: Unsent): void =>
     act(() => {
@@ -64,6 +69,7 @@ function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Parti
     files,
     user,
     emit,
+    openProject: (root: string) => rerender(rail(root)),
     end: (reason: 'completed' | 'cancelled' = 'completed') => emit({ type: 'session.ended', reason }),
     /** Starts a turn and says which agent answers. */
     begin: async (text = 'Work') => {
@@ -524,6 +530,28 @@ describe('pickers', () => {
     await user.click(button('Send now'))
     await act(async () => answer({ files: [], skills: [] }))
     expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Now' }))
+  })
+
+  it.each([
+    ['message', false],
+    ['steered message', true]
+  ])('drops a %s when the user left the chat while the skills were read', async (_name, steered) => {
+    const { api, begin, openProject } = setup({ settings: { followUp: 'steer' } })
+    if (steered) {
+      await begin()
+      api.send.mockClear()
+    }
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: '$update the briefs' } })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(lines()).toContain('$update the briefs')
+    openProject('/tmp/two')
+    openProject(ROOT)
+    await act(async () => answer({ files: [], skills: SKILLS }))
+    expect(api.send).not.toHaveBeenCalled()
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(lines()).toEqual([])
   })
 
   it('still sends when the skills cannot be read', async () => {
