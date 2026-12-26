@@ -85,6 +85,8 @@ export type SessionHost = {
    * Returns false if one is still running after `timeoutMs`. Work from `startedBefore` on is left alone.
    */
   stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
+  /** A session, or a rewind, still works in the folder. A cancelled session counts until it has ended. */
+  worksIn: (root: string) => boolean
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
@@ -702,6 +704,8 @@ export function createSessionHost(
         (work) => work.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, work.canonicalCwd)),
         timeoutMs
       ),
+    worksIn: (root) =>
+      [...sessions.values(), ...rewinding.values()].some((work) => cwdBelongsTo(root, work.canonicalCwd)),
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

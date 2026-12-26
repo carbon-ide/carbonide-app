@@ -1193,6 +1193,70 @@ describe('leaving a project', () => {
   })
 })
 
+describe('coming back to a saved run whose earlier turn is still stopping', () => {
+  /** Leaves the project while its agent does not stop. `endFirst` lets that agent end. */
+  async function leave(options: HostRuntimeOptions = {}) {
+    let endFirst: (() => void) | undefined
+    const agent = scripted(
+      (context) => {
+        say(context, 'Hi')
+        return forever()
+      },
+      () => (agent.turns.length > 1 ? undefined : new Promise<void>((resolve) => (endFirst = resolve)))
+    )
+    const opened = await openChat([agent], { sessionEndTimeoutMs: 20, ...options })
+    await opened.send('First')
+    await opened.waitFor('text')
+    const [run] = await opened.runs()
+    const left = await opened.request({ type: 'project.open', path: initGitProject('other') })
+    expect(left).toMatchObject({ type: 'project.opened' })
+    return { ...opened, agent, runId: run?.id ?? '', endFirst: () => endFirst?.() }
+  }
+
+  it('refuses the next turn until the earlier one has ended', async () => {
+    const { root, request, chat, send, agent, runId, endFirst, runs } = await leave()
+    await expect(request({ type: 'project.open', path: root })).resolves.toMatchObject({ type: 'project.opened' })
+    await expect(send('Second', { runId })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('still stopping')
+    })
+    expect(agent.turns).toHaveLength(1)
+
+    endFirst()
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+    await expect(send('Second', { runId })).resolves.toEqual({ ok: true })
+    expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
+    expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
+    await chat({ type: 'chat.stop', chatId: CHAT })
+  })
+
+  it('does not let the end of the earlier turn make the run ready while the next one works', async () => {
+    let gate: Promise<void> | undefined
+    const { root, request, chat, send, agent, runId, endFirst, runs } = await leave({
+      load: async (path) => {
+        await gate
+        return loadCompiledProject(path)
+      }
+    })
+    let openGate: (() => void) | undefined
+    gate = new Promise((resolve) => {
+      openGate = resolve
+    })
+    // The open holds the queue. First the next turn waits in it, and then the review of the turn that ended.
+    const opening = request({ type: 'project.open', path: root })
+    const sending = send('Second', { runId })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    endFirst()
+    openGate?.()
+    await expect(opening).resolves.toMatchObject({ type: 'project.opened' })
+    await expect(sending).resolves.toEqual({ ok: true })
+    expect(agent.turns).toHaveLength(2)
+    expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+  })
+})
+
 describe('an open that fails after the turn was cancelled', () => {
   it('goes back to a chat that got the end of its turn and takes the next message', async () => {
     const other = initGitProject('other')

@@ -119,6 +119,8 @@ const MAX_HISTORY_LENGTH = 200_000
 
 const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
+const STILL_STOPPING =
+  'The earlier turn of this thread is still stopping in its copy of the project, so the message was not sent. Send it again in a moment.'
 const NEW_SESSION =
   'The edits of the earlier turns were accepted or discarded, so the agent starts again without the earlier messages.'
 const NEW_SESSION_WITH_HISTORY =
@@ -182,6 +184,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   const chats = new Map<string, Chat>()
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
+  /** The last turn that got each run. Only that one may make the run ready for review. */
+  const owners = new Map<string, Turn>()
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
 
@@ -281,6 +285,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const previous = chat.session?.runId ?? (taken ? undefined : savedRunId)
     const relation = previous ? agentRuns.relation(previous, chat.root) : null
     if (previous && (relation === 'own' || relation === 'moved')) {
+      // A project change does not wait for a slow agent, so the turn of a chat that is gone can still write here.
+      const folder = agentRuns.folder(previous)
+      if (folder && sessions.worksIn(folder)) {
+        return failed(STILL_STOPPING)
+      }
       const reopened = agentRuns.resume(previous)
       if (reopened.ok) {
         return { ok: true, id: previous, cwd: reopened.run.cwd, reused: true }
@@ -316,6 +325,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!run.ok) {
       return run
     }
+    owners.set(run.id, turn)
     publishRuns()
     const { history: earlier = [], attachments } = request
     if (chat.history.length === 0) {
@@ -353,7 +363,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       try {
         text = withHistory(chat, prompt, agent)
       } catch {
-        void reviewRun(run.id, !run.reused)
+        void reviewRun(run.id, turn, !run.reused)
         return failed('The earlier messages could not be saved for the agent, so the prompt was not sent.')
       }
     }
@@ -405,8 +415,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /** Reads the edits of a turn that ended, so the user can accept or discard them. */
-  async function reviewRun(runId: string, discardUnchanged = false): Promise<void> {
+  async function reviewRun(runId: string, turn: Turn, discardUnchanged = false): Promise<void> {
     await inProjectQueue(() => {
+      if (owners.get(runId) !== turn) {
+        // Another turn got the run while this waited, and its agent is at work there.
+        return
+      }
       const reviewed = agentRuns.stop(runId, project()?.root)
       if (discardUnchanged && reviewed.ok && agentRuns.unchanged(runId)) {
         agentRuns.discard(runId)
@@ -467,7 +481,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     turns.delete(started.sessionId)
     // An empty run goes away, unless the chat still goes on in it.
-    void reviewRun(started.runId, !began && chat.session?.runId !== started.runId)
+    void reviewRun(started.runId, turn, !began && chat.session?.runId !== started.runId)
     // An agent that did something has the prompt. Otherwise the sender must know that nothing was received.
     return turn.answered ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
   }
@@ -592,7 +606,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
           chat.turn = null
         }
         if (turn.runId) {
-          void reviewRun(turn.runId)
+          void reviewRun(turn.runId, turn)
         }
       }
       if (!chat.released) {
