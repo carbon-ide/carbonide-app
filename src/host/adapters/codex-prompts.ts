@@ -169,10 +169,15 @@ export function createCodexPrompts(options: {
       const content = new Map<string, unknown>()
       for (const [id, field] of fields) {
         const answer = answers.get(id) ?? ''
+        const required = params.requestedSchema?.required?.includes(id)
+        if (answer === '' && !required) {
+          // An empty answer skips the field, even when the form lists an empty choice.
+          continue
+        }
         const value = fieldValue(field, answer)
         if (value !== undefined) {
           content.set(id, value)
-        } else if (answer.trim() || params.requestedSchema?.required?.includes(id)) {
+        } else if (answer.trim() || required) {
           emit({ type: 'text', sessionId, text: `${tool} was not answered: ${field.title ?? id} is not valid.` })
           reply('decline')
           return

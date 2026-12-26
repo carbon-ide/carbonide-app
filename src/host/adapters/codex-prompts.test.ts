@@ -116,6 +116,19 @@ describe('createCodexPrompts', () => {
     expect(responses).toEqual([{ action: 'accept', content: { pick: expected }, _meta: null }])
   })
 
+  it.each([
+    ['leaves out', [], {}],
+    ['sends', ['pick'], { pick: '' }]
+  ])('%s an empty choice when the required fields are %j', (_name, required, content) => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: { properties: { pick: { type: 'string', enum: ['', 'brief'] } }, required }
+    })
+    answer('')
+    expect(responses).toEqual([{ action: 'accept', content, _meta: null }])
+  })
+
   it('keeps the answer to a form field named __proto__', () => {
     const { responses, prompts, answer } = setup()
     prompts.receive(1, 'mcpServer/elicitation/request', {
