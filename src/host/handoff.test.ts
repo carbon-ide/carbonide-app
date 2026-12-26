@@ -189,6 +189,43 @@ describe('selectMessages', () => {
     ])
   })
 
+  it('keeps a request that fits, and gives its thread only what is left', () => {
+    const { names, lines, shortened, length } = select([user('Refers', 3400), ...referred('A', 3, 700)])
+    expect(names).toEqual(['Refers', '"A"', EARLIER, 'A2'])
+    expect(lines[0]).toMatch(/\nRefers x{3400}\n/)
+    expect(shortened).toBe(true)
+    expect(length).toBe(LIMIT)
+  })
+
+  it('reserves room for a thread only from messages older than its request', () => {
+    const messages = [user('Old', 100), user('Refers'), ...referred('A', 3, 700), user('New', 3200)]
+    const { names, length } = select(messages)
+    // The thread needs all that is left, so the older message gets nothing.
+    expect(names).toEqual(['1 left out', 'Refers', '"A"', EARLIER, 'A2', 'New'])
+    expect(length).toBeLessThanOrEqual(LIMIT)
+  })
+
+  it('gives room that is too small for the title of a thread back to the own messages', () => {
+    const { names } = select([user('Old', 20), user('Refers', 3850), ...referred('A', 3, 700)])
+    expect(names).toEqual(['Old', 'Refers', '4 left out'])
+  })
+
+  it('lets the thread of the first request push out no newer message in a handoff', () => {
+    const messages = [user('First'), ...referred('A', 10, 700), user('Second', 1700), user('Third', 1700)]
+    const { lines } = selectMessages(messages, {
+      limit: LIMIT,
+      unit: 'characters',
+      leftOut: (count) => `${count} left out`,
+      keepFirst: true
+    })
+    expect(lines.map((line) => /\n(First|Second|Third|A9) /.exec(line)?.[1]).filter(Boolean)).toEqual([
+      'First',
+      'A9',
+      'Second',
+      'Third'
+    ])
+  })
+
   it('cuts the first message of a referred thread that does not fit, and takes nothing older', () => {
     const long: HistoryMessage = { role: 'context', text: `Long ${'x'.repeat(5000)}`, linked: true }
     const newer = referred('B', 2, 10).slice(1)

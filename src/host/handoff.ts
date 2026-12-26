@@ -160,6 +160,19 @@ function shareRoom(threads: LinkedThread[], room: number): Map<LinkedThread, num
   return shares
 }
 
+/** The room of each thread. Without room for the title of every thread, the oldest ones get none. */
+function allotRoom(threads: LinkedThread[], room: number): Map<LinkedThread, number> {
+  let kept = threads
+  for (;;) {
+    const shares = shareRoom(kept, room)
+    const tooSmall = kept.find((thread) => (shares.get(thread) ?? 0) < thread.least)
+    if (!tooSmall) {
+      return shares
+    }
+    kept = kept.filter((thread) => thread !== tooSmall)
+  }
+}
+
 /** The title of a referred thread and its newest messages, by their place. The first one that does not fit is cut. */
 function fillThread({ title, messages, need }: LinkedThread, share: number, unit: Unit): Map<number, string[]> {
   const whole = need <= share
@@ -194,9 +207,10 @@ function fillThread({ title, messages, need }: LinkedThread, share: number, unit
 }
 
 /**
- * The messages that fit in `limit`, in their order, for every prompt that passes messages on. Room for the referred
- * threads is reserved first, up to a quarter. The other messages fill the rest, newest first, and what they leave goes
- * to the referred threads as well. A referred thread is left out together with the message that refers to it.
+ * The messages that fit in `limit`, in their order, for every prompt that passes messages on. The own messages are taken
+ * from the newest to the oldest. Once a request is kept, room for the threads it refers to is reserved, up to a quarter
+ * for all threads together. Only older messages have to leave that room free. What the own messages leave goes to the
+ * referred threads as well. A referred thread is left out together with the message that refers to it.
  */
 export function selectMessages(
   messages: HistoryMessage[],
@@ -215,13 +229,21 @@ export function selectMessages(
   let used = 0
   let shortened = false
 
-  /** The referred threads whose request is kept, also when `next` is kept too. */
-  const referred = (next?: number): LinkedThread[] =>
-    threads.filter(({ request }) => request === null || request === next || blocks.has(request))
-  /** What the other messages can still take when `next` is kept. */
-  const ownRoom = (next: number): number => {
-    const need = referred(next).reduce((sum, thread) => sum + thread.need, 0)
-    return limit - Math.min(need, Math.floor(limit * LINKED_SHARE)) - used
+  /** The kept requests whose threads have room. Null is the prompt itself. */
+  const reached = new Set<number | null>([null])
+  const referred = (): LinkedThread[] => threads.filter(({ request }) => reached.has(request))
+  /** The room for the threads of the requests that are reached. A thread without room for its title gets none. */
+  const reserve = (): number => {
+    const room = Math.min(Math.floor(limit * LINKED_SHARE), limit - used)
+    return [...allotRoom(referred(), room).values()].reduce((sum, share) => sum + share, 0)
+  }
+  let reserved = reserve()
+  /** From here on, older messages leave room for the threads of this request. */
+  const reach = (index: number): void => {
+    if (threads.some(({ request }) => request === index)) {
+      reached.add(index)
+      reserved = reserve()
+    }
   }
   const keep = (index: number, block: string): void => {
     blocks.set(index, [block])
@@ -229,7 +251,7 @@ export function selectMessages(
   }
   const take = (index: number, message: HistoryMessage): boolean => {
     const block = renderMessage(message.role, message.text)
-    const fits = sizeOf(block, unit) <= ownRoom(index)
+    const fits = sizeOf(block, unit) <= limit - used - reserved
     if (fits) {
       keep(index, block)
     }
@@ -241,16 +263,26 @@ export function selectMessages(
   const firstIndex = first?.[0] ?? -1
   const keptFirst = first !== undefined && take(...first)
   for (const [index, message] of own.filter(([place]) => place > firstIndex).reverse()) {
-    if (!take(index, message)) {
-      const cut = blocks.size === 0 ? cutMessage(message, ownRoom(index), unit, 'start') : null
-      if (cut !== null) {
+    const fits = take(index, message)
+    if (!fits) {
+      if (blocks.size > 0) {
+        break
+      }
+      // Its threads get their room too, because a message that is cut would take all of it.
+      reach(index)
+      const cut = cutMessage(message, limit - used - reserved, unit, 'start')
+      if (cut === null) {
+        reached.delete(index)
+      } else {
         keep(index, cut)
         shortened = true
       }
       break
     }
+    reach(index)
   }
   if (keptFirst) {
+    reach(firstIndex)
     // A side result can come before the first request. It takes the room that the other messages leave.
     for (const [index, message] of own.filter(([place]) => place < firstIndex).reverse()) {
       if (!take(index, message)) {
@@ -259,18 +291,7 @@ export function selectMessages(
     }
   }
 
-  let linked = referred()
-  let shares = shareRoom(linked, limit - used)
-  for (;;) {
-    // Without room for the title of every thread, the oldest ones go first.
-    const tooSmall = linked.find((thread) => (shares.get(thread) ?? 0) < thread.least)
-    if (!tooSmall) {
-      break
-    }
-    linked = linked.filter((thread) => thread !== tooSmall)
-    shares = shareRoom(linked, limit - used)
-  }
-  for (const [thread, share] of shares) {
+  for (const [thread, share] of allotRoom(referred(), limit - used)) {
     shortened ||= share < thread.need
     for (const [index, lines] of fillThread(thread, share, unit)) {
       blocks.set(index, lines)

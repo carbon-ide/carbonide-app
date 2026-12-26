@@ -757,6 +757,36 @@ describe('several threads', () => {
       expect(prompt.includes(`follow.\n</message>\n\n${NOTE}\n\n<message from="context">\nB7`)).toBe(true)
     })
 
+    it('keeps a newest request of 160,000 characters whole', async () => {
+      const agent = scripted((context) => say(context, 'Hi'))
+      const { send, waitFor } = await openChat([agent])
+      const request = `Refers ${'y'.repeat(159_993)}`
+      await send('Go on', { history: [{ from: 'user', text: request }, ...thread] })
+      await waitFor('session.ended')
+      const prompt = agent.turns[0]?.context.prompt ?? ''
+      expect(prompt.includes(`<message from="user">\n${request}\n</message>`)).toBe(true)
+      expect(names(prompt)).toEqual(['Refers', 'The user refers', 'B8', 'B9'])
+      expect(prompt.includes(NOTE)).toBe(true)
+    })
+
+    it('gives them only the room that the own messages leave', async () => {
+      const agent = scripted((context) => say(context, 'Hi'))
+      const { send, waitFor } = await openChat([agent])
+      const history: ChatMessage[] = [
+        { from: 'user', text: 'Refers' },
+        linked('The user refers to the thread "Plan B". Its messages follow.'),
+        linked(`Old ${'x'.repeat(5000)}`),
+        linked(`New ${'x'.repeat(6000)}`),
+        { from: 'user', text: `Own ${'y'.repeat(190_000)}` }
+      ]
+      await send('Go on', { history })
+      await waitFor('session.ended')
+      const prompt = agent.turns[0]?.context.prompt ?? ''
+      expect(names(prompt)).toEqual(['Refers', 'The user refers', 'Old', 'New', 'Own'])
+      expect(prompt.includes('xxx\n[The rest of this message was left out.]\n</message>')).toBe(true)
+      expect(prompt.includes('(Earlier messages were left out.)')).toBe(false)
+    })
+
     it('keeps a side chat result in the added context', async () => {
       const agent = scripted((context) => say(context, 'Hi'))
       const { send, waitFor } = await openChat([agent])
