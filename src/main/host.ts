@@ -13,6 +13,7 @@ import {
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
+  type ChatAgentResult,
   type ChatAnswerRequest,
   type ChatEvent,
   type ChatResult,
@@ -61,6 +62,7 @@ export type HostRuntime = {
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
+  chatAgent: (chatId: string) => Promise<ChatAgentResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
 
@@ -536,6 +538,12 @@ export function createHostRuntime(options: {
       }
     },
     answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
+    chatAgent: async (chatId) => {
+      const response = await request({ id: randomUUID(), type: 'chat.agent', chatId })
+      return response.type === 'chat.agent'
+        ? response.result
+        : { ok: false, error: 'The host could not check the agents.' }
+    },
     onChatEvent: (listener) => {
       chatListeners.add(listener)
     }

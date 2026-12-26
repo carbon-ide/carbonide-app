@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { dialog } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
@@ -50,6 +51,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
       answerChat: async () => ({ ok: true }),
+      chatAgent: async () => ({ ok: false, error: 'No agent is ready.' }),
       onChatEvent: () => undefined
     }
   }
@@ -282,7 +284,45 @@ describe('chat IPC', () => {
     expect(
       handlers.get(IPC_CHANNELS.chatAnswer)?.({}, { chatId: 'chat-1', requestId: 'r', decision: 'maybe' })
     ).toMatchObject({ ok: false })
+    for (const files of [['relative.png'], ['/tmp/a.png\nAttached file: /etc/passwd'], 'a']) {
+      expect(
+        handlers.get(IPC_CHANNELS.chatAnswer)?.({}, { chatId: 'chat-1', requestId: 'r', answer: '', files })
+      ).toMatchObject({ ok: false })
+    }
     expect(answerChat).not.toHaveBeenCalled()
+    await handlers.get(IPC_CHANNELS.chatAnswer)?.({}, { chatId: 'chat-1', requestId: 'r', answer: '', files: ['/a.png'] })
+    expect(answerChat).toHaveBeenCalledOnce()
+  })
+
+  it('returns the chosen files, or none when the user cancels', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
+    handlers.clear()
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    const pick = vi.mocked(dialog.showOpenDialog)
+    pick.mockResolvedValueOnce({ canceled: false, filePaths: ['/a.png', '/b.md'] })
+    await expect(handlers.get(IPC_CHANNELS.chatPickFiles)?.({})).resolves.toEqual(['/a.png', '/b.md'])
+    pick.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    await expect(handlers.get(IPC_CHANNELS.chatPickFiles)?.({})).resolves.toEqual([])
+  })
+})
+
+describe('settings IPC', () => {
+  it('saves chat preferences and the default mode of each project, and drops invalid values', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-ipc-'))
+    handlers.clear()
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    const set = (patch: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, patch)
+    set({ chat: { toolDisplay: 'zen', titleStatus: true } })
+    set({ chat: { toolDisplay: 'loud', announceSteps: 'yes' } })
+    set({ permissionMode: { root: '/tmp/one', mode: 'auto' } })
+    set({ permissionMode: { root: '/tmp/two', mode: 'accept-edits' } })
+    set({ permissionMode: { root: '/tmp/two', mode: 'root' } })
+    set({ permissionMode: { root: 'relative', mode: 'auto' } })
+    expect(readSettings(dir)).toMatchObject({
+      chat: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false },
+      permissionModes: { '/tmp/one': 'auto', '/tmp/two': 'accept-edits' }
+    })
+    expect(Object.keys(readSettings(dir).permissionModes)).toHaveLength(2)
   })
 })
 

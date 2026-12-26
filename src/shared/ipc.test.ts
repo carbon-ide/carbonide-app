@@ -191,14 +191,18 @@ describe('theme and settings', () => {
       theme: 'docs',
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next', 2, ''],
-      windowBounds: { x: 10, y: 20, width: 1280, height: 800 }
+      windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
+      chat: { toolDisplay: 'hide-all', titleStatus: 'yes' },
+      permissionModes: { '/tmp/mini-next': 'auto', '/tmp/other': 'root' }
     })
 
     expect(parsed).toEqual({
       theme: 'docs',
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
-      windowBounds: { x: 10, y: 20, width: 1280, height: 800 }
+      windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
+      chat: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
+      permissionModes: { '/tmp/mini-next': 'auto' }
     })
   })
 })

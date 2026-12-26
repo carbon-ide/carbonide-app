@@ -6,14 +6,18 @@ import {
   isChatId,
   isChatSendRequest,
   isLayoutPositions,
+  isPermissionMode,
   isThemeName,
+  readChatPreferences,
   type CarbonideSettings,
+  type ChatAgentResult,
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
+import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
@@ -157,8 +161,15 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
-    if (patch && typeof patch === 'object' && isThemeName((patch as SettingsPatch).theme)) {
-      nextPatch.theme = (patch as SettingsPatch).theme
+    const { theme, chat, permissionMode } = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
+    if (isThemeName(theme)) {
+      nextPatch.theme = theme
+    }
+    if (chat) {
+      nextPatch.chat = readChatPreferences(chat)
+    }
+    if (permissionMode && isAbsoluteAdapterCwd(permissionMode.root) && isPermissionMode(permissionMode.mode)) {
+      nextPatch.permissionMode = { root: permissionMode.root, mode: permissionMode.mode }
     }
     return updateSettings(context.userDataDir, nextPatch)
   })
@@ -249,6 +260,24 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  ipcMain.handle(IPC_CHANNELS.chatAgent, async (_event, chatId: unknown): Promise<ChatAgentResult> => {
+    if (!isChatId(chatId)) {
+      return { ok: false, error: 'Open a project first.' }
+    }
+    try {
+      return await context.host.chatAgent(chatId)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not check the agents.' }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.chatPickFiles, async (): Promise<string[]> => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions = { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? [] : result.filePaths
+  })
 
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()

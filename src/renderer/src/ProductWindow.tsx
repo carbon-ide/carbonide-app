@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import type {
-  BriefSnapshot,
-  AgentRunSnapshot,
-  CarbonideSettings,
-  GraphFailedEvent,
-  GraphSnapshot,
-  HeartbeatPayload,
-  LayoutLoad,
-  LayoutPositions,
-  ProjectChangedEvent,
-  ThemeName
+import {
+  DEFAULT_SETTINGS,
+  type AgentRunSnapshot,
+  type BriefSnapshot,
+  type CarbonideSettings,
+  type GraphFailedEvent,
+  type GraphSnapshot,
+  type HeartbeatPayload,
+  type LayoutLoad,
+  type LayoutPositions,
+  type ProjectChangedEvent,
+  type ThemeName
 } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
 import { useChat } from './chat'
@@ -41,13 +42,6 @@ import {
   StopIcon
 } from './ui/icons/Icon'
 
-const EMPTY_SETTINGS: CarbonideSettings = {
-  theme: 'graphite',
-  lastProjectPath: null,
-  recentProjects: [],
-  windowBounds: null
-}
-
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
 function formatHeartbeat(payload: HeartbeatPayload | null): string {
@@ -59,7 +53,7 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
 
 export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
-  const [settings, setSettings] = useState<CarbonideSettings>(EMPTY_SETTINGS)
+  const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)

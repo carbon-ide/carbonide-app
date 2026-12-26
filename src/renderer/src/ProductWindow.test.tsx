@@ -2,7 +2,13 @@ import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
+import {
+  DEFAULT_SETTINGS,
+  type BriefSnapshot,
+  type CarbonideSettings,
+  type GraphSnapshot,
+  type SettingsPatch
+} from '../../shared/ipc'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 
@@ -130,6 +136,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
 } {
   let heartbeatListener: ((payload: { at: number; count: number }) => void) | undefined
   let openRoot: string | null = null
+  let settings: CarbonideSettings = DEFAULT_SETTINGS
   window.carbonide = {
     appName: 'Carbonide',
     host: {
@@ -164,18 +171,18 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
     },
     settings: {
-      get: vi.fn().mockResolvedValue({
-        theme: 'graphite',
-        lastProjectPath: null,
-        recentProjects: [],
-        windowBounds: null
-      }),
-      set: vi.fn().mockImplementation(async (patch) => ({
-        theme: patch.theme ?? 'graphite',
-        lastProjectPath: null,
-        recentProjects: [],
-        windowBounds: null
-      }))
+      get: vi.fn().mockResolvedValue(DEFAULT_SETTINGS),
+      set: vi.fn().mockImplementation(async ({ theme, chat, permissionMode }: SettingsPatch) => {
+        settings = {
+          ...settings,
+          theme: theme ?? settings.theme,
+          chat: { ...settings.chat, ...chat },
+          permissionModes: permissionMode
+            ? { ...settings.permissionModes, [permissionMode.root]: permissionMode.mode }
+            : settings.permissionModes
+        }
+        return settings
+      })
     },
     agentRun: {
       start: vi.fn(),
@@ -189,6 +196,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       send: vi.fn().mockResolvedValue({ ok: true }),
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
+      agent: vi.fn().mockResolvedValue({ ok: false, error: 'No agent is ready.' }),
+      pickFiles: vi.fn().mockResolvedValue([]),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
     app: {

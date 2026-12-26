@@ -10,6 +10,13 @@ export const PERMISSION_MODES = ['supervised', 'accept-edits', 'auto', 'full-acc
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
+  supervised: 'Supervised',
+  'accept-edits': 'Auto-accept edits',
+  auto: 'Auto',
+  'full-access': 'Full access'
+}
+
 /** The effort levels Claude knows. Other vendors name their own in `AdapterModel.efforts`. */
 export const ADAPTER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 

@@ -18,7 +18,8 @@ import type {
   AdapterResumeRequest,
   AdapterRewindResult,
   AdapterStartRequest,
-  PermissionDecision
+  PermissionDecision,
+  PermissionMode
 } from './adapters'
 import {
   isAdapterControl,
@@ -32,10 +33,10 @@ import {
   isPermissionMode
 } from './adapters'
 
-import type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
+import type { ChatAgentResult, ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
 import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
 
-export type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest }
+export type { ChatAgentResult, ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest }
 export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
@@ -83,6 +84,8 @@ export const IPC_CHANNELS = {
   chatSend: 'carbonide:chat:send',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
+  chatAgent: 'carbonide:chat:agent',
+  chatPickFiles: 'carbonide:chat:pick-files',
   chatEvent: 'carbonide:chat:event'
 } as const
 
@@ -126,15 +129,38 @@ export type WindowBounds = {
   height: number
 }
 
+export const TOOL_DISPLAYS = ['all', 'hide-successful', 'hide-all', 'zen'] as const
+
+/** Which tool calls the chat shows. Zen also hides everything but the last message of each turn. */
+export type ToolDisplay = (typeof TOOL_DISPLAYS)[number]
+
+export type ChatPreferences = {
+  toolDisplay: ToolDisplay
+  /** Read each message of the agent to a screen reader. */
+  announceMessages: boolean
+  /** Read what the agent is doing now to a screen reader. */
+  announceSteps: boolean
+  /** Show the state of the turn in the window title. */
+  titleStatus: boolean
+}
+
 export type CarbonideSettings = {
   theme: ThemeName
   lastProjectPath: string | null
   recentProjects: string[]
   windowBounds: WindowBounds | null
+  chat: ChatPreferences
+  /**
+   * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
+   * repository cannot give an agent more access.
+   */
+  permissionModes: Record<string, PermissionMode>
 }
 
 export type SettingsPatch = {
   theme?: ThemeName
+  chat?: Partial<ChatPreferences>
+  permissionMode?: { root: string; mode: PermissionMode }
 }
 
 export type CarbonideApi = {
@@ -204,6 +230,7 @@ export type HostRequest =
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
+  | { id: string; type: 'chat.agent'; chatId: string }
   | { id: string; type: 'adapter.list' }
   | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
   | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
@@ -242,6 +269,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatResult }
+  | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -262,14 +290,43 @@ export type HostEvent =
   /** An event of a session that no chat owns. */
   | { type: 'adapter.event'; payload: AdapterEvent }
 
+export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
+  toolDisplay: 'all',
+  announceMessages: false,
+  announceSteps: false,
+  titleStatus: false
+}
+
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
   lastProjectPath: null,
   recentProjects: [],
-  windowBounds: null
+  windowBounds: null,
+  chat: DEFAULT_CHAT_PREFERENCES,
+  permissionModes: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
+
+/** Keeps the fields that are valid. */
+export function readChatPreferences(value: unknown): Partial<ChatPreferences> {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<ChatPreferences>
+  const read: Partial<ChatPreferences> = {}
+  if (raw.toolDisplay && TOOL_DISPLAYS.includes(raw.toolDisplay)) {
+    read.toolDisplay = raw.toolDisplay
+  }
+  for (const key of ['announceMessages', 'announceSteps', 'titleStatus'] as const) {
+    if (typeof raw[key] === 'boolean') {
+      read[key] = raw[key]
+    }
+  }
+  return read
+}
+
+function readPermissionModes(value: unknown): Record<string, PermissionMode> {
+  const entries = value && typeof value === 'object' ? Object.entries(value) : []
+  return Object.fromEntries(entries.filter((entry): entry is [string, PermissionMode] => isPermissionMode(entry[1])))
+}
 
 export function isThemeName(value: unknown): value is ThemeName {
   return value === 'graphite' || value === 'docs'
@@ -327,7 +384,7 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
   const request = value as HostRequest
   return (
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
-    (request.type === 'chat.stop' && isChatId(request.chatId)) ||
+    ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request))
   )
 }
@@ -446,6 +503,8 @@ export function parseSettings(value: unknown): CarbonideSettings {
     recentProjects: Array.isArray(raw.recentProjects)
       ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
       : [],
-    windowBounds
+    windowBounds,
+    chat: { ...DEFAULT_CHAT_PREFERENCES, ...readChatPreferences(raw.chat) },
+    permissionModes: readPermissionModes(raw.permissionModes)
   }
 }

@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   unlinkSync,
   writeFileSync
@@ -14,11 +15,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
   FAKE_CAPABILITIES,
+  PERMISSION_MODES,
   type AdapterEvent,
   type AdapterLoginState,
+  type PermissionMode,
   type VendorProvider
 } from '../shared/adapters'
-import { HOST_MESSAGE, type ChatEvent, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import {
+  HOST_MESSAGE,
+  isChatEvent,
+  type ChatEvent,
+  type HostEvent,
+  type HostRequest,
+  type HostResponse
+} from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
@@ -130,8 +140,12 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     }
     return response.result
   }
-  const send = (prompt: string, fields: { chatId?: string; root?: string; provider?: 'fake' | null } = {}) =>
+  const send = (
+    prompt: string,
+    fields: { chatId?: string; root?: string; provider?: 'fake' | null; permissionMode?: PermissionMode } = {}
+  ) =>
     chat({
+      ...(fields.permissionMode ? { permissionMode: fields.permissionMode } : {}),
       type: 'chat.send',
       chatId: fields.chatId ?? CHAT,
       root: fields.root ?? root,
@@ -265,7 +279,7 @@ describe('a chat turn', () => {
     expect(run).toMatchObject({ isolation: 'worktree', status: 'review', changed: [PAGE] })
     expect(agent.turns[0]?.context.cwd).toBe(run?.cwd)
     expect(realpathSync(run?.cwd ?? '')).not.toBe(realpathSync(root))
-    expect(agent.turns[0]?.context.permissionMode).toBe('accept-edits')
+    expect(agent.turns[0]?.context.permissionMode).toBe('supervised')
     expect(readFileSync(join(root, PAGE), 'utf8')).toContain('one')
 
     await expect(request({ type: 'agent-run.accept', runId: run?.id ?? '' })).resolves.toMatchObject({
@@ -512,6 +526,165 @@ describe('a chat turn', () => {
   })
 })
 
+describe('what a turn shows', () => {
+  it('streams reasoning, text, a tool group, a plan, an approval, and a question', async () => {
+    const { chat, send, events, waitFor, chatEvents } = await openChat([
+      createFakeAdapter(FAKE_CAPABILITIES, { activity: true })
+    ])
+    await send('Work')
+    const { requestId } = await waitFor('permission')
+    expect(events('reasoning').map(({ text }) => text).join('')).toBe('I should look at the page first.')
+    expect(events('tool.output')).toEqual([expect.objectContaining({ callId: 'test', text: '1 failed\n' })])
+    expect(events('tool.ended')).toEqual([
+      expect.objectContaining({ callId: 'search', status: 'completed' }),
+      expect.objectContaining({ callId: 'test', status: 'error', exitCode: 1 }),
+      expect.objectContaining({ callId: 'edit', diff: expect.stringContaining('+two') })
+    ])
+    expect(events('plan')).toEqual([expect.objectContaining({ explanation: '1. Edit the page' })])
+    expect(chatEvents.every(isChatEvent)).toBe(true)
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })
+    await waitFor('question')
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('declines an approval and sends the agent what the user wrote', async () => {
+    const { chat, send, events, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    const { requestId } = await waitFor('permission')
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'deny', feedback: ' Edit the test ' })
+    await waitFor('session.ended')
+    expect(events('text').at(-1)?.text).toBe('Permission denied: Edit the test')
+  })
+})
+
+describe('files in an answer', () => {
+  const ask = (context: AdapterSessionContext, requestId: string, fields: object = { files: true, setId: 'set' }) =>
+    context.emit({ type: 'question', sessionId: context.sessionId, requestId, prompt: 'Which?', ...fields })
+
+  async function openQuestions(work: (context: AdapterSessionContext) => void) {
+    const agent = scripted((context) => {
+      work(context)
+      return forever()
+    })
+    const answerQuestion = vi.fn()
+    const { start } = agent
+    agent.start = async (context) => ({ ...(await start(context)), answerQuestion })
+    const opened = await openChat([agent])
+    await opened.send('Work')
+    const answer = (requestId: string, text: string, files: string[]) =>
+      opened.chat({ type: 'chat.answer', chatId: CHAT, requestId, answer: text, files })
+    return { answer, answerQuestion }
+  }
+
+  it('reach the agent as paths, each with its own question', async () => {
+    const { answer, answerQuestion } = await openQuestions((context) => {
+      ask(context, 'q1')
+      ask(context, 'q2')
+    })
+    await expect(answer('q1', 'This one', ['/tmp/a.png', '/tmp/b c.md'])).resolves.toEqual({ ok: true })
+    await expect(answer('q2', '', ['/tmp/d.png'])).resolves.toEqual({ ok: true })
+    expect(answerQuestion.mock.calls).toEqual([
+      ['q1', 'This one\nAttached file: /tmp/a.png\nAttached file: /tmp/b c.md'],
+      ['q2', 'Attached file: /tmp/d.png']
+    ])
+  })
+
+  it('are limited to 100 across one set, and a refused answer can be sent again', async () => {
+    const { answer, answerQuestion } = await openQuestions((context) => {
+      ask(context, 'q1')
+      ask(context, 'q2')
+      ask(context, 'q3', { files: true, setId: 'other' })
+    })
+    const paths = (count: number): string[] => Array.from({ length: count }, (_, index) => `/tmp/${index}.png`)
+    await expect(answer('q1', '', paths(60))).resolves.toEqual({ ok: true })
+    await expect(answer('q2', '', paths(41))).resolves.toMatchObject({ ok: false, error: expect.stringContaining('100') })
+    await expect(answer('q2', '', paths(40))).resolves.toEqual({ ok: true })
+    await expect(answer('q3', '', paths(100))).resolves.toEqual({ ok: true })
+    expect(answerQuestion).toHaveBeenCalledTimes(3)
+  })
+
+  it('are refused for a question that does not take them', async () => {
+    const { answer, answerQuestion } = await openQuestions((context) => ask(context, 'q1', { secret: true }))
+    await expect(answer('q1', 'x', ['/tmp/a.png'])).resolves.toMatchObject({ ok: false })
+    expect(answerQuestion).not.toHaveBeenCalled()
+  })
+})
+
+describe('permission modes', () => {
+  const offering = (permissionModes: PermissionMode[]) => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    agent.capabilities = () => ({ ...FAKE_CAPABILITIES, permissionModes })
+    return agent
+  }
+
+  it.each(PERMISSION_MODES)('runs a turn in %s when the agent declares it', async (mode) => {
+    const agent = offering([mode])
+    const { send, waitFor } = await openChat([agent])
+    await expect(send('Work', { permissionMode: mode })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    expect(agent.turns[0]?.context.permissionMode).toBe(mode)
+  })
+
+  it.each(PERMISSION_MODES)('refuses %s when the agent does not declare it', async (mode) => {
+    const agent = offering(PERMISSION_MODES.filter((other) => other !== mode))
+    const { send, runs } = await openChat([agent])
+    await expect(send('Work', { permissionMode: mode })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('does not offer')
+    })
+    expect(agent.turns).toEqual([])
+    expect(await runs()).toEqual([])
+  })
+
+  it('waits for the user in Supervised', async () => {
+    const { send, events, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    await waitFor('permission')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(events('question')).toEqual([])
+    expect(events('session.ended')).toEqual([])
+  })
+
+  it('can change between turns of one session', async () => {
+    const agent = offering(['supervised', 'full-access'])
+    const { send, waitFor } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    await send('Second', { permissionMode: 'full-access' })
+    await waitFor('session.ended', 1)
+    expect(agent.turns.map(({ kind, context }) => [kind, context.permissionMode])).toEqual([
+      ['start', 'supervised'],
+      ['resume', 'full-access']
+    ])
+  })
+})
+
+describe('a missing folder', () => {
+  it('of the project is reported, and the turn can be sent again once it is back', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, send } = await openChat([agent])
+    renameSync(root, `${root}-away`)
+    await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('is missing') })
+    expect(agent.turns).toEqual([])
+    renameSync(`${root}-away`, root)
+    await expect(send('Work')).resolves.toEqual({ ok: true })
+  })
+
+  it('of the agent is reported, and the turn can be sent again once the folder is back', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { send, waitFor, runs } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    const cwd = (await runs())[0]?.cwd ?? ''
+    renameSync(cwd, `${cwd}-away`)
+    await expect(send('Second')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('is missing') })
+    renameSync(`${cwd}-away`, cwd)
+    await expect(send('Second')).resolves.toEqual({ ok: true })
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
+  })
+})
+
 describe('choosing the agent', () => {
   function vendor(provider: VendorProvider, state: AdapterLoginState) {
     const agent = scripted((context) => say(context, 'Hi'))
@@ -527,6 +700,20 @@ describe('choosing the agent', () => {
     await expect(send('Hello', { provider: null })).resolves.toEqual({ ok: true })
     await waitFor('session.ended')
     expect(agents.map((agent) => agent.turns.length)).toEqual([0, 1, 0])
+  })
+
+  it('tells the window which agent and modes the next turn has', async () => {
+    const codex = vendor('codex', 'ready')
+    codex.capabilities = () => ({ ...FAKE_CAPABILITIES, permissionModes: ['supervised', 'auto'] })
+    const { request } = await openChat([vendor('claude', 'missing'), codex])
+    await expect(request({ type: 'chat.agent', chatId: CHAT })).resolves.toMatchObject({
+      type: 'chat.agent',
+      result: {
+        ok: true,
+        agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'auto'], resume: true }
+      }
+    })
+    expect(codex.turns).toEqual([])
   })
 
   it('says how to sign in when no vendor is ready, and starts nothing', async () => {

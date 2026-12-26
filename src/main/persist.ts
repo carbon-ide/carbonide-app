@@ -46,7 +46,11 @@ export function updateSettings(
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
     recentProjects: patch.recentProjects ?? current.recentProjects,
-    windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds
+    windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds,
+    chat: { ...current.chat, ...patch.chat },
+    permissionModes: patch.permissionMode
+      ? { ...current.permissionModes, [patch.permissionMode.root]: patch.permissionMode.mode }
+      : current.permissionModes
   }
   writeSettings(userDataDir, next)
   return next

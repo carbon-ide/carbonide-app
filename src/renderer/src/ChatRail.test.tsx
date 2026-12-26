@@ -24,6 +24,8 @@ function setup(root: string | null = '/tmp/one') {
     send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
     stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
     answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+    agent: vi.fn<ChatApi['agent']>(async () => ({ ok: false, error: 'No agent is ready.' })),
+    pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
     onEvent: (listener: (event: ChatEvent) => void) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
