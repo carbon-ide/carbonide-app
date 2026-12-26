@@ -259,6 +259,36 @@ describe('steer', () => {
     expect(steer).not.toHaveBeenCalled()
   })
 
+  it('is refused while the agent compacts, and the message then runs in the mode that is picked', async () => {
+    const { adapter, contexts, steer } = agent({ compact: true })
+    let finish: () => void = () => undefined
+    adapter.compact = async (context) => {
+      finish = () => context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'completed' })
+      return {
+        sessionId: context.sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        steer,
+        cancel: finish
+      }
+    }
+    const { chat, send, control, ended, turnIds } = await open(adapter)
+    await send('One', { permissionMode: 'full-access' })
+    await ended(1)
+    await expect(control({ type: 'compact' })).resolves.toEqual({ ok: true })
+    const turnId = turnIds().at(-1) ?? ''
+    await expect(chat({ type: 'chat.steer', chatId: 'chat-1', turnId, prompt: 'Two' })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('/compact')
+    })
+    expect(steer).not.toHaveBeenCalled()
+    finish()
+    await ended(2)
+    await expect(send('Two', { permissionMode: 'supervised' })).resolves.toEqual({ ok: true })
+    expect(contexts.map(({ permissionMode }) => permissionMode)).toEqual(['full-access', 'supervised'])
+  })
+
   it('is refused without a running turn or without support', async () => {
     const { adapter } = agent({ steer: false })
     const { chat, send, turnIds } = await open(adapter)

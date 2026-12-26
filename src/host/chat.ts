@@ -120,6 +120,8 @@ type Turn = {
   /** Null until the session is registered, which happens after the login check. */
   sessionId: string | null
   runId: string | null
+  /** A command such as `/compact` runs, and not a message. */
+  control: boolean
   cancelled: boolean
   /** The agent sent an event of this turn, so the turn began even if its start reports a failure. */
   answered: boolean
@@ -175,6 +177,7 @@ const PROJECT_SETUP_CHANGED =
   "The project's skills, plugins, or MCP servers changed. The agent works in its own copy of the project, so it gets them after you accept or discard its edits, or in a new chat."
 const NO_TURN = 'No turn is running.'
 const OTHER_TURN = 'The agent went on to another turn before it got the message.'
+const CONTROL_RUNNING = 'The agent takes no message while it runs a command such as /compact.'
 const TURN_RUNNING = 'Wait for the current turn to finish, or stop it first.'
 
 function failed(error: string): { ok: false; error: string } {
@@ -555,6 +558,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return reported && turn.answered ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
   }
 
+  /** Only a command names its session here. A message gets one when its turn starts. */
   function newTurn(chat: Chat, sessionId: string | null = null): Turn {
     const turn: Turn = {
       chat,
@@ -562,6 +566,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       vendorTurn: null,
       sessionId,
       runId: null,
+      control: sessionId !== null,
       cancelled: false,
       answered: false,
       began: false,
@@ -644,6 +649,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       if (request.turnId !== turn.id) {
         return failed(OTHER_TURN)
+      }
+      if (turn.control) {
+        // The session still has the mode of its last turn, and the user may have picked another one since then.
+        return failed(CONTROL_RUNNING)
       }
       const prepared = prepareMessage(request, chat.agent.capabilities.attachments)
       if (!prepared.ok) {
