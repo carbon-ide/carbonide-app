@@ -245,24 +245,28 @@ function isSafePath(path: unknown): path is string {
   return typeof path === 'string' && path.length > 0 && !isAbsolute(path) && !path.split(/[\\/]/).includes('..')
 }
 
-/**
- * The states whose last saved record and progress file both have their names on the disk. A progress file that exists does
- * not show that: it stays when the flush of a new record fails, and the app can stop before that flush.
- */
+/** The states whose record is on the disk for certain. One that was read after a restart is not, until it is saved again. */
 const flushedStates = new WeakSet<AcceptState>()
 
-export function saveAcceptState(runDir: string, state: AcceptState): void {
+/** Throws only when nothing was saved. Returns the error when the new record is in place but could not be flushed. */
+export function saveAcceptState(runDir: string, state: AcceptState): unknown {
   const progress = randomUUID()
   replaceJson(join(runDir, ACCEPT_STATE_NAME), { ...state, progress })
   state.progress = progress
   flushedStates.delete(state)
   try {
-    // A power cut can still bring back the earlier record, which needs these lines. So they stay when this flush fails.
     flushFolder(runDir)
+  } catch (error) {
+    // A power cut can still bring back the earlier record, which needs the lines of the progress file. So they stay.
+    return error
+  }
+  flushedStates.add(state)
+  try {
     rmSync(join(runDir, ACCEPT_PROGRESS_NAME), { force: true })
   } catch {
     // The lines name the earlier record, so the new one ignores them.
   }
+  return null
 }
 
 /** Adds the state of one file to the progress file. */
@@ -579,13 +583,23 @@ function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile):
 
 /** This is on the disk before the project file changes, so it throws when that is not certain. */
 function saveWriting(run: AcceptRun, state: AcceptState, file: PlannedFile): void {
-  saveProgress(run, state, file)
-  flushFile(join(run.runDir, ACCEPT_PROGRESS_NAME))
   if (!flushedStates.has(state)) {
-    // Without this a power cut can bring back an earlier record, which ignores the new line.
-    flushFolder(run.runDir)
-    flushedStates.add(state)
+    // The disk can report a failed flush only once, so flushing again proves nothing. Only a new record can be flushed.
+    const failed = saveAcceptState(run.runDir, state)
+    if (failed !== null) {
+      throw failed
+    }
   }
+  const log = join(run.runDir, ACCEPT_PROGRESS_NAME)
+  const isNew = !existsSync(log)
+  // When a flush below fails, the next step saves the whole record again.
+  flushedStates.delete(state)
+  saveProgress(run, state, file)
+  flushFile(log)
+  if (isNew) {
+    flushFolder(run.runDir)
+  }
+  flushedStates.add(state)
 }
 
 function saveApplied(run: AcceptRun, state: AcceptState, file: PlannedFile, before: string | null): void {

@@ -439,7 +439,7 @@ describe('an accepted run whose isolated copy cannot be removed', () => {
 })
 
 // Windows cannot open a folder to flush it.
-it.skipIf(process.platform === 'win32')('accepts, and keeps the run listed, when the folder of a saved record cannot be flushed', () => {
+it.skipIf(process.platform === 'win32')('accepts, and keeps the run listed, when the first flush of each saved record fails', () => {
   const project = newProject({ 'a.txt': START })
   const run = startRun(project)
   writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
@@ -449,7 +449,7 @@ it.skipIf(process.platform === 'win32')('accepts, and keeps the run listed, when
   const failed = new Set<string>()
   disk.before = (path, operation) => {
     // The flush right after the rename of a record is the one of its folder.
-    if (operation === 'fsyncSync' && saved) {
+    if (operation === 'fsyncSync' && saved && !failed.has(saved)) {
       failed.add(saved)
       saved = ''
       throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
