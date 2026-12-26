@@ -107,6 +107,7 @@ type Chat = {
 }
 
 type Turn = {
+  id: string
   chat: Chat
   /** Null until the session is registered, which happens after the login check. */
   sessionId: string | null
@@ -667,6 +668,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return failed('Wait for the current turn to finish, or stop it first.')
     }
     const turn: Turn = {
+      id: randomUUID(),
       chat,
       sessionId: null,
       runId: null,

@@ -1894,6 +1894,37 @@ describe('a delegated child thread', () => {
     expect(rig.results).toEqual([{ text: 'Child done', isError: false }])
   })
 
+  it('does not start for a stopped turn after the next one resumed its session', async () => {
+    let answerLogin: (() => void) | undefined
+    const claude = vendor('claude', 'ready')
+    const { login } = claude
+    claude.login = async () => {
+      await new Promise<void>((resolve) => {
+        answerLogin = resolve
+      })
+      return login()
+    }
+    const rig = await delegating({
+      task: { prompt: 'Child task', provider: 'claude' },
+      others: [claude],
+      work: (context) => (context.prompt === 'Next' ? forever() : say(context, 'Hi'))
+    })
+    // The session has to have answered once, so the turn after the stopped one resumes it.
+    await rig.send('Before', { delegates: true })
+    await rig.waitFor('session.ended')
+    await rig.start({ permissionMode: 'full-access' })
+    await until(() => answerLogin)
+    await rig.chat({ type: 'chat.stop', chatId: CHAT })
+    await rig.waitFor('session.ended', 1)
+    await rig.send('Next', { permissionMode: 'supervised' })
+    const sessions = rig.agent.turns.map(({ context }) => context.sessionId)
+    expect(new Set(sessions).size).toBe(1)
+    answerLogin?.()
+    await until(() => rig.results[0])
+    expect(rig.results).toEqual([{ text: 'The turn that delegates is over.', isError: true }])
+    expect(claude.turns).toEqual([])
+  })
+
   it('goes to the model that the user named, and the parent keeps its own', async () => {
     const claude = vendor('claude', 'ready')
     const rig = await delegating({ others: [claude] })

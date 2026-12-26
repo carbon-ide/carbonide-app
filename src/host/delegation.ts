@@ -26,6 +26,8 @@ const MAX_RESULT_LENGTH = 50_000
 
 /** The turn that delegates. */
 export type DelegatingTurn = {
+  /** Its own for each turn. Turns that resume a session share the `sessionId`. */
+  id: string
   sessionId: string
   root: string
   folder: ChatSendRequest['folder']
@@ -140,8 +142,8 @@ export function createDelegation(options: DelegationOptions) {
       return refused('The turn that delegates is over.')
     }
     const planned = await plan(input, turn)
-    // The user can stop the turn while the vendor answers.
-    if (turnOf(parentId)?.sessionId !== turn.sessionId) {
+    // The user can stop the turn while the vendor answers, and start another one in a stricter mode.
+    if (turnOf(parentId)?.id !== turn.id) {
       return refused('The turn that delegates is over.')
     }
     if (typeof planned === 'string') {
