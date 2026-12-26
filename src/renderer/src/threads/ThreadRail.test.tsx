@@ -152,6 +152,32 @@ describe('the open thread', () => {
     expect(lines()).toEqual(['Build it', 'Built with a cache.', 'It is faster.'])
   })
 
+  it('forgets a selected passage when another thread opens', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta', 'A passage.')
+    const reply = within(log()).getByText('A passage.')
+    window.getSelection()?.selectAllChildren(reply)
+    fireEvent.mouseUp(reply)
+    expect(screen.getByRole('button', { name: 'Ask in side chat' })).toBeInTheDocument()
+    // Opened without a mouse, so no other event reads the selection again.
+    fireEvent.click(openRow('Alpha'))
+    expect(lines()).toEqual(['Alpha', 'Done.'])
+    expect(screen.queryByRole('button', { name: 'Ask in side chat' })).not.toBeInTheDocument()
+  })
+
+  it('shows in the list and in the parent that a closed side chat waits for an approval', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    const side = await rail.send('/side Run the tests')
+    await rail.user.click(screen.getByRole('button', { name: 'Close side chat' }))
+    expect(section('Active').getByText('Side chat: Working')).toBeInTheDocument()
+    rail.emit(side, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'npm test' })
+    expect(section('Active').getByText('Side chat: Needs approval')).toBeInTheDocument()
+    await rail.user.click(screen.getByRole('button', { name: 'Side chat: Run the tests (Needs approval)' }))
+    expect(screen.getByRole('region', { name: 'Permission request' })).toBeInTheDocument()
+  })
+
   it('forks from a reply', async () => {
     const rail = await setupRail()
     const id = await finished(rail, 'One', 'First')

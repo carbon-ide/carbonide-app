@@ -2,8 +2,15 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { PROVIDER_LABELS, type ChatAgent } from '../../shared/chat'
 import type { Thread } from '../../shared/threads'
 import type { ChatAnswer, ChatAsk, ChatState } from './chat'
-import { chatState, type SendMode, type ThreadManager, type ThreadTarget, type ThreadsState } from './threads/manager'
-import { fileName, sideCommand, takeReferences, threadAgent, threadTitle } from './threads/model'
+import {
+  chatState,
+  statusOf,
+  type SendMode,
+  type ThreadManager,
+  type ThreadTarget,
+  type ThreadsState
+} from './threads/manager'
+import { STATUS_LABELS, fileName, sideCommand, takeReferences, threadAgent, threadTitle } from './threads/model'
 import { dragsFiles, droppedFiles, formatTime } from './threads/ThreadList'
 import { Button, Checkbox, Field, IconButton } from './ui'
 import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
@@ -443,7 +450,9 @@ export function ThreadPane({
 }: ThreadPaneProps): ReactElement {
   const body = useRef<HTMLDivElement>(null)
   const turn = useRef<Element | null>(null)
-  const [passage, setPassage] = useState<string | null>(null)
+  const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
+  // The pane stays when another thread opens, and the passage does not belong to that one.
+  const passage = selected && selected.threadId === thread?.id ? selected.text : null
   const chat = thread && state ? chatState(state, thread) : NO_CHAT
   const isSide = thread?.parentId != null
   const hasTurns = chat.items.some((item) => item.kind === 'user')
@@ -465,7 +474,7 @@ export function ThreadPane({
     const selection = window.getSelection()
     const log = body.current?.querySelector('[role="log"]')
     const text = selection?.toString().trim() ?? ''
-    setPassage(text && log?.contains(selection?.anchorNode ?? null) ? text : null)
+    setSelected(thread && text && log?.contains(selection?.anchorNode ?? null) ? { threadId: thread.id, text } : null)
   }
 
   return (
@@ -527,17 +536,20 @@ export function ThreadPane({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 manager.startSide(thread.id, { quote: passage })
-                setPassage(null)
+                setSelected(null)
               }}
             >
               Ask in side chat
             </Button>
           ) : null}
-          {sides.map((side) => (
-            <Button key={side.id} size="small" kind="ghost" onClick={() => manager.open(side.id)}>
-              {`Side chat: ${threadTitle(side)}`}
-            </Button>
-          ))}
+          {sides.map((side) => {
+            const status = state ? statusOf(state, side) : 'idle'
+            return (
+              <Button key={side.id} size="small" kind="ghost" onClick={() => manager.open(side.id)}>
+                {`Side chat: ${threadTitle(side)}${status === 'idle' ? '' : ` (${STATUS_LABELS[status]})`}`}
+              </Button>
+            )
+          })}
           {isSide ? (
             <Button
               size="small"

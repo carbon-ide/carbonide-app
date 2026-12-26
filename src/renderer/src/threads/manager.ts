@@ -98,6 +98,14 @@ export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
   return threadStatus(thread, state.live[thread.id]?.asks[0]?.type)
 }
 
+const SIDE_STATUSES: ThreadStatus[] = ['approval', 'input', 'limited', 'unread', 'working']
+
+/** The most urgent status among the side chats of a thread, or null when none needs a look. */
+export function sideStatusOf(state: ThreadsState, thread: Thread): ThreadStatus | null {
+  const statuses = state.threads.filter((entry) => entry.parentId === thread.id).map((side) => statusOf(state, side))
+  return SIDE_STATUSES.find((status) => statuses.includes(status)) ?? null
+}
+
 /** An empty draft without side chats. A side chat can be reached only through its parent. */
 function isUnused(threads: Thread[], thread: Thread): boolean {
   return isEmptyDraft(thread) && !threads.some((entry) => entry.parentId === thread.id && !isEmptyDraft(entry))

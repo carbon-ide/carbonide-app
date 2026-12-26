@@ -2,7 +2,7 @@ import { useState, type DragEvent, type ReactElement } from 'react'
 import type { Thread } from '../../../shared/threads'
 import { Button, Checkbox, Field, IconButton, SearchField } from '../ui'
 import { CaretDownIcon, CaretRightIcon, PlusIcon } from '../ui/icons/Icon'
-import { statusOf, threadSections, type ThreadManager, type ThreadsState } from './manager'
+import { sideStatusOf, statusOf, threadSections, type ThreadManager, type ThreadsState } from './manager'
 import {
   STATUS_LABELS,
   isDraft,
@@ -186,6 +186,7 @@ export function ThreadList({
   const row = (thread: Thread, section: ThreadSection, excerpt: string | null): ReactElement => {
     const title = threadTitle(thread)
     const status = statusOf(state, thread)
+    const sideStatus = sideStatusOf(state, thread)
     const showsActions = actionsFor === thread.id
     return (
       <li
@@ -214,6 +215,11 @@ export function ThreadList({
               <span className={`thread-list__status thread-list__status--${status}`}>
                 {isDraft(thread) ? 'Draft' : STATUS_LABELS[status]}
               </span>
+              {sideStatus ? (
+                <span className={`thread-list__status thread-list__status--${sideStatus}`}>
+                  {`Side chat: ${STATUS_LABELS[sideStatus]}`}
+                </span>
+              ) : null}
               <span>{threadAgent(thread)}</span>
               {thread.snoozedUntil !== null ? <span>Until {formatTime(thread.snoozedUntil)}</span> : null}
             </span>
