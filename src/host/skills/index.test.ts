@@ -872,9 +872,25 @@ describe('files that changed after the user saw them', () => {
   it('names what a removal does to each file, and its hash', async () => {
     const root = project()
     await add(root)
-    const all = REMOVED.map((path) => ({ path, action: 'delete', hash: hashOf(root, path) }))
-    expect((await checkSkills(root)).removals).toMatchObject(all)
+    const all = REMOVED.map((path) => ({ path, action: 'delete', hash: hashOf(root, path), differs: false }))
+    expect((await checkSkills(root)).removals).toEqual(all)
     writeFileSync(join(root, AGENTS), `# Mine\n\n${POINTER_BLOCK}\n`)
-    expect((await checkSkills(root)).removals[0]).toMatchObject({ path: AGENTS, action: 'edit', hash: hashOf(root, AGENTS) })
+    const [first] = (await checkSkills(root)).removals
+    expect(first).toEqual({ path: AGENTS, action: 'edit', hash: hashOf(root, AGENTS), differs: false })
+  })
+
+  it('marks each file that a removal deletes although it differs from Carbonide\'s own', async () => {
+    const root = project()
+    await add(root)
+    const differing = async (): Promise<string[]> =>
+      (await checkSkills(root)).removals.filter(({ differs }) => differs).map(({ path }) => path)
+    for (const path of ALL) {
+      writeFileSync(join(root, path), read(root, path).replaceAll('\n', '\r\n'), 'latin1')
+    }
+    expect(await differing()).toEqual([])
+    writeFileSync(join(root, SCRIPT), '// edited\n')
+    writeFileSync(join(root, INITIALIZE), `${read(root, INITIALIZE)}More.\n`, 'latin1')
+    writeFileSync(join(root, AGENTS), read(root, AGENTS).replace('## Carbonide briefs', '## Briefs'), 'latin1')
+    expect(await differing()).toEqual([AGENTS, INITIALIZE, SCRIPT])
   })
 })

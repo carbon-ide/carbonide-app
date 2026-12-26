@@ -18,6 +18,7 @@ import {
   approvalsOf,
   type SkillApproval,
   type SkillFileChange,
+  type SkillFileRemoval,
   type SkillPaste,
   type SkillsResult,
   type SkillsState
@@ -225,26 +226,28 @@ function hashOf(text: string | null): string | null {
 }
 
 /** The pointers come before the skills, so none is left that leads to a skill that is gone. */
-function agentsRemoval({ path, text, linked, locked }: Agents, block: FoundBlock): SkillApproval[] {
+function agentsRemoval({ path, text, linked, locked }: Agents, block: FoundBlock): SkillFileRemoval[] {
   if (block.status !== 'found' || locked || text === null) {
     return []
   }
   // A link must not be left without its file.
   const action = linked || removeBlock(text) !== null ? 'edit' : 'delete'
-  return [{ path, action, hash: hashOf(text) }]
+  const differs = plainEndings(text.slice(block.start, block.end)) !== POINTER_BLOCK
+  return [{ path, action, hash: hashOf(text), differs }]
 }
 
 /**
  * The rule comes first, because it is a pointer. The update skill goes last, because its version tells that the script
  * is Carbonide's own. So a removal that failed at the script can be done again.
  */
-function ownedRemovals(owned: readonly Owned[]): SkillApproval[] {
+function ownedRemovals(owned: readonly Owned[]): SkillFileRemoval[] {
   const present = owned.filter(({ found }) => found === 'present').reverse()
   const isLast = ({ file }: Owned): boolean => file.path === UPDATE_SKILL
-  return [...present.filter((entry) => !isLast(entry)), ...present.filter(isLast)].map(({ file, hash }) => ({
-    path: file.path,
+  return [...present.filter((entry) => !isLast(entry)), ...present.filter(isLast)].map((entry) => ({
+    path: entry.file.path,
     action: 'delete',
-    hash
+    hash: entry.hash,
+    differs: differsFromOwn(entry)
   }))
 }
 
@@ -276,10 +279,13 @@ function readAllOwned(root: string): Owned[] {
   }
   // Without the version in the skill, only its text tells whether the script is Carbonide's own.
   return all.map((owned): Owned => {
-    const { file, text } = owned
-    const differs = !file.versionOf && text !== null && plainEndings(text) !== file.text
-    return differs ? { ...owned, found: 'unknown' } : owned
+    return !owned.file.versionOf && differsFromOwn(owned) ? { ...owned, found: 'unknown' } : owned
   })
+}
+
+/** Git can check out the same text with other line endings. */
+function differsFromOwn({ file, text }: Owned): boolean {
+  return text !== null && plainEndings(text) !== file.text
 }
 
 function readOwned(root: string, file: OwnedFile): Owned {

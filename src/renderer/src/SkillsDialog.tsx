@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { isSkillPath, type SkillFileChange, type SkillsCheck } from '../../shared/skills'
+import type { SkillFileChange, SkillsCheck } from '../../shared/skills'
 import type { Skills } from './skills'
 import { Dialog } from './ui'
 
@@ -31,15 +31,18 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
         kind="form"
         className="skills-dialog"
         title="Remove the brief skills?"
-        description="This removes only what Carbonide added. The briefs stay."
+        description="This deletes the listed files, with any changes made to them. The briefs stay."
         confirmLabel="Remove files"
         confirmKind="danger"
         onConfirm={confirm}
         onCancel={cancel}
       >
         <ul className="skills-dialog__notes">
-          {state.removals.map(({ path }) => (
-            <li key={path}>{isSkillPath(path) ? path : `${path} (only the Carbonide block)`}</li>
+          {state.removals.map(({ path, action, differs }) => (
+            <li key={path}>
+              {action === 'edit' ? `${path} (only the Carbonide block)` : path}
+              {differs ? <strong> differs from this version of Carbonide</strong> : null}
+            </li>
           ))}
         </ul>
         {state.agentsLocked ? (

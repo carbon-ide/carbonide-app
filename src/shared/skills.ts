@@ -8,10 +8,6 @@ export const SKILL_PATHS = {
   rule: '.claude/rules/carbonide-briefs.md'
 } as const
 
-export function isSkillPath(path: string): boolean {
-  return Object.values<string>(SKILL_PATHS).includes(path)
-}
-
 /** `edit` changes only Carbonide's block in a file that can have other text. The others are for the whole file. */
 const SKILL_ACTIONS = ['create', 'overwrite', 'edit', 'delete'] as const
 
@@ -29,6 +25,11 @@ export type SkillFileChange = SkillApproval & {
   older: boolean
   /** Exactly what is written. For `AGENTS.md` this is only the marked block. */
   text: string
+}
+
+export type SkillFileRemoval = SkillApproval & {
+  /** Whether the file, or the block, has another text than the one that this version of Carbonide adds. */
+  differs: boolean
 }
 
 /** The text that the user can paste into the file at `path`, and why Carbonide does not change `AGENTS.md`. */
@@ -49,7 +50,7 @@ export type SkillsState = {
   /** Why `AGENTS.md` is left alone, also when its text is up to date. */
   agentsLocked: AgentsLocked | null
   /** The files that Remove deletes or takes the block out of, in that order. */
-  removals: SkillApproval[]
+  removals: SkillFileRemoval[]
   /** What keeps an agent from seeing the text, and what Carbonide leaves alone. */
   notices: string[]
 }

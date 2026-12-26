@@ -35,8 +35,8 @@ const THERE: SkillsCheck = {
   ask: false,
   changes: [],
   removals: [
-    { path: 'AGENTS.md', action: 'edit', hash: 'a1' },
-    { path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'b2' }
+    { path: 'AGENTS.md', action: 'edit', hash: 'a1', differs: false },
+    { path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'b2', differs: true }
   ]
 }
 
@@ -208,22 +208,34 @@ describe('SkillsDialog', () => {
     expect(dialog).toHaveTextContent('AGENTS.md (only the Carbonide block)')
     expect(api.remove).not.toHaveBeenCalled()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove files' }))
-    expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, THERE.removals)
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, [
+      { path: 'AGENTS.md', action: 'edit', hash: 'a1' },
+      { path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'b2' }
+    ])
   })
 
-  it('says that only the block leaves the file that a linked AGENTS.md leads to', async () => {
-    const paths = ['.carbon/skills/update/SKILL.md', '.claude/rules/carbonide-briefs.md', '.github/copilot-instructions.md']
-    const removals = paths.map((path, index) => ({ path, action: index < 2 ? ('delete' as const) : ('edit' as const), hash: 'a1' }))
-    api.check.mockResolvedValue({ ...THERE, removals })
+  it('says that it deletes the files, which ones differ, and where it takes out only the block', async () => {
+    api.check.mockResolvedValue({
+      ...THERE,
+      removals: [
+        { path: '.github/copilot-instructions.md', action: 'edit', hash: 'a1', differs: true },
+        { path: 'AGENTS.md', action: 'delete', hash: 'a1', differs: false },
+        { path: '.claude/rules/carbonide-briefs.md', action: 'delete', hash: 'a1', differs: false },
+        { path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'a1', differs: true }
+      ]
+    })
     render(<Window root={ROOT} />)
     await waitFor(() => expect(report).toHaveBeenCalled())
     act(() => ask('remove'))
     const dialog = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
     expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      '.carbon/skills/update/SKILL.md',
+      '.github/copilot-instructions.md (only the Carbonide block) differs from this version of Carbonide',
+      'AGENTS.md',
       '.claude/rules/carbonide-briefs.md',
-      '.github/copilot-instructions.md (only the Carbonide block)'
+      '.carbon/skills/update/SKILL.md differs from this version of Carbonide'
     ])
+    expect(dialog).toHaveTextContent('This deletes the listed files, with any changes made to them. The briefs stay.')
+    expect(dialog).not.toHaveTextContent('only what Carbonide added')
   })
 
   it('moves the focus to the Remove question when it takes the place of the offer', async () => {

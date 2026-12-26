@@ -415,7 +415,7 @@ describe('ProductWindow', () => {
       changes: [{ path: 'AGENTS.md', action: 'create' as const, hash: null, older: false, text: 'Text' }],
       paste: null,
       agentsLocked: null,
-      removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete' as const, hash: 'a1' }],
+      removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete' as const, hash: 'a1', differs: false }],
       notices: []
     }
     window.carbonide.skills.check = vi.fn().mockResolvedValue(state)
@@ -469,7 +469,8 @@ describe('ProductWindow', () => {
     await user.keyboard('{Escape}')
 
     // A git pull brings the files in.
-    check.mockResolvedValue({ ...without, offer: 'none', changes: [], removals: [{ path: 'AGENTS.md', action: 'edit', hash: 'a1' }] })
+    const removals = [{ path: 'AGENTS.md', action: 'edit', hash: 'a1', differs: false }]
+    check.mockResolvedValue({ ...without, offer: 'none', changes: [], removals })
     await user.keyboard('{Control>}k{/Control}')
     expect(await screen.findByText('Remove brief skills')).toBeInTheDocument()
     expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument()
