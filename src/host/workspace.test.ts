@@ -1,0 +1,60 @@
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { WorkspaceCall, WorkspaceMethod, WorkspaceRequest, WorkspaceResult } from '../shared/workspace'
+import { initGitProject } from './agent-runs.fixtures'
+import { ignoresFolderPermissions, openCheckpoints } from './checkpoints.fixtures'
+import { createWorkspaceHost } from './workspace'
+
+const PAGE = 'app/page.tsx'
+
+function openWorkspace(project: string) {
+  const { host, id: runId, cwd, checkpoints } = openCheckpoints(project)
+  const workspace = createWorkspaceHost({
+    agentRuns: host,
+    checkpoints,
+    projectRoot: () => project,
+    publishRuns: () => undefined
+  })
+  const call = <Method extends WorkspaceMethod>(method: Method, request: WorkspaceRequest<Method>) =>
+    workspace.handle({ method, request } as WorkspaceCall) as WorkspaceResult<Method>
+  const hashOf = (path: string): string => {
+    const read = call('read', { runId, path })
+    return read.ok ? read.file.hash : ''
+  }
+  return { host, runId, cwd, workspace, call, hashOf }
+}
+
+/** A turn that ended after the user and the agent both changed the page. */
+function openConflict() {
+  const opened = openWorkspace(initGitProject('one'))
+  const { host, runId, cwd, workspace, call, hashOf } = opened
+  expect(call('save', { runId, path: PAGE, text: 'user\n', base: hashOf(PAGE) })).toMatchObject({ ok: true })
+  writeFileSync(join(cwd, PAGE), 'agent\n')
+  expect(host.stop(runId).ok).toBe(true)
+  expect(workspace.turnEnded(runId)).toMatchObject([{ path: PAGE, mine: 'user\n', agent: 'agent\n' }])
+  return opened
+}
+
+describe('a file that the user and the agent both changed', () => {
+  it.skipIf(ignoresFolderPermissions)('keeps the text of the user when it cannot be written', () => {
+    const { runId, cwd, workspace, call, hashOf } = openConflict()
+    const answer = { runId, path: PAGE, keep: 'mine', text: 'user\n', hash: hashOf(PAGE) } as const
+    chmodSync(join(cwd, 'app'), 0o555)
+    try {
+      expect(call('resolve', answer)).toMatchObject({ ok: false })
+    } finally {
+      chmodSync(join(cwd, 'app'), 0o755)
+    }
+    expect(workspace.conflicts(runId)).toMatchObject([{ path: PAGE, mine: 'user\n', agent: 'agent\n' }])
+    expect(call('resolve', answer)).toEqual({ ok: true })
+    expect(workspace.conflicts(runId)).toEqual([])
+    expect(readFileSync(join(cwd, PAGE), 'utf8')).toBe('user\n')
+  })
+
+  it('has nothing left to choose once the user saved it after the turn', () => {
+    const { runId, workspace, call, hashOf } = openConflict()
+    expect(call('save', { runId, path: PAGE, text: 'both\n', base: hashOf(PAGE) })).toMatchObject({ ok: true })
+    expect(workspace.conflicts(runId)).toEqual([])
+  })
+})

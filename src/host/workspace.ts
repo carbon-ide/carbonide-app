@@ -282,6 +282,8 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       noteEdit(run, path, before, text)
       return
     }
+    // The user saved over the agent's text after the turn, so there is nothing left to choose.
+    edits.get(run.id)?.delete(path)
     try {
       // The user has seen these edits, so Accept must not ask for another review of them.
       agentRuns.refreshReview(run.id)
@@ -353,9 +355,12 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
           conflict: { path, mine: text, agent: current?.text ?? null, hash: current?.hash ?? null }
         }
       }
-      edits.get(runId)?.delete(path)
       if (keep === 'mine') {
         writeText(target.absolute, text)
+      }
+      // Only now, because the text of the user is nowhere else when the write fails.
+      edits.get(runId)?.delete(path)
+      if (keep === 'mine') {
         finishSave(run, path, current?.text ?? '', text)
       }
       return { ok: true }
