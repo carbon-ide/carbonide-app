@@ -56,6 +56,14 @@ const HI = `fn:${GREET_PATH}::greet:0`
 const BYE = `fn:${GREET_PATH}::bye:0`
 const CHANGED = GREET.replace('"hi"', '"hello"')
 
+const dateCode = (name: string, day: number): string => `export function ${name}() {\n  return ${day}\n}\n`
+/** `formatDate` takes over the code of `formatDateV2`, which then goes. */
+const DATES = {
+  before: `${dateCode('formatDate', 1)}\n${dateCode('formatDateV2', 2)}`,
+  both: `${dateCode('formatDate', 2)}\n${dateCode('formatDateV2', 2)}`,
+  after: dateCode('formatDate', 2)
+}
+
 type Opened = BriefIndex & {
   updates: BriefSnapshot[]
   reload: () => Promise<void>
@@ -692,6 +700,108 @@ describe('moving briefs', () => {
       expect(existsSync(join(root, briefFile(newCard)))).toBe(false)
     })
   }
+
+  /** Two functions in one file. An agent described the first one and a person the second one. */
+  async function openDates(cleanupDelayMs: number): Promise<{ root: string; index: Opened; path: string }> {
+    const path = 'lib/date.ts'
+    const root = makeProject({ [path]: DATES.before })
+    writeBriefs(root, path, { symbols: { formatDate: { line: 'Old date' }, formatDateV2: { line: 'New date' } } })
+    commitAll(root)
+    put(root, briefFile(path), read(root, briefFile(path)).replace('New date', 'My date'))
+    return { root, path, index: await open(root, cleanupDelayMs) }
+  }
+
+  for (const described of [false, true]) {
+    it(`moves a person's line when its code takes over another name in two saves${described ? ' and is described in between' : ''}`, async () => {
+      const [oldCard, newCard] = ['components/Card.tsx', 'components/NewCard.tsx']
+      const card = (text: string): string => `export function Card() { return "${text}" }\n`
+      const root = makeProject({ [oldCard]: card('old'), [newCard]: card('new') })
+      writeBriefs(root, oldCard, { symbols: { Card: { line: 'Old card' } } })
+      writeBriefs(root, newCard, { symbols: { Card: { line: 'New card' } } })
+      commitAll(root)
+      put(root, briefFile(newCard), read(root, briefFile(newCard)).replace('New card', 'My card'))
+      const index = await open(root, 0)
+      put(root, oldCard, card('new'))
+      await index.reload()
+      if (described) {
+        writeBriefs(root, oldCard, { symbols: { Card: { line: 'Described again' } } })
+        await index.refresh()
+      }
+      rmSync(join(root, newCard))
+      await index.reload()
+      await index.refresh()
+      expect(index.snapshot()?.briefs[`fn:${oldCard}::Card:0`]).toEqual({ status: 'current', line: 'My card' })
+      expect(existsSync(join(root, briefFile(newCard)))).toBe(false)
+    })
+  }
+
+  it("moves a person's line inside a file whose code changes in two saves", async () => {
+    const { root, path, index } = await openDates(0)
+    put(root, path, DATES.both)
+    await index.reload()
+    put(root, path, DATES.after)
+    await index.reload()
+    await index.refresh()
+    expect(index.snapshot()?.briefs[`fn:${path}::formatDate:0`]).toEqual({ status: 'current', line: 'My date' })
+  })
+
+  for (const described of [false, true]) {
+    it(`moves a person's line when a pass runs between the save and the new graph${described ? ', after an agent described the code' : ''}`, async () => {
+      const { root, path, index } = await openDates(0)
+      put(root, path, DATES.after)
+      if (described) {
+        const doc = JSON.parse(read(root, briefFile(path)))
+        writeBriefs(root, path, { symbols: { formatDate: { line: 'Described again' } } })
+        Object.assign(doc.symbols, JSON.parse(read(root, briefFile(path))).symbols)
+        put(root, briefFile(path), JSON.stringify(doc))
+      }
+      await index.refresh()
+      await index.reload()
+      await index.refresh()
+      expect(index.snapshot()?.briefs[`fn:${path}::formatDate:0`]).toEqual({ status: 'current', line: 'My date' })
+      expect(read(root, briefFile(path))).not.toContain('formatDateV2')
+    })
+  }
+
+  it("replaces an agent's line on a name that existed only after the cleanup delay, so an undo changes nothing", async () => {
+    const { root, path, index } = await openDates(3000)
+    const before = read(root, briefFile(path))
+    put(root, path, DATES.after)
+    await index.reload()
+    expect(read(root, briefFile(path))).toBe(before)
+    put(root, path, DATES.before)
+    await index.reload()
+    expect(read(root, briefFile(path))).toBe(before)
+    expect(index.snapshot()?.briefs[`fn:${path}::formatDateV2:0`]).toEqual({ status: 'current', line: 'My date' })
+
+    put(root, path, DATES.after)
+    await index.reload()
+    // The timer of the index starts the pass that moves the line.
+    const line = (): unknown => index.snapshot()?.briefs[`fn:${path}::formatDate:0`]
+    await waitFor(() => JSON.stringify(line()).includes('My date'))
+    expect(line()).toEqual({ status: 'current', line: 'My date' })
+    expect(read(root, briefFile(path))).not.toContain('formatDateV2')
+  }, 25_000)
+
+  it("moves a person's line with a stylesheet that is renamed over a described one", async () => {
+    const [oldStyle, newStyle] = ['app/page.css', 'app/new.css']
+    const page = 'import "./page.css"\nimport "./new.css"\nexport default function Page() { return null }\n'
+    const root = makeProject({
+      [oldStyle]: 'a { color: red }\n',
+      [newStyle]: 'a { color: blue }\n',
+      'app/page.tsx': page
+    })
+    writeBriefs(root, oldStyle, { brief: { line: 'Red links' } })
+    writeBriefs(root, newStyle, { brief: { line: 'Blue links' } })
+    put(root, briefFile(newStyle), read(root, briefFile(newStyle)).replace('Blue links', 'My links'))
+    const index = await open(root, 0)
+    renameSync(join(root, newStyle), join(root, oldStyle))
+    put(root, 'app/page.tsx', page.replace('import "./new.css"\n', ''))
+    await index.reload()
+    await index.refresh()
+    expect(index.snapshot()?.briefs[`style:${oldStyle}`]).toEqual({ status: 'current', line: 'My links' })
+    expect(existsSync(join(root, briefFile(newStyle)))).toBe(false)
+  })
 
   it("keeps a person's line when nothing shows which code the other place had before", async () => {
     const [first, second] = ['lib/first.ts', 'lib/second.ts']
