@@ -279,7 +279,10 @@ export function Composer({
   }
 
   const pasteInline = (): void => {
-    navigator.clipboard.readText().then((text) => insertText(text), () => setProblem('The clipboard could not be read.'))
+    void reads(async () => {
+      const text = await navigator.clipboard.readText().catch(() => null)
+      return () => (text === null ? setProblem('The clipboard could not be read.') : insertText(text))
+    })
   }
 
   const pick = (what: 'files' | 'folder'): void => {

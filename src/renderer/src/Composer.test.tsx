@@ -207,6 +207,32 @@ describe('attachments', () => {
     expect(api.send).not.toHaveBeenCalled()
   })
 
+  it('waits for the clipboard before it sends, and drops its text when another project opens', async () => {
+    const { api, user, openProject } = setup()
+    let answer: (text: string) => void = () => undefined
+    const read = vi.spyOn(navigator.clipboard, 'readText')
+    read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await user.type(message(), 'Explain ')
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    expect(button('Send')).toBeDisabled()
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(api.send).not.toHaveBeenCalled()
+    await act(async () => answer('this'))
+    expect(message()).toHaveValue('Explain this')
+    expect(button('Send')).toBeEnabled()
+
+    read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    openProject('/tmp/two')
+    await act(async () => answer(' secret'))
+    expect(message()).toHaveValue('Explain this')
+
+    read.mockRejectedValueOnce(new Error('Not allowed'))
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The clipboard could not be read.')
+    expect(button('Send')).toBeEnabled()
+  })
+
   it('attaches a pasted folder path, and pastes any other path as text', async () => {
     const { files } = setup()
     paste({ text: '/tmp/designs' })
