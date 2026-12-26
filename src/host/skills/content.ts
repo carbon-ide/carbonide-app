@@ -1,12 +1,13 @@
 import initializeSkill from '../../../.carbon/skills/initialize/SKILL.md?raw'
 import briefsScript from '../../../.carbon/skills/update/scripts/briefs.mjs?raw'
 import updateSkill from '../../../.carbon/skills/update/SKILL.md?raw'
+import { SKILL_PATHS } from '../../shared/skills'
 
 export const AGENTS_FILE = 'AGENTS.md'
-export const RULE_FILE = '.claude/rules/carbonide-briefs.md'
-const UPDATE_SKILL = '.carbon/skills/update/SKILL.md'
-const INITIALIZE_SKILL = '.carbon/skills/initialize/SKILL.md'
-const SCRIPT_FILE = '.carbon/skills/update/scripts/briefs.mjs'
+export const RULE_FILE = SKILL_PATHS.rule
+const UPDATE_SKILL = SKILL_PATHS.update
+const INITIALIZE_SKILL = SKILL_PATHS.initialize
+const SCRIPT_FILE = SKILL_PATHS.script
 
 /** Raise the version in both SKILL.md files when any text below changes. A test fails until that is done. */
 export const SKILLS_VERSION = skillVersion(updateSkill)

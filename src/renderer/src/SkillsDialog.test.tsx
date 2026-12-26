@@ -115,6 +115,20 @@ describe('SkillsDialog', () => {
     expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT)
   })
 
+  it('says that only the block leaves the file that a linked AGENTS.md leads to', async () => {
+    const present = ['.carbon/skills/update/SKILL.md', '.claude/rules/carbonide-briefs.md', '.github/copilot-instructions.md']
+    api.check.mockResolvedValue({ ...THERE, present })
+    render(<Window root={ROOT} />)
+    await waitFor(() => expect(report).toHaveBeenCalled())
+    act(() => ask('remove'))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
+    expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      '.carbon/skills/update/SKILL.md',
+      '.claude/rules/carbonide-briefs.md',
+      '.github/copilot-instructions.md (only the Carbonide block)'
+    ])
+  })
+
   it('shows the text to paste when AGENTS.md is left alone', async () => {
     const paste = { path: 'AGENTS.md', reason: 'it is a link to a file outside the project', text: TEXT }
     api.check.mockResolvedValue({ ...THERE, paste, agentsLocked: paste.reason })

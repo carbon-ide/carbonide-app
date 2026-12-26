@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import type { SkillFileChange, SkillsCheck } from '../../shared/skills'
+import { isSkillPath, type SkillFileChange, type SkillsCheck } from '../../shared/skills'
 import type { Skills } from './skills'
 import { Dialog } from './ui'
 
@@ -33,7 +33,7 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
       >
         <ul className="skills-dialog__notes">
           {state.present.map((path) => (
-            <li key={path}>{path.startsWith('.') ? path : `${path} (only the Carbonide block)`}</li>
+            <li key={path}>{isSkillPath(path) ? path : `${path} (only the Carbonide block)`}</li>
           ))}
         </ul>
         {state.agentsLocked ? (

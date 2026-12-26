@@ -1,5 +1,17 @@
 /** Messages about the brief skills that Carbonide can add to the opened project. */
 
+/** The files that belong to Carbonide alone. `AGENTS.md` is not one of them, because it can have other text. */
+export const SKILL_PATHS = {
+  script: '.carbon/skills/update/scripts/briefs.mjs',
+  update: '.carbon/skills/update/SKILL.md',
+  initialize: '.carbon/skills/initialize/SKILL.md',
+  rule: '.claude/rules/carbonide-briefs.md'
+} as const
+
+export function isSkillPath(path: string): boolean {
+  return Object.values<string>(SKILL_PATHS).includes(path)
+}
+
 export type SkillFileChange = {
   /** Below the project root. For a linked `AGENTS.md` this is the file it leads to. */
   path: string
