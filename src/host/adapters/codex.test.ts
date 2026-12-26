@@ -275,7 +275,13 @@ describe('createCodexAdapter capabilities', () => {
     expect(descriptor).toMatchObject({ available: true, login: { state: 'ready', hint: null } })
     expect(descriptor?.capabilities.permissionModes).toEqual(['supervised', 'accept-edits'])
     expect(descriptor?.capabilities.models).toEqual([
-      { id: 'gpt-default', label: 'Default', efforts: ['low', 'high'], defaultEffort: 'low' },
+      {
+        id: 'gpt-default',
+        label: 'Default',
+        efforts: ['low', 'high'],
+        defaultEffort: 'low',
+        serviceTiers: [{ id: 'priority', label: 'Fast' }]
+      },
       { id: 'gpt-other', label: 'Other', efforts: [] }
     ])
 
@@ -381,6 +387,33 @@ describe('createCodexAdapter capabilities', () => {
     await codex.waitFor('session.ended', 1)
     expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1', cwd: codex.cwd })
     expect(codex.params('turn/start', 1)).toMatchObject({ collaborationMode: { mode: 'default' } })
+  })
+
+  it('changes the model and tier of a thread, and clears the tier again', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('Go', { model: 'gpt-default', serviceTier: 'priority' })
+    await codex.waitFor('session.ended')
+    expect(codex.params('turn/start')).toMatchObject({ serviceTier: 'priority' })
+    await codex.host.resume({ sessionId, prompt: 'More', model: 'gpt-other', replaceModel: true })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1', model: 'gpt-other' })
+    expect(codex.params('turn/start', 1)).toMatchObject({ serviceTier: null })
+    await codex.host.resume({ sessionId, prompt: 'More' })
+    await codex.waitFor('session.ended', 2)
+    expect(codex.params('turn/start', 2)).not.toHaveProperty('serviceTier')
+  })
+
+  it('reports how full the context window is, and the usage limits without a turn', async () => {
+    const codex = setup()
+    await expect(codex.host.usageLimits('codex', null)).resolves.toEqual([
+      { label: 'primary', usedPercent: 25, windowMinutes: 300, resetsAt: 1700000000 }
+    ])
+    expect(codex.params('thread/start')).toBeUndefined()
+    await codex.start('Go')
+    await expect(codex.waitFor('context-usage')).resolves.toMatchObject({ usedTokens: 60000, maxTokens: 200000 })
+    await codex.waitFor('session.ended')
+
+    await expect(setup({ FAKE_CODEX_ACCOUNT: 'none' }).host.usageLimits('codex', null)).resolves.toEqual([])
   })
 
   it('refuses MCP headers over http to another computer and says why', async () => {

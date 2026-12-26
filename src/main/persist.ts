@@ -41,12 +41,14 @@ export function updateSettings(
   }
 ): CarbonideSettings {
   const current = readSettings(userDataDir)
+  const chat = patch.chat ?? current.chat
   const next: CarbonideSettings = {
     theme: patch.theme ?? current.theme,
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
     recentProjects: patch.recentProjects ?? current.recentProjects,
-    windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds
+    windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds,
+    ...(chat ? { chat } : {})
   }
   writeSettings(userDataDir, next)
   return next

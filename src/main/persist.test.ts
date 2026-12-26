@@ -46,6 +46,25 @@ describe('persist', () => {
     expect(next.recentProjects).toEqual(['/tmp/two', '/tmp/one'])
   })
 
+  it('keeps the chat preferences when something else is saved, and drops damaged ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
+    const lastChoice = { provider: 'codex' as const, model: 'gpt', effort: 'high' }
+    const custom = { provider: 'claude' as const, id: 'claude-next', label: 'Next' }
+    updateSettings(dir, {
+      chat: {
+        lastChoice,
+        projectChoices: { '/tmp/one': { provider: 'claude' }, '/tmp/two': { provider: 'gone' as 'claude' } },
+        customModels: [custom, { ...custom, id: '' }]
+      }
+    })
+    rememberOpenedProject(dir, '/tmp/one')
+    expect(updateSettings(dir, { theme: 'docs' }).chat).toEqual({
+      lastChoice,
+      projectChoices: { '/tmp/one': { provider: 'claude' } },
+      customModels: [custom]
+    })
+  })
+
   it('updates only the patched theme', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     rememberOpenedProject(dir, '/tmp/one')

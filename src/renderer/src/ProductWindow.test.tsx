@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
@@ -186,6 +187,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     chat: {
+      options: vi.fn().mockResolvedValue([]),
+      limits: vi.fn().mockResolvedValue([]),
       send: vi.fn().mockResolvedValue({ ok: true }),
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
@@ -239,6 +242,39 @@ describe('ProductWindow', () => {
     expect(window.carbonide.chat.send).toHaveBeenCalledWith(
       expect.objectContaining({ root: '/tmp/mini-next', prompt: 'Explain the Pages node' })
     )
+  })
+
+  it('saves the chosen model with the other chat preferences', async () => {
+    stubApi()
+    const saved = { theme: 'graphite', lastProjectPath: null, recentProjects: [], windowBounds: null }
+    const effortKeys = { increase: 'Alt+E' }
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...saved, chat: { effortKeys } })
+    window.carbonide.chat.options = vi.fn().mockResolvedValue([
+      {
+        provider: 'claude',
+        available: true,
+        capabilities: {
+          ...EMPTY_CAPABILITIES,
+          permissionModes: ['accept-edits'],
+          models: [
+            { id: 'opus', label: 'Opus' },
+            { id: 'haiku', label: 'Haiku' }
+          ]
+        },
+        login: { provider: 'claude', state: 'ready', hint: null }
+      }
+    ])
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await user.click(await screen.findByRole('combobox', { name: 'Model' }))
+    await user.click(screen.getByRole('option', { name: 'Haiku' }))
+    const lastChoice = { provider: 'claude', model: 'haiku' }
+    await waitFor(() =>
+      expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { effortKeys, lastChoice } })
+    )
+    await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
+    expect(window.carbonide.chat.send).toHaveBeenCalledWith(expect.objectContaining(lastChoice))
   })
 
   it('keeps the chat and its turn while the host cannot say what is open', async () => {

@@ -3,6 +3,7 @@ import type {
   BriefSnapshot,
   AgentRunSnapshot,
   CarbonideSettings,
+  ChatPreferences,
   GraphFailedEvent,
   GraphSnapshot,
   HeartbeatPayload,
@@ -15,6 +16,8 @@ import logoMark from './assets/logo-mark.svg'
 import { useChat } from './chat'
 import { ChatInput, ChatTranscript } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
+import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
+import { useModelChoices } from './modelChoice'
 import {
   Button,
   CommandPalette,
@@ -48,7 +51,9 @@ const EMPTY_SETTINGS: CarbonideSettings = {
   windowBounds: null
 }
 
-const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
+const NO_PREFERENCES: ChatPreferences = {}
+
+const EMPTY_LAYOUT:LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
 function formatHeartbeat(payload: HeartbeatPayload | null): string {
   if (!payload) {
@@ -98,6 +103,31 @@ export function ProductWindow(): ReactElement {
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
+
+  const saving = useRef(Promise.resolve())
+  const savePreferences = useCallback(
+    (change: (preferences: ChatPreferences) => ChatPreferences) => {
+      if (!api) {
+        return
+      }
+      setSettings((current) => ({ ...current, chat: change(current.chat ?? {}) }))
+      // One at a time and from the saved state, because a save replaces all chat preferences.
+      saving.current = saving.current
+        .then(async () => {
+          const saved = await api.settings.get()
+          await api.settings.set({ chat: change(saved.chat ?? {}) })
+        })
+        .catch(() => pushLine('The chat preferences could not be saved.'))
+    },
+    [api, pushLine]
+  )
+  const models = useModelChoices({
+    api: api?.chat,
+    root: projectRoot,
+    chat,
+    preferences: settings.chat ?? NO_PREFERENCES,
+    savePreferences
+  })
 
   const reportLayoutNotices = useCallback(
     (root: string | null, notices: string[]) => {
@@ -551,8 +581,9 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
+          <ChatThreads chat={chat} models={models} />
           <div className="product-shell__chat-body">
-            <ChatTranscript chat={chat} />
+            <ChatTranscript key={chat.activeId} chat={chat} />
             {agentRuns
               .filter(
                 (run) =>
@@ -632,7 +663,8 @@ export function ProductWindow(): ReactElement {
               })}
             {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
-          <ChatInput chat={chat} enabled={projectRoot !== null} />
+          {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
+          <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />
         </aside>
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
@@ -663,7 +695,7 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Theme is saved on this machine."
+        description="Saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
@@ -680,11 +712,12 @@ export function ProductWindow(): ReactElement {
           onValueChange={(value) => {
             const theme = value === 'docs' ? 'docs' : 'graphite'
             void api?.settings.set({ theme }).then((next) => {
-              setSettings(next)
+              setSettings((current) => ({ ...current, theme: next.theme }))
               applyTheme(next.theme)
             })
           }}
         />
+        <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
       </Dialog>
     </div>
   )
