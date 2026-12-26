@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { IPC_CHANNELS } from '../shared/ipc'
 import type { SkillsState } from '../shared/skills'
 import type { HostRuntime } from './host'
@@ -22,6 +23,8 @@ vi.mock('electron', () => ({
   }
 }))
 
+/** Windows needs a permission for links. */
+const LINKS = canCreateSymlink()
 const folder = (): string => mkdtempSync(join(tmpdir(), 'carbonide-answers-'))
 const stateOf = (root: string, fields: Partial<SkillsState> = {}): SkillsState => ({
   root,
@@ -46,7 +49,7 @@ describe('the saved answer', () => {
     expect(readdirSync(project)).toEqual([])
   })
 
-  it('does not count for another project that a link in place of the folder leads to', () => {
+  it.skipIf(!LINKS)('does not count for another project that a link in place of the folder leads to', () => {
     const [person, project, other] = [folder(), folder(), folder()]
     renameSync(project, `${project}-old`)
     symlinkSync(other, project)
@@ -98,7 +101,7 @@ describe('skills IPC', () => {
     expect(host.addSkills).not.toHaveBeenCalled()
   })
 
-  it.each([
+  it.skipIf(!LINKS).each([
     ['"Not now"', 2, (asked: string) => call(IPC_CHANNELS.skillsNotNow, asked, 2)],
     ['a removal', 0, (asked: string, link: string) => call(IPC_CHANNELS.skillsRemove, link, asked)]
   ])('saves %s for the folder of the question, also when the link moved and was checked again', async (_what, saved, answer) => {
@@ -116,7 +119,7 @@ describe('skills IPC', () => {
     expect(declinedSkills(person, other)).toBeNull()
   })
 
-  it('names both the project and the folder of the question to the host', async () => {
+  it.skipIf(!LINKS)('names both the project and the folder of the question to the host', async () => {
     const link = join(folder(), 'link')
     symlinkSync(root, link)
     const changes = [

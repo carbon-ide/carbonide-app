@@ -37,6 +37,8 @@ const ALL = [SCRIPT, UPDATE, INITIALIZE, RULE_FILE, AGENTS]
 /** The order in which Remove goes through them. */
 const REMOVED = [AGENTS, RULE_FILE, INITIALIZE, SCRIPT, UPDATE]
 const REMOVABLE = REMOVED.map((path) => expect.objectContaining({ path }))
+/** Windows needs a permission for links. */
+const LINKS = canCreateSymlink()
 const folders: string[] = []
 
 afterEach(() => {
@@ -289,7 +291,7 @@ describe('AGENTS.md that is left alone', () => {
     expect(tree(root)).toEqual(before)
   }
 
-  it.each([
+  it.skipIf(!LINKS).each([
     ['a plain file on disk', false],
     ['missing on disk', true]
   ])('is a link in git without links, and %s', async (_name, missing) => {
@@ -320,7 +322,7 @@ describe('AGENTS.md that is left alone', () => {
     expect(await checkSkills(root)).toMatchObject({ paste: null, agentsLocked: null })
   })
 
-  it('names the last file when a link in git leads to another link, also below the top of the repository', async () => {
+  it.skipIf(!LINKS)('names the last file when a link in git leads to another link, also below the top of the repository', async () => {
     const source = project({ 'web/docs/agents.md': '# Shared\n' })
     symlinkSync('docs/link.md', join(source, 'web', AGENTS))
     symlinkSync('agents.md', join(source, 'web/docs/link.md'))
@@ -329,7 +331,7 @@ describe('AGENTS.md that is left alone', () => {
     await expectLocked(root)
   })
 
-  it.each([
+  it.skipIf(!LINKS).each([
     ['out of the project', '../shared.md'],
     ['to nothing', 'missing.md'],
     ['to a folder', 'lib'],
@@ -348,7 +350,7 @@ describe('AGENTS.md that is left alone', () => {
     await expectLocked(root)
   })
 
-  it('is not locked by git when the user made the link by hand in a checkout without links', async () => {
+  it.skipIf(!LINKS)('is not locked by git when the user made the link by hand in a checkout without links', async () => {
     const source = project({ 'docs/agents.md': '# Shared\n' })
     symlinkSync('docs/agents.md', join(source, AGENTS))
     const root = cloneWithoutLinks(source)
@@ -365,7 +367,7 @@ describe('AGENTS.md that is left alone', () => {
     expect(tree(root)).toEqual(before)
   })
 
-  it('is a link in git whose target is a whole document, so there is no text to paste', async () => {
+  it.skipIf(!LINKS)('is a link in git whose target is a whole document, so there is no text to paste', async () => {
     const source = project({ 'CLAUDE.md': '# Claude\n' })
     symlinkSync('CLAUDE.md', join(source, AGENTS))
     const root = cloneWithoutLinks(source)
@@ -382,7 +384,7 @@ describe('AGENTS.md that is left alone', () => {
     await expectLocked(root)
   })
 
-  it.each([
+  it.skipIf(!LINKS).each([
     ['a file that replaced it', '# Mine\n'],
     ['nothing in its place', null]
   ])('is not a link in git where links work, with %s', async (_name, text) => {
@@ -418,7 +420,7 @@ describe('AGENTS.md that is left alone', () => {
     await expectLocked(root)
   })
 
-  it('is not AGENTS.md when only CLAUDE.md is a link in git', async () => {
+  it.skipIf(!LINKS)('is not AGENTS.md when only CLAUDE.md is a link in git', async () => {
     const source = project({ [AGENTS]: '# Mine\n' })
     symlinkSync(AGENTS, join(source, 'CLAUDE.md'))
     const root = cloneWithoutLinks(source)
@@ -427,7 +429,7 @@ describe('AGENTS.md that is left alone', () => {
     expect(git(root, 'status', '--porcelain', '--', 'CLAUDE.md')).toBe('')
   })
 
-  it('is a link out of the project, to nothing, or to CLAUDE.md', async () => {
+  it.skipIf(!LINKS)('is a link out of the project, to nothing, or to CLAUDE.md', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
     folders.push(outside)
     put(outside, 'shared.md', '# Shared\n')
@@ -450,7 +452,7 @@ describe('AGENTS.md that is left alone', () => {
   })
 })
 
-it('edits the file that a link inside the project leads to, and keeps the link and its mode', async () => {
+it.skipIf(!LINKS)('edits the file that a link inside the project leads to, and keeps the link and its mode', async () => {
   const root = project({ 'docs/agents.md': '# Shared\n' })
   chmodSync(join(root, 'docs/agents.md'), 0o640)
   symlinkSync('docs/agents.md', join(root, AGENTS))
@@ -459,7 +461,10 @@ it('edits the file that a link inside the project leads to, and keeps the link a
   await add(root)
   expect(lstatSync(join(root, AGENTS)).isSymbolicLink()).toBe(true)
   expect(read(root, 'docs/agents.md')).toBe(`# Shared\n\n${POINTER_BLOCK}\n`)
-  expect(statSync(join(root, 'docs/agents.md')).mode & 0o777).toBe(0o640)
+  // Windows keeps only whether a file can be written.
+  if (process.platform !== 'win32') {
+    expect(statSync(join(root, 'docs/agents.md')).mode & 0o777).toBe(0o640)
+  }
   expect((await remove(root)).ok).toBe(true)
   expect(tree(root)).toEqual(before)
 })
@@ -480,7 +485,7 @@ it.skipIf(process.platform === 'win32')('edits a linked file with a backslash in
   expect(tree(outer)).toEqual(before)
 })
 
-it.skipIf(!canCreateSymlink())('writes and removes nothing outside when a folder becomes a link during the work', async () => {
+it.skipIf(!LINKS)('writes and removes nothing outside when a folder becomes a link during the work', async () => {
   const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
   folders.push(outside)
   put(outside, 'rules/carbonide-briefs.md', 'Outside\n')
@@ -506,7 +511,7 @@ it.skipIf(!canCreateSymlink())('writes and removes nothing outside when a folder
   expect(read(outside, 'rules/carbonide-briefs.md')).toBe('Outside\n')
 })
 
-it('does not follow a linked folder, and adds no pointer to a skill it cannot write', async () => {
+it.skipIf(!LINKS)('does not follow a linked folder, and adds no pointer to a skill it cannot write', async () => {
   const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
   folders.push(outside)
   const linkedRules = project()
@@ -605,14 +610,17 @@ describe('versions', () => {
     expect(read(root, SCRIPT)).toBe('// other script\n')
   })
 
-  it.each<[string, (root: string) => void]>([
-    ['is a link', (root) => {
+  const refusedSkills: Array<[string, (root: string) => void]> = [
+    ['is too large', (root) => put(root, UPDATE, 'x'.repeat(8 * 1024 * 1024))]
+  ]
+  if (LINKS) {
+    refusedSkills.push(['is a link', (root) => {
       put(root, 'own.md', OWNED_FILES.find(({ path }) => path === UPDATE)?.text ?? '')
       mkdirSync(join(root, '.carbon/skills/update'), { recursive: true })
       symlinkSync('../../../own.md', join(root, UPDATE))
-    }],
-    ['is too large', (root) => put(root, UPDATE, 'x'.repeat(8 * 1024 * 1024))]
-  ])('never removes a different script when the update skill %s', async (_name, putSkill) => {
+    }])
+  }
+  it.each(refusedSkills)('never removes a different script when the update skill %s', async (_name, putSkill) => {
     const root = project({ [SCRIPT]: '// other script\n' })
     putSkill(root)
     const before = tree(root)
@@ -817,7 +825,7 @@ describe('files that changed after the user saw them', () => {
     error: `The files changed in the meantime, so nothing was ${what}. Look at them again.`
   })
 
-  it.skipIf(!canCreateSymlink())('are not written when AGENTS.md became a link to another file', async () => {
+  it.skipIf(!LINKS)('are not written when AGENTS.md became a link to another file', async () => {
     const root = project()
     const { changes } = await checkSkills(root)
     put(root, 'docs/agents.md', '# Shared\n')
