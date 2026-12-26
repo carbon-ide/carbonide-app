@@ -4,6 +4,7 @@ import {
   type BriefSnapshot,
   type AgentRunList,
   type CarbonideApi,
+  type ChatEvent,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -64,6 +65,12 @@ export function createCarbonideApi(): CarbonideApi {
       accept: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunAccept, runId),
       discard: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId),
       onUpdated: (listener) => subscribe<AgentRunList>(IPC_CHANNELS.agentRunUpdated, listener)
+    },
+    chat: {
+      send: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, request),
+      stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
+      answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
+      onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

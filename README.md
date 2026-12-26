@@ -2,7 +2,7 @@
 
 TypeScript + Electron shell for Carbonide.
 
-This is the Stage 2 product window: a branded Carbonide app that talks to a local Node host, opens a Next.js folder, and draws the project graph on the center canvas. Agents, the editor, and the terminal come later.
+This is the Stage 2 product window: a branded Carbonide app that talks to a local Node host, opens a Next.js folder, and draws the project graph on the center canvas. The rail on the right is a chat with a coding agent. The editor and the terminal come later.
 
 ## Requirements
 
@@ -33,11 +33,23 @@ On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--l
 
 The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Default card positions come from the graph. Cards you drag are stored in Carbonide's app data, one file per project.
 
-An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. The open project, map, and briefs stay unchanged until you accept or discard. Accept combines the agent's edits with whatever changed in the open project since the run started, line by line, with or without git. Where both changed the same block of neighbouring lines, the agent's version of the whole block wins. Where a file such as an image cannot be combined by line, the agent's version of the file wins. Carbonide then keeps a backup of the replaced file next to its run data, and names the file and the backup folder in the run list. An interrupted Accept is finished the next time Carbonide starts. If that is not possible, the run stays listed and you can accept again or discard it. If the saved state of the Accept cannot be read, the run list says so, and you can only discard the run. When the file itself may be fine, the message says to restart Carbonide first. When a file changed after its edits were applied and Carbonide cannot tell whether they are still there, it names the file, and the next Accept keeps that file as it is. Ignored files created by the run are not applied. Discard removes the isolated copy. Stop, Accept, and Discard first end any agent that still works in the run's folder, and change nothing when it does not end in time. Leaving the project cancels its agents too, but waits only a short time for them. Carbonide does not commit.
+An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. When you open a subfolder of a repository, the worktree holds the whole repository, and the agent can read files outside the subfolder, because its working directory does not limit what it can read. The open project, map, and briefs stay unchanged until you accept or discard. Accept combines the agent's edits with whatever changed in the open project since the run started, line by line, with or without git. Where both changed the same block of neighbouring lines, the agent's version of the whole block wins. Where a file such as an image cannot be combined by line, the agent's version of the file wins. Carbonide then keeps a backup of the replaced file next to its run data, and names the file and the backup folder in the run list. An interrupted Accept is finished the next time Carbonide starts. If that is not possible, the run stays listed and you can accept again or discard it. If the saved state of the Accept cannot be read, the run list says so, and you can only discard the run. When the file itself may be fine, the message says to restart Carbonide first. When a file changed after its edits were applied and Carbonide cannot tell whether they are still there, it names the file, and the next Accept keeps that file as it is. Ignored files created by the run are not applied. Discard removes the isolated copy. Stop, Accept, and Discard first end any agent that still works in the run's folder, and change nothing when it does not end in time. Leaving the project cancels its agents too, but waits only a short time for them. Carbonide does not commit.
+
+### Chat
+
+Write in the rail to start a turn, for example to ask for a change or for an explanation of a node. **Stop turn** cancels it. A turn starts only when you send a message, never because of a git update or another project change.
+
+- **Agent.** The first turn of a chat uses the first vendor with a working login, in the order Claude, Codex, Cursor. If none is signed in, the rail says how to sign in. Carbonide does not read, store or pass on credentials.
+- **Edits.** The first turn starts an agent run, and the later turns go on in the same isolated copy. When a turn ends, the run is ready to accept or discard. After that, the next message starts a new run and a new session, which does not know the earlier messages.
+- **Permissions.** Chat uses accept-edits, or supervised when the vendor has no accept-edits mode. It never uses auto or full access, so a vendor that allows only those is skipped. Requests and questions from the agent appear in the rail.
+- **Instructions.** Besides the project's instruction files, the session is told where `.carbon/skills/initialize` and `.carbon/skills/update` are, if the project has them.
+- **Leaving the project.** Opening another project stops the turn and starts an empty chat. So does closing or reloading the window. The run stays in the run list of its project.
+
+`src/host/chat.ts` runs the turns, and `src/shared/chat.ts` holds the messages between it and the rail.
 
 ### Claude
 
-The host drives Claude through `@anthropic-ai/claude-agent-sdk`. There is no chat screen for it yet.
+The host drives Claude through `@anthropic-ai/claude-agent-sdk`.
 
 - **Binary.** The SDK runs the binary from its own platform package. If that package is missing, Carbonide passes the `claude` on your `PATH` to the SDK as `pathToClaudeCodeExecutable`. On Windows that must be `claude.exe`, because the SDK cannot start an npm `.cmd` shim.
 - **Login.** Carbonide has no Claude sign-in. Set `ANTHROPIC_API_KEY`, or sign in with the vendor tool. Carbonide asks `claude auth status` and never reads a credential file.
@@ -46,7 +58,7 @@ The host drives Claude through `@anthropic-ai/claude-agent-sdk`. There is no cha
 
 ### Codex
 
-The host can run Codex through `codex app-server` over stdio. Install Codex and run `codex login` first. Carbonide asks Codex whether you are signed in, does not read Codex's credential files, and does not change its config. There is no chat window for it yet.
+The host can run Codex through `codex app-server` over stdio. Install Codex and run `codex login` first. Carbonide asks Codex whether you are signed in, does not read Codex's credential files, and does not change its config.
 
 ### Cursor
 

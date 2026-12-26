@@ -12,6 +12,8 @@ import type {
   ThemeName
 } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
+import { useChat } from './chat'
+import { ChatInput, ChatTranscript } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
 import {
   Button,
@@ -75,6 +77,7 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
+  const chat = useChat(api?.chat, projectRoot)
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -220,8 +223,15 @@ export function ProductWindow(): ReactElement {
       return
     }
     const snapshot = await api.project.get()
-    setProjectRoot(snapshot.root)
+    if (!snapshot.unknown) {
+      setProjectRoot(snapshot.root)
+    }
+    // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
+    if (snapshot.unknown) {
+      // The project can still be open, and clearing it would stop its chat turn. The next heartbeat asks again.
+      return
+    }
     if (!snapshot.root) {
       loadSeq.current += 1
       setGraph(null)
@@ -542,6 +552,7 @@ export function ProductWindow(): ReactElement {
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
           <div className="product-shell__chat-body">
+            <ChatTranscript chat={chat} />
             {agentRuns
               .filter(
                 (run) =>
@@ -621,7 +632,7 @@ export function ProductWindow(): ReactElement {
               })}
             {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
-          <div className="product-shell__composer">Ask anything</div>
+          <ChatInput chat={chat} enabled={projectRoot !== null} />
         </aside>
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />

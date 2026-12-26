@@ -3,6 +3,7 @@ import {
   HOST_MESSAGE,
   isAdapterHostRequest,
   isAgentRunId,
+  isChatHostRequest,
   type AgentRunList,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -32,6 +33,7 @@ import {
   type SaveBriefsResult
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
+import { createChatHost } from './chat'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
@@ -143,11 +145,35 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       createCursorAdapter()
     ]
   })
+  const chat = createChatHost({
+    sessions,
+    agentRuns,
+    project: () =>
+      currentRoot
+        ? { root: currentRoot, canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot) }
+        : null,
+    inProjectQueue: (work) =>
+      new Promise((resolve, reject) => {
+        enqueueProjectWork(async () => {
+          try {
+            resolve(work())
+          } catch (error) {
+            reject(error)
+          }
+        })
+      }),
+    publish: (payload) => {
+      send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
+    },
+    publishRuns
+  })
   sessions.onEvent((event) => {
-    send({
-      type: HOST_MESSAGE.event,
-      event: { type: 'adapter.event', payload: event }
-    })
+    if (!chat.take(event)) {
+      send({
+        type: HOST_MESSAGE.event,
+        event: { type: 'adapter.event', payload: event }
+      })
+    }
   })
   const heartbeatTimer = setInterval(() => {
     count += 1
@@ -199,6 +225,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
    * Cancels the sessions in a project and in its runs, and gives them `timeoutMs` to end. Later sessions belong to
    * whoever started them. An agent that does not end must not keep the user in the project, so this does not fail.
    * Stop, Accept and Discard check again, and refuse while a session still works in the run's folder.
+   * The chats stay, because an open that fails goes back to this project and its rail needs the end of the turn.
    */
   async function endProjectSessions(root: string, timeoutMs = sessionEndTimeoutMs): Promise<void> {
     await sessions.stopSessionsIn([root, ...agentRuns.foldersOf(root)], {
@@ -495,6 +522,22 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.send') {
+      const { chatId, root, prompt, provider } = request
+      send({ id: request.id, type: 'chat.done', result: await chat.send({ chatId, root, prompt, provider }) })
+      return
+    }
+
+    if (request.type === 'chat.stop') {
+      send({ id: request.id, type: 'chat.done', result: chat.stop(request.chatId) })
+      return
+    }
+
+    if (request.type === 'chat.answer') {
+      send({ id: request.id, type: 'chat.done', result: chat.answer(request) })
+      return
+    }
+
     if (isAdapterHostRequest(request)) {
       send(await handleAdapterRequest(sessions, request))
       return
@@ -516,6 +559,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'project.close') {
+      chat.releaseOthers(null)
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
       const ending = releasedRoot ? endProjectSessions(releasedRoot) : null
       await closeWatcher()
@@ -758,11 +802,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           await endProjectSessions(previousCanonical, Math.max(0, Math.min(sessionEndTimeoutMs, left - 500)))
         }
       }
+      const returnToPrevious = async (): Promise<void> => {
+        if (previousRoot && previousCanonical) {
+          await restoreWatch(previousRoot, previousCanonical)
+        }
+        await releasePrevious()
+      }
       await closeWatcher()
       if (nextWatcher.failed()) {
         await nextWatcher.close()
-        await restoreWatch(previousRoot)
-        await releasePrevious()
+        await returnToPrevious()
         sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
         send({
           id: request.id,
@@ -798,12 +847,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         if (watcher === nextWatcher) {
           await closeWatcher()
         }
-        await restoreWatch(previousRoot)
-        await releasePrevious()
+        await returnToPrevious()
         stopAttemptedRuns()
         send({ id: request.id, type: 'project.rejected', error: problem })
         return
       }
+      chat.releaseOthers(canonicalCurrentRoot)
       send({ id: request.id, type: 'project.opened', root: request.path })
     } finally {
       pendingOpenRoot = null
@@ -876,21 +925,26 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
   }
 
-  async function restoreWatch(path: string | null): Promise<void> {
-    if (!path) {
+  /**
+   * Goes back to a project after another open failed. The path can be a link that leads to another folder by now. The
+   * user did not open that folder, so then no project stays open.
+   */
+  async function restoreWatch(path: string, canonical: string): Promise<void> {
+    const moved = (): boolean => canonicalRoot(path) !== canonical
+    if (moved()) {
       return
     }
     try {
       const restored = await startWatch(path)
-      if (restored.failed()) {
+      if (restored.failed() || moved()) {
         await restored.close()
         return
       }
       currentRoot = path
-      canonicalCurrentRoot = canonicalRoot(path)
+      canonicalCurrentRoot = canonical
       watcher = restored
       const restoredOpen = await publishUntilOwned(path, restored)
-      if (restoredOpen !== 'owned') {
+      if (restoredOpen !== 'owned' || moved()) {
         if (watcher === restored) {
           await closeWatcher()
         }
@@ -952,7 +1006,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     ) {
       return isAgentRunId(request.runId)
     }
-    if (isAdapterHostRequest(request)) {
+    if (isChatHostRequest(request) || isAdapterHostRequest(request)) {
       return true
     }
     return (

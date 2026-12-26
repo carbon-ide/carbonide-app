@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -114,6 +114,60 @@ describe('createCodexAdapter sessions', () => {
     await expect(codex.waitFor('instructions')).resolves.toMatchObject({
       files: [join(codex.cwd, 'AGENTS.md')]
     })
+  })
+
+  it('names the project skills in the first message of a thread only', async () => {
+    const codex = setup()
+    mkdirSync(join(codex.cwd, '.carbon/skills/update'), { recursive: true })
+    writeFileSync(
+      join(codex.cwd, '.carbon/skills/update/SKILL.md'),
+      '---\nname: update\ndescription: Update briefs.\n---\n'
+    )
+    const sessionId = await codex.start('Say hello')
+    await codex.waitFor('session.ended')
+    expect(codex.params('turn/start')?.input).toEqual([
+      expect.objectContaining({ text: 'Say hello' }),
+      expect.objectContaining({ text: expect.stringContaining('.carbon/skills/update/SKILL.md') })
+    ])
+    await codex.host.resume({ sessionId, prompt: 'Again' })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.params('turn/start', 1)?.input).toHaveLength(1)
+  })
+
+  it('opens a new thread when the first turn was stopped before Codex saved its thread', async () => {
+    const codex = setup()
+    mkdirSync(join(codex.cwd, '.carbon/skills/update'), { recursive: true })
+    writeFileSync(
+      join(codex.cwd, '.carbon/skills/update/SKILL.md'),
+      '---\nname: update\ndescription: Update briefs.\n---\n'
+    )
+    const sessionId = await codex.start('unsaved', { plan: true })
+    codex.host.cancel(sessionId)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+
+    await expect(codex.host.resume({ sessionId, prompt: 'Go on' })).resolves.toEqual({ ok: true, sessionId })
+    await expect(codex.waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1' })
+    expect(codex.params('thread/start', 1)).toMatchObject({ cwd: codex.cwd, sandbox: 'read-only' })
+    // The new thread has neither the skills nor the plan mode of the lost one.
+    expect(codex.params('turn/start', 1)).toMatchObject({
+      threadId: 'thread-2',
+      input: [{ text: 'Go on' }, { text: expect.stringContaining('.carbon/skills/update/SKILL.md') }]
+    })
+    expect(codex.params('turn/start', 1)).not.toHaveProperty('collaborationMode')
+
+    await codex.host.resume({ sessionId, prompt: 'More' })
+    await codex.waitFor('session.ended', 2)
+    expect(codex.params('thread/resume', 1)).toMatchObject({ threadId: 'thread-2' })
+    expect(codex.params('thread/start', 2)).toBeUndefined()
+  })
+
+  it('passes on any other error from resuming a thread', async () => {
+    const codex = setup({ FAKE_CODEX_REJECT: 'thread/resume' })
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toEqual({ ok: false, error: 'Rejected' })
+    expect(codex.params('thread/start', 1)).toBeUndefined()
   })
 
   it('waits for each approval and sends back only what the user chose', async () => {
@@ -387,6 +441,19 @@ describe('createCodexAdapter capabilities', () => {
     })
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
     expect(codex.text()).toContain('goal work')
+  })
+
+  it.each([
+    ['early', 'completed'],
+    ['early crash', 'error']
+  ])('keeps the thread when the turn begins before the reply to its start: %s', async (prompt, reason) => {
+    const codex = setup()
+    const sessionId = await codex.start(prompt)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason })
+    await expect(codex.host.resume({ sessionId, prompt: 'Go on' })).resolves.toMatchObject({ ok: true })
+    await expect(codex.waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1' })
+    expect(codex.events.filter((event) => event.type === 'session.ended')).toHaveLength(2)
   })
 
   it('sends the goal when the first turn ends together with the reply that started it', async () => {

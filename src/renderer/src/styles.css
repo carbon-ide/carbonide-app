@@ -351,6 +351,8 @@ body,
 }
 
 .ui-checkbox {
+  /* Keeps the hidden input at its label. Otherwise a focus can scroll the whole window to it. */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2056,13 +2058,75 @@ body,
   gap: 8px;
 }
 
-.product-shell__composer {
-  margin: 12px;
-  padding: 10px 12px;
+.chat-rail__transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-rail__item {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.chat-rail__item--user {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--color-sunken);
+}
+
+.chat-rail__item--note {
+  color: var(--color-text-weak);
+}
+
+.chat-rail__item--error {
+  color: var(--color-danger);
+}
+
+.chat-rail__ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
   border: 1px solid var(--color-stroke);
   border-radius: var(--radius-control);
+}
+
+.chat-rail__detail {
+  max-height: 200px;
+  margin: 0;
+  overflow: auto;
   color: var(--color-text-weak);
-  font-size: 13px;
+  font-family: var(--font-code);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.chat-rail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-rail__form {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.chat-rail__form--input {
+  padding: 12px;
+}
+
+.chat-rail__form .ui-field {
+  flex: 1;
+  width: auto;
+  min-width: 0;
 }
 
 .product-shell__console {

@@ -39,7 +39,13 @@ const CLOSE_TIMEOUT_MS = 5000
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
-  start: (request: AdapterStartRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /** One adapter and its login, without asking again for what it already reported. */
+  describe: (provider: AdapterProvider) => Promise<AdapterDescriptor>
+  /** With a new `sessionId` of its own, the caller can cancel the session while it still starts. */
+  start: (
+    request: AdapterStartRequest,
+    sessionId?: string
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
@@ -152,6 +158,7 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
+const STILL_STARTING = 'The agent is still starting. Answer again in a moment.'
 
 /** The reason the adapter's own capabilities rule this turn out, or null when it may run. */
 function unsupported(
@@ -285,7 +292,7 @@ export function createSessionHost(
     }
   }
 
-  async function describe(provider: AdapterProvider): Promise<AdapterDescriptor> {
+  async function describe(provider: AdapterProvider, refresh: boolean): Promise<AdapterDescriptor> {
     const adapter = adapters.get(provider)
     if (adapter?.probe) {
       return { provider, ...(await adapter.probe()) }
@@ -296,7 +303,7 @@ export function createSessionHost(
         : isVendorProvider(provider)
           ? detectVendorLogin(provider, { env: options.env, run: options.run })
           : null,
-      prepare(adapter, true)
+      prepare(adapter, refresh)
     ])
     if (!adapter || unavailable) {
       return {
@@ -306,7 +313,7 @@ export function createSessionHost(
         login
       }
     }
-    if (login?.state === 'ready') {
+    if (refresh && login?.state === 'ready') {
       // A failed model lookup must not hide the adapter. It keeps the models it already knew.
       await adapter.refreshModels?.().catch(() => undefined)
     }
@@ -321,7 +328,8 @@ export function createSessionHost(
   async function begin(
     record: SessionRecord,
     turn: Turn,
-    resumeSessionId?: string
+    resumeSessionId?: string,
+    newSessionId: string = randomUUID()
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (!isAdapterProvider(record.provider)) {
       return { ok: false, error: 'Choose a supported adapter.' }
@@ -348,7 +356,7 @@ export function createSessionHost(
       return { ok: false, error: 'Send a prompt before starting the adapter.' }
     }
 
-    const sessionId = resumeSessionId ?? randomUUID()
+    const sessionId = resumeSessionId ?? newSessionId
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'That session is already running.' }
     }
@@ -431,10 +439,12 @@ export function createSessionHost(
     } catch (error) {
       const message = errorMessage(error, 'The adapter could not start.')
       const current = sessions.get(sessionId)
-      if (current && current.runId === runId) {
-        release(sessionId)
-        publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      if (!current || current.runId !== runId) {
+        // The adapter already reported the end of the turn, so the turn did start.
+        return { ok: true, sessionId }
       }
+      release(sessionId)
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
       return { ok: false, error: message }
     }
   }
@@ -518,9 +528,10 @@ export function createSessionHost(
   return {
     list: async () => {
       const providers: AdapterProvider[] = ['claude', 'codex', 'cursor', 'fake']
-      return Promise.all(providers.map((provider) => describe(provider)))
+      return Promise.all(providers.map((provider) => describe(provider, true)))
     },
-    start: (request) =>
+    describe: (provider) => describe(provider, false),
+    start: (request, sessionId) =>
       begin(
         {
           provider: request.provider,
@@ -532,7 +543,9 @@ export function createSessionHost(
           mcpServers: request.mcpServers,
           trustProject: request.trustProject
         },
-        request
+        request,
+        undefined,
+        sessionId
       ),
     resume: async (request) => {
       if (sessions.has(request.sessionId)) {
@@ -588,7 +601,10 @@ export function createSessionHost(
       if (!isPermissionDecision(decision)) {
         return { ok: false, error: 'Permission answers must be allow or deny.' }
       }
-      if (!live.handle || !live.pendingPermissions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingPermissions.has(requestId)) {
         return { ok: false, error: 'That permission request is not waiting for an answer.' }
       }
       live.pendingPermissions.delete(requestId)
@@ -603,7 +619,10 @@ export function createSessionHost(
       if (typeof answer !== 'string') {
         return { ok: false, error: 'Question answers must be text.' }
       }
-      if (!live.handle || !live.pendingQuestions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingQuestions.has(requestId)) {
         return { ok: false, error: 'That question is not waiting for an answer.' }
       }
       live.pendingQuestions.delete(requestId)

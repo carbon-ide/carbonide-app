@@ -185,6 +185,12 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       discard: vi.fn().mockResolvedValue({ ok: true, run: null }),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
+    chat: {
+      send: vi.fn().mockResolvedValue({ ok: true }),
+      stop: vi.fn().mockResolvedValue({ ok: true }),
+      answer: vi.fn().mockResolvedValue({ ok: true }),
+      onEvent: vi.fn().mockReturnValue(() => undefined)
+    },
     app: {
       about: vi.fn()
     }
@@ -220,6 +226,52 @@ describe('ProductWindow', () => {
       api.emitHeartbeat(3)
     })
     expect(screen.getByText('Host 3')).toBeInTheDocument()
+  })
+
+  it('sends a chat turn for the open project from the rail', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(screen.getByLabelText('Message')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+    expect(window.carbonide.chat.send).toHaveBeenCalledWith(
+      expect.objectContaining({ root: '/tmp/mini-next', prompt: 'Explain the Pages node' })
+    )
+  })
+
+  it('keeps the chat and its turn while the host cannot say what is open', async () => {
+    const { emitHeartbeat } = stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+
+    const unanswered = vi.fn().mockResolvedValue({ root: null, unknown: true })
+    window.carbonide.project.get = unanswered
+    await act(async () => emitHeartbeat(3))
+    expect(unanswered).toHaveBeenCalled()
+    expect(window.carbonide.chat.stop).not.toHaveBeenCalled()
+    expect(screen.getByText('Explain the Pages node')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+    await act(async () => emitHeartbeat(4))
+    expect(window.carbonide.chat.stop).toHaveBeenCalledOnce()
+    expect(screen.getByText('No graph yet')).toBeInTheDocument()
+  })
+
+  it('lists the recent projects while the host cannot say what is open', async () => {
+    stubApi({
+      get: vi.fn().mockResolvedValue({ root: null, unknown: true }),
+      recents: vi.fn().mockResolvedValue(['/tmp/other-next'])
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByText('Recent project')).toBeInTheDocument()
   })
 
   it('names each brief notice once and leaves the map alone', async () => {

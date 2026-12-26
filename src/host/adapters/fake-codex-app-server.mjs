@@ -1,6 +1,7 @@
 // A stand-in for `codex app-server`. Tests run it as a real child process over stdio.
 // FAKE_CODEX_LOG receives every client message, one JSON object per line, after a first line with the process cwd.
 // The text of a turn picks what it does.
+// A thread is saved once a user message is recorded. The turn 'unsaved' is answered but records nothing.
 // FAKE_CODEX_LOSE_ROLLBACK never answers the first rollback. The process
 //   'before' or 'after': exits before or after it applies the rollback.
 //   'late': keeps running, and applies the rollback shortly after its input closes.
@@ -15,10 +16,11 @@ const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_
 const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT } = process.env
 const HISTORY = `${FAKE_CODEX_LOG}.turns`
 const LOST = `${FAKE_CODEX_LOG}.lost`
-const THREAD = 'thread-1'
+const THREADS = `${FAKE_CODEX_LOG}.threads`
 const CHILD = 'thread-child'
 const NO_REPLY = Symbol('no reply')
 const waiting = new Map()
+let thread = 'thread-1'
 let handshake = 'none'
 let nextServerId = 0
 let turns = 0
@@ -33,18 +35,23 @@ const send = (message) => {
   else process.stdout.write(line)
 }
 const notify = (method, params) => send({ method, params })
-const say = (delta, threadId = THREAD) =>
+const say = (delta, threadId = thread) =>
   notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId: `m-${threadId}`, delta })
 
 function ask(method, params) {
   const id = nextServerId++
-  send({ id, method, params: { threadId: THREAD, turnId: activeTurn, itemId: 'i-1', ...params } })
+  send({ id, method, params: { threadId: thread, turnId: activeTurn, itemId: 'i-1', ...params } })
   return new Promise((resolve) => waiting.set(id, resolve))
 }
 
 // Turn ids outlive the process, as they do in a real Codex thread.
 const history = () => (existsSync(HISTORY) ? JSON.parse(readFileSync(HISTORY, 'utf8')) : [])
 const saveHistory = (ids) => FAKE_CODEX_LOG && writeFileSync(HISTORY, JSON.stringify(ids))
+
+// Every thread that was started, and whether it was saved.
+const threads = () => (existsSync(THREADS) ? JSON.parse(readFileSync(THREADS, 'utf8')) : {})
+const saveThread = (saved) =>
+  FAKE_CODEX_LOG && writeFileSync(THREADS, JSON.stringify({ ...threads(), [thread]: saved }))
 
 let onInputEnd = () => process.exit(0)
 
@@ -80,42 +87,45 @@ function rollback({ numTurns }) {
   }
   apply()
   if (lose === 'after') process.exit(3)
-  return { thread: { id: THREAD } }
+  return { thread: { id: thread } }
 }
 
-function beginTurn() {
+function beginTurn(recorded = true) {
   turns += 1
   activeTurn = `turn-${process.pid}-${turns}`
-  saveHistory([...history(), activeTurn])
+  if (recorded) {
+    saveThread(true)
+    saveHistory([...history(), activeTurn])
+  }
   return { id: activeTurn, status: 'inProgress', items: [], error: null }
 }
 
 function endTurn(status = 'completed', error = null) {
   const id = activeTurn
   activeTurn = null
-  notify('turn/completed', { threadId: THREAD, turn: { id, status, items: [], error } })
+  notify('turn/completed', { threadId: thread, turn: { id, status, items: [], error } })
 }
 
 async function runTurn(text) {
-  notify('turn/started', { threadId: THREAD, turn: { id: activeTurn, status: 'inProgress', items: [] } })
+  notify('turn/started', { threadId: thread, turn: { id: activeTurn, status: 'inProgress', items: [] } })
   say('Hello ')
   say('café')
   notify('item/completed', {
-    threadId: THREAD,
-    item: { type: 'agentMessage', id: `m-${THREAD}`, text: 'Hello café' }
+    threadId: thread,
+    item: { type: 'agentMessage', id: `m-${thread}`, text: 'Hello café' }
   })
   if (text.includes('hold')) return
   if (text.includes('crash')) process.exit(3)
   if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
   if (text.includes('command')) {
     const item = { type: 'commandExecution', id: 'i-1', command: 'npm test' }
-    notify('item/started', { threadId: THREAD, item })
+    notify('item/started', { threadId: thread, item })
     const reply = await ask('item/commandExecution/requestApproval', { command: 'npm test', reason: 'Run the tests' })
     say(`command:${reply.result.decision}`)
   }
   if (text.includes('edit')) {
     const item = { type: 'fileChange', id: 'i-1', changes: [{ path: 'app/page.tsx' }] }
-    notify('item/started', { threadId: THREAD, item })
+    notify('item/started', { threadId: thread, item })
     const reply = await ask('item/fileChange/requestApproval', { reason: null })
     say(`edit:${reply.result.decision}`)
   }
@@ -130,22 +140,22 @@ async function runTurn(text) {
   }
   if (text.includes('withdraw')) {
     void ask('item/commandExecution/requestApproval', { command: 'ls' })
-    notify('serverRequest/resolved', { threadId: THREAD, requestId: nextServerId - 1 })
+    notify('serverRequest/resolved', { threadId: thread, requestId: nextServerId - 1 })
   }
   if (text.includes('subagent')) {
     const item = { type: 'collabAgentToolCall', id: 'c-1', prompt: 'Look', receiverThreadIds: [CHILD] }
-    notify('item/started', { threadId: THREAD, item: { ...item, agentsStates: {} } })
+    notify('item/started', { threadId: thread, item: { ...item, agentsStates: {} } })
     say('child text', CHILD)
     notify('turn/completed', { threadId: CHILD, turn: { id: 'child-turn', status: 'completed', error: null } })
     notify('item/completed', {
-      threadId: THREAD,
+      threadId: thread,
       item: { ...item, agentsStates: { [CHILD]: { status: 'completed', message: 'Found it' } } }
     })
     say(' after subagent')
   }
   if (text.includes('plan')) {
     notify('turn/plan/updated', {
-      threadId: THREAD,
+      threadId: thread,
       explanation: 'Two steps',
       plan: [
         { step: 'Read', status: 'completed' },
@@ -166,16 +176,16 @@ async function runTurn(text) {
 function runGoal() {
   if (!goal || activeTurn) return
   const { id } = beginTurn()
-  notify('turn/started', { threadId: THREAD, turn: { id } })
+  notify('turn/started', { threadId: thread, turn: { id } })
   say('goal work')
-  notify('thread/goal/updated', { threadId: THREAD, goal: { objective: goal, status: 'complete' } })
+  notify('thread/goal/updated', { threadId: thread, goal: { objective: goal, status: 'complete' } })
   goal = null
   endTurn()
 }
 
 function opened(params) {
   return {
-    thread: { id: THREAD },
+    thread: { id: thread },
     model: params.model ?? 'gpt-default',
     reasoningEffort: 'medium',
     cwd: params.cwd,
@@ -214,9 +224,14 @@ const methods = {
   'account/rateLimits/read': () => ({
     rateLimits: { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1700000000 } }
   }),
-  'thread/start': opened,
+  'thread/start': (params) => {
+    thread = `thread-${Object.keys(threads()).length + 1}`
+    saveThread(false)
+    saveHistory([])
+    return opened(params)
+  },
   'thread/resume': opened,
-  'thread/read': () => ({ thread: { id: THREAD, turns: history().map((id) => ({ id })) } }),
+  'thread/read': () => ({ thread: { id: thread, turns: history().map((id) => ({ id })) } }),
   'thread/rollback': rollback,
   'thread/goal/set': ({ objective }) => {
     goal = objective
@@ -229,13 +244,14 @@ const methods = {
   },
   'thread/compact/start': () => {
     setTimeout(() => {
-      notify('item/completed', { threadId: THREAD, item: { type: 'contextCompaction', id: 'k-1' } })
+      notify('item/completed', { threadId: thread, item: { type: 'contextCompaction', id: 'k-1' } })
     }, 10)
     return {}
   },
   'turn/start': ({ input }) => {
-    const turn = beginTurn()
-    setTimeout(() => void runTurn(input[0].text), 0)
+    const unsaved = input[0].text === 'unsaved'
+    const turn = beginTurn(!unsaved)
+    if (!unsaved) setTimeout(() => void runTurn(input[0].text), 0)
     return { turn }
   },
   'turn/steer': ({ input, expectedTurnId }) => {
@@ -278,13 +294,29 @@ function receive(message) {
     send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
     return
   }
+  if (message.method === 'thread/resume') {
+    const { threadId } = message.params
+    if (!threads()[threadId]) {
+      send({ id: message.id, error: { code: -32600, message: `no rollout found for thread id ${threadId}` } })
+      return
+    }
+    thread = threadId
+  }
   if (message.method === 'turn/start' && message.params.input[0].text === 'instant') {
     // One write, so the client reads the reply and the end of the turn together.
     const { id } = beginTurn()
     activeTurn = null
     const reply = { id: message.id, result: { turn: { id } } }
-    const ended = { method: 'turn/completed', params: { threadId: THREAD, turn: { id, status: 'completed' } } }
+    const ended = { method: 'turn/completed', params: { threadId: thread, turn: { id, status: 'completed' } } }
     process.stdout.write(`${JSON.stringify(reply)}\n${JSON.stringify(ended)}\n`)
+    return
+  }
+  if (message.method === 'turn/start' && message.params.input[0].text.startsWith('early')) {
+    // The turn begins before the reply to its start, and that reply never comes.
+    const { id } = beginTurn()
+    notify('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } })
+    if (message.params.input[0].text === 'early crash') process.exit(3)
+    endTurn()
     return
   }
   if (message.method === 'thread/goal/set' && message.params.objective === 'instant') {
