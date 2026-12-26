@@ -607,6 +607,12 @@ describe('createHostRuntime', () => {
       ],
       [
         'accept',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, copyKept: true, backups: [] }],
+        [],
+        { ok: true, run: { id: 'run-1' } }
+      ],
+      [
+        'accept',
         [{ id: 'run-1', settled: 'accepted', copyLeft: true, backups: ['a.txt'] }],
         [],
         { ok: false, error: expect.stringMatching(/^The edits were applied, but the isolated copy .* Choose Dismiss/) }

@@ -116,6 +116,8 @@ type RunRecord = {
   startedAt: number | null
   starting: boolean
   settled: 'accepted' | 'discarded' | null
+  /** Why the isolated copy of an accepted run is kept. Only the user removes it then. */
+  keptCopy: keyof typeof KEPT_COPY | null
   trackedIgnoredAtStart: string[]
   keptDeletedPaths: string[] | null
   /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
@@ -138,6 +140,10 @@ const ACCEPT_UNREADABLE = {
     'The saved state of the Accept for this run cannot be read, so the open project can have some of the edits already. Check the project, then discard the run.',
   unreadable:
     'The saved state of the Accept for this run cannot be read right now, so the open project can have some of the edits already. Restart Carbonide first to try again. If you still see this message, check the project, then discard the run.'
+}
+const KEPT_COPY = {
+  newer: 'The isolated copy holds newer edits that were not accepted.',
+  unchecked: 'The isolated copy could not be compared with the review, so it can hold newer edits that were not accepted.'
 }
 const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
@@ -1203,6 +1209,32 @@ function isolatedLinkChanges(record: RunRecord): string[] {
   return visibleChanges(record, changed, 'cwd')
 }
 
+function copyFolder(record: RunRecord): string {
+  return record.worktreeRoot ?? record.cwd
+}
+
+/** An unfinished Accept applies only what was reviewed. Edits made after that would be deleted with the copy. */
+function reasonToKeepCopy(record: RunRecord): RunRecord['keptCopy'] {
+  if (!pathPresent(copyFolder(record))) {
+    return null
+  }
+  try {
+    const isReviewed =
+      isolatedLinkChanges(record).length === 0 &&
+      sameSnapshot(snapshotRecordTree(record, record.cwd, 'cwd', true), record.reviewSnapshot ?? {}) &&
+      extraWorktreeChanges(record).length === 0
+    return isReviewed ? null : 'newer'
+  } catch {
+    return 'unchecked'
+  }
+}
+
+/** Says why the copy is kept and where it is, or returns null when it can be removed. */
+function keptCopyText(record: RunRecord): string | null {
+  const isKept = record.settled === 'accepted' && record.keptCopy && pathPresent(copyFolder(record))
+  return isKept && record.keptCopy ? `${KEPT_COPY[record.keptCopy]} It is in ${copyFolder(record)}.` : null
+}
+
 function outsideWarning(paths: string[]): string | null {
   if (paths.length === 0) {
     return null
@@ -1352,6 +1384,7 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : null,
       starting: raw.starting === true,
       settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null,
+      keptCopy: raw.keptCopy === 'newer' || raw.keptCopy === 'unchecked' ? raw.keptCopy : null,
       trackedIgnoredAtStart: Array.isArray(raw.trackedIgnoredAtStart) && raw.trackedIgnoredAtStart.every((path) => typeof path === 'string')
         ? raw.trackedIgnoredAtStart
         : [],
@@ -1461,7 +1494,8 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     }
   }
   const backups = record.accept?.backups ?? []
-  const copyText = copyLeft ? ' The isolated copy still needs to be removed.' : ''
+  const keptCopy = keptCopyText(record)
+  const copyText = keptCopy ? ` ${keptCopy}` : copyLeft ? ' The isolated copy still needs to be removed.' : ''
   if (record.settled === 'accepted') {
     warning = `The edits were applied.${copyText}`
   } else if (record.settled === 'discarded') {
@@ -1504,7 +1538,8 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     changed: changes.map((change) => change.path),
     changes,
     settled: record.settled,
-    copyLeft,
+    copyLeft: copyLeft || keptCopy !== null,
+    ...(keptCopy ? { copyKept: true } : {}),
     backups: [...new Set(backups.map((backup) => backup.path))].sort(),
     projectMissing,
     ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {})
@@ -1530,6 +1565,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   /** What a message said about Discard. It is not saved, because the host can exit before that message arrives. */
   const toldBackups = new Set<string>()
   const toldChanges = new Set<string>()
+  const toldCopies = new Set<string>()
   /** Finished runs whose isolated copy could not be removed completely. */
   const copiesLeft = new Set<string>()
 
@@ -1708,6 +1744,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   function markAccepted(record: RunRecord, state: AcceptState): string | null {
+    record.keptCopy = reasonToKeepCopy(record)
     const failed = markSettled(record, 'accepted')
     if (failed === null) {
       return null
@@ -1718,8 +1755,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return state.problem
   }
 
-  /** Removes the isolated copy. An accepted run with backups stays listed until the user dismisses it. */
+  /**
+   * Removes the isolated copy, unless it holds edits that were not accepted. An accepted run with such a copy, or with
+   * backups, stays listed until the user dismisses it.
+   */
   function removeSettled(record: RunRecord, dismissed = false): void {
+    if (!dismissed && keptCopyText(record) !== null) {
+      return
+    }
     // This stays set when anything below throws.
     copiesLeft.add(record.id)
     if (record.settled === 'discarded') {
@@ -1886,6 +1929,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         startedAt: Date.now(),
         starting: true,
         settled: null,
+        keptCopy: null,
         trackedIgnoredAtStart: [],
         keptDeletedPaths: null,
         applying: false,
@@ -2121,6 +2165,19 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             }
           }
           record.settled = 'discarded'
+        }
+      }
+      const keptCopy = keptCopyText(record)
+      if (keptCopy !== null) {
+        if (!toldCopies.has(record.id)) {
+          toldCopies.add(record.id)
+          return { ok: false, error: `${keptCopy} Choose Remove copy again to delete it with these edits.` }
+        }
+        record.keptCopy = null
+        try {
+          persist(record)
+        } catch {
+          // When the copy cannot be removed now either, the next launch keeps it and asks again.
         }
       }
       try {

@@ -553,7 +553,7 @@ export function ProductWindow(): ReactElement {
               )
               .map((run) => {
                 const busy = busyRunIds.includes(run.id)
-                const keptForBackups = run.settled === 'accepted' && run.backups.length > 0
+                const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
                 return (
                   <section key={run.id} className="product-shell__run" aria-label="Agent run review">
                     {run.warning ? (
@@ -571,7 +571,9 @@ export function ProductWindow(): ReactElement {
                           ? 'This run is finished. Dismissing this message removes the isolated copy and keeps the backups.'
                           : 'This run is finished. Dismissing this message keeps the backups.'
                         : run.settled
-                          ? 'This run is finished. Remove the isolated copy.'
+                          ? run.copyKept
+                            ? `This run is finished. Its isolated copy stays until you remove it.${run.backups.length > 0 ? ' Removing it keeps the backups.' : ''}`
+                            : 'This run is finished. Remove the isolated copy.'
                           : run.status === 'running'
                             ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
                             : run.acceptUnreadable

@@ -47,8 +47,10 @@ export type AgentRunSnapshot = {
   changes: AgentRunChange[]
   canonicalRoot: string
   settled: 'accepted' | 'discarded' | null
-  /** The run is finished, but its isolated copy could not be removed completely. */
+  /** The run is finished, but its isolated copy is still there. */
   copyLeft: boolean
+  /** The copy stays because it holds edits that were not accepted. Otherwise it could not be removed completely. */
+  copyKept?: boolean
   /** Files in which the agent's version replaced someone else's change. The warning says where the backups are. */
   backups: string[]
   /** The project folder is gone, so the run can only be discarded until it is back. */
@@ -105,6 +107,7 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     run.canonicalRoot.length > 0 &&
     (run.settled === null || run.settled === 'accepted' || run.settled === 'discarded') &&
     typeof run.copyLeft === 'boolean' &&
+    (run.copyKept === undefined || typeof run.copyKept === 'boolean') &&
     Array.isArray(run.backups) &&
     run.backups.every((path) => typeof path === 'string') &&
     typeof run.projectMissing === 'boolean' &&

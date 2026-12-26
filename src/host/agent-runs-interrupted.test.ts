@@ -428,6 +428,121 @@ describe('an interrupted accept', () => {
     expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' })
   })
 
+  describe('when the isolated copy was edited after a failed Accept', () => {
+    const APPLIED = { 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' }
+
+    /** Finishes the Accept, and checks that only the reviewed edits were applied and that the copy stays. */
+    function finishAndKeep(run: StartedRun & { project: string }, next: string): AgentRunHost {
+      const copy = readTree(run.cwd)
+      const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+      if (next === 'Accept') {
+        expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+      }
+      expect(readTree(run.project)).toEqual(APPLIED)
+      // A later launch keeps the copy too.
+      for (const lists of [host, createAgentRunHost({ runsDir: run.runsDir })]) {
+        expect(lists.list()).toMatchObject([{ settled: 'accepted', copyLeft: true, copyKept: true }])
+        expect(lists.list()[0]?.warning).toContain('holds newer edits that were not accepted. It is in ')
+        expect(lists.list()[0]?.warning).toContain(run.id)
+      }
+      expect(readTree(run.cwd)).toEqual(copy)
+      return host
+    }
+
+    it.each([
+      ['Accept', false],
+      ['Accept', true],
+      ['launch', false],
+      ['launch', true]
+    ])('applies only the reviewed edits and keeps the copy, on the next %s (git: %s)', (next, useGit) => {
+      const run = prepareHalfApplied(useGit)
+      change(run.cwd, { 'code.ts': CODE, 'last.txt': 'later\n', 'more.txt': 'more\n' })
+      const host = finishAndKeep(run, next)
+
+      const asked = host.discard(run.id)
+      expect(asked.ok ? '' : asked.error).toContain('holds newer edits that were not accepted')
+      expect(asked.ok ? '' : asked.error).toContain('Choose Remove copy again')
+      expect(existsSync(run.cwd)).toBe(true)
+      expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+      expect(readTree(run.project)).toEqual(APPLIED)
+    })
+
+    it.each<{ label: string; edit: (cwd: string) => void }>([
+      { label: 'a deleted file', edit: (cwd) => rmSync(join(cwd, 'last.txt')) },
+      { label: 'an edit that was put back', edit: (cwd) => writeFiles(cwd, { 'code.ts': CODE }) }
+    ])('keeps the copy for $label', ({ edit }) => {
+      const run = prepareHalfApplied()
+      edit(run.cwd)
+      finishAndKeep(run, 'Accept')
+    })
+
+    it.runIf(canCreateSymlink())('keeps the copy for a new link', () => {
+      const run = prepareHalfApplied()
+      symlinkSync('last.txt', join(run.cwd, 'link.txt'))
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(existsSync(join(run.cwd, 'link.txt'))).toBe(true)
+    })
+
+    it('keeps the copy for a new file outside the opened folder', () => {
+      const root = newProject({ 'web/a.txt': 'start\n', 'web/z-last.txt': 'start\n' }, { git: true })
+      const project = join(root, 'web')
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n' })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      writeFiles(dirname(run.cwd), { 'outside.txt': 'later\n' })
+      expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(existsSync(join(dirname(run.cwd), 'outside.txt'))).toBe(true)
+    })
+
+    it('keeps the copy when it cannot be compared with the review', () => {
+      const run = prepareHalfApplied(true)
+      const link = readFileSync(join(run.cwd, '.git'), 'utf8')
+      // Git answers with an error then, which says nothing about the files.
+      writeFileSync(join(link.replace('gitdir: ', '').trim(), 'index'), 'broken')
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain('could not be compared with the review')
+      expect(existsSync(run.cwd)).toBe(true)
+    })
+
+    it('names the backups too, and keeps them when the copy is removed', () => {
+      const run = prepare()
+      failAt(run, 'swap/inside.txt')
+      writeFiles(run.cwd, { 'more.txt': 'more\n' })
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(readTree(run.project)).toEqual(FINISHED)
+      expect(run.host.list()[0]?.warning).toContain('app/same.txt, gone.txt, logo.png')
+      expect(run.host.discard(run.id).ok).toBe(false)
+      expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(backupsOf(run).sort()).toEqual(REPLACED)
+    })
+
+    it('finishes removing the copy at the next launch once the user confirmed it', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'last.txt': 'later\n' })
+      finishAndKeep(run, 'Accept')
+      expect(run.host.discard(run.id).ok).toBe(false)
+      disk.before = (path, operation) => {
+        if (operation === 'rmSync' && path.startsWith(join(run.runsDir, run.id))) {
+          throw new Error('EBUSY: resource busy or locked')
+        }
+      }
+      expect(run.host.discard(run.id).ok).toBe(false)
+      disk.before = null
+      expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+      expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+    })
+
+    it('does not list the run any more when the user deleted the copy', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'last.txt': 'later\n' })
+      finishAndKeep(run, 'Accept')
+      rmSync(run.cwd, { recursive: true })
+      expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    })
+  })
+
   it('still lists the backups when only the run could be saved as accepted', () => {
     const run = prepare()
     let saves = 0

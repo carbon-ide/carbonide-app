@@ -1358,6 +1358,24 @@ describe('ProductWindow', () => {
       expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
     })
 
+    it.each([
+      { backups: [] as string[], keepsBackups: false },
+      { backups: ['a.txt'], keepsBackups: true }
+    ])('offers Remove copy when the copy holds newer edits, with backups $backups', async ({ backups, keepsBackups }) => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, backups, changed: [], changes: [] }
+      await showRuns([kept])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(run.cwd)
+      expect(review).toHaveTextContent('stays until you remove it')
+      expect(review.textContent?.includes('keeps the backups')).toBe(keepsBackups)
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Remove copy'])
+
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      window.carbonide.agentRun.discard = vi.fn().mockResolvedValue({ ok: false, error: question })
+      await userEvent.click(within(review).getByRole('button', { name: 'Remove copy' }))
+      expect(await screen.findByText(question)).toBeInTheDocument()
+    })
+
     it('offers only Discard when the saved state of an accept cannot be read', async () => {
       const unreadable = { ...run, acceptUnreadable: true }
       await showRuns([unreadable])

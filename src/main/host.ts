@@ -284,7 +284,8 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
-        if (!run.copyLeft) {
+        // A copy with newer edits is kept on purpose, and the run list says so.
+        if (!run.copyLeft || run.copyKept) {
           return { ok: true, run }
         }
         const done = action === 'accept' ? 'The edits were applied' : 'This run was discarded'
