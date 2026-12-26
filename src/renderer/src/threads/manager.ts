@@ -490,7 +490,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const history = historyOf(
       again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread
     ).filter((message) => !undelivered.some(({ text }) => text === message.text))
-    // The host keeps the newest messages first, so the older rest does not push out what is new.
+    // The host gives the rest only the room that everything else leaves, so it does not push out what is new.
     const added = [
       ...rest.flatMap(({ messages }) => messages),
       ...undelivered,

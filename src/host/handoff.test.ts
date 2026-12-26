@@ -334,6 +334,28 @@ describe('selectMessages', () => {
       expect(leftOutOf(again, 1000).leftOut).toMatchObject([{ thread: 'A', threadId: 'a' }])
     })
 
+    it('takes room from the rest of an earlier prompt, not from what is new', () => {
+      const asRest = (messages: HistoryMessage[]) => messages.map((message) => ({ ...message, rest: true as const }))
+      const select = (added: HistoryMessage[]) =>
+        selectMessages([], { limit: LIMIT, unit: 'characters', added, leftOut: () => 'left out' })
+      const fresh = referred('B', 4, 600)
+      const freshSide = side(`New ${'x'.repeat(3200)}`)
+      for (const [rest, added] of [
+        [referred('A', 4, 700), fresh],
+        [[side(`Old ${'x'.repeat(3000)}`)], fresh],
+        [referred('A', 4, 700), [freshSide]]
+      ] as const) {
+        const { addedLines, leftOut } = select([...asRest([...rest]), ...added])
+        const text = addedLines.join('')
+        expect(added.every((message) => text.includes(message.text))).toBe(true)
+        expect(text.length).toBeLessThanOrEqual(LIMIT)
+        // The rest is shortened, not dropped, because there is some room for it.
+        expect(leftOut).toMatchObject([{ thread: rest.length > 1 ? 'A' : null, whole: false }])
+      }
+      // Without anything new, it gets all of the room.
+      expect(select(asRest(referred('A', 4, 700))).leftOut).toEqual([])
+    })
+
     it.each(['characters', 'tokens'] as const)('is exactly the part that was cut, in %s', (unit) => {
       const body = Array.from({ length: 5000 }, (_, index) => `${index}\u{1F600}`).join(' ')
       // Each limit moves the cut, so some of them are inside an emoji.

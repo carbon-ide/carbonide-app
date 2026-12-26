@@ -11,13 +11,14 @@ import {
 /**
  * A visible message of a thread. Tool calls and reasoning are never recorded here. `context` came from neither the user
  * nor the agent, for example from another thread. `linked` marks a message of a thread that the user referred to, and
- * `threadId` is on the first message of that thread.
+ * `threadId` is on the first message of that thread. `rest` marks what did not fit in an earlier prompt.
  */
 export type HistoryMessage = {
   role: 'user' | 'agent' | 'context'
   text: string
   attachments?: AdapterAttachment[]
   linked?: true
+  rest?: true
   threadId?: string
 }
 
@@ -159,6 +160,8 @@ type LinkedMessage = { index: number; message: HistoryMessage; block: string; si
 type LinkedThread = {
   /** The place of the message that refers to it. Null when that is the prompt itself. */
   request: number | null
+  /** It is only what did not fit in an earlier prompt. */
+  rest: boolean
   title: LinkedMessage | null
   messages: LinkedMessage[]
   /** The room for all of it. */
@@ -188,7 +191,8 @@ function linkedThreads(messages: HistoryMessage[], unit: Unit, addedFrom: number
     // Every other message of a referred thread starts with who wrote it, so none can pass as a title.
     const isTitle = message.text.startsWith(LINKED_THREAD_INTRO)
     if (!current || isTitle) {
-      current = { request, title: isTitle ? entry : null, messages: [], need: 0, least: noteSize }
+      const rest = message.rest === true
+      current = { request, rest, title: isTitle ? entry : null, messages: [], need: 0, least: noteSize }
       threads.push(current)
     }
     if (isTitle) {
@@ -318,7 +322,8 @@ function leftOutContext(
  * The messages that fit in `limit`, in their order, for every prompt that passes messages on. The own messages are taken
  * from the newest to the oldest. Once a request is kept, room for the threads it refers to is reserved, up to a quarter
  * for all threads together. Only older messages have to leave that room free. What the own messages leave goes to the
- * referred threads as well. A referred thread is left out together with the message that refers to it.
+ * referred threads as well. A referred thread is left out together with the message that refers to it. What did not fit
+ * in an earlier prompt gets only the room that is left after all of that, and is shared out in the same way.
  */
 export function selectMessages(
   history: HistoryMessage[],
@@ -350,18 +355,18 @@ export function selectMessages(
 
   /** The kept requests whose threads have room. Null is the prompt itself. */
   const reached = new Set<number | null>([null])
-  const referred = (): LinkedThread[] => threads.filter(({ request }) => reached.has(request))
-  /** The room for the threads of the requests that are reached. A thread without room for its title gets none. */
-  const reserve = (): number => {
+  const referred = (): LinkedThread[] => threads.filter(({ request, rest }) => !rest && reached.has(request))
+  /** The room for these threads next to the own messages. A thread without room for its title gets none. */
+  const reserve = (linked: LinkedThread[]): number => {
     const room = Math.min(Math.floor(limit * LINKED_SHARE), limit - used)
-    return [...allotRoom(referred(), room).values()].reduce((sum, share) => sum + share, 0)
+    return [...allotRoom(linked, room).values()].reduce((sum, share) => sum + share, 0)
   }
-  let reserved = reserve()
+  let reserved = reserve(referred())
   /** From here on, older messages leave room for the threads of this request. */
   const reach = (index: number): void => {
     if (threads.some(({ request }) => request === index)) {
       reached.add(index)
-      reserved = reserve()
+      reserved = reserve(referred())
     }
   }
   const keep = (index: number, block: string): void => {
@@ -377,8 +382,29 @@ export function selectMessages(
     }
     return fits
   }
+  /** Keeps the end of a message that does not fit. Returns false when there is no room for any of it. */
+  const takeEnd = (index: number, message: HistoryMessage): boolean => {
+    const cut = cutMessage(message, limit - used - reserved, unit, 'start')
+    if (cut !== null) {
+      keep(index, cut.block)
+      missing.set(index, cut.rest)
+      shortened = true
+    }
+    return cut !== null
+  }
+  /** Gives the threads the room that is left. */
+  const takeThreads = (linked: LinkedThread[]): void => {
+    for (const [thread, share] of allotRoom(linked, limit - used)) {
+      shortened ||= share < thread.need
+      used += share
+      for (const [index, lines] of fillThread(thread, share, unit, missing)) {
+        blocks.set(index, lines)
+      }
+    }
+  }
 
-  const own = [...messages.entries()].filter(([, message]) => !message.linked)
+  const unlinked = [...messages.entries()].filter(([, message]) => !message.linked)
+  const own = unlinked.filter(([, message]) => !message.rest)
   const first = keepFirst ? own.find(([, { role }]) => role === 'user') : undefined
   const firstIndex = first?.[0] ?? -1
   const keptFirst = first !== undefined && take(...first)
@@ -390,13 +416,8 @@ export function selectMessages(
       }
       // Its threads get their room too, because a message that is cut would take all of it.
       reach(index)
-      const cut = cutMessage(message, limit - used - reserved, unit, 'start')
-      if (cut === null) {
+      if (!takeEnd(index, message)) {
         reached.delete(index)
-      } else {
-        keep(index, cut.block)
-        missing.set(index, cut.rest)
-        shortened = true
       }
       break
     }
@@ -412,12 +433,17 @@ export function selectMessages(
     }
   }
 
-  for (const [thread, share] of allotRoom(referred(), limit - used)) {
-    shortened ||= share < thread.need
-    for (const [index, lines] of fillThread(thread, share, unit, missing)) {
-      blocks.set(index, lines)
+  takeThreads(referred())
+
+  const restThreads = threads.filter(({ rest }) => rest)
+  reserved = reserve(restThreads)
+  for (const [index, message] of unlinked.filter(([, { rest }]) => rest).reverse()) {
+    if (!take(index, message)) {
+      takeEnd(index, message)
+      break
     }
   }
+  takeThreads(restThreads)
 
   const linesOf = (from: number, to: number): string[] => {
     const lines: string[] = []

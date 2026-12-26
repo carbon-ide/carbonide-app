@@ -218,10 +218,11 @@ function fullPrompt(
 }
 
 function toHistory(messages: ChatMessage[]): HistoryMessage[] {
-  return messages.map(({ from, text, linked, threadId }) => ({
+  return messages.map(({ from, text, linked, rest, threadId }) => ({
     role: from,
     text,
     ...(linked ? { linked } : {}),
+    ...(rest ? { rest } : {}),
     ...(threadId ? { threadId } : {})
   }))
 }
