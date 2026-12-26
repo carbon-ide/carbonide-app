@@ -49,6 +49,12 @@ export function createCarbonideApi(): CarbonideApi {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.briefsGet),
       onUpdated: (listener) => subscribe<BriefSnapshot>(IPC_CHANNELS.briefsUpdated, listener)
     },
+    skills: {
+      check: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.skillsCheck, root),
+      add: (root: string, paths: string[]) => ipcRenderer.invoke(IPC_CHANNELS.skillsAdd, root, paths),
+      remove: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.skillsRemove, root),
+      notNow: (root: string, version: number) => ipcRenderer.invoke(IPC_CHANNELS.skillsNotNow, root, version)
+    },
     layout: {
       get: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutGet, root),
       set: (root: string, canvas: string, positions: LayoutPositions) =>

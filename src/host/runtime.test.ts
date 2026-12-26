@@ -225,6 +225,33 @@ function createRecorder(): {
   }
 }
 
+describe('brief skills', () => {
+  it('are only checked, added and removed in the open project', async () => {
+    const [root, other] = [writeNextApp('one'), writeNextApp('other')]
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const ask = async (request: HostRequest): Promise<HostResponse | undefined> => {
+      await host.handleRequest(request)
+      return recorder.responses.at(-1)
+    }
+
+    const paths = ['.carbon/skills/update/scripts/briefs.mjs', '.carbon/skills/update/SKILL.md']
+    paths.push('.carbon/skills/initialize/SKILL.md', '.claude/rules/carbonide-briefs.md', 'AGENTS.md')
+    expect(await ask({ id: 'a', type: 'skills.check', root: other })).toEqual({ id: 'a', type: 'skills.state', state: null })
+    expect(await ask({ id: 'b', type: 'skills.add', root: other, paths })).toMatchObject({ result: { ok: false } })
+    expect(existsSync(join(other, 'AGENTS.md'))).toBe(false)
+
+    expect(await ask({ id: 'c', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
+    expect(await ask({ id: 'd', type: 'skills.add', root, paths })).toMatchObject({ result: { ok: true, changed: paths } })
+    expect(existsSync(join(root, 'AGENTS.md'))).toBe(true)
+    expect(await ask({ id: 'e', type: 'skills.remove', root })).toMatchObject({ result: { ok: true } })
+    expect(existsSync(join(root, '.carbon'))).toBe(false)
+  })
+})
+
 describe('host graph loads', () => {
   it('shows only the new project when switching during a slow load', async () => {
     const first = writeNextApp('first')

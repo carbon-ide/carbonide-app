@@ -11,6 +11,7 @@ import {
   type HostRequest,
   type HostResponse
 } from '../shared/ipc'
+import { isSkillsHostRequest, type SkillsHostRequest } from '../shared/skills'
 import { FAKE_CAPABILITIES } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -37,6 +38,7 @@ import { createChatHost } from './chat'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
+import { addSkills, checkSkills, removeSkills } from './skills'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
@@ -558,6 +560,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (isSkillsHostRequest(request)) {
+      send(await handleSkills(request.id, request))
+      return
+    }
+
     if (request.type === 'project.close') {
       chat.releaseOthers(null)
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
@@ -861,6 +868,19 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     publishRuns()
   }
 
+  /** The window can show another project by now, and only the open one may be read or changed. */
+  async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
+    const open = request.root === currentRoot
+    if (request.type === 'skills.check') {
+      return { id, type: 'skills.state', state: open ? await checkSkills(request.root) : null }
+    }
+    if (!open) {
+      return { id, type: 'skills.done', result: { ok: false, changed: [], error: 'That project is no longer open.' } }
+    }
+    const result = request.type === 'skills.add' ? addSkills(request.root, request.paths) : removeSkills(request.root)
+    return { id, type: 'skills.done', result }
+  }
+
   async function startWatch(path: string): Promise<ProjectWatcher> {
     const nextWatcher = watch(
       path,
@@ -1006,7 +1026,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     ) {
       return isAgentRunId(request.runId)
     }
-    if (isChatHostRequest(request) || isAdapterHostRequest(request)) {
+    if (isChatHostRequest(request) || isAdapterHostRequest(request) || isSkillsHostRequest(request)) {
       return true
     }
     return (
@@ -1032,6 +1052,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'project.get' ||
         request.type === 'graph.get' ||
         request.type === 'briefs.get' ||
+        isSkillsHostRequest(request) ||
         request.type === 'agent-run.start' ||
         request.type === 'agent-run.stop' ||
         request.type === 'agent-run.list' ||

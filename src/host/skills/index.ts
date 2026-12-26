@@ -1,0 +1,295 @@
+/** Adds the brief skills, and the pointers to them, to a project, and takes them out again. Never runs git to write. */
+import { randomUUID } from 'node:crypto'
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import type { SkillFileChange, SkillPaste, SkillsResult, SkillsState } from '../../shared/skills'
+import { gitIgnoredPaths } from '../briefs/git'
+import { checkFolders, readSmallFile } from '../briefs/store'
+import { containedPath, readContainedFile } from '../contained-file'
+import {
+  AGENTS_FILE,
+  OWNED_FILES,
+  POINTER_BLOCK,
+  RULE_FILE,
+  SKILLS_VERSION,
+  addBlock,
+  findBlock,
+  removeBlock,
+  type OwnedFile
+} from './content'
+
+const OVERRIDE_FILE = 'AGENTS.override.md'
+const MAX_AGENTS_BYTES = 1024 * 1024
+/** Codex reads no more than this of the project's instructions by default. */
+const CODEX_MAX_BYTES = 32 * 1024
+const NEVER_EDITED = ['claude.md', 'claude.local.md']
+
+type Agents = {
+  /** Below the project root. For a link this is the file it leads to. */
+  path: string
+  /** Every byte as one character. Null when there is no file, or when it was not read. */
+  text: string | null
+  linked: boolean
+  /** Why Carbonide leaves the file alone. */
+  locked: string | null
+}
+
+type Owned = { file: OwnedFile; found: 'missing' | 'present' | 'refused'; version: number | null; error: string }
+
+type Inspection = Omit<SkillsState, 'root' | 'version'> & { agents: Agents }
+
+export async function checkSkills(root: string): Promise<SkillsState> {
+  const { agents, notices, ...state } = inspect(root)
+  const paths = [...new Set([...state.present, ...state.changes.map(({ path }) => path)])]
+  const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
+  if (ignored.length > 0) {
+    notices.push(`Git ignores ${ignored.join(', ')}, so teammates and isolated agent runs will not get this text.`)
+  }
+  return { root, version: SKILLS_VERSION, ...state, notices }
+}
+
+/** Writes what is missing or older, but nothing whose path is not in `approved`. */
+export function addSkills(root: string, approved: readonly string[]): SkillsResult {
+  const { agents, changes } = inspect(root)
+  const changed: string[] = []
+  if (changes.some(({ path }) => !approved.includes(path))) {
+    return { ok: false, changed, error: 'The project changed in the meantime, so nothing was added. Look at the files again.' }
+  }
+  for (const { path, text } of changes) {
+    try {
+      if (path === agents.path) {
+        replaceFile(root, path, Buffer.from(addBlock(agents.text, text), 'latin1'))
+      } else {
+        replaceFile(root, path, text)
+      }
+      changed.push(path)
+    } catch (error) {
+      const done = changed.length > 0 ? `These were added: ${changed.join(', ')}.` : 'Nothing was added.'
+      return { ok: false, changed, error: `${path} could not be written: ${reasonOf(error)}. ${done}` }
+    }
+  }
+  return { ok: true, changed }
+}
+
+/** Takes out the block and the files that belong to Carbonide. The briefs stay. */
+export function removeSkills(root: string): SkillsResult {
+  const { agents, present } = inspect(root)
+  const changed: string[] = []
+  // The pointers go first, so none is left that leads to a skill that is gone.
+  for (const path of [...present].reverse()) {
+    try {
+      const rest = path === agents.path ? removeBlock(agents.text ?? '') : null
+      if (rest !== null || (path === agents.path && agents.linked)) {
+        replaceFile(root, path, Buffer.from(rest ?? '', 'latin1'))
+      } else {
+        rmSync(join(root, path))
+        removeEmptyFolders(root, dirname(path))
+      }
+      changed.push(path)
+    } catch (error) {
+      const done = changed.length > 0 ? `These were removed: ${changed.join(', ')}.` : 'Nothing was removed.'
+      return { ok: false, changed, error: `${path} could not be removed: ${reasonOf(error)}. ${done}` }
+    }
+  }
+  return { ok: true, changed }
+}
+
+// What is there
+
+function inspect(root: string): Inspection {
+  const agents = readAgents(root)
+  const block = findBlock(agents.text ?? '')
+  const damaged = block.status === 'damaged' ? 'its Carbonide markers are damaged, so delete what is left of them first' : null
+  const agentsLocked = agents.locked ?? damaged
+  const owned = OWNED_FILES.map((file) => readOwned(root, file))
+  const present = owned.filter(({ found }) => found === 'present').map(({ file }) => file.path)
+  if (block.status === 'found' && !agents.locked) {
+    present.push(agents.path)
+  }
+
+  const notices = owned
+    .filter(({ found }) => found === 'refused')
+    .map(({ file, error }) => `Carbonide leaves ${file.path} alone: ${error}.`)
+  const result: Inspection = { agents, agentsLocked, present, notices, paste: null, changes: [], offer: 'none' }
+
+  const versions = owned.flatMap(({ version }) => version ?? [])
+  const newest = Math.max(0, ...versions, block.status === 'found' ? block.version : 0)
+  if (newest > SKILLS_VERSION) {
+    notices.push('This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.')
+    return result
+  }
+
+  const changes = ownedChanges(owned)
+  // A pointer must not lead to a skill that Carbonide cannot write.
+  if (owned.some(({ file, found }) => found === 'refused' && file.path !== RULE_FILE)) {
+    return result
+  }
+
+  const upToDate = block.status === 'found' && block.version === SKILLS_VERSION
+  let paste: SkillPaste | null = null
+  if (!upToDate && agentsLocked) {
+    paste = { path: AGENTS_FILE, reason: agentsLocked, text: POINTER_BLOCK }
+  } else if (!upToDate) {
+    const action = agents.text === null ? 'create' : block.status === 'found' ? 'replace' : 'append'
+    changes.push({ path: agents.path, action, text: POINTER_BLOCK })
+  }
+
+  const used = present.length > 0 || changes.length > 0
+  if (used && isThere(join(root, OVERRIDE_FILE))) {
+    notices.push(`Codex reads ${OVERRIDE_FILE} instead of ${AGENTS_FILE}, so it will not see this text there.`)
+  } else if (used && !agentsLocked &&blockEnd(agents.text) > CODEX_MAX_BYTES) {
+    notices.push(`${agents.path} is longer than the 32 KiB that Codex reads by default, so Codex will not see all of this text.`)
+  }
+
+  const offer = changes.length === 0 ? 'none' : changes.some(isUpdate) ? 'update' : 'add'
+  return { ...result, paste, changes, offer }
+}
+
+function isUpdate({ action }: SkillFileChange): boolean {
+  return action === 'replace'
+}
+
+function ownedChanges(owned: readonly Owned[]): SkillFileChange[] {
+  // The script has no version of its own. It belongs to the update skill.
+  const skillIsOlder = owned.some(({ file, version }) => file.path.startsWith('.carbon/') && isOlder(version))
+  return owned.flatMap(({ file, found, version }): SkillFileChange[] => {
+    if (found === 'missing') {
+      return [{ path: file.path, action: 'create', text: file.text }]
+    }
+    const older = file.versionOf ? isOlder(version) : skillIsOlder
+    return found === 'present' && older ? [{ path: file.path, action: 'replace', text: file.text }] : []
+  })
+}
+
+function isOlder(version: number | null): boolean {
+  return version !== null && version < SKILLS_VERSION
+}
+
+function readOwned(root: string, file: OwnedFile): Owned {
+  const refused = (error: string): Owned => ({ file, found: 'refused', version: null, error })
+  const folder = checkFolders(root, dirname(file.path).split('/'))
+  if (folder.status === 'refused') {
+    return refused(`${folder.path} ${folder.error}`)
+  }
+  const read = readSmallFile(join(root, file.path))
+  if (!read.ok) {
+    return refused(`it ${read.error}`)
+  }
+  return read.text === null
+    ? { file, found: 'missing', version: null, error: '' }
+    : { file, found: 'present', version: file.versionOf?.(read.text) ?? null, error: '' }
+}
+
+function readAgents(root: string): Agents {
+  const full = join(root, AGENTS_FILE)
+  const locked = (reason: string, linked = false): Agents => ({ path: AGENTS_FILE, text: null, linked, locked: reason })
+  let path = AGENTS_FILE
+  let linked = false
+  try {
+    linked = lstatSync(full).isSymbolicLink()
+    if (linked) {
+      const target = containedPath(root, full)
+      if (!target) {
+        return locked('it is a link to a file outside the project', true)
+      }
+      path = relative(realpathSync(root), target).replace(/\\/g, '/')
+    }
+  } catch (error) {
+    if (!linked && isMissing(error)) {
+      return { path, text: null, linked, locked: null }
+    }
+    return locked(linked ? 'it is a link to a file that cannot be found' : 'it could not be read', linked)
+  }
+  const read = readContainedFile(root, full, { maxBytes: MAX_AGENTS_BYTES, encoding: 'latin1' })
+  if (read.status !== 'ok') {
+    return locked(read.status === 'too-large' ? 'it is too large' : 'it could not be read', linked)
+  }
+  if (read.text.includes('\0')) {
+    return locked('it is not plain text', linked)
+  }
+  const names = path.toLowerCase().split('/')
+  if (NEVER_EDITED.includes(names.at(-1) ?? '') || names.includes('.git') || names.includes('node_modules')) {
+    return { path, text: read.text, linked, locked: `it is a link to ${path}, which Carbonide never changes` }
+  }
+  return { path, text: read.text, linked, locked: null }
+}
+
+/** Where the block ends in AGENTS.md, in bytes, once it is added. */
+function blockEnd(text: string | null): number {
+  const block = findBlock(addBlock(text, POINTER_BLOCK))
+  return block.status === 'found' ? block.end : 0
+}
+
+// Files
+
+/** Writes a new file next to the old one and swaps them, so a failed write leaves the old one or nothing. */
+function replaceFile(root: string, path: string, content: string | Buffer): void {
+  const full = join(root, path)
+  const temp = `${full}.${process.pid}.${randomUUID()}.tmp`
+  const made: string[] = []
+  try {
+    makeFolders(root, dirname(path), made)
+    const old = statSync(full, { throwIfNoEntry: false })
+    if (old) {
+      // Swapping would get around a file that is write-protected.
+      accessSync(full, constants.W_OK)
+    }
+    writeFileSync(temp, content, { flag: 'wx' })
+    if (old) {
+      chmodSync(temp, old.mode)
+    }
+    renameSync(temp, full)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    removeEmptyFolders(root, dirname(path), made.length)
+    throw error
+  }
+}
+
+function makeFolders(root: string, folder: string, made: string[]): void {
+  let full = root
+  for (const name of folder.split('/')) {
+    full = join(full, name)
+    if (!isThere(full)) {
+      mkdirSync(full)
+      made.push(full)
+    }
+  }
+}
+
+/** Goes up from `folder`, for at most `limit` folders. */
+function removeEmptyFolders(root: string, folder: string, limit = Infinity): void {
+  for (let path = folder, count = 0; path !== '.' && count < limit; path = dirname(path), count += 1) {
+    try {
+      rmdirSync(join(root, path))
+    } catch {
+      // Something else is in it.
+      return
+    }
+  }
+}
+
+function isThere(full: string): boolean {
+  return lstatSync(full, { throwIfNoEntry: false }) !== undefined
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+}
+
+/** Node adds the path, and here that can be the name of the temporary file. */
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message.replace(/, \w+ '.*$/s, '') : 'unknown error'
+}

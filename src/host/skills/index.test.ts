@@ -1,0 +1,417 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadProjectInstructions } from '../adapters/instructions'
+import { commitAll, git, makeProject, put } from '../briefs/testkit'
+import { disk } from '../disk.fixtures'
+import { OWNED_FILES, POINTER_BLOCK, RULE_FILE, SKILLS_VERSION, skillVersion } from './content'
+import { addSkills, checkSkills, removeSkills } from './index'
+
+vi.mock('node:fs', async (original) => (await import('../disk.fixtures')).watchDisk(await original<object>()))
+
+const AGENTS = 'AGENTS.md'
+const UPDATE = '.carbon/skills/update/SKILL.md'
+const INITIALIZE = '.carbon/skills/initialize/SKILL.md'
+const SCRIPT = '.carbon/skills/update/scripts/briefs.mjs'
+const ALL = [SCRIPT, UPDATE, INITIALIZE, RULE_FILE, AGENTS]
+const folders: string[] = []
+
+afterEach(() => {
+  disk.before = null
+  for (const folder of folders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+function project(files: Record<string, string> = {}): string {
+  const root = realpathSync(makeProject(files))
+  folders.push(root)
+  return root
+}
+
+function read(root: string, path: string): string {
+  return readFileSync(join(root, path), 'latin1')
+}
+
+/** Every file, link and folder outside git, with its bytes. */
+function tree(root: string): Record<string, string> {
+  const entries = readdirSync(root, { recursive: true, withFileTypes: true })
+  return Object.fromEntries(
+    entries
+      .map((entry) => join(entry.parentPath, entry.name))
+      .filter((path) => !path.startsWith(join(root, '.git/')))
+      .sort()
+      .map((path) => {
+        const stat = lstatSync(path)
+        const content = stat.isSymbolicLink() ? `-> ${readlinkSync(path)}` : stat.isFile() ? readFileSync(path, 'latin1') : ''
+        return [path.slice(root.length + 1), `${stat.mode} ${content}`]
+      })
+  )
+}
+
+async function add(root: string): Promise<ReturnType<typeof addSkills>> {
+  return addSkills(root, (await checkSkills(root)).changes.map(({ path }) => path))
+}
+
+function withVersion(text: string, version: number): string {
+  return text
+    .replace(/version: "\d+"/, `version: "${version}"`)
+    .replace(/briefs:start v\d+/, `briefs:start v${version}`)
+}
+
+/** All files as another version of Carbonide would have written them. */
+function putVersion(root: string, version: number): void {
+  for (const { path, text } of OWNED_FILES) {
+    put(root, path, path === SCRIPT ? '// other script\n' : withVersion(text, version))
+  }
+  put(root, AGENTS, `# Mine\n\n${withVersion(POINTER_BLOCK, version)}\n`)
+}
+
+describe('the texts', () => {
+  it('get a new version when they change', () => {
+    const texts = [POINTER_BLOCK, ...OWNED_FILES.map(({ text }) => text)]
+    const digest = createHash('sha256').update(texts.join('\0')).digest('hex')
+    expect(
+      { version: SKILLS_VERSION, digest },
+      'Raise `version` in both SKILL.md files, unless this version was never released. Then update this test.'
+    ).toEqual({ version: 1, digest: 'ee2e7711895a0d767f04fe731d4beb88d76b7dd299f92be817ba2248ce200053' })
+    for (const path of [UPDATE, INITIALIZE]) {
+      expect(skillVersion(readFileSync(resolve(path), 'utf8'))).toBe(SKILLS_VERSION)
+    }
+  })
+
+  it('name both skills with their full paths, and no other skill', () => {
+    const rule = OWNED_FILES.find(({ path }) => path === RULE_FILE)
+    expect(rule?.text).toBe(`${POINTER_BLOCK}\n`)
+    expect(POINTER_BLOCK).toContain('`update`')
+    expect(POINTER_BLOCK).toContain('`initialize`')
+    expect(POINTER_BLOCK.match(/\.carbon\/skills\/[\w/.]+/g)).toEqual([UPDATE, INITIALIZE])
+    expect(POINTER_BLOCK).toMatch(/^[\n\x20-\x7e]+$/)
+  })
+})
+
+describe('adding and removing', () => {
+  it('writes nothing while it only checks, and exactly what it showed after a yes', async () => {
+    const root = project()
+    const before = tree(root)
+    const state = await checkSkills(root)
+    expect(tree(root)).toEqual(before)
+    expect(state).toMatchObject({ offer: 'add', paste: null, present: [], notices: [] })
+    expect(state.changes.map(({ path }) => path)).toEqual(ALL)
+
+    expect(await add(root)).toEqual({ ok: true, changed: ALL })
+    for (const { path, text } of state.changes) {
+      expect(read(root, path).trimEnd()).toBe(Buffer.from(text).toString('latin1').trimEnd())
+    }
+    expect(readdirSync(join(root, '.carbon/skills')).sort()).toEqual(['initialize', 'update'])
+    const ran = spawnSync(process.execPath, [SCRIPT, 'status', 'lib/greet.ts'], { cwd: root, encoding: 'utf8' })
+    expect(ran.stdout).toContain('lib/greet.ts: no saved briefs')
+  })
+
+  it.each<[string, string | null]>([
+    ['no AGENTS.md', null],
+    ['an existing one', '# Rules\n\nBe kind.\n'],
+    ['one without a last line break', '# Rules'],
+    ['one that ends with blank lines', '# Rules\n\n\n'],
+    ['an empty one', ''],
+    ['one with only a line break', '\n'],
+    ['Windows line endings', '# Rules\r\n\r\nBe kind.\r\n'],
+    ['Windows line endings without a last one', '# Rules\r\nBe kind.'],
+    ['mixed line endings', '# Rules\r\nBe kind.\n'],
+    ['bytes that are not UTF-8', '# R\xe8gles\n']
+  ])('with %s keeps the rest, changes nothing the second time, and can be undone', async (_name, text) => {
+    const root = project()
+    if (text !== null) {
+      writeFileSync(join(root, AGENTS), text, 'latin1')
+    }
+    const before = tree(root)
+    expect(await add(root)).toMatchObject({ ok: true })
+    const added = read(root, AGENTS)
+    expect(added.startsWith(text ?? '')).toBe(true)
+    expect(added.replaceAll('\r\n', '\n')).toContain(POINTER_BLOCK)
+    if (text?.includes('\r\n')) {
+      expect(added.slice(text.length)).not.toMatch(/(?<!\r)\n/)
+    }
+
+    const once = tree(root)
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [], paste: null, present: ALL })
+    expect(await add(root)).toEqual({ ok: true, changed: [] })
+    expect(tree(root)).toEqual(once)
+
+    expect(removeSkills(root)).toMatchObject({ ok: true, changed: [...ALL].reverse() })
+    expect(tree(root)).toEqual(before)
+  })
+
+  it.each([
+    ['CLAUDE.md', { 'CLAUDE.md': '# Claude\n' }],
+    ['CLAUDE.local.md', { 'CLAUDE.local.md': '# Local\n' }],
+    ['neither', {}]
+  ])('adds the rule next to %s and leaves that alone', async (_name, files: Record<string, string>) => {
+    const root = project(files)
+    const before = tree(root)
+    expect(await add(root)).toMatchObject({ ok: true })
+    expect(existsSync(join(root, RULE_FILE))).toBe(true)
+    expect(tree(root)).toMatchObject(before)
+    for (const name of ['CLAUDE.md', 'CLAUDE.local.md']) {
+      expect(existsSync(join(root, name))).toBe(name in files)
+    }
+  })
+
+  it('leaves briefs, other files in its folders, and text around the block', async () => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    await add(root)
+    put(root, '.carbon/briefs/files/a.ts.json', '{}')
+    put(root, '.claude/rules/own.md', 'Own rule\n')
+    put(root, '.carbon/skills/update/notes.md', 'Own notes\n')
+    writeFileSync(join(root, AGENTS), `${read(root, AGENTS)}\n## Later\n`)
+    expect(removeSkills(root).ok).toBe(true)
+    expect(read(root, AGENTS)).toBe('# Mine\n\n## Later\n')
+    expect(read(root, '.claude/rules/own.md')).toBe('Own rule\n')
+    expect(existsSync(join(root, '.carbon/briefs/files/a.ts.json'))).toBe(true)
+    expect(readdirSync(join(root, '.carbon/skills/update'))).toEqual(['notes.md'])
+    expect(existsSync(join(root, '.carbon/skills/initialize'))).toBe(false)
+  })
+
+  it('asks a teammate nothing, also when git checks out Windows line endings', async () => {
+    const root = project()
+    await add(root)
+    commitAll(root)
+    const clone = mkdtempSync(join(tmpdir(), 'carbonide-clone-'))
+    folders.push(clone)
+    git(clone, 'clone', '-q', '-c', 'core.autocrlf=true', root, 'app')
+    expect(read(join(clone, 'app'), UPDATE)).toContain('\r\n')
+    expect(await checkSkills(join(clone, 'app'))).toMatchObject({ offer: 'none', changes: [], notices: [] })
+  })
+
+  it('does not stage or commit anything', async () => {
+    const root = project()
+    commitAll(root)
+    const head = git(root, 'rev-parse', 'HEAD')
+    await add(root)
+    expect(git(root, 'diff', '--cached', '--name-only')).toBe('')
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(head)
+  })
+
+  it('gives sessions that Carbonide starts the same text', async () => {
+    const root = project()
+    await add(root)
+    const loaded = loadProjectInstructions(root).map(({ path }) => path)
+    expect(loaded).toEqual(expect.arrayContaining([AGENTS, RULE_FILE, UPDATE, INITIALIZE]))
+  })
+})
+
+describe('AGENTS.md that is left alone', () => {
+  const START = `<!-- carbonide:briefs:start v${SKILLS_VERSION} -->`
+  const END = '<!-- carbonide:briefs:end -->'
+  it.each([
+    ['no end', `# Mine\n${START}\ntext\n`],
+    ['no start', `text\n${END}\n`],
+    ['the wrong order', `${END}\n${START}\n`],
+    ['two blocks', `${POINTER_BLOCK}\n${POINTER_BLOCK}\n`],
+    ['a broken start', `<!-- carbonide:briefs:start -->\n${END}\n`]
+  ])('has a damaged marker: %s', async (_name, text) => {
+    const root = project({ [AGENTS]: text })
+    const state = await checkSkills(root)
+    expect(state.paste).toMatchObject({ path: AGENTS, text: POINTER_BLOCK, reason: expect.stringContaining('damaged') })
+    expect(await add(root)).toMatchObject({ ok: true, changed: ALL.slice(0, -1) })
+    expect(read(root, AGENTS)).toBe(text)
+    expect(removeSkills(root).ok).toBe(true)
+    expect(read(root, AGENTS)).toBe(text)
+  })
+
+  it('is a link out of the project, to nothing, or to CLAUDE.md', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+    folders.push(outside)
+    put(outside, 'shared.md', '# Shared\n')
+    for (const [target, reason] of [
+      [join(outside, 'shared.md'), 'outside the project'],
+      ['missing.md', 'cannot be found'],
+      ['CLAUDE.md', 'never changes']
+    ] as const) {
+      const root = project({ 'CLAUDE.md': '# Claude\n' })
+      symlinkSync(target, join(root, AGENTS))
+      const before = tree(root)
+      const state = await checkSkills(root)
+      expect(state.paste).toMatchObject({ text: POINTER_BLOCK, reason: expect.stringContaining(reason) })
+      expect(await add(root)).toMatchObject({ ok: true, changed: ALL.slice(0, -1) })
+      expect(tree(root)).toMatchObject(before)
+      expect(read(outside, 'shared.md')).toBe('# Shared\n')
+      expect(removeSkills(root).ok).toBe(true)
+      expect(tree(root)).toEqual(before)
+    }
+  })
+})
+
+it('edits the file that a link inside the project leads to, and keeps the link and its mode', async () => {
+  const root = project({ 'docs/agents.md': '# Shared\n' })
+  chmodSync(join(root, 'docs/agents.md'), 0o640)
+  symlinkSync('docs/agents.md', join(root, AGENTS))
+  const before = tree(root)
+  expect((await checkSkills(root)).changes.at(-1)).toMatchObject({ path: 'docs/agents.md', action: 'append' })
+  await add(root)
+  expect(lstatSync(join(root, AGENTS)).isSymbolicLink()).toBe(true)
+  expect(read(root, 'docs/agents.md')).toBe(`# Shared\n\n${POINTER_BLOCK}\n`)
+  expect(statSync(join(root, 'docs/agents.md')).mode & 0o777).toBe(0o640)
+  expect(removeSkills(root).ok).toBe(true)
+  expect(tree(root)).toEqual(before)
+})
+
+it('does not follow a linked folder, and adds no pointer to a skill it cannot write', async () => {
+  const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+  folders.push(outside)
+  const linkedRules = project()
+  symlinkSync(outside, join(linkedRules, '.claude'))
+  const rules = await checkSkills(linkedRules)
+  expect(rules.changes.map(({ path }) => path)).toEqual(ALL.filter((path) => path !== RULE_FILE))
+  expect(rules.notices).toEqual([expect.stringContaining('.claude is a symlink')])
+
+  const linkedSkills = project()
+  symlinkSync(outside, join(linkedSkills, '.carbon'))
+  expect(await checkSkills(linkedSkills)).toMatchObject({ offer: 'none', changes: [] })
+  expect(await add(linkedSkills)).toEqual({ ok: true, changed: [] })
+  expect(readdirSync(outside)).toEqual([])
+})
+
+describe('what keeps an agent from seeing the text', () => {
+  it('is named for an override, ignored files and a long AGENTS.md', async () => {
+    const root = project({ 'AGENTS.override.md': 'Mine\n', '.gitignore': '.claude/\n' })
+    commitAll(root)
+    const both = [expect.stringContaining('AGENTS.override.md instead'), expect.stringContaining(`Git ignores ${RULE_FILE},`)]
+    expect((await checkSkills(root)).notices).toEqual(both)
+    await add(root)
+    expect((await checkSkills(root)).notices).toEqual(both)
+
+    const long = project({ [AGENTS]: `${'x'.repeat(32 * 1024)}\n` })
+    expect((await checkSkills(long)).notices).toEqual([expect.stringContaining('32 KiB')])
+  })
+})
+
+describe('versions', () => {
+  it('replaces older files only when asked, and keeps the text around the block', async () => {
+    const root = project()
+    putVersion(root, SKILLS_VERSION - 1)
+    const before = tree(root)
+    const state = await checkSkills(root)
+    expect(tree(root)).toEqual(before)
+    expect(state.offer).toBe('update')
+    expect(state.changes.map(({ path, action }) => [path, action])).toEqual(ALL.map((path) => [path, 'replace']))
+    await add(root)
+    expect(read(root, AGENTS)).toBe(`# Mine\n\n${POINTER_BLOCK}\n`)
+    expect(read(root, SCRIPT)).not.toContain('other script')
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [] })
+  })
+
+  it('counts skills without a version as older', async () => {
+    const root = project()
+    await add(root)
+    put(root, UPDATE, '---\nname: update\n---\n')
+    const state = await checkSkills(root)
+    expect(state).toMatchObject({ offer: 'update', changes: [{ path: SCRIPT }, { path: UPDATE }] })
+  })
+
+  it('never replaces newer files, or adds older ones next to them', async () => {
+    const root = project()
+    putVersion(root, SKILLS_VERSION + 1)
+    rmSync(join(root, RULE_FILE))
+    const before = tree(root)
+    const state = await checkSkills(root)
+    expect(state).toMatchObject({ offer: 'none', changes: [], notices: [expect.stringContaining('newer Carbonide')] })
+    expect(addSkills(root, ALL)).toEqual({ ok: true, changed: [] })
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('leaves equal versions alone, also when someone edited them', async () => {
+    const root = project()
+    putVersion(root, SKILLS_VERSION)
+    const before = tree(root)
+    expect(await add(root)).toEqual({ ok: true, changed: [] })
+    expect(tree(root)).toEqual(before)
+  })
+})
+
+describe('a failed write', () => {
+  it.each(['writeFileSync', 'renameSync'])('in %s leaves no partial file and says what was added', async (failing) => {
+    for (const [index, path] of ALL.entries()) {
+      const root = project({ [AGENTS]: '# Mine\n' })
+      const before = tree(root)
+      disk.before = (changed, operation) => {
+        if (operation === failing && changed.startsWith(join(root, path))) {
+          throw new Error(`ENOSPC: no space left on device, open '${changed}'`)
+        }
+      }
+      const result = await add(root)
+      disk.before = null
+      const done = ALL.slice(0, index)
+      expect(result).toEqual({
+        ok: false,
+        changed: done,
+        error: `${path} could not be written: ENOSPC: no space left on device. ${
+          done.length > 0 ? `These were added: ${done.join(', ')}.` : 'Nothing was added.'
+        }`
+      })
+      const files = Object.keys(tree(root)).filter((name) => lstatSync(join(root, name)).isFile())
+      const expected = [...Object.keys(before).filter((name) => lstatSync(join(root, name)).isFile()), ...done]
+      expect(files.sort()).toEqual(expected.sort())
+      expect(read(root, AGENTS)).toBe('# Mine\n')
+
+      expect(await add(root)).toMatchObject({ ok: true, changed: ALL.slice(index) })
+      expect(removeSkills(root).ok).toBe(true)
+      expect(tree(root)).toEqual(before)
+    }
+  })
+
+  it('removes the folders it made for the file', async () => {
+    const root = project()
+    const before = tree(root)
+    disk.before = (_path, operation) => {
+      if (operation === 'writeFileSync') {
+        throw new Error('EIO: i/o error')
+      }
+    }
+    expect(await add(root)).toMatchObject({ ok: false, changed: [] })
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('says what was removed when a removal fails', async () => {
+    const root = project()
+    await add(root)
+    disk.before = (path, operation) => {
+      if (operation === 'rmSync' && path.endsWith(INITIALIZE)) {
+        throw new Error('EPERM: operation not permitted')
+      }
+    }
+    expect(removeSkills(root)).toEqual({
+      ok: false,
+      changed: [AGENTS, RULE_FILE],
+      error: `${INITIALIZE} could not be removed: EPERM: operation not permitted. These were removed: ${AGENTS}, ${RULE_FILE}.`
+    })
+  })
+})
+
+it('writes nothing when a file that was not shown would have to change', async () => {
+  const root = project()
+  const paths = (await checkSkills(root)).changes.map(({ path }) => path)
+  mkdirSync(join(root, 'docs'))
+  put(root, 'docs/agents.md', '# Shared\n')
+  symlinkSync('docs/agents.md', join(root, AGENTS))
+  const before = tree(root)
+  expect(addSkills(root, paths)).toMatchObject({ ok: false, changed: [], error: expect.stringContaining('nothing was added') })
+  expect(tree(root)).toEqual(before)
+})

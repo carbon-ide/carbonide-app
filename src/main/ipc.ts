@@ -14,10 +14,12 @@ import {
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
+import { isSkillPaths, type SkillsCheck, type SkillsResult } from '../shared/skills'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { declinedSkills, declineSkills, shouldAsk } from './skills'
 
 export type IpcContext = {
   userDataDir: string
@@ -118,6 +120,53 @@ export function registerIpc(context: IpcContext): void {
       return await context.host.getBriefs()
     } catch {
       return null
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.skillsCheck, async (_event, root: unknown): Promise<SkillsCheck | null> => {
+    if (typeof root !== 'string') {
+      return null
+    }
+    try {
+      const state = await context.host.checkSkills(root)
+      return state && { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, root)) }
+    } catch {
+      return null
+    }
+  })
+
+  const changeSkills = async (root: unknown, work: (root: string) => Promise<SkillsResult>): Promise<SkillsResult> => {
+    if (typeof root !== 'string') {
+      return { ok: false, changed: [], error: 'Open a project first.' }
+    }
+    try {
+      return await work(root)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'The host did not answer.'
+      return { ok: false, changed: [], error: `It is not known which files were changed: ${reason}` }
+    }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.skillsAdd, (_event, root: unknown, paths: unknown) =>
+    changeSkills(root, (open) => context.host.addSkills(open, isSkillPaths(paths) ? paths : []))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.skillsRemove, async (_event, root: unknown) => {
+    const result = await changeSkills(root, (open) => context.host.removeSkills(open))
+    if (typeof root === 'string' && result.ok) {
+      // Removing the files says no to adding them. If a teammate adds them again, a later update is still offered.
+      try {
+        declineSkills(context.userDataDir, root, 0)
+      } catch {
+        // The files are gone all the same. The next start then asks once more.
+      }
+    }
+    return result
+  })
+
+  ipcMain.handle(IPC_CHANNELS.skillsNotNow, async (_event, root: unknown, version: unknown): Promise<void> => {
+    if (typeof root === 'string' && typeof version === 'number' && (await layoutRootAllowed(context, root))) {
+      declineSkills(context.userDataDir, root, version)
     }
   })
 

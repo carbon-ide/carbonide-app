@@ -1,0 +1,65 @@
+/** Messages about the brief skills that Carbonide can add to the opened project. */
+
+export type SkillFileChange = {
+  /** Below the project root. For a linked `AGENTS.md` this is the file it leads to. */
+  path: string
+  action: 'create' | 'append' | 'replace'
+  /** Exactly what is written. For `AGENTS.md` this is only the marked block. */
+  text: string
+}
+
+/** A file that Carbonide does not change, with the text that the user can paste. */
+export type SkillPaste = { path: string; reason: string; text: string }
+
+export type SkillsState = {
+  root: string
+  /** The version of the skills in this Carbonide. */
+  version: number
+  offer: 'add' | 'update' | 'none'
+  changes: SkillFileChange[]
+  paste: SkillPaste | null
+  /** Why `AGENTS.md` is left alone, also when its text is up to date. */
+  agentsLocked: string | null
+  /** The files that Remove deletes or takes the block out of. */
+  present: string[]
+  /** What keeps an agent from seeing the text, and what Carbonide leaves alone. */
+  notices: string[]
+}
+
+/** `ask` is false once the user said "Not now". */
+export type SkillsCheck = SkillsState & { ask: boolean }
+
+/** `changed` names the files that were written or removed, also when a later one failed. */
+export type SkillsResult = { ok: true; changed: string[] } | { ok: false; changed: string[]; error: string }
+
+export type SkillsApi = {
+  check: (root: string) => Promise<SkillsCheck | null>
+  /** Writes only the changes whose paths the user saw. */
+  add: (root: string, paths: string[]) => Promise<SkillsResult>
+  remove: (root: string) => Promise<SkillsResult>
+  /** Remembers the answer for this version of the skills. */
+  notNow: (root: string, version: number) => Promise<void>
+}
+
+export type SkillsHostRequest =
+  | { type: 'skills.check'; root: string }
+  | { type: 'skills.add'; root: string; paths: string[] }
+  | { type: 'skills.remove'; root: string }
+
+export function isSkillPaths(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((path) => typeof path === 'string')
+}
+
+export function isSkillsHostRequest(value: unknown): value is SkillsHostRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as SkillsHostRequest
+  return (
+    typeof request.root === 'string' &&
+    request.root.length > 0 &&
+    (request.type === 'skills.check' ||
+      request.type === 'skills.remove' ||
+      (request.type === 'skills.add' && isSkillPaths(request.paths)))
+  )
+}

@@ -293,6 +293,12 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
   return code === 0
 }
 
+/** The paths that git rules ignore. A file that is committed anyway is not ignored. */
+export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<string[]> {
+  const { code, output } = await runGit(root, ['check-ignore', '-z', '--stdin'], paths.map((path) => `${path}\0`).join(''))
+  return code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
+}
+
 /**
  * Finds old versions of files by the hash their briefs have. Only versions in the history of HEAD
  * count. A version that was staged but never committed exists in one clone only, and clones must agree.
