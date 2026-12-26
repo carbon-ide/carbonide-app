@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
 import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
@@ -1555,6 +1556,51 @@ describe('ProductWindow', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
       publish([])
       expect(screen.getByText(error)).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('removes the error of a run that left the list after a successful action on that run', async () => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The host restarted and could not read this run, so it is not known if the accept finished.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      publish([])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      // The host can read the run again, so its review shows the error.
+      publish([run])
+      const again = screen.getByRole('region', { name: 'Agent run review' })
+      expect(within(again).getByText(error)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument()
+      await userEvent.click(within(again).getByRole('button', { name: 'Discard' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+      publish([])
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('does not say that a run is not available when it already left the list', async () => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.discard = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Discard' }))
+      publish([])
+      await act(async () => finish?.({ ok: false, error: RUN_NOT_AVAILABLE }))
+      expect(screen.queryByText(RUN_NOT_AVAILABLE)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument()
     })
 
     it('shows the error of a run only in its own project', async () => {

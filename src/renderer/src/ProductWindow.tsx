@@ -34,6 +34,7 @@ import {
   type CommandItem,
   type ConsoleLine
 } from './ui'
+import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
 import { LAYOUT_VERSION } from '../../shared/graph'
 import {
   ArrowClockwiseIcon,
@@ -486,6 +487,10 @@ export function ProductWindow(): ReactElement {
           clearRunError(runId)
           return
         }
+        if (result.error === RUN_NOT_AVAILABLE && !listedRuns.current.some(({ id }) => id === runId)) {
+          // The run is gone, as the user wanted.
+          return
+        }
         setRunErrors((current) => ({ ...current, [runId]: { run, text: result.error } }))
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
@@ -712,9 +717,14 @@ export function ProductWindow(): ReactElement {
             {Object.values(runErrors)
               .filter(({ run }) => isRunShown(run) && !agentRuns.some(({ id }) => id === run.id))
               .map(({ run, text }) => (
-                <p key={run.id} className="product-shell__error">
-                  {text}
-                </p>
+                <div key={run.id} className="product-shell__run">
+                  <p className="product-shell__error">{text}</p>
+                  <div className="product-shell__run-actions">
+                    <Button kind="secondary" size="small" onClick={() => clearRunError(run.id)}>
+                      Dismiss
+                    </Button>
+                  </div>
+                </div>
               ))}
           </div>
           {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}

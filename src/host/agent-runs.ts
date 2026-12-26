@@ -20,6 +20,7 @@ import {
   IGNORED_FOLDER_WARNING,
   NO_COMMITS_WARNING,
   NON_GIT_WARNING,
+  RUN_NOT_AVAILABLE,
   ignoredFilesWarning,
   isAgentRunIsolation,
   isAgentRunStatus,
@@ -2093,7 +2094,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     stop: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: 'That agent run is not available.' }
+        return { ok: false, error: RUN_NOT_AVAILABLE }
       }
       const ownedByOtherLiveProcess = record.status === 'running' && ownerStillRunning(record)
       if (ownedByOtherLiveProcess) {
@@ -2191,7 +2192,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     accept: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: 'That agent run is not available.' }
+        return { ok: false, error: RUN_NOT_AVAILABLE }
       }
       if (record.settled === 'accepted') {
         try {
@@ -2272,7 +2273,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     discard: (runId, copyQuestionShown = false) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: 'That agent run is not available.' }
+        return { ok: false, error: RUN_NOT_AVAILABLE }
       }
       if (!isInside(runDirFor(runsDir, record), record.cwd)) {
         return { ok: false, error: 'That agent run record is not valid.' }

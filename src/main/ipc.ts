@@ -16,6 +16,7 @@ import {
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
@@ -182,7 +183,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.agentRunStop, async (_event, runId: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
+      return { ok: false, error: RUN_NOT_AVAILABLE }
     }
     try {
       return await context.host.stopAgentRun(runId)
@@ -204,7 +205,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.agentRunAccept, async (_event, runId: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
+      return { ok: false, error: RUN_NOT_AVAILABLE }
     }
     try {
       return await context.host.acceptAgentRun(runId)
@@ -218,7 +219,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.agentRunDiscard, async (_event, runId: unknown, copyQuestionShown: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
+      return { ok: false, error: RUN_NOT_AVAILABLE }
     }
     try {
       return await context.host.discardAgentRun(runId, copyQuestionShown === true)
