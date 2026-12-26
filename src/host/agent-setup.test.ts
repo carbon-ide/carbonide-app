@@ -144,6 +144,20 @@ describe('agentSetup', () => {
     expect(setups().map((setup, index) => setup !== servers[index])).toEqual([true, true, true])
   })
 
+  it('changes with the MCP servers of a git worktree on Windows only when it is given the trusted project', () => {
+    const [root, home, tree] = [realpathSync(initGitProject('trust')), folder(), join(folder(), 'tree')]
+    execFileSync('git', ['worktree', 'add', '--detach', tree], { cwd: root, stdio: 'ignore' })
+    write(home, CONFIG, trusted(root))
+    onPlatform('win32', () => {
+      const setups = (): string[] => [agentSetup('codex', tree, home, root), agentSetup('codex', tree, home)]
+      const before = setups()
+      write(tree, CONFIG, server('server-a'))
+      const after = setups()
+      expect(after[0]).not.toBe(before[0])
+      expect(after[1]).toBe(before[1])
+    })
+  })
+
   it('does not change with a counter in the same file', () => {
     const [cwd, home] = [folder(), folder()]
     write(home, '.claude.json', '{"numStartups":1}')
