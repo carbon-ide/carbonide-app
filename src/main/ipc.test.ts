@@ -72,13 +72,14 @@ describe('openProjectPath', () => {
     mkdirSync(join(root, 'app'))
     writeFileSync(join(root, 'package.json'), '{}')
 
+    const folder = { ino: '1', birthtime: '1' }
     const openProject = vi
       .fn()
-      .mockResolvedValueOnce({ ok: true, root })
+      .mockResolvedValueOnce({ ok: true, root, folder })
       .mockResolvedValueOnce({ ok: false, error: 'This folder is not a Next.js app.' })
 
     const context = contextFor(dir, openProject)
-    await expect(openProjectPath(context, root)).resolves.toEqual({ ok: true, root })
+    await expect(openProjectPath(context, root)).resolves.toEqual({ ok: true, root, folder })
     expect(readSettings(dir).lastProjectPath).toBe(root)
 
     const rejected = await openProjectPath(context, join(root, 'missing'))

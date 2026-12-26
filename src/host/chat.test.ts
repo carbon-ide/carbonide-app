@@ -135,7 +135,7 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     const id = `request-${nextId}`
     post?.({ data: { type: HOST_MESSAGE.request, request: { ...payload, id } } })
     const response = await until(() => responses.get(id))
-    if (response.type === 'project.opened') {
+    if ((response.type === 'project.opened' || response.type === 'project.state') && response.root) {
       shown.set(response.root, response.folder)
     }
     return response
@@ -886,7 +886,7 @@ describe('an open that fails after the turn was cancelled', () => {
           finishCancel = resolve
         })
     )
-    const { request, send, waitFor } = await openChat([agent], {
+    const { root, request, send, waitFor } = await openChat([agent], {
       watch: (path, _onChange, _debounceMs, onError) => {
         let failed = false
         if (path === other) {
@@ -908,6 +908,12 @@ describe('an open that fails after the turn was cancelled', () => {
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
     await expect(send('Again')).resolves.toEqual({ ok: true })
     await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+
+    const folder = folderIdentity(root)
+    expect(folder).not.toBeNull()
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ type: 'project.state', root, folder })
+    await expect(send('Hello', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended', 2)).resolves.toMatchObject({ reason: 'completed' })
   })
 })
 

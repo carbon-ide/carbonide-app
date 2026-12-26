@@ -233,6 +233,26 @@ describe('createHostRuntime', () => {
     }
   })
 
+  it('passes on the folder of the project', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const project = { root: '/tmp/mini-next', folder: { ino: '1', birthtime: '1' } }
+    const reply = (type: 'project.opened' | 'project.state'): void => {
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      port2.emit('message', { data: { id: request.id, type, ...project } })
+    }
+    const opened = runtime.openProject(project.root)
+    reply('project.opened')
+    await expect(opened).resolves.toEqual({ ok: true, ...project })
+    const current = runtime.getProject()
+    reply('project.state')
+    await expect(current).resolves.toEqual(project)
+  })
+
   it('reopens the active project after the host restarts', async () => {
     const children: FakeChild[] = []
     const ports: FakePort[] = []

@@ -343,6 +343,28 @@ describe('ProductWindow', () => {
     )
   })
 
+  it('takes the folder of a project that it hears about in a heartbeat', async () => {
+    const { emitHeartbeat } = stubApi()
+    window.carbonide.chat.agent = vi.fn().mockResolvedValue({
+      ok: true,
+      agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'full-access'], resume: true }
+    })
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      permissionModes: { '/tmp/mini-next': { mode: 'full-access', folder: FOLDER } }
+    })
+    render(<ProductWindow />)
+    const hear = async (folder: typeof FOLDER, count: number): Promise<void> => {
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder })
+      await act(async () => emitHeartbeat(count))
+    }
+    await hear(FOLDER, 3)
+    const picker = () => screen.findByRole('combobox', { name: 'Permissions for Codex' })
+    expect(await picker()).toHaveTextContent('Full access')
+    await hear({ ino: '2', birthtime: '2' }, 4)
+    expect(await picker()).toHaveTextContent('Supervised')
+  })
+
   it('keeps a setting that is changed while a heartbeat waits for the host', async () => {
     const { emitHeartbeat } = stubApi()
     const user = userEvent.setup()
