@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   type BriefSnapshot,
@@ -14,6 +14,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
+import type { ThreadsSaved } from '../shared/threads'
 
 export type { CarbonideApi }
 
@@ -72,7 +73,8 @@ export function createCarbonideApi(): CarbonideApi {
       stop: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunStop, runId),
       list: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunList),
       accept: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunAccept, runId),
-      discard: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId),
+      discard: (runId: string, copyQuestionShown?: boolean, discardToken?: string) =>
+        ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId, copyQuestionShown, discardToken),
       onUpdated: (listener) => subscribe<AgentRunList>(IPC_CHANNELS.agentRunUpdated, listener)
     },
     chat: {
@@ -81,7 +83,19 @@ export function createCarbonideApi(): CarbonideApi {
       send: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, request),
       stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
+      agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
+      pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
+    },
+    threads: {
+      load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
+      save: (key, change) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, change),
+      // The page is gone before an answer to `invoke` would arrive.
+      flush: (key, change) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, change) as ThreadsSaved,
+      title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
+    },
+    files: {
+      pathOf: (file: File) => webUtils.getPathForFile(file) || null
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

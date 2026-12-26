@@ -184,6 +184,92 @@ describe('createCursorAdapter', () => {
     expect(decisions).toEqual([{ kind: 'rejected', reason: 'The user denied this operation.' }])
   })
 
+  it('gives Cursor what the user wrote with a denial', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(await approve(shell('rm -rf build')), await approve(shell('ls')))
+    })
+    const { host, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    host.answerPermission(sessionId, (await next('permission')).requestId, 'deny', 'Keep the build')
+    host.answerPermission(sessionId, (await next('permission', 1)).requestId, 'deny')
+    await next('session.ended')
+    expect(decisions).toEqual([
+      { kind: 'rejected', reason: 'The user denied this operation and wrote: Keep the build' },
+      { kind: 'rejected', reason: 'The user denied this operation.' }
+    ])
+  })
+
+  it('reports reasoning and the result of each tool call', async () => {
+    const done = (callId: string, name: string, result: unknown): SDKMessage =>
+      ({ ...call(callId, name, 'completed', { path: 'a.ts' }), result }) as SDKMessage
+    const fake = fakeSdk(async function* () {
+      yield { type: 'thinking', ...ids, text: 'Look first' }
+      yield done('c1', 'shell', { status: 'success', value: { exitCode: 1, stdout: 'out', stderr: 'err' } })
+      yield done('c2', 'edit', { status: 'success', value: { diffString: '-one\n+two' } })
+      yield done('c3', 'read', { status: 'error', error: { message: 'No such file' } })
+      yield done('c4', 'grep', undefined)
+    })
+    const { events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await next('session.ended')
+    expect(events).toContainEqual({ type: 'reasoning', sessionId, text: 'Look first' })
+    const ended = { type: 'tool.ended', sessionId }
+    expect(events.filter((event) => event.type === 'tool.ended')).toEqual([
+      { ...ended, callId: 'c1', status: 'error', output: 'out\nerr', exitCode: 1 },
+      { ...ended, callId: 'c2', status: 'completed', diff: '-one\n+two' },
+      { ...ended, callId: 'c3', status: 'error', output: 'No such file' },
+      { ...ended, callId: 'c4', status: 'completed' }
+    ])
+  })
+
+  it('says when a usage limit ended the run', async () => {
+    const limited = Object.assign(new Error('Usage limit exceeded'), {
+      name: 'RateLimitError',
+      rateLimit: { reset: 1_800_000_000 }
+    })
+    const fake = fakeSdk(async function* () {
+      throw limited
+    })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({ reason: 'error', usagePause: { resetsAt: 1_800_000_000 } })
+  })
+
+  it.each([
+    'API_KEY_RATE_LIMIT',
+    'FREE_USER_RATE_LIMIT_EXCEEDED',
+    'FREE_USER_USAGE_LIMIT',
+    'GENERIC_RATE_LIMIT_EXCEEDED',
+    'GPT_4_VISION_PREVIEW_RATE_LIMIT',
+    'OPENAI_RATE_LIMIT_EXCEEDED',
+    'PRO_USER_RATE_LIMIT_EXCEEDED',
+    'PRO_USER_USAGE_LIMIT',
+    'RATE_LIMITED',
+    'RATE_LIMITED_CHANGEABLE',
+    'RESOURCE_EXHAUSTED'
+  ])('says that a usage limit ended a run with status error and the code %s', async (code) => {
+    const error = { message: 'Limit reached', code }
+    const fake = fakeSdk(async function* () {}, {}, { wait: async () => ({ id: 'run-1', status: 'error', error }) })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Limit reached',
+      usagePause: { resetsAt: null }
+    })
+  })
+
+  it.each(['SOMETHING_NEW', undefined])('keeps a run that ends with the code %s a plain error', async (code) => {
+    const error = { message: 'It broke', code }
+    const fake = fakeSdk(async function* () {}, {}, { wait: async () => ({ id: 'run-1', status: 'error', error }) })
+    const { start, next } = open(fake.sdk)
+    await start()
+    const ended = await next('session.ended')
+    expect(ended).toMatchObject({ reason: 'error', error: 'It broke' })
+    expect(ended.usagePause).toBeUndefined()
+  })
+
   it('asks about parallel operations one at a time so each can be answered', async () => {
     const decisions: ToolApprovalDecision[] = []
     const fake = fakeSdk(async function* ({ approve }) {
@@ -310,6 +396,25 @@ describe('createCursorAdapter', () => {
     const { start, next } = open(fake.sdk)
     await start()
     expect(await next('session.ended')).toMatchObject({ reason: 'error', error: 'Usage limit reached.' })
+  })
+
+  it('says when a rate limit resets', async () => {
+    const refused = Object.assign(new Error('Too many requests'), {
+      name: 'RateLimitError',
+      rateLimit: { reset: 1_700_000_000 }
+    })
+    const fake = fakeSdk(async function* () {}, {}, {
+      wait: async () => {
+        throw refused
+      }
+    })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Too many requests',
+      usagePause: { resetsAt: 1_700_000_000 }
+    })
   })
 
   it('reports a missing login and starts nothing', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
+import type { ThreadsChange } from '../shared/threads'
 
 vi.mock('electron', () => ({
   contextBridge: {
@@ -9,7 +10,11 @@ vi.mock('electron', () => ({
   ipcRenderer: {
     invoke: vi.fn(),
     on: vi.fn(),
-    removeListener: vi.fn()
+    removeListener: vi.fn(),
+    sendSync: vi.fn()
+  },
+  webUtils: {
+    getPathForFile: vi.fn((file: { name: string }) => (file.name === 'pasted.png' ? '' : `/tmp/${file.name}`))
   }
 }))
 
@@ -71,6 +76,37 @@ describe('exposeCarbonideApi', () => {
 
     await api.skills.notNow('/tmp/mini-next', 2)
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsNotNow, '/tmp/mini-next', 2)
+  })
+
+  it('passes on that the question about a kept copy was shown', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const api = createCarbonideApi()
+
+    await api.agentRun.discard('run-1', true)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', true, undefined)
+  })
+
+  it('passes on the token of the warning about Discard', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().agentRun.discard('run-1', false, 'token')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', false, 'token')
+  })
+
+  it('saves threads before a closing window goes away, and names the path of a dropped file', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const api = createCarbonideApi()
+
+    const failed = { ok: false, error: 'The disk is full.' }
+    vi.mocked(ipcRenderer.sendSync).mockReturnValueOnce(failed)
+    const change: ThreadsChange = { index: { version: 1, openThreadId: null, threads: [] }, changed: [] }
+    expect(api.threads.flush('key', change)).toEqual(failed)
+    expect(ipcRenderer.sendSync).toHaveBeenCalledWith(IPC_CHANNELS.threadsFlush, 'key', change)
+    expect(api.files.pathOf({ name: 'shot.png' } as File)).toBe('/tmp/shot.png')
+    expect(api.files.pathOf({ name: 'pasted.png' } as File)).toBeNull()
   })
 
   it('does not expose APIs outside an Electron preload process', async () => {

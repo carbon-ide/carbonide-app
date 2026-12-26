@@ -7,15 +7,21 @@ import {
   isChatSendRequest,
   isLayoutPositions,
   isModelChoice,
+  isSavedPermissionMode,
   isThemeName,
   parseChatPreferences,
+  readChatView,
   type CarbonideSettings,
+  type ChatAgentResult,
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
+import { isAbsoluteAdapterCwd } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { APP_NAME } from '../shared/shell'
 import {
   SKILLS_CHECK_FAILED,
   isSkillApprovals,
@@ -23,11 +29,13 @@ import {
   type SkillsRefusal,
   type SkillsResult
 } from '../shared/skills'
-import { APP_NAME } from '../shared/shell'
+import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import { requestThreadTitle } from './thread-title'
+import { readProjectThreads, writeProjectThreads } from './threads'
 
 export type IpcContext = {
   userDataDir: string
@@ -37,7 +45,7 @@ export type IpcContext = {
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
   try {
-    if ((await context.host.getProject()) === root) {
+    if ((await context.host.getProject()).root === root) {
       return true
     }
   } catch {
@@ -72,7 +80,7 @@ export async function openProjectPath(
       return fail(result.error)
     }
     rememberProject(context, result.root)
-    return { ok: true, root: result.root }
+    return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
   }
@@ -107,11 +115,11 @@ export function registerIpc(context: IpcContext): void {
     return openProjectPath(context, path)
   })
 
-  ipcMain.handle(IPC_CHANNELS.projectGet, async () => {
+  ipcMain.handle(IPC_CHANNELS.projectGet, async (): Promise<ProjectSnapshot> => {
     try {
-      return { root: await context.host.getProject() } satisfies ProjectSnapshot
+      return await context.host.getProject()
     } catch {
-      return { root: null, unknown: true } satisfies ProjectSnapshot
+      return { root: null, unknown: true }
     }
   })
 
@@ -231,12 +239,20 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
-    if (patch && typeof patch === 'object' && isThemeName((patch as SettingsPatch).theme)) {
-      nextPatch.theme = (patch as SettingsPatch).theme
+    const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
+    const { theme, chat, chatView, permissionMode } = raw
+    if (isThemeName(theme)) {
+      nextPatch.theme = theme
     }
-    const chat = parseChatPreferences((patch as SettingsPatch | null)?.chat)
-    if (chat) {
-      nextPatch.chat = chat
+    // Something damaged must not reset what is saved.
+    if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
+      nextPatch.chat = parseChatPreferences(chat)
+    }
+    if (chatView) {
+      nextPatch.chatView = readChatView(chatView)
+    }
+    if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
+      nextPatch.permissionMode = permissionMode
     }
     return updateSettings(context.userDataDir, nextPatch)
   })
@@ -254,7 +270,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.agentRunStop, async (_event, runId: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
+      return { ok: false, error: RUN_NOT_AVAILABLE }
     }
     try {
       return await context.host.stopAgentRun(runId)
@@ -276,7 +292,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.agentRunAccept, async (_event, runId: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
+      return { ok: false, error: RUN_NOT_AVAILABLE }
     }
     try {
       return await context.host.acceptAgentRun(runId)
@@ -288,19 +304,26 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.agentRunDiscard, async (_event, runId: unknown) => {
-    if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
-    }
-    try {
-      return await context.host.discardAgentRun(runId)
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : 'The host could not discard the agent run.'
+  ipcMain.handle(
+    IPC_CHANNELS.agentRunDiscard,
+    async (_event, runId: unknown, copyQuestionShown: unknown, discardToken: unknown) => {
+      if (typeof runId !== 'string' || runId.trim().length === 0) {
+        return { ok: false, error: RUN_NOT_AVAILABLE }
+      }
+      try {
+        return await context.host.discardAgentRun(
+          runId,
+          copyQuestionShown === true,
+          typeof discardToken === 'string' ? discardToken : undefined
+        )
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'The host could not discard the agent run.'
+        }
       }
     }
-  })
+  )
 
   const chatRequest = async (work: () => Promise<ChatResult>): Promise<ChatResult> => {
     try {
@@ -334,6 +357,87 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  /** The folders that were read and may be written. The window can name no other one. */
+  const threadKeys = new Set<string>()
+
+  ipcMain.handle(IPC_CHANNELS.threadsLoad, async (_event, root: unknown): Promise<ThreadsLoad> => {
+    if (typeof root !== 'string' || root.length === 0 || !(await layoutRootAllowed(context, root))) {
+      throw new Error('Thread reads must name an opened project.')
+    }
+    const loaded = readProjectThreads(context.userDataDir, root)
+    if (loaded.writable) {
+      threadKeys.add(loaded.key)
+    } else {
+      threadKeys.delete(loaded.key)
+    }
+    return loaded
+  })
+
+  const saveThreads = (key: unknown, change: unknown): void => {
+    if (typeof key !== 'string' || !threadKeys.has(key) || !isThreadsChange(change)) {
+      throw new Error('The threads were not valid, so they were not saved.')
+    }
+    writeProjectThreads(context.userDataDir, key, change)
+  }
+
+  ipcMain.handle(IPC_CHANNELS.threadsSave, (_event, key: unknown, change: unknown) => saveThreads(key, change))
+
+  /** The window goes away after this and has the only copy, so a failure is not passed over. */
+  const flushThreads = (key: unknown, change: unknown): ThreadsSaved => {
+    for (;;) {
+      try {
+        saveThreads(key, change)
+        return { ok: true }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'The threads could not be saved.'
+        console.error(message)
+        const choice = dialog.showMessageBoxSync({
+          type: 'error',
+          title: APP_NAME,
+          message: 'The last changes to the threads could not be saved.',
+          detail: `${message}\n\nWithout them, the newest messages and drafts are lost.`,
+          buttons: ['Try again', 'Go on without saving'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true
+        })
+        if (choice !== 0) {
+          return { ok: false, error: message }
+        }
+      }
+    }
+  }
+
+  ipcMain.on(IPC_CHANNELS.threadsFlush, (event, key: unknown, change: unknown) => {
+    // The window waits for this before it closes.
+    event.returnValue = flushThreads(key, change)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.threadsTitle, async (_event, prompt: unknown): Promise<ThreadTitleResult> => {
+    if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+      return { ok: false, error: 'There is no message to make a title from.' }
+    }
+    return requestThreadTitle(readSettings(context.userDataDir).chat.titles, prompt)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.chatAgent, async (_event, chatId: unknown): Promise<ChatAgentResult> => {
+    if (!isChatId(chatId)) {
+      return { ok: false, error: 'Open a project first.' }
+    }
+    try {
+      return await context.host.chatAgent(chatId)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not check the agents.' }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.chatPickFiles, async (): Promise<string[]> => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions = { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? [] : result.filePaths
+  })
 
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()
@@ -371,7 +475,7 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
           opened.code === 'not-next'
         ) {
           const live = await context.host.getProject().catch(() => undefined)
-          if (live !== settings.lastProjectPath) {
+          if (live?.root !== settings.lastProjectPath) {
             // Another project can be saved while the host answers.
             forgetLastProject(context.userDataDir, settings.lastProjectPath)
           }

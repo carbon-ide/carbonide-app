@@ -51,7 +51,10 @@ export type SessionHost = {
     request: AdapterStartRequest,
     sessionId?: string
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /** Without a `model` the session keeps the one it has. Null goes back to the vendor's default. */
+  resume: (
+    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null }
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
   compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
@@ -64,7 +67,8 @@ export type SessionHost = {
   answerPermission: (
     sessionId: string,
     requestId: string,
-    decision: PermissionDecision
+    decision: PermissionDecision,
+    feedback?: string
   ) => { ok: true } | { ok: false; error: string }
   answerQuestion: (
     sessionId: string,
@@ -82,6 +86,8 @@ export type SessionHost = {
    * Returns false if one is still running after `timeoutMs`. Work from `startedBefore` on is left alone.
    */
   stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
+  /** A session, or a rewind, still works in the folder. A cancelled session counts until it has ended. */
+  worksIn: (root: string) => boolean
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
@@ -161,6 +167,28 @@ function cancelLive(live: LiveSession): void {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
+}
+
+/** A command can print, and an edit can change, more than the window can show. */
+const MAX_TOOL_TEXT = 100_000
+
+function withinLimits(event: AdapterEvent): AdapterEvent {
+  if (event.type === 'tool.output' && event.text.length > MAX_TOOL_TEXT) {
+    return { ...event, text: event.text.slice(-MAX_TOOL_TEXT) }
+  }
+  if (event.type !== 'tool.ended') {
+    return event
+  }
+  const { output = '', diff = '' } = event
+  return {
+    ...event,
+    ...(output.length > MAX_TOOL_TEXT
+      ? { output: `Only the last ${MAX_TOOL_TEXT} characters are shown.\n${output.slice(-MAX_TOOL_TEXT)}` }
+      : {}),
+    ...(diff.length > MAX_TOOL_TEXT
+      ? { diff: `Only the first ${MAX_TOOL_TEXT} characters are shown.\n${diff.slice(0, MAX_TOOL_TEXT)}` }
+      : {})
+  }
 }
 
 const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
@@ -245,6 +273,8 @@ export function createSessionHost(
     adapters?: AgentAdapter[]
     env?: NodeJS.ProcessEnv
     run?: CommandRunner
+    /** Why no agent can work in a folder right now, or null when one can. */
+    blocked?: (cwd: string) => string | null
   } = {}
 ): SessionHost {
   const adapters = new Map<AdapterProvider, AgentAdapter>()
@@ -361,6 +391,10 @@ export function createSessionHost(
     if (resumeSessionId && record.canonicalCwd !== canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
+    const blocked = options.blocked?.(canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
+    }
     const resuming = resumeSessionId !== undefined
     if (!adapter.prepare) {
       const reason = unsupported(adapter, record, turn, resuming)
@@ -413,7 +447,7 @@ export function createSessionHost(
       if (event.type === 'session.ended') {
         release(event.sessionId)
       }
-      publish(event)
+      publish(withinLimits(event))
     }
 
     const context: AdapterSessionContext = {
@@ -523,6 +557,10 @@ export function createSessionHost(
     if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
+    const blocked = options.blocked?.(record.canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
+    }
 
     // Registering the work blocks a second turn, and lets a project close stop it.
     const live = liveSession(record, nextRunId)
@@ -582,13 +620,15 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
+      const { model: requested, ...turn } = request
       const { replaceModel } = request
-      const model = request.model ?? (replaceModel ? undefined : record.model)
+      const model = requested === null ? undefined : (requested ?? (replaceModel ? undefined : record.model))
       // A new model may not take the effort and tier that were chosen for the earlier one.
       const keep = !replaceModel && model === record.model
       const effort = request.effort ?? (keep ? record.effort : undefined)
       const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
-      return begin({ ...record, model, effort, serviceTier }, request, request.sessionId)
+      const permissionMode = request.permissionMode ?? record.permissionMode
+      return begin({ ...record, model, effort, serviceTier, permissionMode }, turn, request.sessionId)
     },
     control: runControl,
     compact,
@@ -603,6 +643,10 @@ export function createSessionHost(
       }
       if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
         return { ok: false, error: 'That session worktree changed.' }
+      }
+      const blocked = options.blocked?.(record.canonicalCwd)
+      if (blocked) {
+        return { ok: false, error: blocked }
       }
       rewinding.set(sessionId, { runId: nextRunId, canonicalCwd: record.canonicalCwd })
       nextRunId += 1
@@ -623,7 +667,7 @@ export function createSessionHost(
       cancelLive(live)
       return { ok: true }
     },
-    answerPermission: (sessionId, requestId, decision) => {
+    answerPermission: (sessionId, requestId, decision, feedback) => {
       const live = sessions.get(sessionId)
       if (!live) {
         return { ok: false, error: 'That session is not running.' }
@@ -638,7 +682,11 @@ export function createSessionHost(
         return { ok: false, error: 'That permission request is not waiting for an answer.' }
       }
       live.pendingPermissions.delete(requestId)
-      live.handle.answerPermission(requestId, decision)
+      if (decision === 'deny' && feedback) {
+        live.handle.answerPermission(requestId, decision, feedback)
+      } else {
+        live.handle.answerPermission(requestId, decision)
+      }
       return { ok: true }
     },
     answerQuestion: (sessionId, requestId, answer) => {
@@ -698,6 +746,8 @@ export function createSessionHost(
         (work) => work.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, work.canonicalCwd)),
         timeoutMs
       ),
+    worksIn: (root) =>
+      [...sessions.values(), ...rewinding.values()].some((work) => cwdBelongsTo(root, work.canonicalCwd)),
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

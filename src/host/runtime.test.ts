@@ -1053,7 +1053,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The project could not be opened in time.'
     })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     expect(recorder.snapshots.at(-1)?.root).toBe(first)
   })
 
@@ -1085,7 +1085,7 @@ describe('host graph loads', () => {
     await waitFor(() => firstLoads > 1)
     await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
 
-    expect(recorder.responses.at(-1)).toEqual({
+    expect(recorder.responses.at(-1)).toMatchObject({
       id: 'open-2',
       type: 'project.opened',
       root: second
@@ -1144,7 +1144,7 @@ describe('host graph loads', () => {
       error: 'The project could not be watched.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
   })
 
   it('ignores a close-time flush so the next project can reload immediately', async () => {
@@ -1233,7 +1233,7 @@ describe('host graph loads', () => {
     releaseInitial?.()
     await opening
 
-    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened', root })
     releaseReload?.()
   })
 
@@ -1265,7 +1265,7 @@ describe('host graph loads', () => {
     await waitFor(() => recorder.snapshots.length > 0)
     await opening
 
-    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened', root })
     expect(recorder.snapshots.at(-1)?.root).toBe(root)
     release?.()
   })
@@ -1301,7 +1301,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The project could not be opened in time.'
     })
-    expect(recorder.responses.find((response) => response.id === 'project')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'project')).toMatchObject({
       id: 'project',
       type: 'project.state',
       root: first
@@ -1366,8 +1366,8 @@ describe('host graph loads', () => {
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
     await host.handleRequest({ id: 'project', type: 'project.get' })
 
-    expect(recorder.responses[0]).toEqual({ id: 'open', type: 'project.opened', root })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    expect(recorder.responses[0]).toMatchObject({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root })
   })
 
   it('rejects an open when the compiler detector rejects', async () => {
@@ -1395,7 +1395,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The compiler detector rejected.'
     })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
   })
 
   it('restores the previous project without waiting for a failed watcher compile', async () => {
@@ -1447,7 +1447,7 @@ describe('host graph loads', () => {
       error: 'The project could not be watched.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     release?.()
   })
 
@@ -1578,7 +1578,7 @@ describe('host graph loads', () => {
       type: 'project.rejected'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
       started &&
@@ -1892,7 +1892,7 @@ describe('host graph loads', () => {
     )
     await host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
 
-    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
       id: 'open-2',
       type: 'project.opened',
       root: alias
@@ -2053,7 +2053,7 @@ describe('host graph loads', () => {
       error: 'The project could not be opened in time.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
       started &&
@@ -2161,7 +2161,7 @@ describe('host graph loads', () => {
       error: 'The project path changed while it was opening.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     expect(started?.type).toBe('adapter.started')
     if (started?.type === 'adapter.started') {
       await waitFor(() =>
@@ -2233,7 +2233,7 @@ describe('host graph loads', () => {
     expect(watchClosed).toBe(true)
     await waitFor(() => recorder.adapterEvents.some((event) => event.type === 'session.ended'))
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: null })
   })
 
   it('releases the project when its watch and the replacement watch both fail during a reopen', async () => {
@@ -2301,7 +2301,7 @@ describe('host graph loads', () => {
       )
     )
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: null })
   })
 
   it('does not let a delayed watch fault stop a run started after recovery', async () => {
@@ -2350,7 +2350,7 @@ describe('host graph loads', () => {
       )
     }
     await host.handleRequest({ id: 'reopen', type: 'project.open', path: root })
-    expect(recorder.responses.find((response) => response.id === 'reopen')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'reopen')).toMatchObject({
       id: 'reopen',
       type: 'project.opened',
       root
@@ -2502,6 +2502,7 @@ describe('agent run isolation', () => {
         relation: () => 'own',
         folder: () => null,
         foldersOf: () => [],
+        blocksAgents: () => null,
         accept: () => {
           throw new Error('The isolated edits could not be applied.')
         },
@@ -2728,8 +2729,104 @@ describe('a live session in the folder of a run', () => {
     const work = (id: string) =>
       respond({ id, type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
     const ended = (): number => recorder.adapterEvents.filter((event) => event.type === 'session.ended').length
-    return { root, runId, cwd, respond, work, ended }
+    return { root, runId, cwd, runsDir, respond, work, ended }
   }
+
+  it.each([false, true])('cannot start while the Accept of its run is not finished (git: %s)', async (git) => {
+    const { root, runId, cwd, runsDir, respond, work } = await startLiveRun(false, git)
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // A folder in the place of the record keeps the run from being saved as accepted.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    expect(await respond({ id: 'accept', type: 'agent-run.accept', runId })).toMatchObject({ type: 'agent-run.rejected' })
+    expect(existsSync(join(root, 'reviewed.txt'))).toBe(true)
+    expect(await work('refused')).toMatchObject({
+      type: 'adapter.rejected',
+      error: expect.stringContaining('Finish the Accept or discard the run first')
+    })
+
+    // Another run is not affected.
+    const other = await respond({ id: 'start-other', type: 'agent-run.start' })
+    const otherCwd = other?.type === 'agent-run.started' ? other.run.cwd : ''
+    const started = await respond({
+      id: 'other-work',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: otherCwd,
+      prompt: 'Work',
+      permissionMode: 'auto'
+    })
+    expect(started).toMatchObject({ type: 'adapter.started' })
+
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+    expect(await respond({ id: 'accept-again', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      run: null
+    })
+  })
+
+  it('removes a kept copy only when the request says that the question about it was shown', async () => {
+    const { runId, cwd, runsDir, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // The first Accept cannot be saved, and the copy is edited before the next one.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    await respond({ id: 'accept', type: 'agent-run.accept', runId })
+    writeFileSync(join(cwd, 'newer.txt'), 'newer\n')
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+    expect(await respond({ id: 'accept-again', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      run: { copyKept: true }
+    })
+
+    for (const id of ['remove', 'remove-again']) {
+      expect(await respond({ id, type: 'agent-run.discard', runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        asksAboutCopy: true
+      })
+      expect(existsSync(join(cwd, 'newer.txt'))).toBe(true)
+    }
+    expect(
+      await respond({ id: 'remove-shown', type: 'agent-run.discard', runId, copyQuestionShown: true })
+    ).toEqual({ id: 'remove-shown', type: 'agent-run.discarded' })
+    expect(existsSync(cwd)).toBe(false)
+  })
+
+  it('discards a run with applied edits only when the request has the current warning', async () => {
+    const { runId, cwd, runsDir, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // The edits are applied, but the Accept cannot be saved.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    const failed = await respond({ id: 'accept', type: 'agent-run.accept', runId })
+    expect(failed).toMatchObject({ type: 'agent-run.rejected', discardToken: expect.any(String) })
+    const { discardToken } = failed as { discardToken?: string }
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+
+    expect(await respond({ id: 'reloaded', type: 'agent-run.discard', runId })).toMatchObject({
+      type: 'agent-run.rejected',
+      error: expect.stringContaining('This run was not discarded yet'),
+      discardToken
+    })
+    expect(existsSync(cwd)).toBe(true)
+    expect(await respond({ id: 'shown', type: 'agent-run.discard', runId, discardToken })).toEqual({
+      id: 'shown',
+      type: 'agent-run.discarded'
+    })
+    expect(existsSync(cwd)).toBe(false)
+  })
 
   it('ends before Stop reviews the edits', async () => {
     const { runId, respond, work, ended } = await startLiveRun()

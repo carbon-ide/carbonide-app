@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
 import { createHostRuntime, type HostChild } from './host'
 
@@ -81,9 +83,9 @@ describe('createHostRuntime', () => {
     runtime.onChatEvent((event) => events.push(event))
     runtime.start()
 
-    const sending = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' })
+    const sending = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
     const { request } = port2.sent[0] as { request: { id: string; type: string } }
-    expect(request).toMatchObject({ type: 'chat.send', chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' })
+    expect(request).toMatchObject({ type: 'chat.send', chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
     const emit = (chatId: string, event: object): void => {
       port2.emit('message', {
         data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId, event } } }
@@ -133,7 +135,7 @@ describe('createHostRuntime', () => {
     expect(events.slice(2)).toEqual([
       {
         chatId: 'chat-1',
-        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('without the earlier messages') }
+        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('earlier messages as text') }
       }
     ])
     // The new host never knew this chat, so its exit has nothing to add.
@@ -150,7 +152,7 @@ describe('createHostRuntime', () => {
     })
     runtime.start()
     for (const chatId of ['starting', 'running', 'ended']) {
-      void runtime.sendChat({ chatId, root: '/tmp/mini-next', prompt: 'Go' }).catch(() => undefined)
+      void runtime.sendChat({ chatId, root: '/tmp/mini-next', folder: null, prompt: 'Go' }).catch(() => undefined)
     }
     const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
     const emit = (chatId: string, event: object): void => {
@@ -179,7 +181,7 @@ describe('createHostRuntime', () => {
       createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
     })
     runtime.start()
-    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' }
+    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' }
     const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
     const reply = (index: number): void => {
       port2.emit('message', { data: { id: requests()[index]?.id, type: 'chat.done', result: { ok: true } } })
@@ -194,6 +196,35 @@ describe('createHostRuntime', () => {
     await sends[1]
     runtime.stopAllChats()
     expect(requests()).toHaveLength(3)
+  })
+
+  it('lists the vendors for chat with their models, and says why one is not ready', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const listed = runtime.chatOptions()
+    const { request } = port2.sent[0] as { request: { id: string; type: string } }
+    expect(request.type).toBe('chat.options')
+    const models = [{ id: 'opus', label: 'Opus', efforts: ['low'] }]
+    const adapter = (provider: string, available: boolean, state: string | null, hint: string | null = null) => ({
+      provider,
+      available,
+      capabilities: { ...EMPTY_CAPABILITIES, models },
+      login: state === null ? null : { provider, state, hint }
+    })
+    const adapters = [
+      adapter('claude', true, 'ready'),
+      adapter('codex', true, 'missing', 'Run `codex login`.'),
+      adapter('cursor', false, 'ready'),
+      adapter('fake', true, null),
+      { provider: 'claude' }
+    ]
+    port2.emit('message', { data: { id: request.id, type: 'chat.options', adapters } })
+    // The rail reads the reason from the login. The test agent and a damaged entry are left out.
+    await expect(listed).resolves.toEqual(adapters.slice(0, 3))
   })
 
   it('asks the host to shut down, and kills it only when it does not exit in time', async () => {
@@ -231,6 +262,26 @@ describe('createHostRuntime', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('passes on the folder of the project', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const project = { root: '/tmp/mini-next', folder: { ino: '1', birthtime: '1' } }
+    const reply = (type: 'project.opened' | 'project.state'): void => {
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      port2.emit('message', { data: { id: request.id, type, ...project } })
+    }
+    const opened = runtime.openProject(project.root)
+    reply('project.opened')
+    await expect(opened).resolves.toEqual({ ok: true, ...project })
+    const current = runtime.getProject()
+    reply('project.state')
+    await expect(current).resolves.toEqual(project)
   })
 
   it('reopens the active project after the host restarts', async () => {
@@ -672,8 +723,24 @@ describe('createHostRuntime', () => {
     })
     await expect(discarded).resolves.toEqual({ ok: true, run: null })
 
+    const asked = runtime.discardAgentRun('run-3', true)
+    const askRequest = port2.sent[3] as { request: { id: string } }
+    expect(askRequest.request).toMatchObject({ type: 'agent-run.discard', runId: 'run-3', copyQuestionShown: true })
+    port2.emit('message', {
+      data: { id: askRequest.request.id, type: 'agent-run.rejected', error: 'Remove it?', asksAboutCopy: true }
+    })
+    await expect(asked).resolves.toEqual({ ok: false, error: 'Remove it?', asksAboutCopy: true })
+
+    const warned = runtime.discardAgentRun('run-4', false, 'old')
+    const warnRequest = port2.sent[4] as { request: { id: string } }
+    expect(warnRequest.request).toMatchObject({ type: 'agent-run.discard', runId: 'run-4', discardToken: 'old' })
+    port2.emit('message', {
+      data: { id: warnRequest.request.id, type: 'agent-run.rejected', error: 'Not yet.', discardToken: 'new' }
+    })
+    await expect(warned).resolves.toEqual({ ok: false, error: 'Not yet.', discardToken: 'new' })
+
     const rejected = runtime.stopAgentRun('missing')
-    const rejectRequest = port2.sent[3] as { request: { id: string } }
+    const rejectRequest = port2.sent[5] as { request: { id: string } }
     port2.emit('message', {
       data: { id: rejectRequest.request.id, type: 'agent-run.rejected', error: 'That agent run is not available.' }
     })
@@ -759,6 +826,12 @@ describe('createHostRuntime', () => {
       ],
       [
         'accept',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, copyKept: true, backups: [] }],
+        [],
+        { ok: true, run: { id: 'run-1' } }
+      ],
+      [
+        'accept',
         [{ id: 'run-1', settled: 'accepted', copyLeft: true, backups: ['a.txt'] }],
         [],
         { ok: false, error: expect.stringMatching(/^The edits were applied, but the isolated copy .* Choose Dismiss/) }
@@ -782,7 +855,26 @@ describe('createHostRuntime', () => {
         [],
         { ok: false, error: expect.stringContaining('choose Discard again') }
       ],
-      ['discard', [], [], { ok: true, run: null }],
+      // No list came before the exit, so it is not known if an Accept had started.
+      ['discard', [], [], { ok: false, error: RUN_NOT_AVAILABLE }],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: false, backups: ['a.txt'] }],
+        [],
+        { ok: false, error: expect.stringMatching(/already applied, so it was not discarded\. Choose Dismiss .* keeps the backups/) }
+      ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, copyKept: true, backups: ['a.txt'] }],
+        [],
+        { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Remove copy .* keeps the backups/) }
+      ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, backups: [] }],
+        [],
+        { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Remove copy (?!.*backups)/) }
+      ],
       ['discard', [], null, { ok: false, error: expect.stringContaining('not known if the discard finished') }],
       [
         'discard',
@@ -799,6 +891,93 @@ describe('createHostRuntime', () => {
       expect((ports[1]?.sent[0] as Sent).request.type).toBe('agent-run.list')
       reply(ports[1], { type: 'agent-run.state', runs, unreadable })
       await expect(result).resolves.toMatchObject(expected)
+    })
+
+    const listed = {
+      id: 'run-1',
+      projectRoot: '/tmp/mini-next',
+      canonicalRoot: '/tmp/mini-next',
+      cwd: '/tmp/runs/run-1/tree',
+      isolation: 'copy',
+      warning: null,
+      status: 'review',
+      changed: [],
+      changes: [],
+      settled: null,
+      copyLeft: false,
+      backups: [],
+      projectMissing: false
+    }
+
+    it.each([
+      { source: 'event', acceptStarted: false, expected: { ok: true, run: null } },
+      { source: 'answer', acceptStarted: false, expected: { ok: true, run: null } },
+      { source: 'event', acceptStarted: true, expected: { ok: false, error: RUN_NOT_AVAILABLE } },
+      { source: 'answer', acceptStarted: true, expected: { ok: false, error: RUN_NOT_AVAILABLE } }
+    ])(
+      'answers a discard of a run that is gone from the last list before the exit: $source, Accept started: $acceptStarted',
+      async ({ source, acceptStarted, expected }) => {
+        const { runtime, children, ports } = startHost()
+        const send = (started: boolean): void => {
+          ports[0]?.emit('message', {
+            data: {
+              type: HOST_MESSAGE.event,
+              event: { type: 'agent-run.updated', payload: { runs: [{ ...listed, acceptStarted: started }] } }
+            }
+          })
+        }
+        // Only the last list counts.
+        send(!acceptStarted)
+        if (source === 'event') {
+          send(acceptStarted)
+        } else {
+          const list = runtime.listAgentRuns()
+          reply(ports[0], { type: 'agent-run.state', runs: [{ ...listed, acceptStarted }], unreadable: [] })
+          await list
+        }
+        const result = runtime.discardAgentRun('run-1')
+        children[0]?.emit('exit', 1)
+        await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+        reply(ports[1], { type: 'agent-run.state', runs: [], unreadable: [] })
+        await expect(result).resolves.toEqual(expected)
+      }
+    )
+
+    it.each(['accepted', 'discarded'] as const)(
+      'calls the removal of a run done when the last list showed it as %s and it is gone after the exit',
+      async (settled) => {
+        const { runtime, children, ports } = startHost()
+        const list = runtime.listAgentRuns()
+        reply(ports[0], {
+          type: 'agent-run.state',
+          runs: [{ ...listed, settled, copyLeft: true, acceptStarted: true }],
+          unreadable: []
+        })
+        await list
+        // Discard, Dismiss and Remove copy all send this request.
+        const result = runtime.discardAgentRun('run-1', true)
+        children[0]?.emit('exit', 1)
+        await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+        reply(ports[1], { type: 'agent-run.state', runs: [], unreadable: [] })
+        await expect(result).resolves.toEqual({ ok: true, run: null })
+      }
+    )
+
+    it('does not call a run discarded when an Accept of it had no answer before the exit', async () => {
+      const { runtime, children, ports } = startHost()
+      const list = runtime.listAgentRuns()
+      reply(ports[0], { type: 'agent-run.state', runs: [{ ...listed, acceptStarted: false }], unreadable: [] })
+      await list
+      // A window that reloads during the Accept offers Discard again.
+      const accepted = runtime.acceptAgentRun('run-1')
+      const discarded = runtime.discardAgentRun('run-1')
+      children[0]?.emit('exit', 1)
+      await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(2))
+      for (const { request } of ports[1]?.sent as Sent[]) {
+        ports[1]?.emit('message', { data: { id: request.id, type: 'agent-run.state', runs: [], unreadable: [] } })
+      }
+      await expect(accepted).resolves.toEqual({ ok: true, run: null })
+      await expect(discarded).resolves.toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
     })
 
     it('says that an accept can still finish when the host keeps exiting', async () => {

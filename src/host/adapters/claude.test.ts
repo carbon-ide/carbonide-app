@@ -1,7 +1,8 @@
+import type { ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { Options, Query, SDKMessage, SDKUserMessage, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { isAdapterEvent, type AdapterEvent } from '../../shared/adapters'
 import { createClaudeAdapter, type ClaudeSdk } from './claude'
@@ -27,6 +28,10 @@ type FakeSdkOptions = {
   initMode?: string
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
+  /** Code of a real process that stands in for Claude, or one for each start. The adapter starts it, as it does for the real SDK. */
+  process?: string | string[]
+  /** What the settings files hold. Without it they cannot be read. */
+  configured?: Awaited<ReturnType<ClaudeSdk['resolveSettings']>>['effective']
   script?: (turn: Turn, index: number) => Promise<void> | void
 }
 
@@ -53,6 +58,7 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
   const modes = settings.modes ?? ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan']
   const calls: Options[] = []
   const turns: Turn[] = []
+  const children: SpawnedProcess[] = []
   const interrupt = vi.fn(async () => undefined)
   const rewindFiles = vi.fn(async (_id: string, _options?: { dryRun?: boolean }) => ({
     canRewind: true,
@@ -61,14 +67,39 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
 
   const query = ({ prompt, options = {} }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): Query => {
     calls.push(options)
+    const code = Array.isArray(settings.process) ? settings.process[children.length] : settings.process
+    const child =
+      code === undefined
+        ? undefined
+        : options.spawnClaudeCodeProcess?.({
+            command: process.execPath,
+            args: ['-e', code],
+            env: { PATH: process.env.PATH },
+            signal: new AbortController().signal
+          })
     const outbox: SDKMessage[] = []
     const prompts: SDKUserMessage[] = []
     let closed = false
+    let exitError: Error | null = null
     let wake: (() => void) | null = null
     const notify = (): void => {
       wake?.()
       wake = null
     }
+    // Like the SDK, an exit with an error ends the messages and every request that is still open.
+    const failedExit = new Promise<never>((_, reject) => {
+      if (child) {
+        children.push(child)
+        ;(child as ChildProcess).once('close', (exitCode) => {
+          if (exitCode) {
+            exitError = new Error(`Claude Code process exited with code ${exitCode}`)
+            reject(exitError)
+            notify()
+          }
+        })
+      }
+    })
+    failedExit.catch(() => undefined)
     const send = (message: Record<string, unknown>): void => {
       outbox.push({ session_id: 'claude-session', parent_tool_use_id: null, ...message } as unknown as SDKMessage)
       notify()
@@ -125,6 +156,8 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         const next = outbox.shift()
         if (next) {
           yield next
+        } else if (exitError) {
+          throw exitError
         } else {
           await new Promise<void>((resolve) => {
             wake = resolve
@@ -162,19 +195,29 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
       }),
       close: () => {
         closed = true
+        child?.stdin.end()
         notify()
       },
       ...(methods.streamInput ? { streamInput: async () => undefined } : {}),
-      ...(methods.rewindFiles ? { rewindFiles } : {}),
+      ...(methods.rewindFiles
+        ? { rewindFiles: (...args: Parameters<typeof rewindFiles>) => Promise.race([rewindFiles(...args), failedExit]) }
+        : {}),
       ...(methods.setMcpServers ? { setMcpServers: async () => undefined } : {})
     }) as unknown as Query
   }
 
+  const resolveSettings = vi.fn<ClaudeSdk['resolveSettings']>(async () => {
+    if (!settings.configured) {
+      throw new Error('The settings could not be read.')
+    }
+    return { effective: settings.configured }
+  })
   const sdk: ClaudeSdk = {
     query,
+    resolveSettings,
     BUILTIN_TOOL_NAMES: settings.tools ?? ['AskUserQuestion', 'ExitPlanMode', 'Write']
   }
-  return { sdk, calls, turns, interrupt, rewindFiles }
+  return { sdk, calls, turns, children, interrupt, rewindFiles, resolveSettings }
 }
 
 const signedIn: CommandRunner = async () => ({
@@ -297,6 +340,121 @@ describe('createClaudeAdapter', () => {
     expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Write', target: 'a.ts' })
   })
 
+  it('streams reasoning and reports the result, exit code, and diff of each tool call', async () => {
+    const use = (id: string, name: string, input: Record<string, unknown>): Record<string, unknown> =>
+      assistant([{ type: 'tool_use', id, name, input }])
+    const done = (id: string, content: unknown, details: unknown, isError = false): Record<string, unknown> => ({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
+      tool_use_result: details
+    })
+    const { events, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send({
+          type: 'stream_event',
+          event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Look first' } }
+        })
+        turn.send(assistant([{ type: 'thinking', thinking: 'Look first' }]))
+        turn.send(use('b1', 'Bash', { command: 'npm test' }))
+        turn.send(done('b1', 'Exit code 2\nboom', 'Error: Exit code 2', true))
+        turn.send(use('b2', 'Bash', { command: 'ls' }))
+        turn.send(done('b2', [{ type: 'text', text: 'a.ts' }], { stdout: 'a.ts', stderr: '', interrupted: false }))
+        turn.send(use('e1', 'Edit', { file_path: 'a.ts' }))
+        turn.send(
+          done('e1', 'Updated', {
+            structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-one', '+two'] }]
+          })
+        )
+        turn.send(use('w1', 'Write', { file_path: 'b.ts' }))
+        turn.send(done('w1', 'Created', { type: 'create', content: 'one\ntwo\n', structuredPatch: [] }))
+        turn.send(done('unreported', 'An answered question', {}))
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    expect(events.filter((event) => event.type === 'reasoning')).toEqual([
+      { type: 'reasoning', sessionId, text: 'Look first' }
+    ])
+    const ended = { type: 'tool.ended', sessionId }
+    expect(events.filter((event) => event.type === 'tool.ended')).toEqual([
+      { ...ended, callId: 'b1', status: 'error', output: 'Exit code 2\nboom', exitCode: 2 },
+      { ...ended, callId: 'b2', status: 'completed', output: 'a.ts', exitCode: 0 },
+      { ...ended, callId: 'e1', status: 'completed', output: 'Updated', diff: '@@ -1,1 +1,1 @@\n-one\n+two' },
+      { ...ended, callId: 'w1', status: 'completed', output: 'Created', diff: '@@ -0,0 +1,2 @@\n+one\n+two' }
+    ])
+  })
+
+  it('names the subagent that asks and gives it what the user wrote with a denial', async () => {
+    let answer: unknown
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        turn.send({
+          type: 'system',
+          subtype: 'task_started',
+          task_id: 'agent-7',
+          description: 'Find callers',
+          subagent_type: 'Explore'
+        })
+        await vi.waitFor(() => expect(turn.options.canUseTool).toBeDefined())
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        answer = await turn.options.canUseTool!(
+          'Bash',
+          { command: 'ls' },
+          { signal: new AbortController().signal, toolUseID: 't', requestId: 'r', agentID: 'agent-7' }
+        )
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const permission = await waitFor('permission')
+    expect(permission.subagent).toBe('Find callers')
+    host.answerPermission(sessionId, permission.requestId, 'deny', 'Use the index instead')
+    await waitFor('session.ended')
+    expect(answer).toMatchObject({
+      behavior: 'deny',
+      message: 'The user denied this request and wrote: Use the index instead'
+    })
+  })
+
+  it('says when the usage limit that ended a turn resets', async () => {
+    const { waitFor, start } = setup({
+      script: (turn) => {
+        turn.send({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000 } })
+        turn.send(assistant([], { error: 'rate_limit' }))
+        turn.result({ is_error: true, result: 'You have hit your limit' })
+      }
+    })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'You have hit your limit',
+      usagePause: { resetsAt: 1_800_000_000 }
+    })
+  })
+
+  it('marks the questions of one set, and that files can answer them', async () => {
+    const { host, events, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('AskUserQuestion', {
+          questions: [
+            { question: 'Which file?', options: [], multiSelect: false },
+            { question: 'Which tests?', options: [], multiSelect: false }
+          ]
+        })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    host.answerQuestion(sessionId, (await waitFor('question')).requestId, 'a')
+    host.answerQuestion(sessionId, (await waitFor('question', 2)).requestId, 'b')
+    await waitFor('session.ended')
+    const questions = events.filter((event) => event.type === 'question')
+    expect(questions).toMatchObject([{ files: true }, { files: true }])
+    expect(questions[0]?.setId).toBeTruthy()
+    expect(questions[0]?.setId).toBe(questions[1]?.setId)
+  })
+
   it('reports the limits of the chosen model without a turn', async () => {
     const { host, turns } = setup()
     await host.describe('claude')
@@ -361,7 +519,8 @@ describe('createClaudeAdapter', () => {
     await host.resume({ sessionId, prompt: 'More', replaceModel: true })
     await waitFor('session.ended', 2)
     expect(calls.at(-1)?.settings).not.toHaveProperty('fastMode')
-    expect(calls.at(-1)).not.toHaveProperty('model')
+    // Claude keeps the chosen model of a session until another one is named, so the default is named.
+    expect(calls.at(-1)).toHaveProperty('model', 'default')
     await expect(start({ model: 'default', serviceTier: 'fast' })).rejects.toThrow('service tier is not available')
   })
 
@@ -515,6 +674,66 @@ describe('createClaudeAdapter', () => {
     expect(await waitFor('session.ended')).toMatchObject({ reason: 'cancelled' })
     expect(interrupt).toHaveBeenCalledTimes(1)
     expect(answer).toMatchObject({ behavior: 'deny', interrupt: true })
+  })
+
+  const EXITS_SLOWLY = `process.stdin.resume().on('end', () => setTimeout(() => process.exit(0), 200))`
+  // It says when it is ready, because a signal before that would still end it.
+  const NEVER_EXITS = `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('ready')`
+
+  it.each([
+    { label: 'has exited', process: EXITS_SLOWLY, killAfterMs: 5000, signalCode: null },
+    { label: 'was killed because it does not exit', process: NEVER_EXITS, killAfterMs: 100, signalCode: 'SIGKILL' }
+  ])('ends a session only after a Claude that ignores the interrupt $label', async (stand) => {
+    const { host, children, interrupt, waitFor, start } = setup(
+      { process: stand.process },
+      { killAfterMs: stand.killAfterMs }
+    )
+    const ends: unknown[] = []
+    host.onEvent((event) => {
+      if (event.type === 'session.ended') {
+        const { exitCode, signalCode } = children.at(-1) ?? {}
+        ends.push({ exited: exitCode !== null || signalCode !== null, signalCode })
+      }
+    })
+    const sessionId = await start()
+    if (stand.process === NEVER_EXITS) {
+      await new Promise((resolve) => children[0]?.stdout.once('data', resolve))
+    }
+    host.cancel(sessionId)
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'cancelled' })
+    expect(interrupt).toHaveBeenCalledTimes(1)
+    expect(children).toHaveLength(1)
+    expect(ends).toEqual([{ exited: true, signalCode: stand.signalCode }])
+  })
+
+  it('ends a finished turn and a rewind only after Claude has exited', async () => {
+    const { host, children, waitFor, start } = setup({ process: EXITS_SLOWLY, script: (turn) => turn.result() })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    expect(children[0]?.exitCode).toBe(0)
+    const { checkpointId } = await waitFor('checkpoint')
+    expect(await host.rewind(sessionId, checkpointId)).toMatchObject({ ok: true })
+    expect(children).toHaveLength(2)
+    expect(children[1]?.exitCode).toBe(0)
+  })
+
+  it('says why Claude stopped when a turn and a rewind fail', async () => {
+    const fails = `console.error('No saved conversation was found.'); process.exitCode = 1`
+    const error = 'Claude Code process exited with code 1\nNo saved conversation was found.'
+    const turn = setup({ process: fails })
+    await turn.start()
+    expect(await turn.waitFor('session.ended')).toMatchObject({ reason: 'error', error })
+
+    const { host, rewindFiles, waitFor, start } = setup({
+      process: [EXITS_SLOWLY, fails],
+      script: (current) => current.result()
+    })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    const { checkpointId } = await waitFor('checkpoint')
+    // Claude never answers this request, because it exits first.
+    rewindFiles.mockImplementationOnce(() => new Promise(() => undefined))
+    expect(await host.rewind(sessionId, checkpointId)).toEqual({ ok: false, error })
   })
 
   it('refuses a late answer to a question that a cancel dropped', async () => {
@@ -783,6 +1002,46 @@ describe('createClaudeAdapter', () => {
     })
   })
 
+  it('says when a turn ended because of the usage limit, and when that resets', async () => {
+    const { waitFor, start } = setup({
+      script: (turn, index) => {
+        if (index === 0) {
+          turn.send({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_700_000_000 } })
+        }
+        turn.send(assistant([{ type: 'text', text: 'Limit reached' }], { error: 'rate_limit' }))
+        turn.result({ is_error: true, result: 'Limit reached' })
+      }
+    })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Limit reached',
+      usagePause: { resetsAt: 1_700_000_000 }
+    })
+    await start()
+    expect(await waitFor('session.ended', 2)).toMatchObject({ usagePause: { resetsAt: null } })
+  })
+
+  it('does not blame the usage limit when the turn went on after it and failed for another reason', async () => {
+    const rejected = { status: 'rejected', resetsAt: 1_700_000_000 }
+    const { waitFor, start } = setup({
+      script: (turn, index) => {
+        const info = index === 0 ? { ...rejected, isUsingOverage: true, overageStatus: 'allowed' } : rejected
+        turn.send({ type: 'rate_limit_event', rate_limit_info: info })
+        if (index === 1) {
+          turn.send(assistant([{ type: 'text', text: 'Working' }]))
+        }
+        turn.result({ is_error: true, result: 'Overloaded' })
+      }
+    })
+    for (const count of [1, 2]) {
+      await start()
+      const ended = await waitFor('session.ended', count)
+      expect(ended).toMatchObject({ reason: 'error', error: 'Overloaded' })
+      expect(ended).not.toHaveProperty('usagePause')
+    }
+  })
+
   it('plans first, then asks before leaving plan mode', async () => {
     let answer: unknown
     const { host, calls, waitFor, start } = setup({
@@ -913,6 +1172,39 @@ describe('createClaudeAdapter', () => {
       ok: false,
       error: 'That checkpoint is no longer available.'
     })
+  })
+
+  it.each([
+    ['the account default', {}, {}, 'default'],
+    ['the account default when the settings cannot be read', undefined, {}, 'default'],
+    ['the model in the settings', { model: 'sonnet' }, {}, 'sonnet'],
+    ['the model in the environment', { model: 'sonnet' }, { ANTHROPIC_MODEL: 'gateway' }, 'gateway'],
+    ['the environment in the settings', { env: { ANTHROPIC_MODEL: 'mine' } }, { ANTHROPIC_MODEL: 'gateway' }, 'mine'],
+    [
+      'the model in the settings when they empty the environment',
+      { env: { ANTHROPIC_MODEL: '' }, model: 'sonnet' },
+      { ANTHROPIC_MODEL: 'gateway' },
+      'sonnet'
+    ]
+  ])('names %s when a session leaves a chosen model, because Claude would keep that', async (_name, configured, env, expected) => {
+    const { host, calls, resolveSettings, waitFor, start } = setup(
+      {
+        configured,
+        script: (turn) => {
+          turn.send(assistant([{ type: 'text', text: 'Done' }]))
+          turn.result()
+        }
+      },
+      { env: { PATH: '/bin', ...env } }
+    )
+    const sessionId = await start({ model: 'small' })
+    for (const [index, model] of [undefined, null, null].entries()) {
+      await waitFor('session.ended', index + 1)
+      await host.resume({ sessionId, prompt: 'Again', model })
+    }
+    await waitFor('session.ended', 4)
+    expect(calls.slice(-4).map((options) => options.model)).toEqual(['small', 'small', expected, undefined])
+    expect(resolveSettings).toHaveBeenCalledExactlyOnceWith({ cwd: expect.any(String), settingSources: ['user'] })
   })
 
   it('does not resume the id that a failed start reports', async () => {

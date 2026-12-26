@@ -9,7 +9,9 @@ function setup() {
     sessionId: 's',
     emit: (event) => events.push(event),
     respond: (_id, result) => responses.push(result),
-    refuse: () => undefined
+    refuse: () => undefined,
+    tell: (threadId, turnId, text) => responses.push({ threadId, turnId, text }),
+    subagentName: (threadId) => (threadId === 'child' ? 'Scout' : null)
   })
   const answer = (value: string): void => {
     const event = events.at(-1)
@@ -150,6 +152,50 @@ describe('createCodexPrompts', () => {
       { permissions: {}, scope: 'turn' },
       { permissions, scope: 'turn' }
     ])
+  })
+
+  it('names the subagent and sends it the feedback before the refusal', () => {
+    const { events, responses, prompts } = setup()
+    prompts.receive(1, 'item/fileChange/requestApproval', { threadId: 'child', turnId: 't1' })
+    const permission = events.at(-1)
+    expect(permission).toMatchObject({ type: 'permission', subagent: 'Scout' })
+    if (permission?.type === 'permission') {
+      prompts.answerPermission(permission.requestId, 'deny', 'Not that file')
+    }
+    expect(responses).toEqual([
+      { threadId: 'child', turnId: 't1', text: 'Not that file' },
+      { decision: 'decline' }
+    ])
+  })
+
+  it('says that feedback was not sent when the refusal ends the turn', () => {
+    const { events, responses, prompts } = setup()
+    prompts.receive(1, 'item/commandExecution/requestApproval', {
+      threadId: 'main',
+      turnId: 't1',
+      command: 'ls',
+      availableDecisions: ['accept', 'cancel']
+    })
+    const permission = events.at(-1)
+    if (permission?.type === 'permission') {
+      prompts.answerPermission(permission.requestId, 'deny', 'Not now')
+    }
+    expect(responses).toEqual([{ decision: 'cancel' }])
+    expect(events.at(-1)).toMatchObject({ type: 'warning', unsent: 'Not now' })
+  })
+
+  it('takes files only for a question that is not secret', () => {
+    const { events, prompts, answer } = setup()
+    prompts.receive(1, 'item/tool/requestUserInput', {
+      questions: [
+        { id: 'a', question: 'Which file?' },
+        { id: 'b', question: 'Which token?', isSecret: true }
+      ]
+    })
+    expect(events.at(-1)).toMatchObject({ files: true })
+    answer('this one')
+    expect(events.at(-1)).toMatchObject({ prompt: 'Which token?', secret: true })
+    expect(events.at(-1)).not.toHaveProperty('files')
   })
 
   it('uses cancel when Codex offers no other way to refuse a command', () => {
