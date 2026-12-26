@@ -131,6 +131,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const hostId = randomUUID()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
   const sessions = createSessionHost({
+    blocked: (cwd) => agentRuns.blocksAgents(cwd),
     adapters: options.adapters ?? [
       harnessChildPath
         ? createChildAdapter({

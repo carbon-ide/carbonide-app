@@ -428,6 +428,20 @@ describe('an interrupted accept', () => {
     expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' })
   })
 
+  it('lets no agent work in the run until its Accept is finished or it is discarded', () => {
+    const run = prepareHalfApplied()
+    const other = startRun(run.project, run.runsDir, run.host)
+    for (const host of [run.host, createHostThatFailsAt(run, 'last.txt', 'renameSync')]) {
+      expect(host.blocksAgents(run.cwd)).toContain('Finish the Accept or discard the run first')
+      expect(host.blocksAgents(other.cwd)).toBeNull()
+      expect(host.blocksAgents(run.project)).toBeNull()
+    }
+    writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
+    expect(createAgentRunHost({ runsDir: run.runsDir }).blocksAgents(run.cwd)).toContain('then discard the run')
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    expect(run.host.blocksAgents(run.cwd)).toBeNull()
+  })
+
   describe('when the isolated copy was edited after a failed Accept', () => {
     const APPLIED = { 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' }
 

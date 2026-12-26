@@ -86,6 +86,8 @@ export type AgentRunHost = {
   folder: (runId: string) => string | null
   /** The folders of all runs that belong to a project. */
   foldersOf: (projectRoot: string) => string[]
+  /** Why no agent can work in a folder, because the Accept of its run is not finished. Null when one can. */
+  blocksAgents: (folder: string) => string | null
   /** Returns the run when it stays listed, so its backups can be shown. */
   accept: (runId: string, openRoot: string | null) => AgentRunAcceptResult
   discard: (runId: string) => { ok: true; run: null } | { ok: false; error: string }
@@ -2058,6 +2060,20 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       [...runs.values()]
         .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
         .map((record) => record.worktreeRoot ?? record.cwd),
+    blocksAgents: (folder) => {
+      const unfinished = [...runs.values()].find(
+        (record) =>
+          record.settled === null &&
+          (record.acceptUnreadable !== null || isAccepting(record)) &&
+          isInside(runDirFor(runsDir, record), folder)
+      )
+      if (!unfinished) {
+        return null
+      }
+      return unfinished.acceptUnreadable
+        ? `No agent can work in this run. ${ACCEPT_UNREADABLE[unfinished.acceptUnreadable]}`
+        : 'The Accept of this run is not finished, so no agent can work in it. Finish the Accept or discard the run first.'
+    },
     accept: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {

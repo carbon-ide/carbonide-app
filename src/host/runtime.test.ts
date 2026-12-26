@@ -2193,6 +2193,7 @@ describe('agent run isolation', () => {
         relation: () => 'own',
         folder: () => null,
         foldersOf: () => [],
+        blocksAgents: () => null,
         accept: () => {
           throw new Error('The isolated edits could not be applied.')
         },
@@ -2419,8 +2420,45 @@ describe('a live session in the folder of a run', () => {
     const work = (id: string) =>
       respond({ id, type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
     const ended = (): number => recorder.adapterEvents.filter((event) => event.type === 'session.ended').length
-    return { root, runId, cwd, respond, work, ended }
+    return { root, runId, cwd, runsDir, respond, work, ended }
   }
+
+  it.each([false, true])('cannot start while the Accept of its run is not finished (git: %s)', async (git) => {
+    const { root, runId, cwd, runsDir, respond, work } = await startLiveRun(false, git)
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // A folder in the place of the record keeps the run from being saved as accepted.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    expect(await respond({ id: 'accept', type: 'agent-run.accept', runId })).toMatchObject({ type: 'agent-run.rejected' })
+    expect(existsSync(join(root, 'reviewed.txt'))).toBe(true)
+    expect(await work('refused')).toMatchObject({
+      type: 'adapter.rejected',
+      error: expect.stringContaining('Finish the Accept or discard the run first')
+    })
+
+    // Another run is not affected.
+    const other = await respond({ id: 'start-other', type: 'agent-run.start' })
+    const otherCwd = other?.type === 'agent-run.started' ? other.run.cwd : ''
+    const started = await respond({
+      id: 'other-work',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: otherCwd,
+      prompt: 'Work',
+      permissionMode: 'auto'
+    })
+    expect(started).toMatchObject({ type: 'adapter.started' })
+
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+    expect(await respond({ id: 'accept-again', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      run: null
+    })
+  })
 
   it('ends before Stop reviews the edits', async () => {
     const { runId, respond, work, ended } = await startLiveRun()
