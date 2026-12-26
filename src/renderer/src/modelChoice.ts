@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ADAPTER_EFFORTS,
   isVendorProvider,
   type AdapterDescriptor,
-  type AdapterEffort,
   type AdapterModel,
   type AdapterProvider,
   type AdapterUsageWindow
@@ -84,28 +82,15 @@ export function usableChoice(
   return first ? { provider: first.provider } : null
 }
 
-/** What a model without a known default is taken to use. It is the default of the current Claude models. */
-const USUAL_EFFORT: AdapterEffort = 'medium'
-
-function effortRank(effort: string): number {
-  return (ADAPTER_EFFORTS as readonly string[]).indexOf(effort)
-}
-
-/** One level up or down. Null when the model has no levels or is already at the end. */
+/**
+ * One level up or down. Null at the end, and when the current level is not known: Claude does not report what its
+ * default resolves to, so a step from there could go the wrong way.
+ */
 export function stepEffort(choice: ModelChoice, model: AdapterModel | undefined, step: 1 | -1): ModelChoice | null {
   const efforts = model?.efforts ?? []
-  const current = choice.effort ?? model?.defaultEffort ?? USUAL_EFFORT
-  const index = efforts.indexOf(current)
-  if (index >= 0) {
-    const effort = efforts[index + step]
-    return effort ? { ...choice, effort } : null
-  }
-  // The model does not offer the current level, so the nearest one on that side is next.
-  const ranked = efforts.filter((level) => effortRank(level) >= 0)
-  const effort =
-    step === 1
-      ? ranked.find((level) => effortRank(level) > effortRank(current))
-      : ranked.filter((level) => effortRank(level) < effortRank(current)).at(-1)
+  const current = choice.effort ?? model?.defaultEffort
+  const index = efforts.findIndex((level) => level === current)
+  const effort = index >= 0 ? efforts[index + step] : undefined
   return effort ? { ...choice, effort } : null
 }
 

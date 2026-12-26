@@ -361,7 +361,13 @@ describe('the model picker', () => {
     // Recording a key does not use it.
     expect(await value('Effort')).toBe('Default')
 
-    // The default is not the lowest level, so one step up must not choose that.
+    // Claude does not say which level its default is, so a step could go the wrong way.
+    const hint = 'Choose an effort to change it with the shortcuts.'
+    fireEvent.keyDown(window, up)
+    expect(await value('Effort')).toBe('Default')
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    await pick('Effort', 'low')
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
     fireEvent.keyDown(window, up)
     expect(await value('Effort')).toBe('high')
     fireEvent.keyDown(window, { ...up, key: 'ArrowDown' })
@@ -377,13 +383,11 @@ describe('stepEffort and shortcutOf', () => {
     expect(stepEffort({ provider: 'claude', effort: 'high' }, model, 1)).toBeNull()
     expect(stepEffort({ provider: 'claude', effort: 'low' }, model, -1)).toBeNull()
     expect(stepEffort({ provider: 'claude' }, { id: 'm', label: 'M' }, 1)).toBeNull()
-    // Without a chosen level, a step starts from the default.
+    // Without a chosen level, a step starts from the default when the vendor reports it.
     const all = { ...model, efforts: ['low', 'medium', 'high', 'max'] }
-    expect(stepEffort({ provider: 'claude' }, all, 1)?.effort).toBe('high')
-    expect(stepEffort({ provider: 'claude' }, all, -1)?.effort).toBe('low')
-    expect(stepEffort({ provider: 'claude' }, model, -1)?.effort).toBe('low')
     expect(stepEffort({ provider: 'codex' }, { ...all, defaultEffort: 'high' }, 1)?.effort).toBe('max')
-    expect(stepEffort({ provider: 'cursor' }, { ...model, efforts: ['quick', 'deep'] }, 1)).toBeNull()
+    expect(stepEffort({ provider: 'claude' }, all, 1)).toBeNull()
+    expect(stepEffort({ provider: 'claude' }, all, -1)).toBeNull()
     const none = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }
     expect(shortcutOf({ ...none, key: 'e' })).toBeNull()
     expect(shortcutOf({ ...none, key: 'Control', ctrlKey: true })).toBeNull()

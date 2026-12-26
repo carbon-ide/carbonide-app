@@ -273,6 +273,9 @@ export function ModelPicker({
           ) : null}
         </div>
       ) : null}
+      {(increase || decrease) && model?.efforts?.length && !choice?.effort && !model.defaultEffort ? (
+        <p className="chat-rail__hint">Choose an effort to change it with the shortcuts.</p>
+      ) : null}
       {context ? (
         <p className="chat-rail__hint">
           Context: {shortCount(context.usedTokens)} of {shortCount(context.maxTokens)} tokens
