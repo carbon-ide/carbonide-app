@@ -303,13 +303,14 @@ describe('SkillsDialog', () => {
 
   it.each([
     ['names the command with the text to paste', ROOT, ''],
-    ['leaves that command out when another project is open by then', '/tmp/other', `${ROOT}: `]
+    ['leaves that command out when another project is open by then', '/tmp/other', `${ROOT}: `],
+    ['leaves that command out when no project is open by then', null, '']
   ])('%s', async (_what, openRoot, prefix) => {
     const reason = 'it is a link to a file outside the project'
     const paste = { path: 'AGENTS.md', reason, text: TEXT }
     const changes = MISSING.changes.slice(0, 1)
     api.check.mockResolvedValueOnce({ ...MISSING, changes, paste, agentsLocked: { reason, textIn: 'AGENTS.md' } })
-    api.check.mockResolvedValue({ ...THERE, root: openRoot, notices: [] })
+    api.check.mockResolvedValue({ ...THERE, root: openRoot ?? ROOT, notices: [] })
     let answer = (): void => undefined
     api.add.mockReturnValue(
       new Promise((resolve) => (answer = () => resolve({ ok: true, changed: ['.carbon/skills/update/SKILL.md'] })))
@@ -318,7 +319,8 @@ describe('SkillsDialog', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
     rerender(<Window root={openRoot} />)
     await act(async () => answer())
-    const hint = prefix ? '' : ' Choose "Add brief skills" in the command palette to see the text to paste.'
+    const hint =
+      openRoot === ROOT ? ' Choose "Add brief skills" in the command palette to see the text to paste.' : ''
     expect(report.mock.calls).toEqual([
       [`${prefix}Added .carbon/skills/update/SKILL.md`],
       [`${prefix}AGENTS.md was left alone, because ${reason}.${hint}`]
