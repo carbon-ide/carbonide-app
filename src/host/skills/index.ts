@@ -6,6 +6,7 @@ import {
   constants,
   lstatSync,
   mkdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -48,6 +49,8 @@ const OVERRIDE_FILE = 'AGENTS.override.md'
 const MAX_AGENTS_BYTES = 1024 * 1024
 /** Codex reads no more than this of the project's instructions by default. */
 const CODEX_MAX_BYTES = 32 * 1024
+/** As many links in a row as Linux follows. */
+const MAX_LINKS = 40
 const NEVER_EDITED = ['claude.md', 'claude.local.md']
 
 type Agents = {
@@ -193,6 +196,13 @@ function inspect(root: string, linkInGit: GitLink | null): Inspection {
     paste: null,
     changes: [],
     offer: 'none'
+  }
+
+  const own = ownFileBehindAgents(root, linkInGit)
+  if (own !== null) {
+    // The block and the file would be written to the same place, and one would destroy the other.
+    const refusal = `${AGENTS_FILE} is a link to ${own}, which is one of Carbonide's own files, so Carbonide adds and removes nothing. Change the link first.`
+    return { ...result, refusal, removals: [], notices: [refusal] }
   }
 
   const versions = owned.flatMap(({ version }) => version ?? [])
@@ -359,6 +369,34 @@ function readAgents(root: string, linkInGit: GitLink | null): Agents {
     return { path, text: read.text, linked, locked: `it is a link to ${path}, which Carbonide never changes`, textIn }
   }
   return { path, text: read.text, linked, locked: null, textIn }
+}
+
+/** The file of Carbonide that `AGENTS.md` is a link to, on disk or in git, also when that file is missing. */
+function ownFileBehindAgents(root: string, linkInGit: GitLink | null): string | null {
+  const onDisk = lstatSync(join(root, AGENTS_FILE), { throwIfNoEntry: false })?.isSymbolicLink()
+  const start = onDisk ? AGENTS_FILE : linkInGit?.target
+  const end = start ? linkEnd(root, start)?.toLowerCase() : undefined
+  // Some disks ignore case, and there a link in other case leads to the same file.
+  return OWNED_FILES.find(({ path }) => path.toLowerCase() === end)?.path ?? null
+}
+
+/** Where the path leads, below the project root. The file there can be missing. Null when that cannot be told. */
+function linkEnd(root: string, path: string): string | null {
+  try {
+    const top = realpathSync(root)
+    let full = join(top, path)
+    for (let turn = 0; turn < MAX_LINKS && lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink(); turn += 1) {
+      full = resolve(realpathSync(dirname(full)), readlinkSync(full))
+    }
+    let existing = full
+    while (!isThere(existing) && dirname(existing) !== existing) {
+      existing = dirname(existing)
+    }
+    // A folder on the way can be a link too.
+    return relative(top, join(realpathSync(existing), relative(existing, full))).replaceAll(sep, '/')
+  } catch {
+    return null
+  }
 }
 
 /** Git would commit any text in `AGENTS.md` as the target of the link, so the block belongs where the link leads. */

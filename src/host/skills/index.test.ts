@@ -476,6 +476,69 @@ it.skipIf(!LINKS)('edits the file that a link inside the project leads to, and k
   expect(tree(root)).toEqual(before)
 })
 
+describe.skipIf(!LINKS).each([UPDATE, INITIALIZE, RULE_FILE, SCRIPT])('AGENTS.md that is a link to %s', (own) => {
+  /** Also approves what a project without the link would show, and still expects the link as the reason. */
+  async function expectRefused(root: string): Promise<void> {
+    const before = tree(root)
+    const error = expect.stringContaining(`AGENTS.md is a link to ${own},`)
+    const state = await checkSkills(root)
+    expect(state).toMatchObject({ offer: 'none', changes: [], paste: null, removals: [], notices: [error] })
+    expect(state.notices[0]).toContain('Change the link first.')
+
+    const link = await skills.agentsLinkInGit(root)
+    const other = project()
+    const { changes } = await checkSkills(other)
+    await add(other)
+    const { removals } = await checkSkills(other)
+    expect(removals).toHaveLength(ALL.length)
+    for (const approved of [[], changes]) {
+      expect(skills.addSkills(root, approved, link)).toEqual({ ok: false, changed: [], error })
+    }
+    for (const approved of [[], removals]) {
+      expect(skills.removeSkills(root, approved, link)).toEqual({ ok: false, changed: [], error })
+    }
+    expect(tree(root)).toEqual(before)
+  }
+
+  /** Puts Carbonide's own files there, without `AGENTS.md`. */
+  function putOwn(root: string, state: string): void {
+    if (state !== 'missing') {
+      putVersion(root, state === 'older' ? SKILLS_VERSION - 1 : SKILLS_VERSION)
+      rmSync(join(root, AGENTS))
+    }
+  }
+
+  it.each(['current', 'older', 'missing'])('on disk, directly or through another link, is refused while the files are %s', async (state) => {
+    const root = project()
+    putOwn(root, state)
+    symlinkSync(own, join(root, AGENTS))
+    await expectRefused(root)
+
+    unlinkSync(join(root, AGENTS))
+    mkdirSync(join(root, 'docs'))
+    symlinkSync(join('..', own), join(root, 'docs/link.md'))
+    symlinkSync('docs/link.md', join(root, AGENTS))
+    await expectRefused(root)
+
+    unlinkSync(join(root, AGENTS))
+    expect(await add(root)).toMatchObject({ ok: true })
+    expect(await remove(root)).toMatchObject({ ok: true })
+  })
+
+  it.each(['current', 'older', 'missing'])('only in git is refused while the files are %s', async (state) => {
+    const source = project()
+    putOwn(source, state)
+    symlinkSync(own, join(source, AGENTS))
+    commitAll(source)
+    const clone = mkdtempSync(join(tmpdir(), 'carbonide-clone-'))
+    folders.push(clone)
+    git(clone, 'clone', '-q', '-c', 'core.symlinks=false', source, 'app')
+    const root = realpathSync(join(clone, 'app'))
+    expect(lstatSync(join(root, AGENTS)).isFile()).toBe(true)
+    await expectRefused(root)
+  })
+})
+
 it.skipIf(process.platform === 'win32')('edits a linked file with a backslash in its name, and never one outside the project', async () => {
   const outer = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-outer-')))
   folders.push(outer)
