@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, type UUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import type {
   CanUseTool,
@@ -460,6 +460,8 @@ export function createClaudeAdapter(
     }
     const input = createPromptInput()
     const unanswered = new Set<string>()
+    /** The messages to a running turn that Claude has neither replayed nor answered, by id. */
+    const unconfirmed = new Set<string>()
     const subagents = new Map<string, string>()
     /** The names of the tool calls that still run, by call id. */
     const runningTools = new Map<string, string>()
@@ -631,6 +633,15 @@ export function createClaudeAdapter(
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
       }
+      for (const messageId of unconfirmed) {
+        emit({
+          type: 'warning',
+          sessionId,
+          message: 'It is not known if Claude got your last message.',
+          messageId,
+          unknown: true
+        })
+      }
       if (cancelled) {
         emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
       } else if (error !== null) {
@@ -756,9 +767,14 @@ export function createClaudeAdapter(
 
     function onResult(message: Extract<SDKMessage, { type: 'result' }>): void {
       reportContext(message.modelUsage)
-      for (const uuid of message.user_message_uuids ??
-        (message.user_message_uuid ? [message.user_message_uuid] : [...unanswered])) {
+      const named = message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : null)
+      // Without names, a turn that was cut short does not show which messages Claude got.
+      const confirms = named !== null || (message.subtype === 'success' && !cancelled)
+      for (const uuid of named ?? [...unanswered]) {
         unanswered.delete(uuid)
+        if (confirms) {
+          unconfirmed.delete(uuid)
+        }
       }
       if (cancelled) {
         finish(null)
@@ -826,6 +842,9 @@ export function createClaudeAdapter(
       } else if (message.type === 'assistant') {
         onAssistantMessage(message)
       } else if (message.type === 'user') {
+        if (message.uuid) {
+          unconfirmed.delete(message.uuid)
+        }
         onUserMessage(message)
         if (!checkpointed && !compacting && message.uuid === checkpointId && (opensConversation || keep)) {
           checkpointed = true
@@ -874,12 +893,15 @@ export function createClaudeAdapter(
           pending.settle(answer)
         }
       },
-      steer: async (text, attachments) => {
-        const message = await userMessage(text, attachments, randomUUID(), 'next')
+      steer: async (text, attachments, given) => {
+        const messageId = (given ?? randomUUID()) as UUID
+        const message = await userMessage(text, attachments, messageId, 'next')
         // The session can end while an attached image is being read.
         if (cancelled || ended) {
           return { ok: false, error: 'The session ended before it took the message. Send it as a new message.' }
         }
+        // Claude says only later that it got the message, so the end of the session reports one without a sign.
+        unconfirmed.add(messageId)
         send(message)
         return { ok: true }
       },

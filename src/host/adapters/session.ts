@@ -73,7 +73,12 @@ export type SessionHost = {
     requestId: string,
     answer: string
   ) => { ok: true } | { ok: false; error: string }
-  steer: (sessionId: string, text: string, attachments?: AdapterAttachment[]) => Promise<SteerResult>
+  steer: (
+    sessionId: string,
+    text: string,
+    attachments?: AdapterAttachment[],
+    messageId?: string
+  ) => Promise<SteerResult>
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
@@ -691,7 +696,7 @@ export function createSessionHost(
       live.handle.answerQuestion(requestId, answer)
       return { ok: true }
     },
-    steer: async (sessionId, text, attachments = []) => {
+    steer: async (sessionId, text, attachments = [], messageId) => {
       const live = sessions.get(sessionId)
       if (!live || live.cancelRequested) {
         return { ok: false, error: 'That session is not running.' }
@@ -710,7 +715,7 @@ export function createSessionHost(
         return { ok: false, error: 'That session cannot be steered yet.' }
       }
       try {
-        return await live.handle.steer(text, attachments)
+        return await live.handle.steer(text, attachments, messageId)
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The adapter could not be steered.') }
       }

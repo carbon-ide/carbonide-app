@@ -14,6 +14,7 @@ import {
 } from '../../shared/adapters'
 import {
   CodexMissingError,
+  CodexNoAnswerError,
   CodexRpcError,
   connectCodex,
   type CodexConnection,
@@ -36,10 +37,13 @@ import type {
   AdapterProbe,
   AdapterSessionContext,
   AdapterSessionHandle,
-  AgentAdapter
+  AgentAdapter,
+  SteerResult
 } from './types'
 
 const INTERRUPT_GRACE_MS = 5000
+/** How long the end of a session waits for Codex to say if it took the last messages. */
+const STEER_GRACE_MS = 2000
 const GOAL_GRACE_MS = 5000
 const COMPACT_TIMEOUT_MS = 300_000
 
@@ -330,8 +334,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     const reasoning = new Map<string, string>()
     const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
-    /** Replies to an approval that Codex has not accepted yet. */
-    const replies = new Set<{ text: string; requestId: string }>()
+    /** The messages to a running turn that Codex has not answered. Each entry settles one. */
+    const unanswered = new Set<(result: SteerResult) => void>()
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
@@ -341,6 +345,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     /** Goal changes Codex has not answered yet. The session stays open until there are none. */
     let goalRequests = 0
     let cancelling = false
+    /** Ends the session. Set while the end waits for the unanswered messages. */
+    let ending: (() => void) | null = null
     let ended = false
     let turnStarted = false
     let limits: CodexRateLimits = {}
@@ -352,35 +358,73 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
-    function reportUnsent(reply: { text: string; requestId: string }): void {
-      if (replies.delete(reply)) {
-        emit({
-          type: 'warning',
-          sessionId,
-          message: 'Codex did not take your reply. Send it as a new message.',
-          unsent: reply.text,
-          messageId: reply.requestId
-        })
-      }
-    }
-
-    function finish(reason: 'completed' | 'cancelled' | 'error', error?: string, pause?: AdapterUsagePause): void {
-      if (ended) {
+    /** Gives a message to a turn that runs. `settled` hears once what became of it, always before the session ends. */
+    function steerTurn(
+      steeredThread: string,
+      turnId: string,
+      input: unknown[],
+      settled: (result: SteerResult) => void
+    ): void {
+      if (!connection) {
+        settled({ ok: false, error: 'Codex is not running.' })
         return
       }
-      // A refused reply can arrive together with the end of the turn, and nothing is reported after the end.
-      replies.forEach(reportUnsent)
-      emit({
-        type: 'session.ended',
-        sessionId,
-        reason,
-        ...(error ? { error } : {}),
-        ...(pause ? { usagePause: pause } : {})
-      })
-      ended = true
-      clearTimeout(waitTimer)
-      prompts.clear()
-      connection?.close()
+      const settle = (result: SteerResult): void => {
+        if (unanswered.delete(settle)) {
+          settled(result)
+          if (unanswered.size === 0) {
+            ending?.()
+          }
+        }
+      }
+      unanswered.add(settle)
+      connection.request('turn/steer', { threadId: steeredThread, input, expectedTurnId: turnId }).then(
+        () => settle({ ok: true }),
+        (error: unknown) =>
+          settle({
+            ok: false,
+            error: error instanceof Error ? error.message : 'Codex did not take the message.',
+            ...(error instanceof CodexNoAnswerError ? { unknown: true } : {})
+          })
+      )
+    }
+
+    /** With `wait`, the messages that Codex has not answered get a moment to be answered first. */
+    function finish(
+      reason: 'completed' | 'cancelled' | 'error',
+      error?: string,
+      pause?: AdapterUsagePause,
+      wait = true
+    ): void {
+      if (ended || (ending && wait)) {
+        return
+      }
+      const end =
+        ending ??
+        ((): void => {
+          ending = null
+          clearTimeout(waitTimer)
+          for (const settle of [...unanswered]) {
+            settle({ ok: false, error: 'Codex stopped before it answered.', unknown: true })
+          }
+          emit({
+            type: 'session.ended',
+            sessionId,
+            reason,
+            ...(error ? { error } : {}),
+            ...(pause ? { usagePause: pause } : {})
+          })
+          ended = true
+          prompts.clear()
+          connection?.close()
+        })
+      if (wait && unanswered.size > 0) {
+        ending = end
+        clearTimeout(waitTimer)
+        waitTimer = setTimeout(end, STEER_GRACE_MS)
+        return
+      }
+      end()
     }
 
     const prompts = createCodexPrompts({
@@ -388,21 +432,26 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       emit,
       respond: (id, result) => connection?.respond(id, result),
       refuse: (id, message) => connection?.refuse(id, message),
-      tell: (askingThread, turnId, text, requestId) => {
-        const reply = { text, requestId }
-        replies.add(reply)
-        connection
-          ?.request('turn/steer', { threadId: askingThread, input: userInput(text), expectedTurnId: turnId }, () => {
-            replies.delete(reply)
+      tell: (askingThread, turnId, text, requestId) =>
+        steerTurn(askingThread, turnId, userInput(text), (result) => {
+          if (result.ok) {
+            return
+          }
+          emit({
+            type: 'warning',
+            sessionId,
+            messageId: requestId,
+            ...(result.unknown
+              ? { message: 'It is not known if Codex got your reply.', unknown: true }
+              : { message: 'Codex did not take your reply. Send it as a new message.', unsent: text })
           })
-          .catch(() => reportUnsent(reply))
-      },
+        }),
       subagentName: (askingThread) =>
         threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null
     })
 
     function finishWhenIdle(): void {
-      if (ended || activeTurn || goalRequests > 0 || !turnStarted) {
+      if (ended || ending || activeTurn || goalRequests > 0 || !turnStarted) {
         return
       }
       if (cancelling) {
@@ -471,6 +520,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     }
 
     function onNotification(method: string, raw: unknown): void {
+      if (ending) {
+        // The outcome is decided, and only answers to messages are still of interest.
+        return
+      }
       const params = (raw ?? {}) as NotificationParams
       if (method === 'account/rateLimits/updated') {
         reportLimits(params.rateLimits)
@@ -564,7 +617,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         throw error
       }
     ): Promise<void> {
-      if (!connection || !threadId || ended) {
+      if (!connection || !threadId || ended || ending) {
         throw new Error('That session is not running.')
       }
       goalRequests += 1
@@ -593,15 +646,11 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       answerPermission: prompts.answerPermission,
       answerQuestion: prompts.answerQuestion,
       steer: async (text, attachments) => {
-        if (!connection || !threadId || !activeTurn) {
+        if (!threadId || !activeTurn) {
           return { ok: false, error: 'Codex has no turn running to steer.' }
         }
-        await connection.request('turn/steer', {
-          threadId,
-          input: userInput(text, attachments),
-          expectedTurnId: activeTurn
-        })
-        return { ok: true }
+        const [steeredThread, turnId, input] = [threadId, activeTurn, userInput(text, attachments)]
+        return new Promise((resolve) => steerTurn(steeredThread, turnId, input, resolve))
       },
       setGoal,
       cancel: () => {
@@ -610,14 +659,21 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         }
         cancelling = true
         prompts.clear()
+        if (ending) {
+          // The user stopped while the end waits, so it is reported as stopped and at once.
+          ending = null
+          finish('cancelled', undefined, undefined, false)
+          return
+        }
         if (!connection || !threadId || !activeTurn) {
           finish('cancelled')
           return
         }
         clearTimeout(waitTimer)
-        waitTimer = setTimeout(() => finish('cancelled'), INTERRUPT_GRACE_MS)
+        const stop = (): void => finish('cancelled', undefined, undefined, false)
+        waitTimer = setTimeout(stop, INTERRUPT_GRACE_MS)
         // The interrupted turn ends the session. If Codex refuses, stopping the process does.
-        connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(() => finish('cancelled'))
+        connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(stop)
       }
     }
 
@@ -638,8 +694,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           onNotification,
           onRequest: (id, method, params) => {
             // A cancel closed every open request, so nothing may ask the user again before the turn stops.
-            if (cancelling) {
-              connection?.refuse(id, 'The session was cancelled.')
+            if (cancelling || ending) {
+              connection?.refuse(id, cancelling ? 'The session was cancelled.' : 'The session ended.')
             } else {
               prompts.receive(id, method, params)
             }
@@ -647,9 +703,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           onExit: () => {
             // A failed start is reported by the request that was waiting.
             if (!starting) {
+              // No answer can come any more.
               finish(
                 cancelling ? 'cancelled' : 'error',
-                cancelling ? undefined : 'Codex stopped before the session finished.'
+                cancelling ? undefined : 'Codex stopped before the session finished.',
+                undefined,
+                false
               )
             }
           }
@@ -756,7 +815,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         reportTurn(activeTurn)
         turnStarted = true
       }
-      if (context.goal && !ended) {
+      if (context.goal && !ended && !ending) {
         // The goal follows the turn so that Codex does not begin a goal turn before the user's message.
         void setGoal(context.goal, false, (error) => {
           emit({ type: 'goal', sessionId, objective: context.goal ?? null, status: 'failed' })

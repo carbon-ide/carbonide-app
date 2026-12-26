@@ -30,6 +30,10 @@ export type ChatText = {
   /** What the user sent with the message. */
   files?: ChatFile[]
   chips?: ContextChip[]
+  /** Names a message to a running turn, so a later warning can say what became of it. */
+  messageId?: string
+  /** Set when nothing says if the agent got the message. `resent` is one that the user sent again. */
+  delivery?: 'unknown' | 'resent'
 }
 
 /** An image or video from the agent. The text is its path. */
@@ -168,6 +172,15 @@ export function withItem(state: ChatState, item: ChatItem): ChatState {
 export function withNotesAfter(state: ChatState, item: ChatItem, notes: string[]): ChatState {
   const added = notes.map((text): ChatItem => ({ kind: 'note', text }))
   return { ...state, items: state.items.flatMap((other) => (other === item ? [other, ...added] : [other])) }
+}
+
+/** Nothing says if the agent got this message. Returns null when the transcript does not have it. */
+export function markUnknown(state: ChatState, messageId: string): ChatState | null {
+  const index = state.items.findLastIndex((item) => item.kind === 'user' && item.messageId === messageId)
+  const item = state.items[index]
+  return item?.kind === 'user'
+    ? { ...state, items: state.items.with(index, { ...item, delivery: item.delivery ?? 'unknown' }) }
+    : null
 }
 
 function withText(state: ChatState, kind: 'agent' | 'reasoning', text: string): ChatState {
@@ -415,6 +428,10 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
     return current.agent && current.agent.provider !== provider ? { ...next, usage: null, suggestion: null } : next
   }
   if (event.type === 'warning') {
+    const marked = event.unknown && event.messageId ? markUnknown(current, event.messageId) : null
+    if (marked) {
+      return marked
+    }
     const noted = withItem(current, { kind: 'note', text: event.message })
     return event.unsent ? { ...noted, unsent: [...noted.unsent, event.unsent] } : noted
   }

@@ -228,12 +228,16 @@ const TranscriptItem = memo(function TranscriptItem({
   bases = [],
   addChip,
   cite,
+  resend,
+  canSend,
   onPreview
 }: PreviewProps & {
   item: ChatText | ChatMedia
   index: number
   addChip: Chat['addChip']
   cite: Chat['cite']
+  resend: Chat['resend']
+  canSend: boolean
 }): ReactElement {
   const [quote, setQuote] = useState<string | null>(null)
   const line = useRef<HTMLParagraphElement>(null)
@@ -276,6 +280,16 @@ const TranscriptItem = memo(function TranscriptItem({
             </li>
           ))}
         </ul>
+      ) : null}
+      {item.delivery ? (
+        <p className="chat-rail__item chat-rail__item--note">It is not known if the agent got this message.</p>
+      ) : null}
+      {item.delivery === 'unknown' ? (
+        <div className="chat-rail__actions">
+          <Button size="small" kind="secondary" disabled={!canSend} onClick={() => resend(item)}>
+            Send again
+          </Button>
+        </div>
       ) : null}
       {fromAgent
         ? shownMedia(item.text).map((path) => (
@@ -386,6 +400,8 @@ export function ChatTranscript({
         bases={bases}
         addChip={chat.addChip}
         cite={chat.cite}
+        resend={chat.resend}
+        canSend={chat.lost === null && (status !== 'idle' || chat.mode !== null)}
         onPreview={onPreview}
       />
     )

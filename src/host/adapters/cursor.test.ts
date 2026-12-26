@@ -667,6 +667,8 @@ describe('createCursorAdapter', () => {
       .fn<NonNullable<CursorRun['steer']>>()
       .mockResolvedValueOnce('complete_delivered')
       .mockResolvedValueOnce('revert_to_followup')
+      .mockRejectedValueOnce(Object.assign(new Error('Not on this plan.'), { name: 'FeatureUnavailableError' }))
+      .mockRejectedValueOnce(new Error('The connection closed.'))
     const fake = fakeSdk(({ signal }) => untilAborted(signal), {}, { steer })
     const { host, start, next } = open(fake.sdk)
     const sessionId = await start()
@@ -679,7 +681,14 @@ describe('createCursorAdapter', () => {
       error: 'Cursor takes only text while it runs. Send the attachments with a new message.'
     })
     expect(steer).toHaveBeenCalledTimes(1)
-    await expect(host.steer(sessionId, 'Too late')).resolves.toMatchObject({ ok: false })
+    await expect(host.steer(sessionId, 'Too late')).resolves.toEqual({ ok: false, error: expect.any(String) })
+    await expect(host.steer(sessionId, 'Go')).resolves.toEqual({ ok: false, error: 'Not on this plan.' })
+    // The message can have arrived before this.
+    await expect(host.steer(sessionId, 'Go')).resolves.toEqual({
+      ok: false,
+      error: 'The connection closed.',
+      unknown: true
+    })
     host.cancel(sessionId)
     await next('session.ended')
   })

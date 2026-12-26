@@ -564,6 +564,20 @@ describe('approvals', () => {
     expect(lines()).toContain('Use pnpm')
   })
 
+  it('mark a reply for which no answer came, and send it again only when the user asks', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Run', detail: 'npm test' })
+    await user.type(screen.getByLabelText('Message'), 'Use pnpm{Enter}')
+    emit(chatId, { type: 'warning', message: 'Not known.', messageId: 'p1', unknown: true })
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    expect(lines()).toEqual(['Work', 'Use pnpm', 'It is not known if the agent got this message.'])
+    expect(screen.queryByRole('button', { name: 'Send reply again' })).not.toBeInTheDocument()
+    expect(api.send).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Send again' }))
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ chatId, prompt: 'Use pnpm' }))
+  })
+
   it.each(['completed', 'cancelled'] as const)(
     'offer to send a reply again that the agent did not get, once the turn is %s',
     async (reason) => {

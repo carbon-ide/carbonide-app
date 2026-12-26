@@ -682,8 +682,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const visible = visibleMessage(request)
       chat.history.push(visible)
       turn.reply = null
-      const result = await sessions.steer(turn.sessionId, prepared.prompt, prepared.attachments)
-      if (!result.ok) {
+      const result = await sessions.steer(turn.sessionId, prepared.prompt, prepared.attachments, request.messageId)
+      // The agent may have a message without an answer, so a later session hears of it.
+      if (!result.ok && !result.unknown) {
         chat.history = chat.history.filter((message) => message !== visible)
       }
       return result

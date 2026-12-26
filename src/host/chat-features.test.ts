@@ -217,10 +217,15 @@ describe('steer', () => {
       { kind: 'image' as const, path: image },
       { kind: 'file' as const, path: notes }
     ]
+    const messageId = '7d2f3c8a-91be-4c55-a0de-5f1f6f0b1c11'
     await expect(
-      chat({ type: 'chat.steer', chatId: 'chat-1', turnId, prompt: 'Also this', attachments })
+      chat({ type: 'chat.steer', chatId: 'chat-1', turnId, messageId, prompt: 'Also this', attachments })
     ).resolves.toEqual({ ok: true })
-    expect(steer).toHaveBeenCalledExactlyOnceWith(`Also this\n\nAttached file: ${notes}`, [{ kind: 'image', path: image }])
+    expect(steer).toHaveBeenCalledExactlyOnceWith(
+      `Also this\n\nAttached file: ${notes}`,
+      [{ kind: 'image', path: image }],
+      messageId
+    )
   })
 
   it('names the turn only once it can be steered', async () => {

@@ -56,6 +56,9 @@ export class CodexRpcError extends Error {
   }
 }
 
+/** The request went out, but no answer came. Codex may have acted on it. */
+export class CodexNoAnswerError extends Error {}
+
 type RpcMessage = {
   id?: RpcId
   method?: string
@@ -136,7 +139,7 @@ export async function connectCodex(
     }
     closed = true
     options.signal?.removeEventListener('abort', close)
-    rejectPending(new Error('Codex was stopped.'))
+    rejectPending(new CodexNoAnswerError('Codex was stopped.'))
     // The app-server exits when its input ends. The signals are for one that does not.
     child.stdin?.end()
     const timers = [
@@ -210,7 +213,7 @@ export async function connectCodex(
       nextId += 1
       const timer = setTimeout(() => {
         pending.delete(id)
-        reject(new Error(`Codex did not answer ${method} in time.`))
+        reject(new CodexNoAnswerError(`Codex did not answer ${method} in time.`))
       }, REQUEST_TIMEOUT_MS)
       pending.set(id, {
         resolve: (result) => {
@@ -257,7 +260,7 @@ export async function connectCodex(
         : new Error('Codex could not be started.')
     )
   })
-  child.on('close', () => exited(new Error('Codex stopped before it answered.')))
+  child.on('close', () => exited(new CodexNoAnswerError('Codex stopped before it answered.')))
   options.signal?.addEventListener('abort', close, { once: true })
 
   try {

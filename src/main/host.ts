@@ -561,7 +561,14 @@ export function createHostRuntime(options: {
       return response.type === 'chat.limits' ? response.windows : []
     },
     sendChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' }),
-    steerChat: (chat) => requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }),
+    steerChat: (chat) =>
+      requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }).catch((error: unknown) => {
+        if (error instanceof Error && error.message === HOST_EXITED) {
+          // The agent could have the message by then.
+          return { ok: false, error: HOST_EXITED, unknown: true }
+        }
+        throw error
+      }),
     controlChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.control' }),
     getChatCatalog: async (root) => {
       const response = await request({ id: randomUUID(), type: 'chat.catalog', root })

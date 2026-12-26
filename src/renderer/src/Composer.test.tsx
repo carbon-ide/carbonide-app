@@ -425,6 +425,56 @@ describe('follow-ups', () => {
     expect(lines()).toEqual(['Work', 'The agent is busy. The message was queued.'])
   })
 
+  const UNKNOWN = 'It is not known if the agent got this message.'
+
+  it.each([
+    ['the host says so', async () => ({ ok: false as const, error: 'No answer.', unknown: true as const })],
+    ['the host does not answer', () => Promise.reject(new Error('Gone.'))]
+  ])('sends a steered message again only when the user asks, when %s', async (_case, answer) => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    api.steer.mockImplementationOnce(answer)
+    await user.type(message(), 'Use tabs{Control>}{Enter}{/Control}')
+    await waitFor(() => expect(lines()).toEqual(['Work', 'Use tabs', UNKNOWN]))
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+
+    await user.click(button('Send again'))
+    expect(api.steer).toHaveBeenCalledTimes(2)
+    const [first, second] = api.steer.mock.calls.map(([request]) => request)
+    expect(second).toMatchObject({ prompt: 'Use tabs' })
+    expect(second?.messageId).not.toBe(first?.messageId)
+    expect(lines()).toEqual(['Work', 'Use tabs', UNKNOWN, 'Use tabs'])
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+    end()
+    expect(api.send).toHaveBeenCalledOnce()
+  })
+
+  it('takes a message that was sent now out of the queue when nothing is known about it', async () => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    await user.type(message(), 'Now{Enter}')
+    api.steer.mockResolvedValueOnce({ ok: false, error: 'No answer.', unknown: true })
+    await user.click(button('Send now'))
+    await waitFor(() => expect(lines()).toEqual(['Work', 'Now', UNKNOWN]))
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+    end()
+    expect(api.send).toHaveBeenCalledOnce()
+    await user.click(button('Send again'))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Now' })
+  })
+
+  it('marks a message that the agent never confirmed, also when it was taken at first', async () => {
+    const { api, user, begin, emit, end } = setup()
+    await begin()
+    await user.type(message(), 'Use tabs{Control>}{Enter}{/Control}')
+    const messageId = api.steer.mock.lastCall?.[0].messageId
+    emit({ type: 'warning', message: 'Not known.', messageId, unknown: true })
+    end('cancelled')
+    expect(lines()).toEqual(['Work', 'Use tabs', UNKNOWN, 'Stopped.'])
+    expect(button('Send again')).toBeEnabled()
+  })
+
   it('queues messages in order while the agent compacts, also when follow-ups steer', async () => {
     const { api, user, begin, end, nameTurn } = setup({
       settings: { followUp: 'steer' },

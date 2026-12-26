@@ -100,6 +100,8 @@ export type ChatSteerRequest = ChatMessage & {
   chatId: string
   /** The turn that the message was written for, from `chat.turn`. The host refuses it when another one runs by then. */
   turnId: string
+  /** A new UUID for each try. A later warning names the message by it. */
+  messageId?: string
 }
 
 export type ChatControl =
@@ -120,7 +122,8 @@ export type ChatAnswerRequest = {
   | { answer: string; files?: string[] }
 )
 
-export type ChatResult = { ok: true } | { ok: false; error: string }
+/** `unknown` means that a steered message went out but no answer came, so the agent may have it. */
+export type ChatResult = { ok: true } | { ok: false; error: string; unknown?: true }
 
 /** The agent of a chat, or the one its first turn would use. */
 export type ChatAgent = {
@@ -290,6 +293,8 @@ export function isSentAsImage({ kind, path }: ChatAttachment): boolean {
   return kind === 'image' && SENT_AS_IMAGE.test(path)
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -360,7 +365,12 @@ export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
     return false
   }
   const request = value as ChatSteerRequest
-  return isChatId(request.chatId) && isNonEmptyString(request.turnId) && isChatMessage(request)
+  return (
+    isChatId(request.chatId) &&
+    isNonEmptyString(request.turnId) &&
+    (request.messageId === undefined || (typeof request.messageId === 'string' && UUID.test(request.messageId))) &&
+    isChatMessage(request)
+  )
 }
 
 export function isChatControlRequest(value: unknown): value is ChatControlRequest {

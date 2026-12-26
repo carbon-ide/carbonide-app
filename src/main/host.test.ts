@@ -111,6 +111,20 @@ describe('createHostRuntime', () => {
     ])
   })
 
+  it('does not know if the agent got a message when the host exits before it answers', async () => {
+    const child = new FakeChild()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never })
+    })
+    const message = { chatId: 'chat-1', turnId: 'turn-1', prompt: 'Use tabs' }
+    await expect(runtime.steerChat(message)).rejects.toThrow('not running')
+    runtime.start()
+    const steering = runtime.steerChat(message)
+    child.emit('exit', 1)
+    await expect(steering).resolves.toMatchObject({ ok: false, unknown: true })
+  })
+
   it('fails to read the catalog when the host refuses it', async () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({

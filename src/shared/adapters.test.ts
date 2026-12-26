@@ -67,6 +67,9 @@ describe('adapter shared types', () => {
     expect(isAdapterEvent(unsent)).toBe(true)
     expect(isAdapterEvent({ ...unsent, unsent: 1 })).toBe(false)
     expect(isAdapterEvent({ ...unsent, messageId: '' })).toBe(false)
+    const unknown = { type: 'warning', sessionId: 's1', message: 'Not known.', messageId: 'p1', unknown: true }
+    expect(isAdapterEvent(unknown)).toBe(true)
+    expect(isAdapterEvent({ ...unknown, messageId: undefined })).toBe(false)
   })
 
   it('checks the optional parts of a start request', () => {

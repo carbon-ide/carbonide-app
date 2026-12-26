@@ -239,6 +239,27 @@ describe('createCodexAdapter sessions', () => {
     expect(codex.events.filter((event) => event.type === 'warning')).toHaveLength(1)
   })
 
+  it('waits for the answer to a reply when the turn ends first, and warns of nothing when Codex took it', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'finish')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.events.some((event) => event.type === 'warning')).toBe(false)
+  })
+
+  it('ends after a moment without an answer to a reply, and says that nothing is known about it', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'no answer')
+    await codex.waitFor('session.ended')
+    expect(codex.events.slice(-2)).toEqual([
+      { type: 'warning', sessionId, message: expect.any(String), messageId: requestId, unknown: true },
+      expect.objectContaining({ type: 'session.ended', reason: 'completed' })
+    ])
+  })
+
   it('names the subagent whose thread asks', async () => {
     const codex = setup()
     const sessionId = await codex.start('child asks')
@@ -532,6 +553,33 @@ describe('createCodexAdapter capabilities', () => {
     await codex.until(() => codex.text().includes('steered:Use tabs:true'))
     codex.host.cancel(sessionId)
     await codex.waitFor('session.ended')
+  })
+
+  it.each([
+    ['no answer', 'completed'],
+    ['crash', 'error']
+  ])('does not know if Codex took a message when the session ends first: %s', async (text, reason) => {
+    const codex = setup()
+    const sessionId = await codex.start('hold')
+    await expect(codex.host.steer(sessionId, text, [])).resolves.toMatchObject({ ok: false, unknown: true })
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason })
+  })
+
+  it('says that Codex refused a message, also when the turn ends with the refusal', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('hold')
+    await expect(codex.host.steer(sessionId, 'too late', [])).resolves.toEqual({ ok: false, error: 'No active turn' })
+    await codex.waitFor('session.ended')
+  })
+
+  it('ends as stopped when the user stops it while it waits for the answer to a message', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('hold')
+    const steering = codex.host.steer(sessionId, 'no answer', [])
+    await codex.until(() => codex.text().includes('steered:no answer'))
+    codex.host.cancel(sessionId)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(steering).resolves.toMatchObject({ ok: false, unknown: true })
   })
 
   it('keeps the session open while Codex works on a goal', async () => {

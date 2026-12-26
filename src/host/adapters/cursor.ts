@@ -575,6 +575,19 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
   }
 }
 
+/**
+ * The errors by which Cursor says no, before or after it asked its server. Any other one, such as a lost connection, can
+ * come after the message went out.
+ */
+const STEER_REFUSALS = new Set([
+  'ConfigurationError',
+  'UnsupportedRunOperationError',
+  'FeatureUnavailableError',
+  'AuthenticationError',
+  'RateLimitError',
+  'AgentBusyError'
+])
+
 async function steer(turn: Turn, text: string, attachments: AdapterAttachment[]): Promise<SteerResult> {
   if (attachments.length > 0) {
     return { ok: false, error: 'Cursor takes only text while it runs. Send the attachments with a new message.' }
@@ -591,6 +604,7 @@ async function steer(turn: Turn, text: string, attachments: AdapterAttachment[])
       ? { ok: false, error: 'The run ended before it took the message. Send it as a new message.' }
       : { ok: true }
   } catch (error) {
-    return { ok: false, error: errorText(error) }
+    const isRefusal = error instanceof Error && STEER_REFUSALS.has(error.name)
+    return { ok: false, error: errorText(error), ...(isRefusal ? {} : { unknown: true }) }
   }
 }

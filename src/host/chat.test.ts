@@ -1150,6 +1150,31 @@ describe('switching the model of a thread', () => {
     expect(prompt.match(/Use pnpm/g)).toHaveLength(1)
   })
 
+  it('hands over a steered message without an answer, but not one that the agent refused', async () => {
+    const claude = vendor('claude', 'ready', forever)
+    const { start } = claude
+    claude.capabilities = () => ({ ...FAKE_CAPABILITIES, steer: true })
+    claude.start = async (context) => ({
+      ...(await start(context)),
+      steer: async (text) => ({ ok: false, error: 'No.', ...(text === 'Use tabs' ? { unknown: true } : {}) })
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor, chatEvents } = await openChat([claude, codex])
+    await send('Build the page', { provider: 'claude' })
+    const turnId = await until(() => chatEvents.map(({ event }) => event).find((event) => event.type === 'chat.turn')?.turnId)
+    const steer = (prompt: string) => chat({ type: 'chat.steer', chatId: CHAT, turnId, prompt })
+    await expect(steer('Use tabs')).resolves.toEqual({ ok: false, error: 'No.', unknown: true })
+    await expect(steer('Use spaces')).resolves.toEqual({ ok: false, error: 'No.' })
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt
+    expect(prompt).toContain('Use tabs')
+    expect(prompt).not.toContain('Use spaces')
+  })
+
   it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
     const claude = reporting('claude', 1000)
     let turn = 0

@@ -1010,6 +1010,28 @@ describe('createClaudeAdapter', () => {
     expect(turns[0]?.prompts[1]).toMatchObject({ priority: 'next', message: { content: 'Use tabs' } })
   })
 
+  it.each([true, false])('says at the end if nothing shows that Claude got a message (replayed: %s)', async (replayed) => {
+    const messageId = '7d2f3c8a-91be-4c55-a0de-5f1f6f0b1c11'
+    const { host, turns, events, waitFor, start } = setup({
+      script: async (turn) => {
+        const first = await turn.nextPrompt()
+        const steered = await turn.nextPrompt()
+        if (replayed) {
+          turn.send({ ...steered, isReplay: true })
+        }
+        turn.result({ user_message_uuids: [first.uuid], is_error: true, result: 'Overloaded' })
+      }
+    })
+    const sessionId = await start()
+    expect(await host.steer(sessionId, 'Use tabs', [], messageId)).toEqual({ ok: true })
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'error', error: 'Overloaded' })
+    expect(turns[0]?.prompts[1]?.uuid).toBe(messageId)
+    expect(events.filter((event) => event.type === 'warning')).toEqual(
+      replayed ? [] : [{ type: 'warning', sessionId, message: expect.any(String), messageId, unknown: true }]
+    )
+    expect(events.at(-1)?.type).toBe('session.ended')
+  })
+
   it('reads an attached image by its path and names an attached file for Claude to open', async () => {
     const { turns, waitFor, start } = setup({ script: (turn) => turn.result() })
     const cwd = worktree()

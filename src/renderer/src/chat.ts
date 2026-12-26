@@ -29,6 +29,7 @@ import {
   giveBack,
   isSending,
   markSending,
+  markUnknown,
   markUrgent,
   queueRefused,
   refuseTurn,
@@ -134,6 +135,8 @@ export type Chat = {
   /** What the user must know about the mode in which the agent of this draft would run, or null. */
   cautionFor: (draft: Draft) => string | null
   sendNow: (id: string) => void
+  /** Sends a message of the transcript again, for which it is not known if the agent got it. */
+  resend: (item: ChatText) => void
   editQueued: (id: string | null) => void
   saveQueued: (id: string, text: string) => void
   removeQueued: (id: string) => void
@@ -519,11 +522,15 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     async (
       id: string,
       work: Promise<ChatResult>,
-      refused: (state: ChatState, error: string) => ChatState,
+      refused: (state: ChatState, error: string, unknown: boolean) => ChatState,
       accepted: (state: ChatState) => ChatState = (state) => state
     ): Promise<boolean> => {
-      const result = await work.catch((): ChatResult => ({ ok: false, error: 'The host did not answer.' }))
-      updateState(id, (current) => (result.ok ? accepted(current) : refused(current, result.error)))
+      const result = await work.catch(
+        (): ChatResult => ({ ok: false, error: 'The host did not answer.', unknown: true })
+      )
+      updateState(id, (current) =>
+        result.ok ? accepted(current) : refused(current, result.error, result.unknown === true)
+      )
       return result.ok
     },
     [updateState]
@@ -547,7 +554,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         const result = await send(toMessage(draft, catalog.skills))
         const notes = leftOutNotes(draft.text, catalog)
         // A message that was refused gets its notes with its next try.
-        if (result.ok && notes.length > 0) {
+        if ((result.ok || result.unknown) && notes.length > 0) {
           updateState(id, (current) => withNotesAfter(current, item, notes))
         }
         return result
@@ -663,7 +670,9 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       }
       const { draft } = entry
       const { refused } = choiceOf(thread, draft, pick.current)
-      const item = sentItem(draft, refused)
+      // Each try has an id of its own, because an agent can ignore an id that it had before.
+      const messageId = crypto.randomUUID()
+      const item: ChatText = { ...sentItem(draft, refused), messageId }
       const unused: ChatItem | null = refused ? { kind: 'note', text: refused } : null
       const queued = queue.includes(entry)
       updateState(id, (current) => ({
@@ -672,11 +681,16 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         split: true
       }))
       // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
-      const sending = deliver(id, draft, item, (message) => api.steer({ chatId: id, turnId, ...message }))
+      const sending = deliver(id, draft, item, (message) => api.steer({ chatId: id, turnId, messageId, ...message }))
       void request(
         id,
         sending,
-        (latest, error) => {
+        (latest, error, unknown) => {
+          if (unknown) {
+            // The agent may have it, so only the user can send it again.
+            const left = taken(latest, item, entry.id)
+            return markUnknown(left, messageId) ?? left
+          }
           // The message did not join, so the note about its model comes with its next try.
           const current = { ...latest, items: latest.items.filter((other) => other !== unused) }
           const refusedBy = { ...current.refusedBy, [entry.id]: turnId }
@@ -747,6 +761,21 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     [updateThread]
   )
 
+  /** Starts a turn, or gives the message to the one that runs. What that one cannot take waits in the queue. */
+  const dispatch = useCallback(
+    (thread: ChatThread, draft: Draft, followUp: FollowUp) => {
+      const entry = { id: crypto.randomUUID(), draft }
+      if (thread.state.status === 'idle') {
+        start(thread, draft)
+      } else if (followUp === 'steer' && takesSteer(thread, draft, pick.current)) {
+        steer(thread, entry)
+      } else {
+        updateState(thread.id, (current) => ({ ...current, queue: [...current.queue, entry] }))
+      }
+    },
+    [start, steer, updateState]
+  )
+
   const sendToEach = useCallback(
     (draft: Draft, followUp: FollowUp, others: ModelChoice[]) => {
       const { rail, mode } = latest.current
@@ -763,21 +792,32 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       if (added.length > 0) {
         setRail((rail) => railOf([...rail.threads, ...added.map((entry) => entry.thread)], rail.active.id))
       }
-      const entry = { id: crypto.randomUUID(), draft: cited }
-      if (idle) {
-        start(thread, cited)
-      } else if (followUp === 'steer' && takesSteer(thread, cited, pick.current)) {
-        steer(thread, entry)
-      } else {
-        updateState(id, (current) => ({ ...current, queue: [...current.queue, entry] }))
-      }
+      dispatch(thread, cited, followUp)
       setCitations(id, () => [])
       for (const { choice, thread } of added) {
         // A model that the message names is for the thread on screen only.
         start(thread, withoutModel(cited), { exact: choice })
       }
     },
-    [setCitations, start, steer, updateState]
+    [dispatch, setCitations, start]
+  )
+
+  const resend = useCallback(
+    (item: ChatText) => {
+      const { rail, mode } = latest.current
+      const thread = rail.active
+      const { status, items } = thread.state
+      if ((status === 'idle' && !mode) || item.delivery !== 'unknown' || !items.includes(item)) {
+        return
+      }
+      updateState(thread.id, (current) => ({
+        ...current,
+        items: current.items.map((other) => (other === item ? { ...item, delivery: 'resent' } : other))
+      }))
+      const { text, files = [], chips = [] } = item
+      dispatch(thread, { text, files, chips }, 'steer')
+    },
+    [dispatch, updateState]
   )
 
   const removeQueued = useCallback(
@@ -890,7 +930,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
           if (!feedback) {
             return done
           }
-          const item: ChatItem = { kind: 'user', text: feedback }
+          const item: ChatItem = { kind: 'user', text: feedback, messageId: requestId }
           return withNotesAfter(withItem(done, item), item, notes)
         }
       )
@@ -1123,6 +1163,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       const { taker } = recipientOf(active, draft, target, pick.current)
       return taker && modeCaution(taker, effectiveMode(active.chosenMode ?? defaultMode, taker))
     },
+    resend,
     sendNow,
     editQueued,
     saveQueued,

@@ -53,7 +53,8 @@ export class UsageLimitError extends Error {
   }
 }
 
-export type SteerResult = { ok: true } | { ok: false; error: string }
+/** The agent took the message or refused it. `unknown` means that the message went out but no answer came. */
+export type SteerResult = { ok: true } | { ok: false; error: string; unknown?: true }
 
 export type AdapterSessionHandle = {
   sessionId: string
@@ -61,7 +62,11 @@ export type AdapterSessionHandle = {
   /** `feedback` is what the user wrote with a denial. It goes to the agent that asked. */
   answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => void
   answerQuestion: (requestId: string, answer: string) => void
-  steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
+  /**
+   * An adapter that answers before the agent took the message sends a warning with `unknown` and `messageId` when the
+   * session ends without a sign that it did.
+   */
+  steer?: (text: string, attachments: AdapterAttachment[], messageId?: string) => Promise<SteerResult>
   setGoal?: (objective: string | null, paused?: boolean) => Promise<void>
   cancel: () => void
 }

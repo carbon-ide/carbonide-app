@@ -3,6 +3,7 @@
 // The text of a turn picks what it does.
 // A thread is saved once a user message is recorded. The turn 'unsaved' is answered but records nothing.
 // The turn 'refused' is answered with an error.
+// The text of a steered message can end the turn. 'finish' is answered after that, and 'no answer' never.
 // FAKE_CODEX_LOSE_ROLLBACK never answers the first rollback. The process
 //   'before' or 'after': exits before or after it applies the rollback.
 //   'late': keeps running, and applies the rollback shortly after its input closes.
@@ -293,8 +294,9 @@ const methods = {
   'turn/steer': ({ input, expectedTurnId }) => {
     const turnId = activeTurn
     say(`steered:${input[0].text}:${expectedTurnId === activeTurn}`)
-    if (input[0].text === 'finish') endTurn()
-    return { turnId }
+    if (input[0].text === 'crash') process.exit(3)
+    if (input[0].text === 'finish' || input[0].text === 'no answer') endTurn()
+    return input[0].text === 'no answer' ? NO_REPLY : { turnId }
   },
   'turn/interrupt': () => {
     setTimeout(async () => {
