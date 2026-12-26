@@ -15,7 +15,8 @@ export function isSkillPath(path: string): boolean {
 export type SkillFileChange = {
   /** Below the project root. For a linked `AGENTS.md` this is the file it leads to. */
   path: string
-  action: 'create' | 'append' | 'replace'
+  /** `replace` is for Carbonide's own older text, and `overwrite` for a file that may not be Carbonide's. */
+  action: 'create' | 'append' | 'replace' | 'overwrite'
   /** Exactly what is written. For `AGENTS.md` this is only the marked block. */
   text: string
 }

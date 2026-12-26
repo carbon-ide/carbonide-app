@@ -66,6 +66,16 @@ describe('SkillsDialog', () => {
     expect(api.add).not.toHaveBeenCalled()
   })
 
+  it('does not call a script that came with the project an older Carbonide text', async () => {
+    const script = { path: '.carbon/skills/update/scripts/briefs.mjs', action: 'overwrite' as const, text: 'The script' }
+    api.check.mockResolvedValue({ ...MISSING, changes: [script, ...MISSING.changes] })
+    render(<Window root={ROOT} />)
+    const dialog = await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })
+    expect(dialog).toHaveTextContent(`${script.path} replaces a different file that is already there`)
+    expect(within(dialog).getByText('The script')).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('older Carbonide text')
+  })
+
   it('adds the files it showed after a yes', async () => {
     render(<Window root={ROOT} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))

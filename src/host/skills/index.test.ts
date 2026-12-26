@@ -326,6 +326,41 @@ describe('versions', () => {
     expect(state).toMatchObject({ offer: 'update', changes: [{ path: SCRIPT }, { path: UPDATE }] })
   })
 
+  it.each<[string, string[]]>([
+    ['alone', []],
+    ['next to the other files', [INITIALIZE, RULE_FILE]]
+  ])('lists a different script without the update skill, %s, and never removes it', async (_name, others) => {
+    const root = project({ [SCRIPT]: '// other script\n' })
+    for (const { path, text } of OWNED_FILES.filter(({ path }) => others.includes(path))) {
+      put(root, path, text)
+    }
+    const before = tree(root)
+    const state = await checkSkills(root)
+    const text = OWNED_FILES.find(({ path }) => path === SCRIPT)?.text ?? ''
+    expect(state).toMatchObject({ offer: 'add', present: others })
+    expect(state.changes[0]).toEqual({ path: SCRIPT, action: 'overwrite', text })
+    const seen = state.changes.map(({ path }) => path).filter((path) => path !== SCRIPT)
+    expect(addSkills(root, seen)).toMatchObject({ ok: false, changed: [] })
+    expect(tree(root)).toEqual(before)
+
+    expect(await add(root)).toMatchObject({ ok: true })
+    expect(readFileSync(join(root, SCRIPT), 'utf8')).toBe(text)
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [], present: ALL })
+
+    put(root, SCRIPT, '// other script\n')
+    rmSync(join(root, UPDATE))
+    expect(removeSkills(root).ok).toBe(true)
+    expect(read(root, SCRIPT)).toBe('// other script\n')
+  })
+
+  it('knows its own script without the update skill, also with Windows line endings', async () => {
+    const text = OWNED_FILES.find(({ path }) => path === SCRIPT)?.text ?? ''
+    const root = project({ [SCRIPT]: text.replaceAll('\n', '\r\n') })
+    const state = await checkSkills(root)
+    expect(state.present).toEqual([SCRIPT])
+    expect(state.changes.map(({ path }) => path)).toEqual(ALL.filter((path) => path !== SCRIPT))
+  })
+
   it('never replaces newer files, or adds older ones next to them', async () => {
     const root = project()
     putVersion(root, SKILLS_VERSION + 1)

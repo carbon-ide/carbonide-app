@@ -9,7 +9,8 @@ const ABOUT =
 const ACTIONS: Record<SkillFileChange['action'], string> = {
   create: 'new file',
   append: 'adds this at the end',
-  replace: 'replaces the older Carbonide text'
+  replace: 'replaces the older Carbonide text',
+  overwrite: 'replaces a different file that is already there'
 }
 
 export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boolean }): ReactElement | null {

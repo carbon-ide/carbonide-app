@@ -5,7 +5,7 @@ import { SKILL_PATHS } from '../../shared/skills'
 
 export const AGENTS_FILE = 'AGENTS.md'
 export const RULE_FILE = SKILL_PATHS.rule
-const UPDATE_SKILL = SKILL_PATHS.update
+export const UPDATE_SKILL = SKILL_PATHS.update
 const INITIALIZE_SKILL = SKILL_PATHS.initialize
 const SCRIPT_FILE = SKILL_PATHS.script
 
@@ -42,7 +42,7 @@ export const OWNED_FILES: readonly OwnedFile[] = [
   { path: RULE_FILE, text: `${POINTER_BLOCK}\n`, versionOf: ruleVersion }
 ]
 
-function plainEndings(text: string): string {
+export function plainEndings(text: string): string {
   return text.replaceAll('\r\n', '\n')
 }
 

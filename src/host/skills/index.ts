@@ -25,8 +25,10 @@ import {
   POINTER_BLOCK,
   RULE_FILE,
   SKILLS_VERSION,
+  UPDATE_SKILL,
   addBlock,
   findBlock,
+  plainEndings,
   removeBlock,
   type OwnedFile
 } from './content'
@@ -47,7 +49,15 @@ type Agents = {
   locked: string | null
 }
 
-type Owned = { file: OwnedFile; found: 'missing' | 'present' | 'refused'; version: number | null; error: string }
+type Owned = {
+  file: OwnedFile
+  /** `unknown` is a script with another text, and no update skill next to it that tells its version. */
+  found: 'missing' | 'present' | 'unknown' | 'refused'
+  /** What is in the file, or null when it is missing or refused. */
+  text: string | null
+  version: number | null
+  error: string
+}
 
 type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & { agents: Agents }
 
@@ -116,7 +126,7 @@ function inspect(root: string): Inspection {
   const block = findBlock(agents.text ?? '')
   const damaged = block.status === 'damaged' ? 'its Carbonide markers are damaged, so delete what is left of them first' : null
   const agentsLocked = agents.locked ?? damaged
-  const owned = OWNED_FILES.map((file) => readOwned(root, file))
+  const owned = readAllOwned(root)
   const present = owned.filter(({ found }) => found === 'present').map(({ file }) => file.path)
   if (block.status === 'found' && !agents.locked) {
     present.push(agents.path)
@@ -171,6 +181,9 @@ function ownedChanges(owned: readonly Owned[]): SkillFileChange[] {
     if (found === 'missing') {
       return [{ path: file.path, action: 'create', text: file.text }]
     }
+    if (found === 'unknown') {
+      return [{ path: file.path, action: 'overwrite', text: file.text }]
+    }
     const older = file.versionOf ? isOlder(version) : skillIsOlder
     return found === 'present' && older ? [{ path: file.path, action: 'replace', text: file.text }] : []
   })
@@ -180,8 +193,21 @@ function isOlder(version: number | null): boolean {
   return version !== null && version < SKILLS_VERSION
 }
 
+function readAllOwned(root: string): Owned[] {
+  const all = OWNED_FILES.map((file) => readOwned(root, file))
+  if (!all.some(({ file, found }) => file.path === UPDATE_SKILL && found === 'missing')) {
+    return all
+  }
+  // Without the skill, only its text tells whether the script is Carbonide's own.
+  return all.map((owned): Owned => {
+    const { file, text } = owned
+    const differs = !file.versionOf && text !== null && plainEndings(text) !== file.text
+    return differs ? { ...owned, found: 'unknown' } : owned
+  })
+}
+
 function readOwned(root: string, file: OwnedFile): Owned {
-  const refused = (error: string): Owned => ({ file, found: 'refused', version: null, error })
+  const refused = (error: string): Owned => ({ file, found: 'refused', text: null, version: null, error })
   const folder = checkFolders(root, dirname(file.path).split('/'))
   if (folder.status === 'refused') {
     return refused(`${folder.path} ${folder.error}`)
@@ -191,8 +217,8 @@ function readOwned(root: string, file: OwnedFile): Owned {
     return refused(`it ${read.error}`)
   }
   return read.text === null
-    ? { file, found: 'missing', version: null, error: '' }
-    : { file, found: 'present', version: file.versionOf?.(read.text) ?? null, error: '' }
+    ? { file, found: 'missing', text: null, version: null, error: '' }
+    : { file, found: 'present', text: read.text, version: file.versionOf?.(read.text) ?? null, error: '' }
 }
 
 function readAgents(root: string): Agents {
