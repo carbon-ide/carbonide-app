@@ -119,7 +119,10 @@ type NotificationParams = {
  */
 type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; stopping: boolean }
 
-type StoredThread = { threadId: string; planned: boolean; unconfirmedRewind?: UnconfirmedRewind }
+/** `skills` is what the thread was told about Carbonide's skills, in a turn that Codex took. */
+type StoredThread = { threadId: string; planned: boolean; skills: string; unconfirmedRewind?: UnconfirmedRewind }
+
+const SKILLS_REMOVED = 'The project skills that were named earlier in this conversation were removed. Do not use them.'
 
 /** A late rewind drops the newest turns, so nothing may open the thread until the old process is gone. */
 function refuseWhileStopping(stored: StoredThread): void {
@@ -564,16 +567,17 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       opened ??= await connection.request<ThreadOpened>('thread/start', overrides)
       threadId = opened.thread.id
-      const skills = context.instructions.filter(isSkillPointer)
-      if ((!earlier || context.reloaded) && skills.length > 0) {
+      const pointers = context.instructions.filter(isSkillPointer)
+      const skills = pointers.length > 0 ? ['Project skills:', ...pointers.map(({ text }) => text)].join('\n\n') : ''
+      const told = earlier?.skills ?? ''
+      if (skills !== told || (context.reloaded && skills)) {
         // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this until they change.
-        const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
-        input.push({ type: 'text', text, text_elements: [] })
+        input.push({ type: 'text', text: skills || SKILLS_REMOVED, text_elements: [] })
       }
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
       const collaboration = planned || earlier?.planned
-      threads.set(sessionId, { ...earlier, threadId, planned: planned || (earlier?.planned ?? false) })
+      threads.set(sessionId, { ...earlier, threadId, planned: planned || (earlier?.planned ?? false), skills: told })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -609,7 +613,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             }
           : {})
       })
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, { threadId, planned, skills })
       starting = false
       if (!ended && !finishedTurns.has(startedTurn.turn.id)) {
         activeTurn = startedTurn.turn.id
@@ -657,7 +661,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     stored: StoredThread,
     turns: number
   ): Promise<void> {
-    const { threadId, planned, unconfirmedRewind: earlier } = stored
+    const { unconfirmedRewind: earlier, ...confirmed } = stored
+    const { threadId } = confirmed
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,
       includeTurns: true
@@ -667,7 +672,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list the turns, so the earlier rewind could not be checked.')
     }
     if (earlier && !turnIds.includes(earlier.firstDropped)) {
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, confirmed)
       if (earlier.turns === turns && earlier.kept === turnIds.length) {
         return
       }
@@ -679,7 +684,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list any turns to rewind.')
     }
     const unconfirmedRewind: UnconfirmedRewind = { turns, firstDropped, kept, stopping: false }
-    threads.set(sessionId, { threadId, planned, unconfirmedRewind })
+    threads.set(sessionId, { ...confirmed, unconfirmedRewind })
     try {
       await connection.request('thread/rollback', { threadId, numTurns: turns })
     } catch (error) {
@@ -700,7 +705,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         'Codex did not confirm the rewind. Send the same rewind again to finish it. It will not drop more turns.'
       )
     }
-    threads.set(sessionId, { threadId, planned })
+    threads.set(sessionId, confirmed)
   }
 
   async function control(context: AdapterControlContext, action: AdapterControl): Promise<void> {

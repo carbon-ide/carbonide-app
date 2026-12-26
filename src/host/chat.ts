@@ -42,7 +42,7 @@ export type ChatHostOptions = {
 
 type Agent = { provider: AdapterProvider; permissionMode: PermissionMode; takesImages: boolean }
 
-/** What the skills, plugins, and MCP servers looked like when the last turn started. */
+/** What the skills, plugins, and MCP servers looked like for the last turn that the agent took. */
 type Setup = { agent: string; project: string }
 
 type Chat = {
@@ -69,7 +69,13 @@ type Turn = {
   began: boolean
 }
 
-type Started = { sessionId: string; runId: string; resuming: boolean; starting: ReturnType<SessionHost['start']> }
+type Started = {
+  sessionId: string
+  runId: string
+  resuming: boolean
+  setup: Setup
+  starting: ReturnType<SessionHost['start']>
+}
 
 /**
  * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
@@ -97,7 +103,7 @@ const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
 const NEW_SESSION =
   'The edits of the earlier turns were accepted or discarded, so the agent starts again without the earlier messages.'
-const RELOADED = 'Skills, plugins, or MCP servers changed, so the agent was restarted with them. It keeps the conversation.'
+const RELOADED = 'Skills, plugins, or MCP servers changed, so the agent restarts with them. It keeps the conversation.'
 const PROJECT_SETUP_CHANGED =
   "The project's skills, plugins, or MCP servers changed. The agent works in its own copy of the project, so it gets them after you accept or discard its edits, or in a new chat."
 const NO_TURN = 'No turn is running.'
@@ -219,7 +225,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: text } })
     const setup: Setup = { agent: `${folderSetup(run.cwd)} ${userSetup(home)}`, project: folderSetup(chat.root) }
     const reloaded = resuming && previous.setup.agent !== setup.agent
-    chat.session = { id: sessionId, runId: run.id, answered: resuming, setup }
+    // A resumed agent knows the new setup only once it took the turn. Until then, a retry has to tell it again.
+    chat.session = { id: sessionId, runId: run.id, answered: resuming, setup: resuming ? previous.setup : setup }
     if (previous?.answered && !run.reused) {
       warn(NEW_SESSION)
     } else if (reloaded) {
@@ -232,7 +239,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const starting = resuming
       ? sessions.resume({ ...message, sessionId, reloaded })
       : sessions.start({ ...message, provider, permissionMode, cwd: run.cwd }, sessionId)
-    return { ok: true, sessionId, runId: run.id, resuming, starting }
+    return { ok: true, sessionId, runId: run.id, resuming, setup, starting }
   }
 
   /** Reads the edits of a turn that ended, so the user can accept or discard them. */
@@ -284,6 +291,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       // A session that was cancelled while it started may have nothing to resume.
       if (!turn.cancelled && chat.session?.id === started.sessionId) {
         chat.session.answered = true
+        chat.session.setup = started.setup
       }
       return { ok: true }
     }

@@ -2,6 +2,7 @@
 // FAKE_CODEX_LOG receives every client message, one JSON object per line, after a first line with the process cwd.
 // The text of a turn picks what it does.
 // A thread is saved once a user message is recorded. The turn 'unsaved' is answered but records nothing.
+// The turn 'refused' is answered with an error.
 // FAKE_CODEX_LOSE_ROLLBACK never answers the first rollback. The process
 //   'before' or 'after': exits before or after it applies the rollback.
 //   'late': keeps running, and applies the rollback shortly after its input closes.
@@ -294,7 +295,8 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
-  if (message.method === FAKE_CODEX_REJECT) {
+  const refused = message.method === 'turn/start' && message.params.input[0].text === 'refused'
+  if (refused || message.method === FAKE_CODEX_REJECT) {
     send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
     return
   }

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -127,6 +127,19 @@ describe('createCodexAdapter sessions', () => {
     await codex.host.resume({ sessionId, prompt: 'Again' })
     await codex.waitFor('session.ended', 1)
     expect(codex.params('turn/start', 1)?.input).toHaveLength(1)
+
+    // An attempt that fails before Codex takes the turn tells the thread nothing, so the next one says it again.
+    rmSync(join(codex.cwd, '.carbon'), { recursive: true })
+    await expect(codex.host.resume({ sessionId, prompt: 'refused' })).resolves.toMatchObject({ ok: false })
+    await codex.host.resume({ sessionId, prompt: 'Without' })
+    await codex.waitFor('session.ended', 3)
+    expect(codex.params('turn/start', 3)?.input).toEqual([
+      expect.objectContaining({ text: 'Without' }),
+      expect.objectContaining({ text: expect.stringContaining('were removed') })
+    ])
+    await codex.host.resume({ sessionId, prompt: 'Last' })
+    await codex.waitFor('session.ended', 4)
+    expect(codex.params('turn/start', 4)?.input).toHaveLength(1)
   })
 
   it('opens a new thread when the first turn was stopped before Codex saved its thread', async () => {

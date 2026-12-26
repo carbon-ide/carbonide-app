@@ -24,6 +24,9 @@ function agent(capabilities: Partial<AdapterCapabilities> = {}) {
   const setGoal = vi.fn(async () => undefined)
   const run = async (context: AdapterSessionContext) => {
     contexts.push(context)
+    if (context.prompt.startsWith('fail')) {
+      throw new Error('The vendor did not answer.')
+    }
     const end = (reason: 'completed' | 'cancelled'): void =>
       context.emit({ type: 'session.ended', sessionId: context.sessionId, reason })
     context.emit({ type: 'text', sessionId: context.sessionId, text: 'Hi' })
@@ -269,7 +272,7 @@ describe('skills and MCP servers that change', () => {
     await ended(3)
     expect(contexts[2]?.reloaded).toBe(true)
     expect(contexts[2]?.sessionId).toBe(contexts[0]?.sessionId)
-    expect(of('warning')[0]?.message).toContain('restarted')
+    expect(of('warning')[0]?.message).toContain('restarts')
 
     // A counter in the same file is not a change of the setup.
     writeFileSync(join(home, '.claude.json'), JSON.stringify({ numStartups: 5, mcpServers: { docs: { command: 'docs' } } }))
@@ -277,6 +280,21 @@ describe('skills and MCP servers that change', () => {
     await ended(4)
     expect(contexts[3]?.reloaded).toBe(false)
     expect(of('warning')).toHaveLength(1)
+  })
+
+  it('tells the agent again when it did not take the turn after the change', async () => {
+    const { adapter, contexts } = agent()
+    const { home, send, ended } = await open(adapter)
+    await send('One')
+    await ended(1)
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }))
+    await send('fail')
+    await ended(2)
+    await send('Two')
+    await ended(3)
+    await send('Three')
+    await ended(4)
+    expect(contexts.map((context) => context.reloaded)).toEqual([undefined, true, true, false])
   })
 
   it('says when a change in the project waits for the next run', async () => {
