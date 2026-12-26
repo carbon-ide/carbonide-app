@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { SkillFileChange, SkillPaste, SkillsResult, SkillsState } from '../../shared/skills'
 import { gitIgnoredPaths, gitLinkAsFile, type GitLink } from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
@@ -117,7 +117,7 @@ export function removeSkills(root: string, linkInGit: GitLink | null): SkillsRes
       if (rest !== null || (path === agents.path && agents.linked)) {
         replaceFile(root, path, Buffer.from(rest ?? '', 'latin1'))
       } else {
-        rmSync(join(root, path))
+        rmSync(insidePath(root, path))
         removeEmptyFolders(root, dirname(path))
       }
       changed.push(path)
@@ -260,7 +260,8 @@ function readAgents(root: string, linkInGit: GitLink | null): Agents {
       if (!target) {
         return locked('it is a link to a file outside the project', true)
       }
-      path = relative(realpathSync(root), target).replace(/\\/g, '/')
+      // Only Windows separates folders with a backslash. Elsewhere it belongs to the name of a file.
+      path = relative(realpathSync(root), target).replaceAll(sep, '/')
     }
   } catch (error) {
     if (!linked && isMissing(error)) {
@@ -304,9 +305,23 @@ function blockEnd(text: string | null): number {
 
 // Files
 
+/** The full path of a file that is written or removed. Throws when it leads out of the project, also through a link. */
+function insidePath(root: string, path: string): string {
+  const top = resolve(root)
+  const full = join(top, path)
+  let existing = full
+  while (!isThere(existing)) {
+    existing = dirname(existing)
+  }
+  if (existing !== top && !containedPath(top, existing)) {
+    throw new Error('it leads out of the project')
+  }
+  return full
+}
+
 /** Writes a new file next to the old one and swaps them, so a failed write leaves the old one or nothing. */
 function replaceFile(root: string, path: string, content: string | Buffer): void {
-  const full = join(root, path)
+  const full = insidePath(root, path)
   const temp = `${full}.${process.pid}.${randomUUID()}.tmp`
   const made: string[] = []
   try {

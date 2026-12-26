@@ -13,12 +13,14 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadProjectInstructions } from '../adapters/instructions'
+import { canCreateSymlink } from '../agent-runs.fixtures'
 import type { GitLink } from '../briefs/git'
 import { commitAll, git, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
@@ -443,6 +445,50 @@ it('edits the file that a link inside the project leads to, and keeps the link a
   expect(statSync(join(root, 'docs/agents.md')).mode & 0o777).toBe(0o640)
   expect(removeSkills(root).ok).toBe(true)
   expect(tree(root)).toEqual(before)
+})
+
+it.skipIf(process.platform === 'win32')('edits a linked file with a backslash in its name, and never one outside the project', async () => {
+  const outer = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-outer-')))
+  folders.push(outer)
+  const root = join(outer, 'app')
+  put(root, '..\\outside.md', '# Inside\n')
+  put(outer, 'outside.md', '# Outside\n')
+  symlinkSync('..\\outside.md', join(root, AGENTS))
+  const before = tree(outer)
+  expect((await checkSkills(root)).changes.at(-1)).toMatchObject({ path: '..\\outside.md' })
+  expect(await add(root)).toMatchObject({ ok: true })
+  expect(read(root, '..\\outside.md')).toBe(`# Inside\n\n${POINTER_BLOCK}\n`)
+  expect(read(outer, 'outside.md')).toBe('# Outside\n')
+  expect(removeSkills(root)).toMatchObject({ ok: true })
+  expect(tree(outer)).toEqual(before)
+})
+
+it.skipIf(!canCreateSymlink())('writes and removes nothing outside when a folder becomes a link during the work', async () => {
+  const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+  folders.push(outside)
+  put(outside, 'rules/carbonide-briefs.md', 'Outside\n')
+  const root = project()
+  const linkRules = (): void => {
+    let linked = false
+    disk.before = () => {
+      if (!linked) {
+        linked = true
+        rmSync(join(root, '.claude'), { recursive: true, force: true })
+        symlinkSync(outside, join(root, '.claude'), 'junction')
+      }
+    }
+  }
+  const before = await checkSkills(root)
+  linkRules()
+  const paths = before.changes.map(({ path }) => path)
+  const error = expect.stringContaining('it leads out of the project')
+  expect(addSkills(root, paths)).toEqual({ ok: false, changed: ALL.slice(0, 3), error })
+
+  unlinkSync(join(root, '.claude'))
+  expect(await add(root)).toEqual({ ok: true, changed: [RULE_FILE, AGENTS] })
+  linkRules()
+  expect(removeSkills(root)).toEqual({ ok: false, changed: [AGENTS], error })
+  expect(read(outside, 'rules/carbonide-briefs.md')).toBe('Outside\n')
 })
 
 it('does not follow a linked folder, and adds no pointer to a skill it cannot write', async () => {
