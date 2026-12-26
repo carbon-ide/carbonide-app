@@ -80,6 +80,8 @@ type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & {
   agents: Agents
   /** Why nothing may be added or removed. */
   refusal: string | null
+  /** Why nothing may be added, although what is there may be removed. */
+  addRefusal: string | null
 }
 
 const NEWER_PROJECT =
@@ -100,7 +102,7 @@ export async function checkSkills(root: string, linkInGit: GitLinkAnswer): Promi
     const nothing = { offer: 'none' as const, changes: [], paste: null, agentsLocked: null, removals: [] }
     return { root, folder, version: SKILLS_VERSION, ...nothing, notices: [GIT_UNREADABLE], gitError: GIT_UNREADABLE }
   }
-  const { agents, refusal, notices, ...state } = inspect(root, linkInGit)
+  const { agents, refusal, addRefusal, notices, ...state } = inspect(root, linkInGit)
   const paths = [...new Set([...state.removals, ...state.changes].map(({ path }) => path))]
   const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
   if (ignored.length > 0) {
@@ -119,10 +121,11 @@ export function addSkills(root: string, approved: readonly SkillApproval[], link
   if (linkInGit === 'unknown') {
     return { ok: false, changed: [], error: GIT_UNREADABLE }
   }
-  const { agents, changes, refusal } = inspect(root, linkInGit)
+  const { agents, changes, refusal, addRefusal } = inspect(root, linkInGit)
   const changed: string[] = []
-  if (refusal) {
-    return { ok: false, changed, error: refusal }
+  const refused = refusal ?? addRefusal
+  if (refused) {
+    return { ok: false, changed, error: refused }
   }
   if (!isApproved(changes, approved)) {
     return { ok: false, changed, error: 'The files changed in the meantime, so nothing was added. Look at them again.' }
@@ -193,6 +196,7 @@ function inspect(root: string, linkInGit: GitLink | null): Inspection {
     agents,
     agentsLocked,
     refusal: null,
+    addRefusal: null,
     removals,
     notices,
     paste: null,
@@ -227,6 +231,11 @@ function inspect(root: string, linkInGit: GitLink | null): Inspection {
   } else if (!upToDate && agentsLocked) {
     notices.push(`Carbonide leaves ${AGENTS_FILE} alone, because ${agentsLocked.reason}.`)
   } else if (!upToDate) {
+    if (addBlock(agents.text, POINTER_BLOCK).length > MAX_AGENTS_BYTES) {
+      // Carbonide could not read the file afterwards, so Remove would leave the block in it.
+      const addRefusal = `${agents.path} would be larger than 1 MiB with the text of Carbonide, and Carbonide could not read it again to remove that text. So nothing is added. Make the file smaller first.`
+      return { ...result, addRefusal, notices: [...notices, addRefusal] }
+    }
     const action = agents.text === null ? 'create' : 'edit'
     const older = block.status === 'found'
     changes.push({ path: agents.path, action, hash: hashOf(agents.text), older, text: POINTER_BLOCK })

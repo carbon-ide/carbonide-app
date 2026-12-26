@@ -611,6 +611,45 @@ describe('what keeps an agent from seeing the text', () => {
   })
 })
 
+describe('an AGENTS.md that is almost too large to read', () => {
+  const LIMIT = 1024 * 1024
+  const ADDED = `\n${POINTER_BLOCK}\n`.length
+
+  it('gets the block up to the limit, and it can be removed again', async () => {
+    const root = project({ [AGENTS]: `${'x'.repeat(LIMIT - ADDED - 1)}\n` })
+    const before = tree(root)
+    expect(await add(root)).toEqual({ ok: true, changed: ALL })
+    expect(statSync(join(root, AGENTS)).size).toBe(LIMIT)
+    expect(await remove(root)).toEqual({ ok: true, changed: REMOVED })
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('is refused by Add when the block would make it too large', async () => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    const { changes } = await checkSkills(root)
+    writeFileSync(join(root, AGENTS), `${'x'.repeat(LIMIT - ADDED)}\n`)
+    const before = tree(root)
+    const error = expect.stringContaining('AGENTS.md would be larger than 1 MiB')
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [], paste: null, notices: [error] })
+    for (const approved of [[], changes]) {
+      expect(skills.addSkills(root, approved, null)).toEqual({ ok: false, changed: [], error })
+    }
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('still lets Remove take out an older block that Add cannot replace', async () => {
+    const root = project()
+    const older = withVersion(POINTER_BLOCK, SKILLS_VERSION - 1).replace(/\n## [\s\S]*\n/, '\n')
+    const rest = LIMIT - older.length - 3
+    put(root, AGENTS, `${'x'.repeat(rest)}\n\n${older}\n`)
+    const error = expect.stringContaining('would be larger than 1 MiB')
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', removals: [{ path: AGENTS }], notices: [error] })
+    expect(await add(root)).toEqual({ ok: false, changed: [], error })
+    expect(await remove(root)).toEqual({ ok: true, changed: [AGENTS] })
+    expect(read(root, AGENTS)).toBe(`${'x'.repeat(rest)}\n`)
+  })
+})
+
 it('adds and removes nothing while git cannot be read, and works again once it answers', async () => {
   const root = project({ [AGENTS]: '# Mine\n' })
   const error = expect.stringContaining('could not read git')
