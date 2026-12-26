@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  PERMISSION_MODE_LABELS,
   VENDOR_PROVIDERS,
   type AdapterCapabilities,
   type AdapterEvent,
@@ -10,8 +11,12 @@ import {
   type PermissionMode
 } from '../shared/adapters'
 import {
-  chatPermissionMode,
+  MAX_ANSWER_FILES,
+  TOO_MANY_FILES,
+  allowsChat,
+  type ChatAgent,
   type ChatAgentEvent,
+  type ChatAgentResult,
   type ChatAnswerRequest,
   type ChatControlRequest,
   type ChatEvent,
@@ -34,6 +39,7 @@ import {
   type HistoryMessage
 } from './handoff'
 import { canonicalRoot } from './project-teardown'
+import { isSameFolder, type FolderIdentity } from './run-files'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
@@ -42,6 +48,8 @@ export type ChatHost = {
   control: (request: ChatControlRequest) => Promise<ChatResult>
   stop: (chatId: string) => ChatResult
   answer: (request: ChatAnswerRequest) => ChatResult
+  /** The agent of the chat, or the one its first turn would use. */
+  agent: (chatId: string) => Promise<ChatAgentResult>
   /** Handles an event of a chat's session. Returns false when no chat owns that session. */
   take: (event: AdapterEvent) => boolean
   /** Forgets the chats of every project but the open one and says so. Whatever their sessions still send is dropped. */
@@ -53,7 +61,6 @@ export type ChatHost = {
 export type ChatHostOptions = {
   sessions: SessionHost
   agentRuns: AgentRunHost
-  /** The open project, or null. */
   project: () => { root: string; canonicalRoot: string } | null
   /** Runs work in turn with project and run requests, so none of them changes a run halfway. */
   inProjectQueue: <T>(work: () => T) => Promise<T>
@@ -63,17 +70,25 @@ export type ChatHostOptions = {
   home?: string
 }
 
-type Agent = ModelChoice & { permissionMode: PermissionMode; capabilities: AdapterCapabilities }
+type ReadyAgent = ChatAgent & { capabilities: AdapterCapabilities }
+
+/** The vendor of a chat with the model that its last turn asked for. */
+type Agent = ReadyAgent & ModelChoice
 
 /** What the skills, plugins, and MCP servers looked like for the last turn that the agent took. */
 type Setup = { agent: string; project: string }
+
+type Question = Extract<AdapterEvent, { type: 'question' }>
 
 type Session = {
   id: string
   runId: string
   /** False until the agent started or did something. Before that a vendor may have nothing to resume. */
   answered: boolean
-  /** The session got the earlier messages as text, so one that replaces it before it answered needs them too. */
+  /**
+   * The session got the earlier messages or the original request as text, so one that replaces it before it answered
+   * needs them too.
+   */
   handedOff: boolean
   /** What its context window holds, when the vendor reports it. */
   usedTokens: number | null
@@ -84,6 +99,8 @@ type Chat = {
   id: string
   root: string
   canonicalRoot: string
+  /** The folder that the user saw at the first message. When it is null, no folder at the path is taken for it. */
+  folder: FolderIdentity | null
   agent: Agent | null
   session: Session | null
   /** The visible messages, for a session that has to go on without the earlier one. */
@@ -113,7 +130,9 @@ type Turn = {
   /** The message that the agent is writing. Null when its next text starts a new one. */
   reply: HistoryMessage | null
   /** The questions that the agent asked, by request id. */
-  questions: Map<string, Extract<AdapterEvent, { type: 'question' }>>
+  questions: Map<string, Question>
+  /** How many files the answers of each set of questions had so far. */
+  files: Map<string, number>
 }
 
 type Started = {
@@ -126,6 +145,9 @@ type Started = {
   previous: Pick<Chat, 'agent' | 'session'>
   starting: ReturnType<SessionHost['start']>
 }
+
+/** The agent asks before it acts, unless the user chose another mode. */
+const DEFAULT_MODE: PermissionMode = 'supervised'
 
 /** Events that arrive even when the agent has not answered. */
 const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
@@ -144,7 +166,7 @@ const PROVIDER_LABELS: Record<AdapterProvider, string> = {
   fake: 'The test agent'
 }
 
-const STOPPED ='The turn was stopped before the agent started.'
+const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
 const NEW_SESSION =
   'The edits of the earlier turns were accepted or discarded, so the agent starts again without the earlier messages.'
@@ -169,8 +191,29 @@ function visibleMessage({ prompt, context, attachments = [] }: ChatMessage): His
   }
 }
 
-function agentEvent({ provider, capabilities }: Agent): ChatAgentEvent {
-  return { type: 'chat.agent', provider, label: PROVIDER_LABELS[provider], capabilities }
+function agentEvent({ provider, label, capabilities }: Agent): ChatAgentEvent {
+  return { type: 'chat.agent', provider, label, capabilities }
+}
+
+/** What an answer adds to the visible messages. A later session has to know what the user decided. */
+function answerMessages(request: ChatAnswerRequest, question: Question | undefined): HistoryMessage[] {
+  if ('decision' in request) {
+    const feedback = request.feedback?.trim()
+    return feedback ? [{ role: 'user', text: feedback }] : []
+  }
+  if (!question) {
+    return []
+  }
+  const { answer, files = [] } = request
+  const attachments = files.map((path) => ({ kind: 'file' as const, path }))
+  // A secret answer is never passed on.
+  const text = question.secret
+    ? '[This answer is secret and was left out.]'
+    : answer || (files.length > 0 ? '' : '[No answer]')
+  return [
+    { role: 'agent', text: question.prompt },
+    { role: 'user', text, attachments }
+  ]
 }
 
 function modelKey({ provider, model = '' }: ModelChoice): string {
@@ -196,6 +239,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return windows.get(modelKey(agent)) ?? sessions.contextWindow(agent.provider, agent.model ?? null)
   }
 
+  /** Another folder was put at the path, so the chat and its permission mode do not belong to it. */
+  function isReplaced({ canonicalRoot: path, folder }: Chat): boolean {
+    return existsSync(path) && !isSameFolder(path, folder)
+  }
+
   /** Null when the request would replace a chat for a project that is not open. The chat stays, so it can be stopped. */
   function chatFor(request: ChatSendRequest): Chat | null {
     const known = chats.get(request.chatId)
@@ -214,6 +262,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       id: request.chatId,
       root: request.root,
       canonicalRoot: open?.root === request.root ? open.canonicalRoot : canonicalRoot(request.root),
+      // While a project opens, the path can already lead to another folder than the one the user chose the mode for.
+      folder: request.folder,
       agent: null,
       session: null,
       history: [],
@@ -254,12 +304,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   /** Asks each vendor for its own login state. Carbonide never reads or passes on a credential. */
   async function chooseAgent(
     requested: AdapterProvider | undefined,
-    turn: Turn
-  ): Promise<{ ok: true; agent: Pick<Agent, 'provider' | 'permissionMode' | 'capabilities'> } | { ok: false; error: string }> {
+    turn: Turn | null
+  ): Promise<{ ok: true; agent: ReadyAgent } | { ok: false; error: string }> {
     const problems: string[] = []
     for (const provider of requested ? [requested] : VENDOR_PROVIDERS) {
       const { available, login, capabilities } = await sessions.describe(provider)
-      if (turn.cancelled) {
+      if (turn?.cancelled) {
         return failed(STOPPED)
       }
       const label = PROVIDER_LABELS[provider]
@@ -267,9 +317,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         problems.push(`${label}: ${login.hint ?? 'The login could not be checked.'}`)
         continue
       }
-      const permissionMode = chatPermissionMode(capabilities)
-      if (available && permissionMode) {
-        return { ok: true, agent: { provider, permissionMode, capabilities } }
+      const { permissionModes, resume } = capabilities
+      // The user can ask for a vendor that allows only Auto or Full access, but it is never picked for them.
+      if (available && (requested ? permissionModes.length > 0 : allowsChat(capabilities))) {
+        return { ok: true, agent: { provider, label, permissionModes, resume, capabilities } }
       }
       problems.push(available ? `${label} allows no permission mode that chat can use.` : `${label} is not available.`)
     }
@@ -302,6 +353,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     request: ChatSendRequest,
     { prompt, attachments }: PreparedMessage,
     agent: Agent,
+    permissionMode: PermissionMode,
     turn: Turn
   ): ({ ok: true } & Started) | { ok: false; error: string } {
     const { chat } = turn
@@ -312,7 +364,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (chat.released || open?.root !== chat.root) {
       return failed(OTHER_PROJECT)
     }
-    if (canonicalRoot(chat.root) !== open.canonicalRoot) {
+    if (!existsSync(chat.root)) {
+      return failed(`The project folder ${chat.root} is missing. Put it back, then try again.`)
+    }
+    if (canonicalRoot(chat.root) !== open.canonicalRoot || isReplaced(chat)) {
       return failed('The project path now leads to another folder, so the turn was not sent. Open the project again.')
     }
     const run = openRun(chat, open.canonicalRoot)
@@ -340,18 +395,25 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       chat.history.length > 0 &&
       (switched || ((tooSmall || dropsModel) && run.reused) || (previous?.handedOff === true && !previous.answered))
     const sessionId = resuming ? previous.id : randomUUID()
-    const { provider, model, effort, serviceTier, permissionMode } = agent
+    const { provider, model, effort, serviceTier } = agent
     const options = { model, effort, serviceTier, attachments, goal: request.goal }
-    let text = prompt
+    // A session that cannot be resumed knows nothing about the request that the prompt goes on with.
+    const original = resuming ? undefined : request.original
+    const whole = original ? `${original}\n\n${prompt}` : prompt
+    let text = whole
     if (handingOff) {
       try {
-        text = withHistory(chat, prompt, agent)
+        text = withHistory(chat, whole, agent)
       } catch {
         void reviewRun(run.id, !run.reused)
         return failed('The earlier messages could not be saved for the agent, so the prompt was not sent.')
       }
     }
-    const visible = visibleMessage(request)
+    // After a restart of the host the history lacks the request too, and a later handoff needs it.
+    const recorded = chat.history.some(({ role, text }) => role === 'user' && text === original)
+    const visible = visibleMessage(
+      original && !recorded ? { ...request, prompt: `${original}\n\n${request.prompt}` } : request
+    )
     turn.sessionId = sessionId
     turn.runId = run.id
     turns.set(sessionId, turn)
@@ -370,7 +432,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       id: sessionId,
       runId: run.id,
       answered: resuming,
-      handedOff: handingOff,
+      handedOff: handingOff || whole !== prompt,
       usedTokens: resuming ? previous.usedTokens : null,
       // A resumed agent knows the new setup only once it took the turn. Until then, a retry has to tell it again.
       setup: resuming ? previous.setup : setup
@@ -403,7 +465,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed.
     const starting = resuming
-      ? sessions.resume({ sessionId, prompt: text, ...options, replaceModel: true, reloaded })
+      ? sessions.resume({ sessionId, prompt: text, permissionMode, ...options, replaceModel: true, reloaded })
       : sessions.start({ provider, permissionMode, ...options, cwd: run.cwd, prompt: text }, sessionId)
     return {
       ok: true,
@@ -444,11 +506,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       agent = { ...agent, model, effort, serviceTier }
     }
     const next = agent
+    const permissionMode = request.permissionMode ?? DEFAULT_MODE
+    if (!next.permissionModes.includes(permissionMode)) {
+      return failed(
+        `${next.label} does not offer ${PERMISSION_MODE_LABELS[permissionMode]}. Choose another permission mode.`
+      )
+    }
     const prepared = prepareMessage(request, next.capabilities.attachments)
     if (!prepared.ok) {
       return prepared
     }
-    const started = await inProjectQueue(() => startTurn(request, prepared, next, turn))
+    const started = await inProjectQueue(() => startTurn(request, prepared, next, permissionMode, turn))
     if (!started.ok) {
       return started
     }
@@ -459,7 +527,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         publishTurn(turn)
       }
       // A session that was cancelled while it started may have nothing to resume. The vendor may also confirm a start
-      // before it saved anything, so a session that got a handoff counts only once the agent did something.
+      // before it saved anything, so a session that got a handoff or the original request counts only once the agent
+      // did something.
       if (!turn.cancelled && chat.session?.id === started.sessionId && !chat.session.handedOff) {
         chat.session.answered = true
         chat.session.setup = started.setup
@@ -498,7 +567,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       began: false,
       request: null,
       reply: null,
-      questions: new Map()
+      questions: new Map(),
+      files: new Map()
     }
     chat.turn = turn
     return turn
@@ -537,6 +607,34 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return { ok: true }
   }
 
+  /** Puts the files in the text, because no vendor takes attachments in the answer to a question. */
+  function answerQuestion(
+    turn: Turn,
+    sessionId: string,
+    requestId: string,
+    answer: string,
+    files: string[]
+  ): ChatResult {
+    if (files.length === 0) {
+      return sessions.answerQuestion(sessionId, requestId, answer)
+    }
+    const question = turn.questions.get(requestId)
+    if (!question?.files) {
+      return failed('This question does not take files.')
+    }
+    const setId = question.setId ?? requestId
+    const total = (turn.files.get(setId) ?? 0) + files.length
+    if (total > MAX_ANSWER_FILES) {
+      return failed(TOO_MANY_FILES)
+    }
+    const text = [answer, ...files.map((path) => `Attached file: ${path}`)].filter(Boolean).join('\n')
+    const result = sessions.answerQuestion(sessionId, requestId, text)
+    if (result.ok) {
+      turn.files.set(setId, total)
+    }
+    return result
+  }
+
   return {
     steer: async (request) => {
       const chat = chats.get(request.chatId)
@@ -571,6 +669,19 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return chat?.session?.answered
         ? controlIdle(chat, chat.session.id, control)
         : failed('Send a message first. The agent has no conversation yet.')
+    },
+    agent: async (chatId) => {
+      try {
+        const known = chats.get(chatId)?.agent
+        const chosen = known ? { ok: true as const, agent: known } : await chooseAgent(undefined, null)
+        if (!chosen.ok) {
+          return chosen
+        }
+        const { provider, label, permissionModes, resume } = chosen.agent
+        return { ok: true, agent: { provider, label, permissionModes, resume } }
+      } catch (error) {
+        return failed(error instanceof Error ? error.message : 'The agents could not be checked.')
+      }
     },
     send: async (request) => {
       const chat = chatFor(request)
@@ -612,27 +723,21 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (!turn?.sessionId) {
         return failed(NO_TURN)
       }
-      if ('decision' in request) {
-        return sessions.answerPermission(turn.sessionId, request.requestId, request.decision)
-      }
-      const { chat, reply } = turn
-      const question = turn.questions.get(request.requestId)
-      let noted: HistoryMessage[] = []
-      if (question) {
-        // An answer is a decision of the user that a later session has to know. A secret one is never passed on.
-        const answer = question.secret ? '[This answer is secret and was left out.]' : request.answer
-        noted = [
-          { role: 'agent', text: question.prompt },
-          { role: 'user', text: answer || '[No answer]' }
-        ]
+      const { chat, reply, sessionId } = turn
+      const { requestId } = request
+      const noted = answerMessages(request, turn.questions.get(requestId))
+      if (noted.length > 0) {
         // The agent can react before the call returns, and its reaction comes after the answer.
         chat.history.push(...noted)
         turn.reply = null
       }
-      const result = sessions.answerQuestion(turn.sessionId, request.requestId, request.answer)
+      const result =
+        'decision' in request
+          ? sessions.answerPermission(sessionId, requestId, request.decision, request.feedback?.trim())
+          : answerQuestion(turn, sessionId, requestId, request.answer, request.files ?? [])
       if (result.ok) {
-        turn.questions.delete(request.requestId)
-      } else if (question) {
+        turn.questions.delete(requestId)
+      } else if (noted.length > 0) {
         // A refused answer never reached the agent.
         chat.history = chat.history.filter((message) => !noted.includes(message))
         turn.reply = reply
@@ -660,6 +765,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (chat.session?.id === event.sessionId) {
           chat.session.answered = true
         }
+      }
+      if (event.type === 'warning' && event.unsent) {
+        // The agent did not get this reply, and the user is told to send it again.
+        const lost = chat.history.filter(({ role, text }) => role === 'user' && text === event.unsent).at(-1)
+        chat.history = chat.history.filter((message) => message !== lost)
       }
       if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {
         const text = event.type === 'text' ? event.text : (event.explanation ?? '')
@@ -703,7 +813,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     },
     releaseOthers: (openRoot) => {
       for (const chat of [...chats.values()]) {
-        if (chat.canonicalRoot !== openRoot) {
+        const replaced = isReplaced(chat)
+        if (replaced && chat.turn) {
+          // The path did not change, so nothing else stops the turn, and no rail could after this.
+          chat.turn.cancelled = true
+          if (chat.turn.sessionId) {
+            sessions.cancel(chat.turn.sessionId)
+          }
+        }
+        if (replaced || chat.canonicalRoot !== openRoot) {
           chat.released = true
           chats.delete(chat.id)
           forgetHistory(chat)

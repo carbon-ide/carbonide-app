@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type ReactElement
 } from 'react'
+import { PERMISSION_MODES } from '../../shared/adapters'
 import {
   LARGE_PASTE_BYTES,
   MESSAGE_LIMIT,
@@ -21,7 +22,7 @@ import {
   type FilesResult
 } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
-import type { Chat, FollowUp } from './chat'
+import { modeCaution, permissionModeOptions, type Chat, type FollowUp } from './chat'
 import { ChatQueue } from './ChatQueue'
 import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
 import {
@@ -32,14 +33,16 @@ import {
   readStash,
   threadChip,
   toMessage,
+  toReply,
   withChip,
+  withCitations,
   writeStash,
   type Draft,
   type StashedDraft
 } from './draft'
 import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
 import type { ModelChoices } from './modelChoice'
-import { Button, IconButton } from './ui'
+import { Button, IconButton, Select, dialogJustClosed } from './ui'
 import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
 
 /**
@@ -59,6 +62,30 @@ function movedSelection(before: string, after: string, { start, end }: Selection
   return start + moved >= 0 && after.endsWith(before.slice(start)) ? { start: start + moved, end: end + moved } : null
 }
 
+const TEXT_INPUT =
+  'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
+
+/** Escape stops the turn, unless it could mean something else where the focus is. */
+function useEscapeToStop(running: boolean, stop: () => void): void {
+  useEffect(() => {
+    if (!running) {
+      return
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      const typing = document.activeElement?.closest(TEXT_INPUT)
+      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
+      // A held key repeats, also after it closed a dialog.
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
+        return
+      }
+      event.preventDefault()
+      stop()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [running, stop])
+}
+
 export type ComposerProps = {
   chat: Chat
   enabled: boolean
@@ -76,8 +103,12 @@ export function Composer({
   models,
   onPreview
 }: ComposerProps): ReactElement {
-  const { state, root, incoming, takeIncoming, loadCatalog, loadAgents } = chat
-  const { status, suggestion } = state
+  const { state, root, incoming, takeIncoming, loadCatalog, loadAgents, agent, mode, citations } = chat
+  const { status, suggestion, asks, answering } = state
+  /** A typed message declines this request and says what to do instead. */
+  const approval = status === 'running' ? asks.find((ask) => ask.type === 'permission') : undefined
+  const declining = approval !== undefined && answering.includes(approval.requestId)
+  useEscapeToStop(status === 'running', chat.stop)
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
   const [caret, setCaret] = useState(0)
   const [problem, setProblem] = useState<string | null>(null)
@@ -332,11 +363,12 @@ export function Composer({
     return true
   }
 
-  const limitProblem = useMemo(() => draftProblem(draft), [draft])
+  const limitProblem = useMemo(() => draftProblem(withCitations(draft, citations)), [citations, draft])
   const empty = isEmptyDraft(draft)
   // While a turn runs, the message can wait in the queue until an agent is ready again.
-  const blocked = models?.blocked === true && status === 'idle'
+  const blocked = (models?.blocked === true || mode === null) && status === 'idle'
   const ready = enabled && !blocked && !empty && reading === 0 && limitProblem === null
+  const caution = enabled && agent ? modeCaution(agent, mode) : null
   const named = draftModel(draft)
   /** The other models that get this message, without the one that the message itself names. */
   const others = (models?.extras ?? []).filter(
@@ -351,6 +383,24 @@ export function Composer({
     models?.setExtras([])
     setRecalled(null)
     replaceDraft(EMPTY_DRAFT)
+  }
+
+  /** What the send key and the first button do. */
+  const submit = (): void => {
+    if (!approval) {
+      send(settings.followUp)
+      return
+    }
+    if (!ready || declining || runCommand(draft.text)) {
+      return
+    }
+    void chat.answer(approval, { decision: 'deny', feedback: toReply(draft, catalog.skills) }).then((ok) => {
+      // What the user typed since then stays.
+      if (ok && latest.current === draft) {
+        setRecalled(null)
+        replaceDraft(EMPTY_DRAFT)
+      }
+    })
   }
 
   const choose = (option: MenuOption): void => {
@@ -453,7 +503,7 @@ export function Composer({
         send(opposite)
       } else if (sendsOnEnter ? !shiftKey : mod) {
         event.preventDefault()
-        send(settings.followUp)
+        submit()
       }
       return
     }
@@ -476,7 +526,11 @@ export function Composer({
   const followUpLabel = settings.followUp === 'steer' && chat.canSteer(draft) ? 'Steer' : 'Queue'
   const threadCount = others.length === 1 ? '1 new thread' : `${others.length} new threads`
   const shownProblem = problem ?? limitProblem
-  const placeholder = !enabled ? 'Open a project to chat' : (suggested ?? 'Ask anything')
+  const placeholder = !enabled
+    ? 'Open a project to chat'
+    : approval
+      ? 'Decline and say what to do instead'
+      : (suggested ?? 'Ask anything')
 
   return (
     <>
@@ -486,7 +540,7 @@ export function Composer({
         aria-label="Composer"
         onSubmit={(event) => {
           event.preventDefault()
-          send(settings.followUp)
+          submit()
         }}
         onDragOver={(event: DragEvent) => {
           if (enabled && event.dataTransfer.types.includes('Files')) {
@@ -516,6 +570,18 @@ export function Composer({
                   onClick={() => saveStash(stash.filter((other) => other.id !== entry.id))}
                 >
                   Delete
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {citations.length > 0 ? (
+          <ul className="chat-rail__files" aria-label="Cited in your message">
+            {citations.map((citation, index) => (
+              <li key={citation}>
+                <blockquote className="chat-rail__citation">{citation}</blockquote>
+                <Button size="small" kind="ghost" aria-label="Remove citation" onClick={() => chat.uncite(index)}>
+                  Remove
                 </Button>
               </li>
             ))}
@@ -626,6 +692,11 @@ export function Composer({
                 setCaret(selectionStart)
                 setDraft((current) => ({ ...current, text: value }))
               }}
+              onFocus={() => {
+                if (!agent) {
+                  chat.findAgent()
+                }
+              }}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
               onScroll={(event) => {
                 if (backdrop.current) {
@@ -672,8 +743,19 @@ export function Composer({
             </Button>
           ) : (
             <>
+              {approval ? (
+                <Button type="submit" size="small" disabled={!ready || declining}>
+                  Decline and send
+                </Button>
+              ) : null}
               {empty ? null : (
-                <Button type="submit" size="small" disabled={!ready}>
+                <Button
+                  type={approval ? 'button' : 'submit'}
+                  size="small"
+                  kind={approval ? 'secondary' : 'primary'}
+                  disabled={!ready}
+                  onClick={approval ? () => send(settings.followUp) : undefined}
+                >
                   {others.length > 0 ? `${followUpLabel}, and send to ${threadCount}` : followUpLabel}
                 </Button>
               )}
@@ -683,6 +765,22 @@ export function Composer({
             </>
           )}
         </div>
+        {enabled && agent ? (
+          <Select
+            label={`Permissions for ${agent.label}`}
+            disabled={status !== 'idle'}
+            value={mode ?? ''}
+            placeholder="Choose a permission mode"
+            options={permissionModeOptions(agent)}
+            onValueChange={(value) => {
+              const next = PERMISSION_MODES.find((entry) => entry === value)
+              if (next) {
+                chat.setMode(next)
+              }
+            }}
+          />
+        ) : null}
+        {caution ? <p className="chat-rail__weak">{caution}</p> : null}
       </form>
     </>
   )

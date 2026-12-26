@@ -118,6 +118,31 @@ async function runTurn(text) {
   if (text.includes('hold')) return
   if (text.includes('crash')) process.exit(3)
   if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
+  if (text.includes('limit')) {
+    notify('account/rateLimits/updated', { rateLimits: { primary: { usedPercent: 100, resetsAt: 1800000000 } } })
+    return endTurn('failed', { message: 'You hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
+  }
+  if (text.includes('activity')) {
+    const reason = (kind, params) =>
+      notify(`item/reasoning/${kind}`, { threadId: thread, turnId: activeTurn, itemId: 'r-1', ...params })
+    reason('summaryPartAdded', { summaryIndex: 0 })
+    reason('summaryTextDelta', { delta: 'Look first' })
+    reason('textDelta', { delta: 'raw thoughts' })
+    reason('summaryPartAdded', { summaryIndex: 1 })
+    reason('summaryTextDelta', { delta: 'Then test' })
+    notify('item/completed', { threadId: thread, item: { type: 'reasoning', id: 'r-1', summary: ['Look first'] } })
+    const item = { type: 'commandExecution', id: 'run-1', command: 'npm test' }
+    notify('item/started', { threadId: thread, item: { ...item, status: 'inProgress' } })
+    notify('item/commandExecution/outputDelta', { threadId: thread, itemId: 'run-1', delta: '1 failed\n' })
+    notify('item/completed', {
+      threadId: thread,
+      item: { ...item, status: 'failed', aggregatedOutput: '1 failed\n', exitCode: 1 }
+    })
+  }
+  if (text.includes('child asks')) {
+    notify('thread/started', { thread: { id: CHILD, agentNickname: 'Scout' } })
+    await ask('item/commandExecution/requestApproval', { threadId: CHILD, command: 'ls' })
+  }
   if (text.includes('command')) {
     const item = { type: 'commandExecution', id: 'i-1', command: 'npm test' }
     notify('item/started', { threadId: thread, item })
@@ -329,6 +354,15 @@ function receive(message) {
     notify('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } })
     if (message.params.input[0].text === 'early crash') process.exit(3)
     endTurn()
+    return
+  }
+  if (message.method === 'turn/steer' && message.params.input[0].text === 'too late') {
+    // One write, so the client reads the refusal and the end of the turn together.
+    batch = []
+    send({ id: message.id, error: { code: -32600, message: 'No active turn' } })
+    endTurn()
+    process.stdout.write(batch.join(''))
+    batch = null
     return
   }
   if (message.method === 'thread/goal/set' && message.params.objective === 'instant') {

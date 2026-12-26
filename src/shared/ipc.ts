@@ -19,7 +19,8 @@ import type {
   AdapterRewindResult,
   AdapterStartRequest,
   AdapterUsageWindow,
-  PermissionDecision
+  PermissionDecision,
+  PermissionMode
 } from './adapters'
 import {
   isAdapterControl,
@@ -33,7 +34,9 @@ import {
   isPermissionMode
 } from './adapters'
 
+import { isFolderIdentity, type FolderIdentity } from './folder'
 import type {
+  ChatAgentResult,
   ChatAnswerRequest,
   ChatApi,
   ChatCatalog,
@@ -59,6 +62,7 @@ import {
 
 export type {
   AdapterUsageWindow,
+  ChatAgentResult,
   ChatAnswerRequest,
   ChatApi,
   ChatCatalog,
@@ -133,6 +137,8 @@ export const IPC_CHANNELS = {
   chatAnswer: 'carbonide:chat:answer',
   chatCatalog: 'carbonide:chat:catalog',
   chatAgents: 'carbonide:chat:agents',
+  chatAgent: 'carbonide:chat:agent',
+  chatPickFiles: 'carbonide:chat:pick-files',
   chatEvent: 'carbonide:chat:event',
   filesDescribe: 'carbonide:files:describe',
   filesSave: 'carbonide:files:save',
@@ -149,12 +155,14 @@ export type HeartbeatPayload = {
 
 export type ProjectSnapshot = {
   root: string | null
+  /** The folder that was at the path when the project was opened. */
+  folder?: FolderIdentity | null
   /** The host did not answer, for example while it opens a project, so `root` does not say what is open. */
   unknown?: true
 }
 
 export type ProjectOpenResult =
-  | { ok: true; root: string }
+  | { ok: true; root: string; folder?: FolderIdentity | null }
   | { ok: false; canceled: true }
   | { ok: false; canceled: false; error: string }
 
@@ -188,6 +196,22 @@ export type ChatSettings = {
   sendKey: 'enter' | 'mod-enter'
 }
 
+export const TOOL_DISPLAYS = ['all', 'hide-successful', 'hide-all', 'zen'] as const
+
+/** Which tool calls the chat shows. Zen also hides everything but the last message of each turn. */
+export type ToolDisplay = (typeof TOOL_DISPLAYS)[number]
+
+/** How the chat is shown and announced. The model choices are in `ChatPreferences`. */
+export type ChatViewPreferences = {
+  toolDisplay: ToolDisplay
+  /** Read each message of the agent to a screen reader. */
+  announceMessages: boolean
+  /** Read what the agent is doing now to a screen reader. */
+  announceSteps: boolean
+  /** Show the state of the turn in the window title. */
+  titleStatus: boolean
+}
+
 export type CarbonideSettings = {
   theme: ThemeName
   /** How the composer behaves. The model choices are in `chat`. */
@@ -197,6 +221,18 @@ export type CarbonideSettings = {
   windowBounds: WindowBounds | null
   /** Absent until the user picks a model or sets a chat option. */
   chat?: ChatPreferences
+  chatView: ChatViewPreferences
+  /**
+   * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
+   * repository cannot give an agent more access.
+   */
+  permissionModes: Record<string, SavedPermissionMode>
+}
+
+/** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
+export type SavedPermissionMode = {
+  mode: PermissionMode
+  folder: FolderIdentity
 }
 
 export type SettingsPatch = {
@@ -204,6 +240,9 @@ export type SettingsPatch = {
   composer?: Partial<ChatSettings>
   /** Replaces all of the saved chat preferences. */
   chat?: ChatPreferences
+  /** Changes only the fields it has. */
+  chatView?: Partial<ChatViewPreferences>
+  permissionMode?: { root: string } & SavedPermissionMode
 }
 
 export type CarbonideApi = {
@@ -279,6 +318,7 @@ export type HostRequest =
   | { id: string; type: 'chat.catalog'; root: string }
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
+  | { id: string; type: 'chat.agent'; chatId: string }
   | { id: string; type: 'adapter.list' }
   | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
   | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
@@ -304,9 +344,9 @@ export type HostRequest =
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
-  | { id: string; type: 'project.opened'; root: string }
+  | { id: string; type: 'project.opened'; root: string; folder: FolderIdentity | null }
   | { id: string; type: 'project.rejected'; error: string; code?: string }
-  | { id: string; type: 'project.state'; root: string | null }
+  | { id: string; type: 'project.state'; root: string | null; folder: FolderIdentity | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
@@ -320,6 +360,7 @@ export type HostResponse =
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
   /** The catalog was not read. An empty one would say that there are no files and skills. */
   | { id: string; type: 'chat.catalog-rejected'; error: string }
+  | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
@@ -344,15 +385,51 @@ export type HostEvent =
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' }
 
+export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
+  toolDisplay: 'all',
+  announceMessages: false,
+  announceSteps: false,
+  titleStatus: false
+}
+
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
   composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
-  windowBounds: null
+  windowBounds: null,
+  chatView: DEFAULT_CHAT_VIEW,
+  permissionModes: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
+
+/** Keeps the fields that are valid. */
+export function readChatView(value: unknown): Partial<ChatViewPreferences> {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<ChatViewPreferences>
+  const read: Partial<ChatViewPreferences> = {}
+  if (raw.toolDisplay && TOOL_DISPLAYS.includes(raw.toolDisplay)) {
+    read.toolDisplay = raw.toolDisplay
+  }
+  for (const key of ['announceMessages', 'announceSteps', 'titleStatus'] as const) {
+    if (typeof raw[key] === 'boolean') {
+      read[key] = raw[key]
+    }
+  }
+  return read
+}
+
+export function isSavedPermissionMode(value: unknown): value is SavedPermissionMode {
+  const { mode, folder } = (value && typeof value === 'object' ? value : {}) as Partial<SavedPermissionMode>
+  return isPermissionMode(mode) && isFolderIdentity(folder)
+}
+
+function readPermissionModes(value: unknown): Record<string, SavedPermissionMode> {
+  const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
+  return Object.fromEntries(
+    entries.filter((entry): entry is [string, SavedPermissionMode] => isSavedPermissionMode(entry[1]))
+  )
+}
 
 export function isThemeName(value: unknown): value is ThemeName {
   return value === 'graphite' || value === 'docs'
@@ -415,7 +492,7 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.steer' && isChatSteerRequest(request)) ||
     (request.type === 'chat.control' && isChatControlRequest(request)) ||
     (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
-    (request.type === 'chat.stop' && isChatId(request.chatId)) ||
+    ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request))
   )
 }
@@ -453,6 +530,7 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 &&
       typeof request.prompt === 'string' &&
+      (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
       isAdapterTurnOptions(request)
     )
   }
@@ -546,6 +624,8 @@ export function parseSettings(value: unknown): CarbonideSettings {
       ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
       : [],
     windowBounds,
-    ...(chat ? { chat } : {})
+    ...(chat ? { chat } : {}),
+    chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
+    permissionModes: readPermissionModes(raw.permissionModes)
   }
 }

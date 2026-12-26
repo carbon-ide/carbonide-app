@@ -1,5 +1,6 @@
 import { mediaKind } from '../../shared/chat'
-import type { ChatItem } from './chat'
+import type { ChatItem } from './chatState'
+import { isActivity, matches } from './chatView'
 
 export type TextPart = { text: string; path?: string }
 
@@ -65,16 +66,20 @@ export function shownMedia(text: string): string[] {
   return [...new Set(paths)].filter((path) => mediaKind(path) !== null)
 }
 
+/** `item` is an index. A match in a call or a subagent is about all of it, so it has no length. */
 export type FindMatch = { item: number; start: number; length: number }
 
 export function findMatches(items: ChatItem[], query: string): FindMatch[] {
-  if (!query) {
+  const wanted = query.trim()
+  if (!wanted) {
     return []
   }
-  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
-  return items.flatMap(({ kind, text }, item) =>
-    kind === 'media'
-      ? []
-      : [...text.matchAll(pattern)].map((match) => ({ item, start: match.index, length: match[0].length }))
-  )
+  const pattern = new RegExp(wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  return items.flatMap((entry, item) => {
+    // An image or video never matches.
+    if (isActivity(entry) || entry.kind === 'media') {
+      return matches(entry, query) ? [{ item, start: 0, length: 0 }] : []
+    }
+    return [...entry.text.matchAll(pattern)].map((match) => ({ item, start: match.index, length: match[0].length }))
+  })
 }

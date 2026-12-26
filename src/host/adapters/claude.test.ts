@@ -347,6 +347,121 @@ describe('createClaudeAdapter', () => {
     expect(events.some((event) => event.type === 'text' && event.text === 'Second answer')).toBe(true)
   })
 
+  it('streams reasoning and reports the result, exit code, and diff of each tool call', async () => {
+    const use = (id: string, name: string, input: Record<string, unknown>): Record<string, unknown> =>
+      assistant([{ type: 'tool_use', id, name, input }])
+    const done = (id: string, content: unknown, details: unknown, isError = false): Record<string, unknown> => ({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
+      tool_use_result: details
+    })
+    const { events, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send({
+          type: 'stream_event',
+          event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Look first' } }
+        })
+        turn.send(assistant([{ type: 'thinking', thinking: 'Look first' }]))
+        turn.send(use('b1', 'Bash', { command: 'npm test' }))
+        turn.send(done('b1', 'Exit code 2\nboom', 'Error: Exit code 2', true))
+        turn.send(use('b2', 'Bash', { command: 'ls' }))
+        turn.send(done('b2', [{ type: 'text', text: 'a.ts' }], { stdout: 'a.ts', stderr: '', interrupted: false }))
+        turn.send(use('e1', 'Edit', { file_path: 'a.ts' }))
+        turn.send(
+          done('e1', 'Updated', {
+            structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-one', '+two'] }]
+          })
+        )
+        turn.send(use('w1', 'Write', { file_path: 'b.ts' }))
+        turn.send(done('w1', 'Created', { type: 'create', content: 'one\ntwo\n', structuredPatch: [] }))
+        turn.send(done('unreported', 'An answered question', {}))
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    expect(events.filter((event) => event.type === 'reasoning')).toEqual([
+      { type: 'reasoning', sessionId, text: 'Look first' }
+    ])
+    const ended = { type: 'tool.ended', sessionId }
+    expect(events.filter((event) => event.type === 'tool.ended')).toEqual([
+      { ...ended, callId: 'b1', status: 'error', output: 'Exit code 2\nboom', exitCode: 2 },
+      { ...ended, callId: 'b2', status: 'completed', output: 'a.ts', exitCode: 0 },
+      { ...ended, callId: 'e1', status: 'completed', output: 'Updated', diff: '@@ -1,1 +1,1 @@\n-one\n+two' },
+      { ...ended, callId: 'w1', status: 'completed', output: 'Created', diff: '@@ -0,0 +1,2 @@\n+one\n+two' }
+    ])
+  })
+
+  it('names the subagent that asks and gives it what the user wrote with a denial', async () => {
+    let answer: unknown
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        turn.send({
+          type: 'system',
+          subtype: 'task_started',
+          task_id: 'agent-7',
+          description: 'Find callers',
+          subagent_type: 'Explore'
+        })
+        await vi.waitFor(() => expect(turn.options.canUseTool).toBeDefined())
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        answer = await turn.options.canUseTool!(
+          'Bash',
+          { command: 'ls' },
+          { signal: new AbortController().signal, toolUseID: 't', requestId: 'r', agentID: 'agent-7' }
+        )
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const permission = await waitFor('permission')
+    expect(permission.subagent).toBe('Find callers')
+    host.answerPermission(sessionId, permission.requestId, 'deny', 'Use the index instead')
+    await waitFor('session.ended')
+    expect(answer).toMatchObject({
+      behavior: 'deny',
+      message: 'The user denied this request and wrote: Use the index instead'
+    })
+  })
+
+  it('says when the usage limit that ended a turn resets', async () => {
+    const { waitFor, start } = setup({
+      script: (turn) => {
+        turn.send({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000 } })
+        turn.send(assistant([], { error: 'rate_limit' }))
+        turn.result({ is_error: true, result: 'You have hit your limit' })
+      }
+    })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'You have hit your limit',
+      usagePause: { resetsAt: 1_800_000_000 }
+    })
+  })
+
+  it('marks the questions of one set, and that files can answer them', async () => {
+    const { host, events, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('AskUserQuestion', {
+          questions: [
+            { question: 'Which file?', options: [], multiSelect: false },
+            { question: 'Which tests?', options: [], multiSelect: false }
+          ]
+        })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    host.answerQuestion(sessionId, (await waitFor('question')).requestId, 'a')
+    host.answerQuestion(sessionId, (await waitFor('question', 2)).requestId, 'b')
+    await waitFor('session.ended')
+    const questions = events.filter((event) => event.type === 'question')
+    expect(questions).toMatchObject([{ files: true }, { files: true }])
+    expect(questions[0]?.setId).toBeTruthy()
+    expect(questions[0]?.setId).toBe(questions[1]?.setId)
+  })
+
   it('reports the limits of the chosen model without a turn', async () => {
     const { host, turns } = setup()
     await host.describe('claude')

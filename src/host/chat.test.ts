@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -16,13 +17,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
   FAKE_CAPABILITIES,
+  PERMISSION_MODES,
   type AdapterEvent,
   type AdapterLoginState,
   type AdapterProvider,
+  type PermissionMode,
   type VendorProvider
 } from '../shared/adapters'
 import {
   HOST_MESSAGE,
+  isChatEvent,
   type ChatEvent,
   type ChatSendRequest,
   type HostEvent,
@@ -35,6 +39,7 @@ import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { loadCompiledProject } from './compilers'
+import { folderIdentity, type FolderIdentity } from './run-files'
 import { createHostRuntime, type HostRuntimeOptions } from './runtime'
 
 const CHAT = 'chat-1'
@@ -105,6 +110,8 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
   })
   hosts.push(host)
   const responses = new Map<string, HostResponse>()
+  /** The folder that the window shows for each opened path. */
+  const shown = new Map<string, FolderIdentity | null>()
   const chatEvents: ChatEvent[] = []
   const adapterEvents: AdapterEvent[] = []
   let post: ((event: { data: unknown }) => void) | undefined
@@ -132,7 +139,11 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     nextId += 1
     const id = `request-${nextId}`
     post?.({ data: { type: HOST_MESSAGE.request, request: { ...payload, id } } })
-    return until(() => responses.get(id))
+    const response = await until(() => responses.get(id))
+    if ((response.type === 'project.opened' || response.type === 'project.state') && response.root) {
+      shown.set(response.root, response.folder)
+    }
+    return response
   }
   const chat = async (payload: Unsent) => {
     const response = await request(payload)
@@ -143,7 +154,15 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
   }
   type SendFields = Omit<Partial<ChatSendRequest>, 'prompt' | 'provider'> & { provider?: AdapterProvider | null }
   const send = (prompt: string, { provider = 'fake', ...fields }: SendFields = {}) =>
-    chat({ type: 'chat.send', chatId: CHAT, root, ...fields, prompt, ...(provider === null ? {} : { provider }) })
+    chat({
+      type: 'chat.send',
+      chatId: CHAT,
+      root,
+      folder: shown.get(fields.root ?? root) ?? null,
+      ...fields,
+      prompt,
+      ...(provider === null ? {} : { provider })
+    })
   const events = <Type extends AdapterEvent['type']>(type: Type) =>
     chatEvents.map(({ event }) => event).filter((event): event is Extract<AdapterEvent, { type: Type }> => event.type === type)
   const waitFor = <Type extends AdapterEvent['type']>(type: Type, nth = 0) => until(() => events(type)[nth])
@@ -271,7 +290,7 @@ describe('a chat turn', () => {
     expect(run).toMatchObject({ isolation: 'worktree', status: 'review', changed: [PAGE] })
     expect(agent.turns[0]?.context.cwd).toBe(run?.cwd)
     expect(realpathSync(run?.cwd ?? '')).not.toBe(realpathSync(root))
-    expect(agent.turns[0]?.context.permissionMode).toBe('accept-edits')
+    expect(agent.turns[0]?.context.permissionMode).toBe('supervised')
     expect(readFileSync(join(root, PAGE), 'utf8')).toContain('one')
 
     await expect(request({ type: 'agent-run.accept', runId: run?.id ?? '' })).resolves.toMatchObject({
@@ -422,7 +441,8 @@ describe('a chat turn', () => {
       env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: join(home, 'messages.jsonl') }
     })
     const { root, chat, events, waitFor, runs } = await openChat([codex])
-    const send = (prompt: string) => chat({ type: 'chat.send', chatId: CHAT, root, prompt, provider: 'codex' })
+    const folder = folderIdentity(root)
+    const send = (prompt: string) => chat({ type: 'chat.send', chatId: CHAT, root, folder, prompt, provider: 'codex' })
     await expect(send('unsaved')).resolves.toEqual({ ok: true })
     await chat({ type: 'chat.stop', chatId: CHAT })
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
@@ -538,6 +558,267 @@ describe('a chat turn', () => {
   })
 })
 
+describe('what a turn shows', () => {
+  it('streams reasoning, text, a tool group, a plan, an approval, and a question', async () => {
+    const { chat, send, events, waitFor, chatEvents } = await openChat([
+      createFakeAdapter(FAKE_CAPABILITIES, { activity: true })
+    ])
+    await send('Work')
+    const { requestId } = await waitFor('permission')
+    expect(events('reasoning').map(({ text }) => text).join('')).toBe('I should look at the page first.')
+    expect(events('tool.output')).toEqual([expect.objectContaining({ callId: 'test', text: '1 failed\n' })])
+    expect(events('tool.ended')).toEqual([
+      expect.objectContaining({ callId: 'search', status: 'completed' }),
+      expect.objectContaining({ callId: 'test', status: 'error', exitCode: 1 }),
+      expect.objectContaining({ callId: 'edit', diff: expect.stringContaining('+two') })
+    ])
+    expect(events('plan')).toEqual([expect.objectContaining({ explanation: '1. Edit the page' })])
+    expect(chatEvents.every(isChatEvent)).toBe(true)
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })
+    await waitFor('question')
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('declines an approval and sends the agent what the user wrote', async () => {
+    const { chat, send, events, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    const { requestId } = await waitFor('permission')
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'deny', feedback: ' Edit the test ' })
+    await waitFor('session.ended')
+    expect(events('text').at(-1)?.text).toBe('Permission denied: Edit the test')
+  })
+})
+
+describe('files in an answer', () => {
+  const ask = (context: AdapterSessionContext, requestId: string, fields: object = { files: true, setId: 'set' }) =>
+    context.emit({ type: 'question', sessionId: context.sessionId, requestId, prompt: 'Which?', ...fields })
+
+  async function openQuestions(work: (context: AdapterSessionContext) => void) {
+    const agent = scripted((context) => {
+      work(context)
+      return forever()
+    })
+    const answerQuestion = vi.fn()
+    const { start } = agent
+    agent.start = async (context) => ({ ...(await start(context)), answerQuestion })
+    const opened = await openChat([agent])
+    await opened.send('Work')
+    const answer = (requestId: string, text: string, files: string[]) =>
+      opened.chat({ type: 'chat.answer', chatId: CHAT, requestId, answer: text, files })
+    return { answer, answerQuestion }
+  }
+
+  it('reach the agent as paths, each with its own question', async () => {
+    const { answer, answerQuestion } = await openQuestions((context) => {
+      ask(context, 'q1')
+      ask(context, 'q2')
+    })
+    await expect(answer('q1', 'This one', ['/tmp/a.png', '/tmp/b c.md'])).resolves.toEqual({ ok: true })
+    await expect(answer('q2', '', ['/tmp/d.png'])).resolves.toEqual({ ok: true })
+    expect(answerQuestion.mock.calls).toEqual([
+      ['q1', 'This one\nAttached file: /tmp/a.png\nAttached file: /tmp/b c.md'],
+      ['q2', 'Attached file: /tmp/d.png']
+    ])
+  })
+
+  it('are limited to 100 across one set, and a refused answer can be sent again', async () => {
+    const { answer, answerQuestion } = await openQuestions((context) => {
+      ask(context, 'q1')
+      ask(context, 'q2')
+      ask(context, 'q3', { files: true, setId: 'other' })
+    })
+    const paths = (count: number): string[] => Array.from({ length: count }, (_, index) => `/tmp/${index}.png`)
+    await expect(answer('q1', '', paths(60))).resolves.toEqual({ ok: true })
+    await expect(answer('q2', '', paths(41))).resolves.toMatchObject({ ok: false, error: expect.stringContaining('100') })
+    await expect(answer('q2', '', paths(40))).resolves.toEqual({ ok: true })
+    await expect(answer('q3', '', paths(100))).resolves.toEqual({ ok: true })
+    expect(answerQuestion).toHaveBeenCalledTimes(3)
+  })
+
+  it('are refused for a question that does not take them', async () => {
+    const { answer, answerQuestion } = await openQuestions((context) => ask(context, 'q1', { secret: true }))
+    await expect(answer('q1', 'x', ['/tmp/a.png'])).resolves.toMatchObject({ ok: false })
+    expect(answerQuestion).not.toHaveBeenCalled()
+  })
+})
+
+describe('permission modes', () => {
+  const offering = (permissionModes: PermissionMode[]) => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    agent.capabilities = () => ({ ...FAKE_CAPABILITIES, permissionModes })
+    return agent
+  }
+
+  it.each(PERMISSION_MODES)('runs a turn in %s when the agent declares it', async (mode) => {
+    const agent = offering([mode])
+    const { send, waitFor } = await openChat([agent])
+    await expect(send('Work', { permissionMode: mode })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    expect(agent.turns[0]?.context.permissionMode).toBe(mode)
+  })
+
+  it.each(PERMISSION_MODES)('refuses %s when the agent does not declare it', async (mode) => {
+    const agent = offering(PERMISSION_MODES.filter((other) => other !== mode))
+    const { send, runs } = await openChat([agent])
+    await expect(send('Work', { permissionMode: mode })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('does not offer')
+    })
+    expect(agent.turns).toEqual([])
+    expect(await runs()).toEqual([])
+  })
+
+  it('waits for the user in Supervised', async () => {
+    const { send, events, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    await waitFor('permission')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(events('question')).toEqual([])
+    expect(events('session.ended')).toEqual([])
+  })
+
+  it('can change between turns of one session', async () => {
+    const agent = offering(['supervised', 'full-access'])
+    const { send, waitFor } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    await send('Second', { permissionMode: 'full-access' })
+    await waitFor('session.ended', 1)
+    expect(agent.turns.map(({ kind, context }) => [kind, context.permissionMode])).toEqual([
+      ['start', 'supervised'],
+      ['resume', 'full-access']
+    ])
+  })
+})
+
+describe('another folder at the project path', () => {
+  it('gets no turn of the chat, which is released when the path is opened again', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, request, send, waitFor, chatEvents } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    renameSync(root, `${root}-old`)
+    renameSync(initGitProject('two'), root)
+    await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
+    expect(agent.turns).toHaveLength(1)
+    await expect(request({ type: 'project.open', path: root })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(chatEvents).toContainEqual({ chatId: CHAT, event: { type: 'chat.released' } })
+  })
+
+  it('gets no first message either, until the path is opened again', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, request, send, chatEvents } = await openChat([agent])
+    renameSync(root, `${root}-old`)
+    const missing = { ok: false, error: expect.stringContaining('is missing') }
+    await expect(send('Work', { permissionMode: 'full-access' })).resolves.toMatchObject(missing)
+    renameSync(initGitProject('two'), root)
+    const refused = { ok: false, error: expect.stringContaining('another folder') }
+    await expect(send('Work', { permissionMode: 'full-access' })).resolves.toMatchObject(refused)
+    await expect(send('Work', { chatId: 'chat-2', permissionMode: 'full-access' })).resolves.toMatchObject(refused)
+    expect(agent.turns).toEqual([])
+    const before = await request({ type: 'project.get' })
+    const opened = await request({ type: 'project.open', path: root })
+    expect(opened).toMatchObject({ type: 'project.opened', folder: { ino: expect.any(String) } })
+    expect(opened).not.toMatchObject({ folder: 'folder' in before ? before.folder : null })
+    expect(chatEvents.map(({ chatId, event }) => [chatId, event.type])).toEqual([
+      [CHAT, 'chat.released'],
+      ['chat-2', 'chat.released']
+    ])
+    await expect(send('Work', { chatId: 'chat-3' })).resolves.toEqual({ ok: true })
+  })
+
+  it('is assumed when the first message has no folder', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, chat } = await openChat([agent])
+    await expect(
+      chat({
+        type: 'chat.send',
+        chatId: CHAT,
+        root,
+        folder: null,
+        prompt: 'Work',
+        provider: 'fake',
+        permissionMode: 'full-access'
+      })
+    ).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
+    expect(agent.turns).toEqual([])
+  })
+
+  it.each([
+    ['the path is opened again', false],
+    ['another project fails to open', true]
+  ])('gets no first message that is sent while %s', async (_name, fails) => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const other = initGitProject('other')
+    let otherFailed = false
+    let hold = false
+    let finishLoad: (() => void) | undefined
+    const { root, request, send } = await openChat([agent], {
+      watch: (path) => ({
+        ready: Promise.resolve(),
+        failed: () => path === other && otherFailed,
+        close: async () => undefined
+      }),
+      load: async (path) => {
+        if (hold) {
+          hold = false
+          await new Promise<void>((resolve) => {
+            finishLoad = resolve
+          })
+        }
+        return loadCompiledProject(path)
+      }
+    })
+    renameSync(root, `${root}-old`)
+    renameSync(initGitProject('two'), root)
+    hold = true
+    const opening = request({ type: 'project.open', path: fails ? other : root })
+    const finish = await until(() => finishLoad)
+    const sending = send('Work', { permissionMode: 'full-access' })
+    otherFailed = true
+    finish()
+    await expect(opening).resolves.toMatchObject({ type: fails ? 'project.rejected' : 'project.opened' })
+    await expect(sending).resolves.toMatchObject({ ok: false, error: expect.any(String) })
+    expect(agent.turns).toEqual([])
+  })
+
+  it('stops a turn that still runs when the path is opened again', async () => {
+    const stopped = vi.fn()
+    const { root, request, send } = await openChat([scripted(forever, stopped)])
+    await send('First')
+    renameSync(root, `${root}-old`)
+    renameSync(initGitProject('two'), root)
+    await expect(request({ type: 'project.open', path: root })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(stopped).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a missing folder', () => {
+  it('of the project is reported, and the turn can be sent again once it is back', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, send } = await openChat([agent])
+    renameSync(root, `${root}-away`)
+    await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('is missing') })
+    expect(agent.turns).toEqual([])
+    renameSync(`${root}-away`, root)
+    await expect(send('Work')).resolves.toEqual({ ok: true })
+  })
+
+  it('of the agent is reported, and the turn can be sent again once the folder is back', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { send, waitFor, runs } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    const cwd = (await runs())[0]?.cwd ?? ''
+    renameSync(cwd, `${cwd}-away`)
+    await expect(send('Second')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('is missing') })
+    renameSync(`${cwd}-away`, cwd)
+    await expect(send('Second')).resolves.toEqual({ ok: true })
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
+  })
+})
+
 function vendor(
   provider: VendorProvider,
   state: AdapterLoginState,
@@ -548,6 +829,92 @@ function vendor(
     login: async () => ({ provider, state, hint: state === 'ready' ? null : `Sign in to ${provider}.` })
   })
 }
+
+describe('going on after a turn that ended early', () => {
+  const goesOn = { original: 'Build the page' }
+  const both = 'Build the page\n\nContinue where you stopped.'
+  const writing = () =>
+    scripted((context) => {
+      writeFileSync(join(context.cwd, 'made.txt'), 'x\n')
+      say(context, 'Half')
+    })
+
+  it('sends only the prompt to a session that it resumes', async () => {
+    const agent = writing()
+    const { send, waitFor } = await openChat([agent])
+    await send('Build the page')
+    await waitFor('session.ended')
+    await send('Continue where you stopped.', goesOn)
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]).toMatchObject({ kind: 'resume', context: { prompt: 'Continue where you stopped.' } })
+  })
+
+  it.each(['agent-run.accept', 'agent-run.discard'] as const)('sends the request too after %s', async (type) => {
+    const agent = writing()
+    const { request, send, waitFor, runs } = await openChat([agent])
+    await send('Build the page')
+    await waitFor('session.ended')
+    const [run] = await runs()
+    await request({ type, runId: run?.id ?? '' })
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]).toMatchObject({ kind: 'start', context: { prompt: both } })
+  })
+
+  it('sends the request again when the session that got it failed before the agent did anything', async () => {
+    let turn = 0
+    let fail: (() => void) | undefined
+    const agent = scripted(async (context) => {
+      turn += 1
+      if (turn === 2) {
+        await new Promise<void>((resolve) => {
+          fail = resolve
+        })
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'error', error: 'No settings.' })
+        return
+      }
+      writeFileSync(join(context.cwd, 'made.txt'), 'x\n')
+      say(context, 'Half')
+    })
+    const { request, send, waitFor, runs } = await openChat([agent])
+    await send('Build the page')
+    await waitFor('session.ended')
+    const [run] = await runs()
+    await request({ type: 'agent-run.accept', runId: run?.id ?? '' })
+    // The start is confirmed first, and the turn fails after that.
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    fail?.()
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'error' })
+
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(agent.turns[2]?.kind).toBe('start')
+    expect(agent.turns[2]?.context.prompt.endsWith(both)).toBe(true)
+
+    // The agent did something this time, so its session is resumed.
+    await send('Continue where you stopped.', goesOn)
+    await waitFor('session.ended', 3)
+    expect(agent.turns[3]).toMatchObject({ kind: 'resume', context: { prompt: 'Continue where you stopped.' } })
+  })
+
+  it('sends the request too after a restart of the host, and hands it to another provider later', async () => {
+    const root = initGitProject('one')
+    const before = await openChat([writing()], {}, root)
+    await before.send('Build the page')
+    await before.waitFor('session.ended')
+    await before.host.stop()
+
+    const agent = writing()
+    const codex = vendor('codex', 'ready')
+    const { send, waitFor } = await openChat([agent, codex], {}, root)
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    expect(agent.turns[0]).toMatchObject({ kind: 'start', context: { prompt: both } })
+    await send('Now add a test', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toMatch(/Build the page[\s\S]*<\/thread_history>\n\nNow add a test$/)
+  })
+})
 
 describe('switching the model of a thread', () => {
   /** Answers with the name of the vendor, and reports the context use of its window. */
@@ -706,6 +1073,47 @@ describe('switching the model of a thread', () => {
     expect(prompt).toMatch(/Before[\s\S]*Which port\?[\s\S]*from="user">\nabc\n[\s\S]*Port is not valid\./)
     expect(prompt.match(/Which port\?/g)).toHaveLength(1)
     expect(prompt).not.toContain('too early')
+  })
+
+  it('hands over what the user wrote with a denial, but no reply that the agent did not get', async () => {
+    let finish: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      const { sessionId } = context
+      for (const requestId of ['p1', 'p2']) {
+        context.emit({ type: 'permission', sessionId, requestId, tool: 'Bash', detail: 'npm test' })
+      }
+      context.emit({ type: 'question', sessionId, requestId: 'q1', prompt: 'Which design?', files: true })
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    })
+    const { start } = claude
+    claude.start = async (context) => ({
+      ...(await start(context)),
+      answerPermission: (requestId, _decision, feedback) => {
+        if (requestId === 'p2') {
+          context.emit({ type: 'warning', sessionId: context.sessionId, message: 'Not taken.', unsent: feedback })
+        }
+      }
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor } = await openChat([claude, codex])
+    await send('Test it', { provider: 'claude' })
+    const deny = (requestId: string, feedback: string) =>
+      chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'deny', feedback })
+    await expect(deny('p1', 'Use pnpm')).resolves.toEqual({ ok: true })
+    await expect(deny('p2', 'Never arrived')).resolves.toEqual({ ok: true })
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId: 'q1', answer: '', files: ['/tmp/a.png'] })
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex', permissionMode: 'accept-edits' })
+    await waitFor('session.ended', 1)
+    const context = codex.turns[0]?.context
+    expect(context?.permissionMode).toBe('accept-edits')
+    expect(context?.prompt).toMatch(/from="user">\nUse pnpm\n[\s\S]*Which design\?[\s\S]*1 attached files were not copied/)
+    expect(context?.prompt).not.toContain('Never arrived')
+    expect(context?.prompt).not.toContain('/tmp/a.png')
   })
 
   it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
@@ -907,9 +1315,8 @@ describe('choosing the agent', () => {
 
   it('keeps the vendor and the model of the chat until another vendor is named', async () => {
     const agents = [vendor('claude', 'ready'), vendor('codex', 'ready')]
-    const { root, chat, waitFor, chatEvents } = await openChat(agents)
-    const send = (fields: Partial<ChatSendRequest>) =>
-      chat({ type: 'chat.send', chatId: CHAT, root, prompt: 'Hello', ...fields })
+    const { root, send: sendTurn, waitFor, chatEvents } = await openChat(agents)
+    const send = (fields: Partial<ChatSendRequest>) => sendTurn('Hello', { provider: null, ...fields })
     const gone = [{ kind: 'file' as const, path: join(root, 'gone.txt') }]
     // A refused first message does not bind the chat to its agent.
     await expect(send({ provider: 'codex', model: 'gpt', attachments: gone })).resolves.toMatchObject({ ok: false })
@@ -929,6 +1336,20 @@ describe('choosing the agent', () => {
     await waitFor('session.ended', 2)
     expect(agents[1]?.turns.map(({ kind, context }) => [kind, context.model])).toEqual([['start', 'gpt']])
     expect(named().at(-1)).toBe('codex')
+  })
+
+  it('tells the window which agent and modes the next turn has', async () => {
+    const codex = vendor('codex', 'ready')
+    codex.capabilities = () => ({ ...FAKE_CAPABILITIES, permissionModes: ['supervised', 'auto'] })
+    const { request } = await openChat([vendor('claude', 'missing'), codex])
+    await expect(request({ type: 'chat.agent', chatId: CHAT })).resolves.toMatchObject({
+      type: 'chat.agent',
+      result: {
+        ok: true,
+        agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'auto'], resume: true }
+      }
+    })
+    expect(codex.turns).toEqual([])
   })
 
   it('says how to sign in when no vendor is ready, and starts nothing', async () => {
@@ -1007,7 +1428,7 @@ describe('an open that fails after the turn was cancelled', () => {
           finishCancel = resolve
         })
     )
-    const { request, send, waitFor } = await openChat([agent], {
+    const { root, request, send, waitFor } = await openChat([agent], {
       watch: (path, _onChange, _debounceMs, onError) => {
         let failed = false
         if (path === other) {
@@ -1029,6 +1450,12 @@ describe('an open that fails after the turn was cancelled', () => {
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
     await expect(send('Again')).resolves.toEqual({ ok: true })
     await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+
+    const folder = folderIdentity(root)
+    expect(folder).not.toBeNull()
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ type: 'project.state', root, folder })
+    await expect(send('Hello', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended', 2)).resolves.toMatchObject({ reason: 'completed' })
   })
 })
 

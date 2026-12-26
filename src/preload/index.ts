@@ -76,6 +76,8 @@ export function createCarbonideApi(): CarbonideApi {
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
       catalog: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.chatCatalog, root),
       agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
+      agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
+      pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
     },
     files: {

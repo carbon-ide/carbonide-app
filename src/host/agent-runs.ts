@@ -1950,8 +1950,15 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     },
     resume: (runId) => {
       const record = runs.get(runId)
-      if (!record || record.settled || isAccepting(record) || record.acceptUnreadable || !existsSync(record.cwd)) {
+      if (!record || record.settled || isAccepting(record) || record.acceptUnreadable) {
         return { ok: false, error: 'That agent run is finished.', finished: true }
+      }
+      if (!existsSync(record.cwd)) {
+        return {
+          ok: false,
+          error: `The folder that the agent works in is missing: ${record.cwd}. Put it back and try again, or discard the run to go on without its edits.`,
+          finished: false
+        }
       }
       if (record.status === 'running') {
         return { ok: true, run: snapshotOf(record) }

@@ -1,5 +1,6 @@
 import { useState, type ReactElement } from 'react'
-import type { Chat, QueuedMessage } from './chat'
+import type { Chat } from './chat'
+import type { QueuedMessage } from './chatState'
 import { draftProblem, isEmptyDraft, toMessage } from './draft'
 import { Button } from './ui'
 

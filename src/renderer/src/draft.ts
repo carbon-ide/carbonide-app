@@ -106,6 +106,18 @@ function quoted(text: string): string {
     .join('\n')
 }
 
+/** Puts what the user cited before the message. */
+export function withCitations(draft: Draft, citations: string[]): Draft {
+  return citations.length > 0 ? { ...draft, text: [...citations.map(quoted), draft.text].join('\n\n') } : draft
+}
+
+/** The draft as one text, for a reply that can carry nothing else. */
+export function toReply(draft: Draft, skills: ChatSkill[]): string {
+  const { prompt, context } = toMessage(draft, skills)
+  const files = draft.files.map(({ kind, path }) => `Attached ${kind}: ${path}`)
+  return [prompt, context, ...files].filter(Boolean).join('\n\n')
+}
+
 export function quoteChip(from: 'reply' | 'plan', text: string, comment: string): ContextChip {
   const note = comment.trim()
   return {

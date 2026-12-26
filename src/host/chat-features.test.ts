@@ -8,6 +8,7 @@ import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } fro
 import { createCodexAdapter } from './adapters/codex'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { initGitProject } from './agent-runs.fixtures'
+import { folderIdentity } from './run-files'
 import { createHostRuntime } from './runtime'
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
@@ -106,7 +107,15 @@ async function open(adapter: AgentAdapter) {
     turnIds: () => events.flatMap((event) => (event.type === 'chat.turn' ? [event.turnId] : [])),
     ended,
     send: (prompt: string, fields: Partial<ChatSendRequest> = {}) =>
-      chat({ type: 'chat.send', chatId: 'chat-1', root, prompt, provider: adapter.provider, ...fields }),
+      chat({
+        type: 'chat.send',
+        chatId: 'chat-1',
+        root,
+        folder: folderIdentity(root),
+        prompt,
+        provider: adapter.provider,
+        ...fields
+      }),
     control: (control: ChatControl) => chat({ type: 'chat.control', chatId: 'chat-1', control })
   }
 }

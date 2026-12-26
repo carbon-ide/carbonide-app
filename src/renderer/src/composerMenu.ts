@@ -1,5 +1,6 @@
 import { isVendorProvider, type AdapterProvider, type AdapterUsageWindow } from '../../shared/adapters'
-import type { Chat, ChatState } from './chat'
+import type { Chat } from './chat'
+import type { ChatState } from './chatState'
 import { fileChip, modelChip, projectChip, threadChip, type ContextChip } from './draft'
 import { modelsOf, type ModelChoices } from './modelChoice'
 

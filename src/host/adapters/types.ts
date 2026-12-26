@@ -47,7 +47,8 @@ export type SteerResult = { ok: true } | { ok: false; error: string }
 export type AdapterSessionHandle = {
   sessionId: string
   cwd: string
-  answerPermission: (requestId: string, decision: PermissionDecision) => void
+  /** `feedback` is what the user wrote with a denial. It goes to the agent that asked. */
+  answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => void
   answerQuestion: (requestId: string, answer: string) => void
   steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
   setGoal?: (objective: string | null, paused?: boolean) => Promise<void>

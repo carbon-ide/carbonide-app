@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import type {
-  BriefSnapshot,
-  AgentRunSnapshot,
-  CarbonideSettings,
-  ChatPreferences,
-  ChatSettings,
-  GraphFailedEvent,
-  GraphSnapshot,
-  HeartbeatPayload,
-  LayoutLoad,
-  LayoutPositions,
-  ProjectChangedEvent,
-  ThemeName
+import { PERMISSION_MODES } from '../../shared/adapters'
+import { matchesFolder, type FolderIdentity } from '../../shared/folder'
+import {
+  DEFAULT_SETTINGS,
+  type AgentRunSnapshot,
+  type BriefSnapshot,
+  type CarbonideSettings,
+  type ChatPreferences,
+  type GraphFailedEvent,
+  type GraphSnapshot,
+  type HeartbeatPayload,
+  type LayoutLoad,
+  type LayoutPositions,
+  type ProjectChangedEvent,
+  type ProjectOpenResult,
+  type SettingsPatch,
+  type ThemeName
 } from '../../shared/ipc'
-import { DEFAULT_CHAT_SETTINGS, DEFAULT_SETTINGS } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
-import { useChat } from './chat'
-import { ChatTranscript } from './ChatRail'
+import { effectiveMode, modeCaution, permissionModeOptions, useChat } from './chat'
+import { ChatAnnouncer, ChatTranscript } from './ChatRail'
 import { CommentForm } from './CommentForm'
 import { Composer } from './Composer'
 import { reviewChip } from './draft'
@@ -26,6 +29,7 @@ import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
 import { useModelChoices } from './modelChoice'
 import {
   Button,
+  Checkbox,
   CommandPalette,
   Console,
   Dialog,
@@ -66,6 +70,7 @@ export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
+  const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
@@ -86,14 +91,6 @@ export function ProductWindow(): ReactElement {
   const [commenting, setCommenting] = useState<{ runId: string; path: string } | null>(null)
   /** Keeps the folders from when it was opened, so another project does not swap in its own file of that name. */
   const [preview, setPreview] = useState<{ path: string; bases: string[] } | null>(null)
-  const chat = useChat(api?.chat, projectRoot)
-  const chatFolder = chat.state.cwd
-  // The agent names files in its own copy first. A file it did not change is also in the project.
-  const chatBases = useMemo(
-    () => [chatFolder, projectRoot].filter((folder): folder is string => folder !== null),
-    [chatFolder, projectRoot]
-  )
-  const openPreview = useCallback((path: string) => setPreview({ path, bases: chatBases }), [chatBases])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -132,13 +129,6 @@ export function ProductWindow(): ReactElement {
     },
     [api, pushLine]
   )
-  const models = useModelChoices({
-    api: api?.chat,
-    root: projectRoot,
-    chat,
-    preferences: settings.chat ?? NO_PREFERENCES,
-    savePreferences
-  })
 
   const reportLayoutNotices = useCallback(
     (root: string | null, notices: string[]) => {
@@ -266,6 +256,7 @@ export function ProductWindow(): ReactElement {
     const snapshot = await api.project.get()
     if (!snapshot.unknown) {
       setProjectRoot(snapshot.root)
+      setProjectFolder(snapshot.folder ?? null)
     }
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
@@ -388,47 +379,65 @@ export function ProductWindow(): ReactElement {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const openProject = useCallback(async () => {
-    if (!api) {
-      return
-    }
-    const result = await api.project.open()
-    if (!result.ok && 'canceled' in result && result.canceled) {
-      return
-    }
-    if (!result.ok) {
-      setError(result.error)
-      pushLine(result.error)
-      return
-    }
-    setError(null)
-    setProjectRoot(result.root)
-    pushLine(`Opened ${result.root}`)
-    setRecents(await api.project.recents())
-    await loadGraph()
-  }, [api, loadGraph, pushLine])
-
-  const openRecent = useCallback(
-    async (path: string) => {
-      if (!api) {
-        return
-      }
-      const result = await api.project.openPath(path)
+  /** Shows the project that was opened. Returns the reason when none was. */
+  const showOpened = useCallback(
+    async (result: ProjectOpenResult): Promise<string | null> => {
       if (!result.ok) {
-        if (!result.canceled) {
-          setError(result.error)
-          pushLine(result.error)
+        if (result.canceled) {
+          return null
         }
-        return
+        setError(result.error)
+        pushLine(result.error)
+        return result.error
       }
       setError(null)
       setProjectRoot(result.root)
+      setProjectFolder(result.folder ?? null)
       pushLine(`Opened ${result.root}`)
-      setRecents(await api.project.recents())
+      setRecents((await api?.project.recents()) ?? [])
       await loadGraph()
+      return null
     },
     [api, loadGraph, pushLine]
   )
+
+  const openProject = useCallback(async () => {
+    if (api) {
+      await showOpened(await api.project.open())
+    }
+  }, [api, showOpened])
+
+  const openRecent = useCallback(
+    async (path: string) => (api ? showOpened(await api.project.openPath(path)) : null),
+    [api, showOpened]
+  )
+
+  const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
+  // Another folder can be at the path that the mode was saved for.
+  const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
+  const chat = useChat(api?.chat, projectRoot, { defaultMode, folder: projectFolder, reopen: openRecent })
+  const chatFolder = chat.state.cwd
+  // The agent names files in its own copy first. A file it did not change is also in the project.
+  const chatBases = useMemo(
+    () => [chatFolder, projectRoot].filter((folder): folder is string => folder !== null),
+    [chatFolder, projectRoot]
+  )
+  const openPreview = useCallback((path: string) => setPreview({ path, bases: chatBases }), [chatBases])
+  const models = useModelChoices({
+    api: api?.chat,
+    root: projectRoot,
+    chat,
+    preferences: settings.chat ?? NO_PREFERENCES,
+    savePreferences
+  })
+
+  const defaultCaution =
+    projectRoot && chat.agent ? modeCaution(chat.agent, effectiveMode(defaultMode, chat.agent)) : null
+
+  const saveSettings = (patch: SettingsPatch): void => {
+    // A changed model choice can still wait to be saved, so the answer may not have it yet.
+    void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat ?? next.chat })))
+  }
 
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
@@ -504,13 +513,6 @@ export function ProductWindow(): ReactElement {
     if (id.startsWith('recent:')) {
       void openRecent(id.slice('recent:'.length))
     }
-  }
-
-  const chatSettings = settings.composer ?? DEFAULT_CHAT_SETTINGS
-  const changeChatSettings = (change: Partial<ChatSettings>): void => {
-    void api?.settings.set({ composer: change }).then((next) => {
-      setSettings((current) => ({ ...current, composer: next.composer }))
-    })
   }
 
   const statusKind = error ? 'error' : projectRoot ? 'ready' : 'idle'
@@ -604,6 +606,9 @@ export function ProductWindow(): ReactElement {
             <ChatTranscript
               key={chat.activeId}
               chat={chat}
+              models={models}
+              display={settings.chatView.toolDisplay}
+              onDisplayChange={(toolDisplay) => saveSettings({ chatView: { toolDisplay } })}
               files={api?.files}
               bases={chatBases}
               onPreview={openPreview}
@@ -714,10 +719,11 @@ export function ProductWindow(): ReactElement {
             chat={chat}
             enabled={projectRoot !== null}
             files={api?.files}
-            settings={chatSettings}
+            settings={settings.composer}
             models={models}
             onPreview={openPreview}
           />
+          <ChatAnnouncer chat={chat} preferences={settings.chatView} />
         </aside>
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
@@ -748,53 +754,84 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Saved on this machine. Clear a shortcut with Backspace."
+        description="Settings are saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
         onOpenChange={setSettingsOpen}
         onConfirm={() => setSettingsOpen(false)}
       >
-        <Select
-          label="Theme"
-          value={settings.theme}
-          options={[
-            { value: 'graphite', label: 'Graphite' },
-            { value: 'docs', label: 'Docs' }
-          ]}
-          onValueChange={(value) => {
-            const theme = value === 'docs' ? 'docs' : 'graphite'
-            void api?.settings.set({ theme }).then((next) => {
-              setSettings((current) => ({ ...current, theme: next.theme }))
-              applyTheme(next.theme)
-            })
-          }}
-        />
-        <Toggle
-          checked={chatSettings.liveMarkdown}
-          onCheckedChange={(liveMarkdown) => changeChatSettings({ liveMarkdown })}
-        >
-          Style Markdown while typing
-        </Toggle>
-        <Select
-          label="While the agent works"
-          value={chatSettings.followUp}
-          options={[
-            { value: 'queue', label: 'Queue the next message' },
-            { value: 'steer', label: 'Steer the running turn' }
-          ]}
-          onValueChange={(value) => changeChatSettings({ followUp: value === 'steer' ? 'steer' : 'queue' })}
-        />
-        <Select
-          label="Send with"
-          value={chatSettings.sendKey}
-          options={[
-            { value: 'enter', label: 'Enter' },
-            { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
-          ]}
-          onValueChange={(value) => changeChatSettings({ sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' })}
-        />
-        <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
+        <div className="product-shell__preferences">
+          <Select
+            label="Theme"
+            value={settings.theme}
+            options={[
+              { value: 'graphite', label: 'Graphite' },
+              { value: 'docs', label: 'Docs' }
+            ]}
+            onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
+          />
+          <Toggle
+            checked={settings.composer.liveMarkdown}
+            onCheckedChange={(liveMarkdown) => saveSettings({ composer: { liveMarkdown } })}
+          >
+            Style Markdown while typing
+          </Toggle>
+          <Select
+            label="While the agent works"
+            value={settings.composer.followUp}
+            options={[
+              { value: 'queue', label: 'Queue the next message' },
+              { value: 'steer', label: 'Steer the running turn' }
+            ]}
+            onValueChange={(value) => saveSettings({ composer: { followUp: value === 'steer' ? 'steer' : 'queue' } })}
+          />
+          <Select
+            label="Send with"
+            value={settings.composer.sendKey}
+            options={[
+              { value: 'enter', label: 'Enter' },
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+            ]}
+            onValueChange={(value) =>
+              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
+            }
+          />
+          {projectRoot && projectFolder && chat.agent ? (
+            <Select
+              label="Permissions for new chats in this project"
+              value={effectiveMode(defaultMode, chat.agent) ?? ''}
+              placeholder="Choose a permission mode"
+              options={permissionModeOptions(chat.agent)}
+              onValueChange={(value) => {
+                const mode = PERMISSION_MODES.find((entry) => entry === value)
+                if (mode) {
+                  saveSettings({ permissionMode: { root: projectRoot, mode, folder: projectFolder } })
+                }
+              }}
+            />
+          ) : null}
+          {defaultCaution ? <p className="chat-rail__weak">{defaultCaution}</p> : null}
+          <Checkbox
+            checked={settings.chatView.announceMessages}
+            onChange={(event) => saveSettings({ chatView: { announceMessages: event.target.checked } })}
+          >
+            Read agent messages to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chatView.announceSteps}
+            onChange={(event) => saveSettings({ chatView: { announceSteps: event.target.checked } })}
+          >
+            Read the current step to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chatView.titleStatus}
+            onChange={(event) => saveSettings({ chatView: { titleStatus: event.target.checked } })}
+          >
+            Show the chat status in the window title
+          </Checkbox>
+          <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
+        </div>
       </Dialog>
       <FilePreviewDialog
         files={api?.files}

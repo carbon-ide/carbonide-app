@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
-import type { ChatItem } from './chat'
+import type { ChatItem } from './chatState'
 import { findMatches, type FindMatch } from './transcriptText'
 import { Button, IconButton, SearchField } from './ui'
 import { XCircleIcon } from './ui/icons/Icon'
@@ -28,37 +28,46 @@ function rangeOf(element: Element, { start, length }: FindMatch): Range | null {
   return null
 }
 
-function elementOf(log: HTMLElement | null, item: number | undefined): Element | null {
+/** The element with exactly the text of the item. It is missing while a group or the reasoning is closed. */
+function textOf(log: HTMLElement | null, item: number | undefined): Element | null {
   return item === undefined ? null : (log?.querySelector(`[data-item="${item}"]`) ?? null)
 }
 
 export function ChatFind({
   items,
   log,
+  query,
+  onQueryChange,
   asked,
   onClose
 }: {
   items: ChatItem[]
   log: RefObject<HTMLElement | null>
-  /** Changes each time the user asks for the search, also when it is open already. */
+  /** The transcript shows hidden items that match it. */
+  query: string
+  onQueryChange: (query: string) => void
+  /** How often the user asked for the search since it was closed. Zero when it is closed. */
   asked: number
   onClose: () => void
 }): ReactElement {
-  const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const field = useRef<HTMLDivElement>(null)
   const matches = useMemo(() => findMatches(items, query), [items, query])
   const at = matches.length > 0 ? index % matches.length : 0
   const match = matches[at]
   const { item, start, length } = match ?? {}
-  const text = item === undefined ? undefined : items[item]?.text
+  const found = item === undefined ? undefined : items[item]
+  const text = found && found.kind !== 'tool' ? found.text : undefined
+  const open = asked > 0 || query !== ''
 
   useEffect(() => {
-    field.current?.querySelector('input')?.focus()
+    if (asked > 0) {
+      field.current?.querySelector('input')?.focus()
+    }
   }, [asked])
 
   useEffect(() => {
-    const element = elementOf(log.current, item)
+    const element = textOf(log.current, item) ?? log.current?.querySelector(`[data-items~="${item}"]`)
     if (!element) {
       return
     }
@@ -70,9 +79,9 @@ export function ChatFind({
   // A reply that still grows can turn the match into a link, which replaces the text nodes of the range. This does not
   // scroll, so the view stays where the user left it.
   useEffect(() => {
-    const element = elementOf(log.current, item)
+    const element = textOf(log.current, item)
     const marks = typeof CSS === 'undefined' ? undefined : CSS.highlights
-    if (!element || !marks || item === undefined || start === undefined || length === undefined) {
+    if (!element || !marks || item === undefined || start === undefined || !length) {
       return
     }
     const range = rangeOf(element, { item, start, length })
@@ -94,8 +103,7 @@ export function ChatFind({
     <div
       ref={field}
       className="chat-find"
-      role="search"
-      aria-label="Find in chat"
+      role={open ? 'search' : undefined}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault()
@@ -111,22 +119,26 @@ export function ChatFind({
         placeholder="Find in chat"
         value={query}
         onChange={(event) => {
-          setQuery(event.target.value)
+          onQueryChange(event.target.value)
           setIndex(0)
         }}
       />
-      <span className="chat-find__count" role="status">
-        {query ? `${matches.length > 0 ? at + 1 : 0} of ${matches.length}` : ''}
-      </span>
-      <Button size="small" kind="ghost" disabled={matches.length === 0} onClick={() => step(-1)}>
-        Previous
-      </Button>
-      <Button size="small" kind="ghost" disabled={matches.length === 0} onClick={() => step(1)}>
-        Next
-      </Button>
-      <IconButton label="Close find" onClick={onClose}>
-        <XCircleIcon size={12} />
-      </IconButton>
+      {open ? (
+        <>
+          <span className="chat-find__count" role="status">
+            {!query.trim() ? '' : matches.length > 0 ? `${at + 1} of ${matches.length}` : 'No matches'}
+          </span>
+          <Button size="small" kind="ghost" disabled={matches.length === 0} onClick={() => step(-1)}>
+            Previous
+          </Button>
+          <Button size="small" kind="ghost" disabled={matches.length === 0} onClick={() => step(1)}>
+            Next
+          </Button>
+          <IconButton label="Close find" onClick={onClose}>
+            <XCircleIcon size={12} />
+          </IconButton>
+        </>
+      ) : null}
     </div>
   )
 }

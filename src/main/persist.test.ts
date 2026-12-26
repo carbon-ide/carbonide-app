@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CHAT_SETTINGS } from '../shared/ipc'
+import { DEFAULT_CHAT_SETTINGS, type CarbonideSettings } from '../shared/ipc'
 import { readSettings, rememberOpenedProject, updateSettings, writeSettings } from './persist'
 
 describe('persist', () => {
@@ -13,27 +13,26 @@ describe('persist', () => {
       composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: null,
       recentProjects: [],
-      windowBounds: null
+      windowBounds: null,
+      chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
+      permissionModes: {}
     })
   })
 
   it('round-trips window bounds, theme, and last project path', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
-    writeSettings(dir, {
+    const settings: CarbonideSettings = {
       theme: 'docs',
       composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
-      windowBounds: { x: 12, y: 24, width: 1400, height: 900 }
-    })
+      windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
+      chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
+      permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } }
+    }
+    writeSettings(dir, settings)
 
-    expect(readSettings(dir)).toEqual({
-      theme: 'docs',
-      composer: DEFAULT_CHAT_SETTINGS,
-      lastProjectPath: '/tmp/mini-next',
-      recentProjects: ['/tmp/mini-next'],
-      windowBounds: { x: 12, y: 24, width: 1400, height: 900 }
-    })
+    expect(readSettings(dir)).toEqual(settings)
   })
 
   it('ignores a corrupt settings file', () => {

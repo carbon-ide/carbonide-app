@@ -199,7 +199,14 @@ describe('theme and settings', () => {
       theme: 'docs',
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next', 2, ''],
-      windowBounds: { x: 10, y: 20, width: 1280, height: 800 }
+      windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
+      chat: { lastChoice: { provider: 'claude', model: 'opus' } },
+      chatView: { toolDisplay: 'hide-all', titleStatus: 'yes' },
+      permissionModes: {
+        '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } },
+        '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
+        '/tmp/no-folder': { mode: 'full-access' }
+      }
     })
 
     expect(parsed).toEqual({
@@ -207,7 +214,10 @@ describe('theme and settings', () => {
       composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
-      windowBounds: { x: 10, y: 20, width: 1280, height: 800 }
+      windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
+      chat: { lastChoice: { provider: 'claude', model: 'opus' } },
+      chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
+      permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } }
     })
   })
 })
