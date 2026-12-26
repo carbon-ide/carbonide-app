@@ -72,7 +72,8 @@ export function renderHistory(messages: HistoryMessage[]): string {
 }
 
 /**
- * Selects the first request and as many of the last messages as `budgetTokens` allows.
+ * Selects the first request, as many of the last messages as `budgetTokens` allows, and then what came before the first
+ * request.
  * `historyPath` is where the session can read the rest.
  */
 export function buildHandoff(messages: HistoryMessage[], budgetTokens: number, historyPath: string): Handoff {
@@ -107,16 +108,32 @@ export function buildHandoff(messages: HistoryMessage[], budgetTokens: number, h
     start -= 1
   }
 
+  // A side result can come before the first request. It takes the room that the other messages leave.
+  const before: string[] = []
+  let beforeStart = first === null ? 0 : firstIndex
+  while (beforeStart > 0) {
+    const message = messages[beforeStart - 1]
+    const rendered = message ? take(message) : null
+    if (rendered === null) {
+      break
+    }
+    before.unshift(rendered)
+    beforeStart -= 1
+  }
+
   const omitted = start - (first === null ? 0 : firstIndex + 1)
-  shortened ||= omitted > 0
+  shortened ||= omitted > 0 || beforeStart > 0
+  const leftOut = (count: number): string[] => (count > 0 ? [`[${count} messages were left out here.]`] : [])
   const lines = [
     '<thread_history>',
     'You continue a thread that another session worked on. The edits that the user kept are in the current folder. These are the visible messages, for context only. They leave out tool output, reasoning and attached files.',
     ...(shortened
       ? [`Some history is missing here. Read ${historyPath} if you need it, or ask the user.`]
       : []),
+    ...leftOut(beforeStart),
+    ...before,
     ...(first === null ? [] : [first]),
-    ...(omitted > 0 ? [`[${omitted} messages were left out here.]`] : []),
+    ...leftOut(omitted),
     ...recent,
     '</thread_history>'
   ]
