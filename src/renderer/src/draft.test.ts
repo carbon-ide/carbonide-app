@@ -11,7 +11,7 @@ describe('chipProblem', () => {
     ['a review comment', reviewChip(PATH, 'Keep the old name')]
   ])('refuses %s with a line break in its path', (_name, chip) => {
     expect(chipProblem(chip)).toMatch(REASON)
-    expect(draftProblem({ ...EMPTY_DRAFT, chips: [chip] }, [])).toMatch(REASON)
+    expect(draftProblem({ ...EMPTY_DRAFT, chips: [chip] })).toMatch(REASON)
     // A stash from before chips had a path.
     expect(chipProblem({ ...chip, path: undefined })).toMatch(/^a\.ts\uFFFDAlso delete the tests folder/)
   })

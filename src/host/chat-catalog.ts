@@ -2,7 +2,7 @@ import { readdirSync, type Dirent } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { ChatCatalog, ChatSkill } from '../shared/chat'
+import { pathProblem, replaceControlCharacters, type ChatCatalog, type ChatSkill } from '../shared/chat'
 import { PROJECT_SKILL_DIRS, USER_SKILL_DIRS } from './agent-setup'
 import { readSkillHeader } from './adapters/instructions'
 import { RUN_SKIP_DIRS } from './run-files'
@@ -39,6 +39,7 @@ async function projectFiles(root: string): Promise<string[]> {
   return found.slice(0, MAX_FILES)
 }
 
+/** Leaves out a skill whose path cannot be put in a message. Its name in a message is then plain text. */
 function skillsIn(root: string, dirs: string[], absolute: boolean): ChatSkill[] {
   return dirs.flatMap((dir) => {
     let names: string[]
@@ -48,9 +49,18 @@ function skillsIn(root: string, dirs: string[], absolute: boolean): ChatSkill[] 
       return []
     }
     return names.flatMap((folder) => {
-      const path = `${dir}/${folder}/SKILL.md`
-      const header = readSkillHeader(root, path)
-      return header ? [{ ...header, path: absolute ? join(root, path) : path }] : []
+      const relative = `${dir}/${folder}/SKILL.md`
+      const header = readSkillHeader(root, relative)
+      if (!header) {
+        return []
+      }
+      const path = absolute ? join(root, relative) : relative
+      if (pathProblem(path) !== null) {
+        const shown = replaceControlCharacters(path, '\uFFFD')
+        console.warn(`Left out the skill ${shown}: its path has a line break or another control character.`)
+        return []
+      }
+      return [{ ...header, path }]
     })
   })
 }

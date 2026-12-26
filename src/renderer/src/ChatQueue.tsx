@@ -7,7 +7,7 @@ import { Button } from './ui'
 function QueuedEditor({ entry, chat }: { entry: QueuedMessage; chat: Chat }): ReactElement {
   const [text, setText] = useState(entry.draft.text)
   const draft = { ...entry.draft, text }
-  const problem = draftProblem(draft, chat.catalog.skills)
+  const problem = draftProblem(draft)
   return (
     <>
       <textarea

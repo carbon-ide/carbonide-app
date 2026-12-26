@@ -65,25 +65,15 @@ export function namesUnknownSkill(text: string, skills: ChatSkill[]): boolean {
   return [...text.matchAll(/(?:^|\s)\$(?=\S)/g)].length > skillNames(text, skills).length
 }
 
-function skillsIn(text: string, skills: ChatSkill[]): ChatSkill[] {
+function skillsIn(text: string, skills: ChatSkill[]): string[] {
   const named = new Set(skillNames(text, skills))
-  return skills.filter((skill) => named.has(skill.name))
-}
-
-/** Why the message cannot use a skill that it names, or null. */
-export function skillProblem(text: string, skills: ChatSkill[]): string | null {
-  return firstProblem(skillsIn(text, skills).map((skill) => pathProblem(skill.path)))
-}
-
-function firstProblem(problems: Array<string | null>): string | null {
-  return problems.find((problem) => problem !== null) ?? null
+  return skills
+    .filter((skill) => named.has(skill.name))
+    .map((skill) => `Use the skill "${skill.name}". Read ${skill.path} and follow it.`)
 }
 
 export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = []): ChatMessage {
-  const context = [
-    ...skillsIn(text, skills).map((skill) => `Use the skill "${skill.name}". Read ${skill.path} and follow it.`),
-    ...chips.flatMap((chip) => (chip.text ? [chip.text] : []))
-  ]
+  const context = [...skillsIn(text, skills), ...chips.flatMap((chip) => (chip.text ? [chip.text] : []))]
   return {
     // Spaces at the start of a line can be Markdown, so only empty lines go.
     prompt: text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() || ONLY_CONTEXT,
@@ -93,7 +83,7 @@ export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = [
 }
 
 /** Why the message cannot be sent, or null. */
-export function draftProblem(draft: Draft, skills: ChatSkill[]): string | null {
+export function draftProblem(draft: Draft): string | null {
   const { prompt, context } = toMessage(draft)
   if (prompt.length > MESSAGE_LIMIT) {
     const limit = MESSAGE_LIMIT.toLocaleString('en-US')
@@ -103,9 +93,7 @@ export function draftProblem(draft: Draft, skills: ChatSkill[]): string | null {
   if ((context?.length ?? 0) > CONTEXT_LIMIT - 10_000) {
     return 'The quotes and threads are too long together. Remove one.'
   }
-  return (
-    firstProblem(draft.chips.map(chipProblem)) ?? skillProblem(draft.text, skills) ?? attachmentsProblem(draft.files)
-  )
+  return draft.chips.map(chipProblem).find((problem) => problem !== null) ?? attachmentsProblem(draft.files)
 }
 
 /** Why a message cannot mention this, or null. A draft that was stashed earlier can still have such a chip. */

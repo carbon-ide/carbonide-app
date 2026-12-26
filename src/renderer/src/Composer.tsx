@@ -370,10 +370,7 @@ export function Composer({
     return true
   }
 
-  const limitProblem = useMemo(
-    () => draftProblem(withCitations(draft, citations), catalog.skills),
-    [catalog.skills, citations, draft]
-  )
+  const limitProblem = useMemo(() => draftProblem(withCitations(draft, citations)), [citations, draft])
   const empty = isEmptyDraft(draft)
   // While a turn runs, the message can wait in the queue until an agent is ready again.
   const blocked = (models?.blocked === true || mode === null) && status === 'idle'
