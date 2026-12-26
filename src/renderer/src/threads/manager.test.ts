@@ -629,6 +629,48 @@ describe('sending', () => {
       expect(rail.get(id).leftOut?.items).toEqual([result])
     })
 
+    it('goes with the next message again when the accepted turn ends before the agent does anything', async () => {
+      const rail = await setup()
+      const limit = { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } } as const
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [lost, result] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, true)
+      const added = [...lost.messages, ...result.messages]
+      const offered = { items: [lost, result], send: true }
+
+      // A part that did not fit again is in the whole of it.
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [{ ...lost, again: true }] })
+      await sendText(rail, id, 'With it')
+      expect(rail.get(id).leftOut?.items).toEqual([{ ...lost, again: true }])
+      rail.emit(id, limit)
+      expect(rail.get(id).leftOut).toEqual(offered)
+
+      // The turn can also end before the host confirms it.
+      rail.api.send.mockImplementationOnce(async () => {
+        rail.emit(id, limit)
+        return { ok: true }
+      })
+      rail.manager.resume(id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(rail.api.send.mock.lastCall?.[0].added).toEqual(added)
+      expect(rail.get(id).leftOut).toEqual(offered)
+
+      rail.manager.resume(id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(rail.get(id).leftOut).toBeUndefined()
+      rail.manager.flush()
+
+      // The app closed during that turn.
+      const after = await setup({ store: memoryStore(rail.store.saved) })
+      expect(after.get(id).leftOut).toEqual(offered)
+      after.manager.resume(id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(after.api.send.mock.lastCall?.[0].added).toEqual(added)
+      after.emit(id, { type: 'text', text: 'Looking.' })
+      after.emit(id, limit)
+      expect(after.get(id).leftOut).toBeUndefined()
+    })
+
     it('does not go along with the whole of its thread', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')

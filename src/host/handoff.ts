@@ -282,16 +282,22 @@ function leftOutContext(
   missing: Map<number, string>
 ): LeftOutContext[] {
   const entries: Array<{ index: number; entry: LeftOutContext }> = []
-  for (const [index, { role, text, linked }] of messages.entries()) {
-    const rest = missing.get(index)
-    if (index >= addedFrom && !linked && rest !== undefined) {
+  const again = (rest = false): { again?: true } => (rest ? { again: true } : {})
+  for (const [index, { role, text, linked, rest }] of messages.entries()) {
+    const lost = missing.get(index)
+    if (index >= addedFrom && !linked && lost !== undefined) {
       entries.push({
         index,
-        entry: { thread: null, whole: rest === text, messages: [{ from: role, text: rest, rest: true }] }
+        entry: {
+          thread: null,
+          whole: lost === text,
+          ...again(rest),
+          messages: [{ from: role, text: lost, rest: true }]
+        }
       })
     }
   }
-  for (const { title, messages: own } of threads) {
+  for (const { title, rest, messages: own } of threads) {
     const index = title?.index ?? own[0]?.index ?? 0
     const lost = own.flatMap(({ index: place, message }): ChatMessage[] => {
       const text = missing.get(place)
@@ -311,6 +317,7 @@ function leftOutContext(
         thread: name,
         ...id,
         whole: own.every(({ index: place, message }) => missing.get(place) === message.text),
+        ...again(rest),
         messages: [intro, ...lost]
       }
     })

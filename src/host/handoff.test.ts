@@ -350,7 +350,7 @@ describe('selectMessages', () => {
         expect(added.every((message) => text.includes(message.text))).toBe(true)
         expect(text.length).toBeLessThanOrEqual(LIMIT)
         // The rest is shortened, not dropped, because there is some room for it.
-        expect(leftOut).toMatchObject([{ thread: rest.length > 1 ? 'A' : null, whole: false }])
+        expect(leftOut).toMatchObject([{ thread: rest.length > 1 ? 'A' : null, whole: false, again: true }])
       }
       // Without anything new, it gets all of the room.
       expect(select(asRest(referred('A', 4, 700))).leftOut).toEqual([])

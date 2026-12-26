@@ -57,6 +57,7 @@ import {
   linkedThread,
   newThread,
   renewDraft,
+  settleRest,
   sideCommand,
   sideResult,
   sweepThread,
@@ -388,7 +389,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const next = change(chatState(state, thread))
     set({
       threads: state.threads.map((entry) =>
-        entry.id === id ? { ...entry, items: next.items, running: next.status !== 'idle', ...fields } : entry
+        entry.id === id
+          ? settleRest({ ...entry, items: next.items, running: next.status !== 'idle', ...fields })
+          : entry
       ),
       live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
     })
@@ -570,11 +573,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
           const kept = known.filter((entry) => !rest.includes(entry) && !isCovered(entry))
           const items = [...kept, ...leftOut]
           const changed = kept.length < known.length || leftOut.length > 0
-          return {
+          // The turn can end before the agent does anything, also before this answer.
+          return settleRest({
             ...current,
             undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
-            ...(changed ? { leftOut: items.length > 0 ? { items, send: false } : undefined } : {})
-          }
+            ...(changed ? { leftOut: items.length > 0 ? { items, send: false } : undefined } : {}),
+            ...(rest.length > 0 && turns.get(id) === turn ? { sentRest: rest } : {})
+          })
         })
         if (!taker) {
           findAgent(id)
@@ -899,7 +904,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const threads = saved.threads.map((thread) => {
       if (thread.running) {
         const items: ThreadItem[] = [...stopCalls(thread.items), { kind: 'note', text: CUT_OFF }]
-        return { ...thread, running: false, items }
+        return settleRest({ ...thread, running: false, items })
       }
       return thread.parentId === null && isEmptyDraft(thread) ? renewDraft(thread) : thread
     })

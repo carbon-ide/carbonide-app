@@ -95,6 +95,8 @@ export type Thread = {
   undelivered: ChatMessage[]
   /** Added context that did not fit in the messages so far. With `send`, it goes with the next one. */
   leftOut?: { items: LeftOutContext[]; send: boolean }
+  /** The part of `leftOut` that went with the last message. It goes back there when the agent does nothing with it. */
+  sentRest?: LeftOutContext[]
   draft: ThreadDraft
   createdAt: number
   activeAt: number
@@ -328,6 +330,7 @@ export function isThread(value: unknown): value is Thread {
     isChatMessages(value.context) &&
     isChatMessages(value.undelivered) &&
     (value.leftOut === undefined || isLeftOut(value.leftOut)) &&
+    (value.sentRest === undefined || (Array.isArray(value.sentRest) && value.sentRest.every(isLeftOutContext))) &&
     isThreadDraft(value.draft) &&
     isTime(value.createdAt) &&
     isTime(value.activeAt) &&

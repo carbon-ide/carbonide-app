@@ -65,6 +65,8 @@ export type LeftOutContext = {
   threadId?: string
   /** The agent got nothing of it. */
   whole: boolean
+  /** It is part of what did not fit in an earlier prompt already. */
+  again?: true
   /** What the agent did not get, ready to be sent with another message. */
   messages: ChatMessage[]
 }
@@ -253,6 +255,7 @@ export function isLeftOutContext(value: unknown): value is LeftOutContext {
     (entry.thread === null || typeof entry.thread === 'string') &&
     (entry.threadId === undefined || isChatId(entry.threadId)) &&
     typeof entry.whole === 'boolean' &&
+    (entry.again === undefined || entry.again === true) &&
     isChatMessages(entry.messages)
   )
 }

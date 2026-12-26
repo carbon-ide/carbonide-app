@@ -115,6 +115,23 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
     : items
 }
 
+/**
+ * Once the turn is over, `sentRest` is done. When the agent did nothing in that turn, it goes with the next message
+ * instead, in place of the parts of it that did not fit.
+ */
+export function settleRest(thread: Thread): Thread {
+  const { sentRest, leftOut, items, running } = thread
+  if (!sentRest || running) {
+    return thread
+  }
+  const settled = { ...thread, sentRest: undefined }
+  if (hasWork(items.slice(Math.max(0, items.findLastIndex(isPrompt))))) {
+    return settled
+  }
+  const others = (leftOut?.items ?? []).filter(({ again }) => !again)
+  return { ...settled, leftOut: { items: [...sentRest, ...others], send: true } }
+}
+
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
 export function canResumeAtReset({ limit, provider }: Thread): boolean {
   return limit !== null && (limit.provider ?? null) === provider
