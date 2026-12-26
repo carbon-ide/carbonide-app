@@ -22,6 +22,7 @@ import {
   fitsWindow,
   historyBudget,
   renderHistory,
+  renderMessage,
   type HistoryMessage
 } from './handoff'
 import { canonicalRoot } from './project-teardown'
@@ -130,19 +131,21 @@ function failed(error: string): { ok: false; error: string } {
 }
 
 function transcript(messages: ChatMessage[]): string {
-  const speakers = { user: 'User', agent: 'Agent', context: 'Context' }
-  const lines: string[] = []
+  const blocks: string[] = []
   let length = 0
-  for (const message of [...messages].reverse()) {
-    const line = `${speakers[message.from]}: ${message.text}`
-    length += line.length
+  for (const { from, text } of [...messages].reverse()) {
+    const block = renderMessage(from, text)
+    length += block.length
     if (length > MAX_HISTORY_LENGTH) {
-      lines.push(lines.length === 0 ? line.slice(-MAX_HISTORY_LENGTH) : '(Earlier messages were left out.)')
+      // The text is cut before it is wrapped, so the block stays whole.
+      blocks.push(
+        blocks.length === 0 ? renderMessage(from, text.slice(-MAX_HISTORY_LENGTH)) : '(Earlier messages were left out.)'
+      )
       break
     }
-    lines.push(line)
+    blocks.push(block)
   }
-  return lines.reverse().join('\n\n')
+  return blocks.reverse().join('\n\n')
 }
 
 /** The prompt with what its agent has not seen. */

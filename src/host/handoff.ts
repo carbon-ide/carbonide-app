@@ -49,9 +49,15 @@ function withoutAttachments({ text, attachments = [] }: HistoryMessage): string 
   return text.replace(DATA_URL, '[attached data was not copied]') + note
 }
 
-/** A message cannot close the block it stands in. */
-function render(role: HistoryMessage['role'], text: string): string {
-  return `<message from="${role}">\n${text.replace(/<\/(?=message>|thread_history>)/g, '<\\/')}\n</message>`
+/** The tags around the messages that a prompt passes on, also when they are written a bit differently. */
+const BLOCK_TAG = /<(?=\s*\/?\s*(?:message|thread_history|earlier_messages|added_context)\b)/gi
+
+/**
+ * One message for a prompt. Every message that is passed on goes through here, so its text can neither close the block
+ * it stands in nor start a message of somebody else.
+ */
+export function renderMessage(role: HistoryMessage['role'], text: string): string {
+  return `<message from="${role}">\n${text.replace(BLOCK_TAG, '<\\')}\n</message>`
 }
 
 function cutTo(text: string, tokens: number): string {
@@ -62,7 +68,7 @@ function cutTo(text: string, tokens: number): string {
 
 /** The whole visible history as text, without attachments. */
 export function renderHistory(messages: HistoryMessage[]): string {
-  return messages.map((message) => render(message.role, withoutAttachments(message))).join('\n')
+  return messages.map((message) => renderMessage(message.role, withoutAttachments(message))).join('\n')
 }
 
 /**
@@ -75,8 +81,8 @@ export function buildHandoff(messages: HistoryMessage[], budgetTokens: number, h
   let shortened = false
   const take = (message: HistoryMessage): string | null => {
     const text = withoutAttachments(message)
-    const cut = estimateTokens(render(message.role, text)) > limit
-    const rendered = render(message.role, cut ? cutTo(text, limit) : text)
+    const cut = estimateTokens(renderMessage(message.role, text)) > limit
+    const rendered = renderMessage(message.role, cut ? cutTo(text, limit) : text)
     const cost = estimateTokens(rendered)
     if (cost > left) {
       return null

@@ -352,7 +352,9 @@ describe('sending', () => {
     manager.setDraft(openId(), { text: 'Use it', threads: [{ id: other, title: 'Pick a color' }] })
     manager.send(openId())
     expect(api.send.mock.lastCall?.[0].added).toEqual([
-      { from: 'context', text: 'The user refers to the thread "Pick a color":\nUser: Pick a color\n\nAgent: Blue.' }
+      { from: 'context', text: 'The user refers to the thread "Pick a color". Its messages follow.' },
+      { from: 'context', text: 'The user wrote in that thread:\nPick a color' },
+      { from: 'context', text: 'The agent wrote in that thread:\nBlue.' }
     ])
   })
 })
@@ -411,7 +413,7 @@ describe('side chats and forks', () => {
     expect(api.send.mock.lastCall?.[0]).toMatchObject({
       chatId: manager.getState().sideId,
       attachments: [{ kind: 'image', path: '/shot.png' }],
-      added: [{ from: 'context', text: expect.stringContaining('Blue.') }]
+      added: expect.arrayContaining([{ from: 'context', text: expect.stringContaining('Blue.') }])
     })
 
     manager.setDraft(id, { ...draft, text: '/side' })

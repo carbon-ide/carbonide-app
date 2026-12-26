@@ -239,7 +239,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     resumedAtReset.delete(id)
     const { undelivered } = thread
-    const linked = links.flatMap((link) => find(link.id) ?? []).map(linkedThread)
+    const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
     const history = [...thread.context, ...messagesOf(thread.items)].filter(
       (message) => !undelivered.some(({ text }) => text === message.text)

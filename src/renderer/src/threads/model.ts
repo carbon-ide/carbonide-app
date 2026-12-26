@@ -244,11 +244,16 @@ export function sideResult(text: string): ChatMessage {
   return { from: 'context', text: `The user added this result of a side chat:\n${text}` }
 }
 
-/** Another thread that the user refers to, as text. */
-export function linkedThread(thread: Thread): ChatMessage {
-  const speakers = { user: 'User: ', agent: 'Agent: ', context: '' }
-  const messages = messagesOf(thread.items).map(({ from, text }) => speakers[from] + text)
-  return { from: 'context', text: `The user refers to the thread "${threadTitle(thread)}":\n${messages.join('\n\n')}` }
+/**
+ * Another thread that the user refers to. Each of its messages stays separate, so none can pass as another one or as a
+ * message of this conversation.
+ */
+export function linkedThread(thread: Thread): ChatMessage[] {
+  const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
+  return [
+    { from: 'context', text: `The user refers to the thread "${threadTitle(thread)}". Its messages follow.` },
+    ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
+  ]
 }
 
 export function threadReference(thread: Thread): string {
