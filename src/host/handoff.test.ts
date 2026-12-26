@@ -356,6 +356,33 @@ describe('selectMessages', () => {
       expect(select(asRest(referred('A', 4, 700))).leftOut).toEqual([])
     })
 
+    it('has room next to a long history for the rest of an earlier prompt', () => {
+      const history = Array.from({ length: 20 }, (_, index) => user(`H${index}`, 300))
+      const fresh = side(`New ${'x'.repeat(600)}`)
+      for (const messages of [[side(`Old ${'x'.repeat(3000)}`)], referred('A', 4, 700)]) {
+        const rest = messages.map((message) => ({ ...message, rest: true as const }))
+        const select = (added: HistoryMessage[]) => {
+          const { lines, addedLines } = selectMessages(history, {
+            limit: LIMIT,
+            unit: 'characters',
+            added,
+            leftOut: () => 'left out'
+          })
+          return { history: lines.join(''), added: addedLines.join('') }
+        }
+        const text = select([...rest, fresh])
+        expect(text.added).toContain(fresh.text)
+        expect(text.added.length - fresh.text.length).toBeGreaterThan(LIMIT / 5)
+        expect(text.history).toContain('H19')
+        expect(text.history.length).toBeGreaterThan(LIMIT / 3)
+        expect(text.history.length + text.added.length).toBeLessThanOrEqual(LIMIT + 'left out'.length)
+
+        // New messages that need all of the room still get it.
+        const long = side(`New ${'x'.repeat(LIMIT - 100)}`)
+        expect(select([...rest, long]).added).toContain(long.text)
+      }
+    })
+
     it('shares what is left between the side chat results and the threads of an earlier prompt', () => {
       const result = side(`Old ${'x'.repeat(200)}`)
       const rest = [result, ...referred('A', 4, 700)].map((message) => ({ ...message, rest: true as const }))

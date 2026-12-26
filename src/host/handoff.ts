@@ -45,6 +45,8 @@ const END_SENT = '\n(The end of this message was sent before.)'
 const START_SENT = '(The start of this message was sent before.)\n'
 /** The part of the room that is reserved for referred threads. They get more only when it is left over. */
 const LINKED_SHARE = 1 / 4
+/** The part of the room that the history leaves to what did not fit in an earlier prompt. */
+const REST_SHARE = 1 / 4
 const LINKED_CUT = '(Earlier messages of that referred thread were left out.)'
 const LINKED_LEFT_OUT = '(All messages of that referred thread were left out.)'
 const DATA_URL = /data:[\w.+-]+\/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*;base64,[A-Za-z0-9+/=]+/g
@@ -330,7 +332,8 @@ function leftOutContext(
  * from the newest to the oldest. Once a request is kept, room for the threads it refers to is reserved, up to a quarter
  * for all threads together. Only older messages have to leave that room free. What the own messages leave goes to the
  * referred threads as well. A referred thread is left out together with the message that refers to it. What did not fit
- * in an earlier prompt gets only the room that is left after all of that, and is shared out in the same way.
+ * in an earlier prompt gets only the room that is left after all of that, and is shared out in the same way. The history
+ * leaves up to a quarter free for it, but only from the room that the new messages do not need.
  */
 export function selectMessages(
   history: HistoryMessage[],
@@ -359,13 +362,20 @@ export function selectMessages(
   const missing = new Map(messages.map(({ text }, index) => [index, text]))
   let used = 0
   let shortened = false
+  const addedSize = (wanted: boolean): number =>
+    added
+      .filter(({ rest = false }) => rest === wanted)
+      .reduce((sum, { role, text }) => sum + sizeOf(renderMessage(role, text), unit), 0)
+  /** The history leaves this to what did not fit in an earlier prompt. New messages do not have to. */
+  const restRoom = Math.max(0, Math.min(addedSize(true), Math.floor(limit * REST_SHARE), limit - addedSize(false)))
+  let available = limit - restRoom
 
   /** The kept requests whose threads have room. Null is the prompt itself. */
   const reached = new Set<number | null>([null])
   const referred = (): LinkedThread[] => threads.filter(({ request, rest }) => !rest && reached.has(request))
   /** The room for these threads next to the own messages. A thread without room for its title gets none. */
   const reserve = (linked: LinkedThread[], whole = limit): number => {
-    const room = Math.min(Math.floor(whole * LINKED_SHARE), limit - used)
+    const room = Math.min(Math.floor(whole * LINKED_SHARE), available - used)
     return [...allotRoom(linked, room).values()].reduce((sum, share) => sum + share, 0)
   }
   let reserved = reserve(referred())
@@ -383,7 +393,7 @@ export function selectMessages(
   }
   const take = (index: number, message: HistoryMessage): boolean => {
     const block = renderMessage(message.role, message.text)
-    const fits = sizeOf(block, unit) <= limit - used - reserved
+    const fits = sizeOf(block, unit) <= available - used - reserved
     if (fits) {
       keep(index, block)
     }
@@ -391,7 +401,7 @@ export function selectMessages(
   }
   /** Keeps the end of a message that does not fit. Returns false when there is no room for any of it. */
   const takeEnd = (index: number, message: HistoryMessage): boolean => {
-    const cut = cutMessage(message, limit - used - reserved, unit, 'start')
+    const cut = cutMessage(message, available - used - reserved, unit, 'start')
     if (cut !== null) {
       keep(index, cut.block)
       missing.set(index, cut.rest)
@@ -401,7 +411,7 @@ export function selectMessages(
   }
   /** Gives the threads the room that is left. */
   const takeThreads = (linked: LinkedThread[]): void => {
-    for (const [thread, share] of allotRoom(linked, limit - used)) {
+    for (const [thread, share] of allotRoom(linked, available - used)) {
       shortened ||= share < thread.need
       used += share
       for (const [index, lines] of fillThread(thread, share, unit, missing)) {
@@ -442,8 +452,9 @@ export function selectMessages(
 
   takeThreads(referred())
 
+  available = limit
   const restThreads = threads.filter(({ rest }) => rest)
-  reserved = reserve(restThreads, limit - used)
+  reserved = reserve(restThreads, available - used)
   for (const [index, message] of unlinked.filter(([, { rest }]) => rest).reverse()) {
     if (!take(index, message)) {
       takeEnd(index, message)
