@@ -669,6 +669,23 @@ describe('side chats and forks', () => {
     expect(get(manager.getState().sideId ?? '').draft).toEqual({ ...draft, text: '', quote: null })
   })
 
+  it('keeps a side chat that holds only a cited plan', async () => {
+    const { manager, get, talk } = await setup()
+    const id = await talk('Build it')
+    const cite = (): string => {
+      manager.cite(id, 'The plan')
+      manager.setDraft(id, { text: '/side' })
+      manager.send(id)
+      return manager.getState().sideId ?? ''
+    }
+    const closed = cite()
+    manager.closeSide()
+    expect(get(closed).draft.citations).toEqual(['The plan'])
+    const left = cite()
+    manager.newThread()
+    expect(get(left).draft.citations).toEqual(['The plan'])
+  })
+
   it('keeps an empty draft that has a side chat, and the side chat when the draft is discarded', async () => {
     const { manager, get, section, talk, openId } = await setup()
     const other = await talk('Other')

@@ -116,8 +116,9 @@ export function isDraft(thread: Thread): boolean {
 }
 
 export function isEmptyDraft(thread: Thread): boolean {
-  const { text, quote, files, threads } = thread.draft
-  return isDraft(thread) && !text.trim() && quote === null && files.length === 0 && threads.length === 0
+  const { text, quote, files, threads, citations = [] } = thread.draft
+  const attached = files.length + threads.length + citations.length
+  return isDraft(thread) && !text.trim() && quote === null && attached === 0
 }
 
 function shorten(text: string, length: number): string {
