@@ -252,6 +252,21 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
+  /** Whether each Codex process that was started so far still runs, in the order of their starts. */
+  function runningNow(codex: ReturnType<typeof setup>): boolean[] {
+    return codex.sent().flatMap(({ pid }) => {
+      if (pid === undefined) {
+        return []
+      }
+      try {
+        process.kill(pid, 0)
+        return [true]
+      } catch {
+        return [false]
+      }
+    })
+  }
+
   /** Whether each Codex process still ran at the moment its session was reported as ended. */
   function runningAtEnd(codex: ReturnType<typeof setup>): boolean[] {
     const running: boolean[] = []
@@ -259,14 +274,9 @@ describe('createCodexAdapter sessions', () => {
       if (event.type !== 'session.ended') {
         return
       }
-      const pid = codex.sent().flatMap((message) => message.pid ?? []).at(-1) ?? 0
-      expect(pid).toBeGreaterThan(0)
-      try {
-        process.kill(pid, 0)
-        running.push(true)
-      } catch {
-        running.push(false)
-      }
+      const last = runningNow(codex).at(-1)
+      expect(last).toBeDefined()
+      running.push(last === true)
     })
     return running
   }
@@ -283,6 +293,30 @@ describe('createCodexAdapter sessions', () => {
     ])
     await Promise.all([finished, failed, refused].map((codex) => codex.waitFor('session.ended')))
     expect(running).toEqual([[false], [false], [false]])
+  })
+
+  it('answers a compact, a rewind, and a cleared goal only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    const running = [false]
+    for (const action of [
+      { type: 'compact' },
+      { type: 'rewind', turns: 1 },
+      { type: 'goal', objective: null }
+    ] as const) {
+      await expect(codex.host.control(sessionId, action)).resolves.toEqual({ ok: true })
+      running.push(false)
+      expect(runningNow(codex)).toEqual(running)
+    }
+  })
+
+  it('ends a session with a failed handshake only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_REJECT: 'initialize' })
+    const running = runningAtEnd(codex)
+    await expect(codex.start('Go')).rejects.toThrow('Rejected')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'error' })
+    expect(running).toEqual([false])
   })
 
   it.skipIf(process.platform === 'win32')(

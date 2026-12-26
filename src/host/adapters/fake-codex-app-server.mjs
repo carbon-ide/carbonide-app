@@ -290,6 +290,10 @@ function receive(message) {
     waiting.delete(message.id)
     return
   }
+  if (message.method === FAKE_CODEX_REJECT) {
+    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
+    return
+  }
   if (message.method === 'initialize') {
     handshake = 'initialize'
     send({ id: message.id, result: { userAgent: 'fake' } })
@@ -304,10 +308,6 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
-  if (message.method === FAKE_CODEX_REJECT) {
-    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
-    return
-  }
   if (message.method === 'thread/resume') {
     const { threadId } = message.params
     if (!threads()[threadId]) {
