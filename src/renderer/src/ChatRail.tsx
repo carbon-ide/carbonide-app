@@ -139,7 +139,7 @@ function ChatTranscript({
           {item.kind === 'side' ? <span className="chat-rail__source">From a side chat</span> : null}
           <p
             className={`chat-rail__item chat-rail__item--${item.kind}`}
-            {...(item.kind === 'user' ? { 'data-turn': '', tabIndex: -1 } : {})}
+            {...(item.kind === 'user' && !item.asked ? { 'data-turn': '', tabIndex: -1 } : {})}
           >
             {item.text}
           </p>
@@ -481,7 +481,7 @@ export function ThreadPane({
             <Button
               size="small"
               kind="secondary"
-              disabled={chat.status !== 'idle' || !chat.items.some((item) => item.kind === 'agent')}
+              disabled={chat.status !== 'idle' || !chat.items.some((item) => item.kind === 'agent' && !item.asked)}
               onClick={() => manager.addSideResult(thread.id)}
             >
               Add result to thread

@@ -357,6 +357,50 @@ describe('sending', () => {
       { from: 'context', text: 'The agent wrote in that thread:\nBlue.' }
     ])
   })
+
+  it('keeps accepted answers with their questions for the next session, but no secret and no refused one', async () => {
+    const { manager, api, emit, get, store, talk } = await setup()
+    const id = await talk('Style the card', null)
+    const ask = (requestId: string, prompt: string, secret = false) => {
+      const question = { type: 'question', requestId, prompt, secret } as const
+      emit(id, question)
+      return { ...question, sessionId: 's' }
+    }
+    emit(id, { type: 'text', text: 'Looking.' })
+    const style = ask('q1', 'CSS modules or Tailwind?')
+    api.answer.mockResolvedValueOnce({ ok: false, error: 'Still starting.' })
+    manager.answer(id, style, { answer: 'Tailwind' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).items.map((item) => item.text)).toEqual(['Style the card', 'Looking.', 'Still starting.'])
+
+    // The agent reacts before the host confirms the answer.
+    api.answer.mockImplementationOnce(async () => {
+      emit(id, { type: 'text', text: 'CSS modules it is.' })
+      return { ok: true }
+    })
+    manager.answer(id, style, { answer: 'CSS modules' })
+    await vi.advanceTimersByTimeAsync(0)
+    manager.answer(id, ask('q2', 'Which API key?', true), { answer: 'sk-123' })
+    await vi.advanceTimersByTimeAsync(0)
+    emit(id, { type: 'text', text: 'Done.' })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+
+    manager.setDraft(id, { text: 'Go on' })
+    manager.send(id)
+    expect(api.send.mock.lastCall?.[0].history).toEqual([
+      { from: 'user', text: 'Style the card' },
+      { from: 'agent', text: 'Looking.' },
+      { from: 'agent', text: 'CSS modules or Tailwind?' },
+      { from: 'user', text: 'CSS modules' },
+      { from: 'agent', text: 'CSS modules it is.' },
+      { from: 'agent', text: 'Which API key?' },
+      { from: 'user', text: '[This answer is secret and was left out.]' },
+      { from: 'agent', text: 'Done.' }
+    ])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(JSON.stringify(store.saved)).toContain('CSS modules')
+    expect(JSON.stringify(store.saved)).not.toContain('sk-123')
+  })
 })
 
 describe('side chats and forks', () => {
@@ -707,6 +751,18 @@ describe('titles', () => {
     store.title.mockResolvedValueOnce({ ok: false, error: 'No key.' })
     await manager.regenerateTitle(id)
     expect(notice).toHaveBeenCalledWith('No key.')
+    expect(get(id).title).toBe('Fix the login')
+  })
+
+  it('do not come from an answer to a question of the agent', async () => {
+    const { manager, emit, get, talk } = await setup()
+    const id = await talk('fix the login', null)
+    const question = { type: 'question', requestId: 'q', prompt: 'Which page?' } as const
+    emit(id, question)
+    manager.answer(id, { ...question, sessionId: 's' }, { answer: 'The admin page' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).items).toHaveLength(3)
+    await manager.regenerateTitle(id)
     expect(get(id).title).toBe('Fix the login')
   })
 })

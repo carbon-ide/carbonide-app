@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { VENDOR_PROVIDERS, type AdapterEvent, type AdapterProvider, type PermissionMode } from '../shared/adapters'
 import {
   PROVIDER_LABELS,
+  answerText,
   chatPermissionMode,
   type ChatAnswerRequest,
   type ChatEvent,
@@ -525,10 +526,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       let noted: HistoryMessage[] = []
       if (question) {
         // An answer is a decision of the user that a later session has to know. A secret one is never passed on.
-        const answer = question.secret ? '[This answer is secret and was left out.]' : request.answer
         noted = [
           { role: 'agent', text: question.prompt },
-          { role: 'user', text: answer || '[No answer]' }
+          { role: 'user', text: answerText(question, request.answer) }
         ]
         // The agent can react before the call returns, and its reaction comes after the answer.
         chat.history.push(...noted)

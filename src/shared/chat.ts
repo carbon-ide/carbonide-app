@@ -85,6 +85,11 @@ export type ChatAnswerRequest = {
   requestId: string
 } & ({ decision: PermissionDecision } | { answer: string })
 
+/** An answer to a question of the agent, as a later session may see it. A secret one is never passed on or saved. */
+export function answerText({ secret }: { secret?: boolean }, answer: string): string {
+  return secret ? '[This answer is secret and was left out.]' : answer || '[No answer]'
+}
+
 export type ChatResult = { ok: true } | { ok: false; error: string }
 
 /** The host forgot the chat, because another folder was opened. It can be behind the same path. */

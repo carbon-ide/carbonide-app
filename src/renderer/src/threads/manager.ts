@@ -1,11 +1,12 @@
 import type { AdapterEvent } from '../../../shared/adapters'
-import type {
-  ChatApi,
-  ChatEvent,
-  ChatMessage,
-  ChatResult,
-  ChatStartedEvent,
-  ModelChoice
+import {
+  answerText,
+  type ChatApi,
+  type ChatEvent,
+  type ChatMessage,
+  type ChatResult,
+  type ChatStartedEvent,
+  type ModelChoice
 } from '../../../shared/chat'
 import {
   EMPTY_DRAFT,
@@ -14,6 +15,7 @@ import {
   type OnLimit,
   type Thread,
   type ThreadDraft,
+  type ThreadItem,
   type ThreadLink,
   type ThreadStore,
   type ThreadsApi
@@ -611,12 +613,23 @@ export function createThreadManager(options: ThreadManagerOptions) {
       })
     },
 
-    answer: (id: string, { requestId }: ChatAsk, reply: ChatAnswer): void => {
+    answer: (id: string, ask: ChatAsk, reply: ChatAnswer): void => {
+      const { requestId } = ask
       const { answering } = state.live[id] ?? NOT_LIVE
       if (answering.includes(requestId)) {
         return
       }
-      setLive(id, { answering: [...answering, requestId] })
+      // A later session has to know the question and the answer. The agent can react before the host confirms the
+      // answer, and its reaction comes after them.
+      const at = find(id)?.items.length ?? 0
+      const noted: ThreadItem[] =
+        ask.type === 'question' && 'answer' in reply
+          ? [
+              { kind: 'agent', text: ask.prompt, asked: true },
+              { kind: 'user', text: answerText(ask, reply.answer), asked: true }
+            ]
+          : []
+      setLive(id, { answering: [...answering, requestId], split: true })
       const settled = (current: ChatState): ChatState => ({
         ...current,
         answering: current.answering.filter((entry) => entry !== requestId)
@@ -629,6 +642,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         () =>
           updateChat(id, (current) => ({
             ...settled(current),
+            items: [...current.items.slice(0, at), ...noted, ...current.items.slice(at)],
             asks: current.asks.filter((entry) => entry.requestId !== requestId)
           }))
       )
@@ -641,7 +655,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
 
     regenerateTitle: async (id: string): Promise<void> => {
-      const prompts = (find(id)?.items ?? []).flatMap((item) => (item.kind === 'user' ? [item.text] : []))
+      const prompts = (find(id)?.items ?? []).flatMap((item) => (item.kind === 'user' && !item.asked ? [item.text] : []))
       const [first = '', last = first] = [prompts[0], prompts.at(-1)]
       if (!first) {
         return
@@ -735,7 +749,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     addSideResult: (sideId: string) => {
       const side = find(sideId)
       const parent = find(side?.parentId ?? null)
-      const result = side?.items.filter((item) => item.kind === 'agent').at(-1)
+      const result = side?.items.filter((item) => item.kind === 'agent' && !item.asked).at(-1)
       if (!side || !parent || !result) {
         return
       }

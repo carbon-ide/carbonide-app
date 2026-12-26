@@ -21,6 +21,8 @@ export type ThreadItem = {
   /** Absolute paths of the files sent with a user message. */
   files?: string[]
   threads?: ThreadLink[]
+  /** A question that the agent asked during a turn, or the answer to it. It is neither a prompt nor a result. */
+  asked?: true
 }
 
 /** A message the user has not sent yet. */
@@ -168,7 +170,8 @@ function isThreadItem(value: unknown): value is ThreadItem {
     ITEM_KINDS.includes(value.kind) &&
     typeof value.text === 'string' &&
     (value.files === undefined || isStrings(value.files)) &&
-    (value.threads === undefined || isLinks(value.threads))
+    (value.threads === undefined || isLinks(value.threads)) &&
+    (value.asked === undefined || value.asked === true)
   )
 }
 
