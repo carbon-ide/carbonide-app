@@ -1010,7 +1010,11 @@ describe('createClaudeAdapter', () => {
     expect(turns[0]?.prompts[1]).toMatchObject({ priority: 'next', message: { content: 'Use tabs' } })
   })
 
-  it.each([true, false])('says at the end if nothing shows that Claude got a message (replayed: %s)', async (replayed) => {
+  it.each([
+    { replayed: true, named: true },
+    { replayed: false, named: true },
+    { replayed: false, named: false }
+  ])('says at the end if nothing shows that Claude got a message (%o)', async ({ replayed, named }) => {
     const messageId = '7d2f3c8a-91be-4c55-a0de-5f1f6f0b1c11'
     const { host, turns, events, waitFor, start } = setup({
       script: async (turn) => {
@@ -1019,7 +1023,8 @@ describe('createClaudeAdapter', () => {
         if (replayed) {
           turn.send({ ...steered, isReplay: true })
         }
-        turn.result({ user_message_uuids: [first.uuid], is_error: true, result: 'Overloaded' })
+        // Older versions of Claude do not name the messages that a result answers.
+        turn.result({ ...(named ? { user_message_uuids: [first.uuid] } : {}), is_error: true, result: 'Overloaded' })
       }
     })
     const sessionId = await start()

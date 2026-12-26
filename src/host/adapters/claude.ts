@@ -768,8 +768,8 @@ export function createClaudeAdapter(
     function onResult(message: Extract<SDKMessage, { type: 'result' }>): void {
       reportContext(message.modelUsage)
       const named = message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : null)
-      // Without names, a turn that was cut short does not show which messages Claude got.
-      const confirms = named !== null || (message.subtype === 'success' && !cancelled)
+      // Without names, a turn that failed or was cut short does not show which messages Claude got.
+      const confirms = named !== null || (message.subtype === 'success' && !message.is_error && !cancelled)
       for (const uuid of named ?? [...unanswered]) {
         unanswered.delete(uuid)
         if (confirms) {
