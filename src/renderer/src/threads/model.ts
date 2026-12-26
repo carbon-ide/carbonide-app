@@ -1,4 +1,4 @@
-import { PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
+import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
 import { EMPTY_DRAFT, type Thread, type ThreadDraft, type ThreadItem, type ThreadLink } from '../../../shared/threads'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
@@ -267,7 +267,7 @@ export function sideResult(text: string): ChatMessage {
 export function linkedThread(thread: Thread): ChatMessage[] {
   const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
   return [
-    { from: 'context', text: `The user refers to the thread "${threadTitle(thread)}". Its messages follow.` },
+    { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
     ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }

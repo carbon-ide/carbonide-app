@@ -735,72 +735,54 @@ describe('several threads', () => {
     expect(second.includes('Oldest')).toBe(false)
   })
 
-  describe('with referred threads in the history', () => {
-    const user = (text: string) => ({ from: 'user' as const, text })
-    const linked = (text: string) => ({ from: 'context' as const, text, linked: true as const })
-    const filler = (name: string, length: number) => linked(`${name} ${'x'.repeat(length)}`)
-    const NOTE = '(Earlier messages of the referred threads were left out.)'
+  describe('with a long referred thread', () => {
+    const NOTE = '(Earlier messages of that referred thread were left out.)'
+    const linked = (text: string): ChatMessage => ({ from: 'context', text, linked: true })
+    const thread = [
+      linked('The user refers to the thread "Plan B". Its messages follow.'),
+      ...Array.from({ length: 10 }, (_, index) => linked(`B${index} ${'x'.repeat(24_000)}`))
+    ]
+    /** The first word of each message, and the start of a title. */
+    const names = (prompt: string) =>
+      [...prompt.matchAll(/<message from="\w+">\n(\S+(?: user refers)?)/g)].map(([, name]) => name)
 
-    async function passed(history: ChatMessage[]): Promise<{ prompt: string; names: string[]; linkedLength: number }> {
+    it('keeps the own messages of the history', async () => {
       const agent = scripted((context) => say(context, 'Hi'))
       const { send, waitFor } = await openChat([agent])
-      await send('Go on', { history })
+      const request = `Refers ${'y'.repeat(140_000)}`
+      await send('Go on', { history: [{ from: 'user', text: 'First' }, { from: 'user', text: request }, ...thread] })
       await waitFor('session.ended')
       const prompt = agent.turns[0]?.context.prompt ?? ''
-      const blocks = [...prompt.matchAll(/<message from="(\w+)">\n(\S+)[\s\S]*?\n<\/message>/g)]
-      return {
-        prompt,
-        names: blocks.map(([, , name]) => name ?? ''),
-        linkedLength: blocks.filter(([, from]) => from === 'context').reduce((sum, [block]) => sum + block.length, 0)
-      }
-    }
-
-    it('keeps the own messages next to one long thread, and the newest part of that thread', async () => {
-      const messages = Array.from({ length: 10 }, (_, index) => filler(`B${index}`, 24_000))
-      const { prompt, names, linkedLength } = await passed([user('First'), user('Refers'), ...messages, user('Last')])
-      expect(names).toEqual(['First', 'Refers', 'B8', 'B9', 'Last'])
-      expect(linkedLength).toBeLessThanOrEqual(50_000)
-      expect(prompt.includes(`Refers\n</message>\n\n${NOTE}\n\n<message from="context">\nB8`)).toBe(true)
-      expect(prompt.includes('(Earlier messages were left out.)')).toBe(false)
+      expect(names(prompt)).toEqual(['First', 'Refers', 'The user refers', 'B8', 'B9'])
+      expect(prompt.includes(`follow.\n</message>\n\n${NOTE}\n\n<message from="context">\nB8`)).toBe(true)
     })
 
-    it('shares the same part between several short threads', async () => {
-      const threads = Array.from({ length: 6 }, (_, index) => [user(`Refers${index}`), filler(`T${index}`, 15_000)])
-      const { prompt, names, linkedLength } = await passed([user('First'), ...threads.flat()])
-      expect(names).toEqual([
-        'First',
-        'Refers0',
-        'Refers1',
-        'Refers2',
-        'Refers3',
-        'T3',
-        'Refers4',
-        'T4',
-        'Refers5',
-        'T5'
-      ])
-      expect(linkedLength).toBeLessThanOrEqual(50_000)
-      expect(prompt.split(NOTE)).toHaveLength(2)
+    it('keeps a side chat result in the added context', async () => {
+      const agent = scripted((context) => say(context, 'Hi'))
+      const { send, waitFor } = await openChat([agent])
+      await send('Go on', { added: [{ from: 'context', text: 'Side result' }, ...thread] })
+      await waitFor('session.ended')
+      const prompt = agent.turns[0]?.context.prompt ?? ''
+      expect(names(prompt).slice(0, 2)).toEqual(['Side', 'The user refers'])
+      expect(names(prompt).at(-1)).toBe('B9')
+      expect(prompt.includes(NOTE)).toBe(true)
     })
 
-    it('passes all of a short thread without a note', async () => {
-      const { prompt, names } = await passed([user('Refers'), linked('Intro'), linked('Reply')])
-      expect(names).toEqual(['Refers', 'Intro', 'Reply'])
-      expect(prompt.includes('left out')).toBe(false)
-    })
-
-    it('cuts the end of a single referred message that is too long', async () => {
-      const { prompt, names, linkedLength } = await passed([user('Refers'), linked('Intro'), filler('Long', 210_000)])
-      expect(names).toEqual(['Refers', 'Long'])
-      expect(linkedLength).toBeLessThanOrEqual(50_000)
-      expect(prompt.includes(`${NOTE}\n\n<message from="context">\nLong xxx`)).toBe(true)
-      expect(prompt.includes('xxx\n(The rest of this message was left out.)\n</message>')).toBe(true)
-    })
-
-    it('gives them only the room that the own messages leave', async () => {
-      const own = user(`Own ${'y'.repeat(190_000)}`)
-      const { prompt, names } = await passed([user('Refers'), filler('Old', 5000), filler('New', 6000), own])
-      expect(names).toEqual(['Refers', 'New', 'Own'])
+    it('keeps the request that refers to it in a handoff', async () => {
+      const answering = (provider: AdapterProvider) => ({
+        ...scripted((context) => say(context, `${provider} answers`)),
+        provider
+      })
+      const codex = answering('codex')
+      const { send, waitFor } = await openChat([answering('claude'), codex])
+      await send('First', { provider: 'claude' })
+      await waitFor('session.ended')
+      await send('Refers', { provider: 'claude', added: thread })
+      await waitFor('session.ended', 1)
+      await send('Go on', { provider: 'codex' })
+      await waitFor('session.ended', 2)
+      const prompt = codex.turns[0]?.context.prompt ?? ''
+      expect(names(prompt)).toEqual(['First', 'claude', 'Refers', 'The user refers', 'B9', 'claude'])
       expect(prompt.includes(NOTE)).toBe(true)
     })
   })

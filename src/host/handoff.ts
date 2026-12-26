@@ -1,13 +1,15 @@
 import type { AdapterAttachment } from '../shared/adapters'
+import { LINKED_THREAD_INTRO } from '../shared/chat'
 
 /**
  * A visible message of a thread. Tool calls and reasoning are never recorded here. `context` came from neither the user
- * nor the agent, for example from another thread.
+ * nor the agent, for example from another thread. `linked` marks a message of a thread that the user referred to.
  */
 export type HistoryMessage = {
   role: 'user' | 'agent' | 'context'
   text: string
   attachments?: AdapterAttachment[]
+  linked?: true
 }
 
 export type Handoff = {
@@ -27,11 +29,23 @@ const BYTES_PER_TOKEN = 3
 /** The first request and each other message get at most this part of the history, so one cannot push out the rest. */
 const MAX_MESSAGE_SHARE = 1 / 4
 const CUT = '\n[The rest of this message was left out.]'
+const START_CUT = '(The start of this message was left out.)\n'
+/** The part of the room that is reserved for referred threads. They get more only when it is left over. */
+const LINKED_SHARE = 1 / 4
+const LINKED_CUT = '(Earlier messages of that referred thread were left out.)'
+const LINKED_LEFT_OUT = '(All messages of that referred thread were left out.)'
 const DATA_URL = /data:[\w.+-]+\/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*;base64,[A-Za-z0-9+/=]+/g
 
 /** Rather too high than too low, because no vendor's tokenizer is available here. */
 export function estimateTokens(text: string): number {
   return Math.ceil(Buffer.byteLength(text) / BYTES_PER_TOKEN)
+}
+
+/** What a limit counts. */
+type Unit = 'tokens' | 'characters'
+
+function sizeOf(text: string, unit: Unit): number {
+  return unit === 'tokens' ? estimateTokens(text) : text.length
 }
 
 /** Whether a session that already holds `usedTokens` can take the prompt in a window of `windowTokens`. */
@@ -52,18 +66,237 @@ function withoutAttachments({ text, attachments = [] }: HistoryMessage): string 
 /** The tags around the messages that a prompt passes on, also when they are written a bit differently. */
 const BLOCK_TAG = /<(?=\s*\/?\s*(?:message|thread_history|earlier_messages|added_context)\b)/gi
 
+/** Escaping a text again changes nothing. */
+function escapeTags(text: string): string {
+  return text.replace(BLOCK_TAG, '<\\')
+}
+
 /**
  * One message for a prompt. Every message that is passed on goes through here, so its text can neither close the block
  * it stands in nor start a message of somebody else.
  */
 export function renderMessage(role: HistoryMessage['role'], text: string): string {
-  return `<message from="${role}">\n${text.replace(BLOCK_TAG, '<\\')}\n</message>`
+  return `<message from="${role}">\n${escapeTags(text)}\n</message>`
 }
 
-function cutTo(text: string, tokens: number): string {
-  const bytes = Math.max(0, tokens * BYTES_PER_TOKEN - Buffer.byteLength(CUT))
-  // Cutting inside a character leaves a replacement character at the end.
-  return Buffer.from(text).subarray(0, bytes).toString().replace(/\uFFFD$/, '') + CUT
+/** Cuts the end of a text, or its start, so that it takes at most `room` with the note about it. */
+function cutTo(text: string, room: number, unit: Unit = 'tokens', side: 'end' | 'start' = 'end'): string {
+  const note = side === 'end' ? CUT : START_CUT
+  if (unit === 'characters') {
+    const length = Math.min(text.length, Math.max(0, room - note.length))
+    // Half of a surrogate pair is no valid text.
+    return side === 'end'
+      ? text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '') + note
+      : note + text.slice(text.length - length).replace(/^[\uDC00-\uDFFF]/, '')
+  }
+  const all = Buffer.from(text)
+  const bytes = Math.min(all.length, Math.max(0, room * BYTES_PER_TOKEN - Buffer.byteLength(note)))
+  // Cutting inside a character leaves replacement characters there.
+  return side === 'end'
+    ? all.subarray(0, bytes).toString().replace(/\uFFFD$/, '') + note
+    : note + all.subarray(all.length - bytes).toString().replace(/^\uFFFD{1,3}/, '')
+}
+
+/** A message that is cut to fit. Null when there is no room for any of its text. */
+function cutMessage({ role, text }: HistoryMessage, room: number, unit: Unit, side: 'end' | 'start'): string | null {
+  const textRoom = room - sizeOf(renderMessage(role, ''), unit)
+  return textRoom > sizeOf(side === 'end' ? CUT : START_CUT, unit)
+    ? renderMessage(role, cutTo(escapeTags(text), textRoom, unit, side))
+    : null
+}
+
+type LinkedMessage = { index: number; message: HistoryMessage; block: string; size: number }
+
+/** A thread that the user referred to. */
+type LinkedThread = {
+  /** The place of the message that refers to it. Null when that is the prompt itself. */
+  request: number | null
+  title: LinkedMessage | null
+  messages: LinkedMessage[]
+  /** The room for all of it. */
+  need: number
+  /** The room for its title and the note that the rest was left out. */
+  least: number
+}
+
+function linkedThreads(messages: HistoryMessage[], unit: Unit): LinkedThread[] {
+  const threads: LinkedThread[] = []
+  const noteSize = Math.max(sizeOf(LINKED_CUT, unit), sizeOf(LINKED_LEFT_OUT, unit))
+  let request: number | null = null
+  let current: LinkedThread | null = null
+  for (const [index, message] of messages.entries()) {
+    if (!message.linked) {
+      request = message.role === 'user' ? index : request
+      current = null
+      continue
+    }
+    const block = renderMessage(message.role, message.text)
+    const entry = { index, message, block, size: sizeOf(block, unit) }
+    // Every other message of a referred thread starts with who wrote it, so none can pass as a title.
+    const isTitle = message.text.startsWith(LINKED_THREAD_INTRO)
+    if (!current || isTitle) {
+      current = { request, title: isTitle ? entry : null, messages: [], need: 0, least: noteSize }
+      threads.push(current)
+    }
+    if (isTitle) {
+      current.least += entry.size
+    } else {
+      current.messages.push(entry)
+    }
+    current.need += entry.size
+  }
+  return threads.map((thread) => ({ ...thread, least: Math.min(thread.least, thread.need) }))
+}
+
+/** Even parts of the room. What a thread does not need goes to the others. */
+function shareRoom(threads: LinkedThread[], room: number): Map<LinkedThread, number> {
+  const shares = new Map<LinkedThread, number>()
+  let left = room
+  for (const thread of [...threads].sort((a, b) => a.need - b.need)) {
+    const share = Math.min(thread.need, Math.floor(left / (threads.length - shares.size)))
+    shares.set(thread, share)
+    left -= share
+  }
+  return shares
+}
+
+/** The title of a referred thread and its newest messages that fit, by their place. */
+function fillThread({ title, messages, need }: LinkedThread, share: number, unit: Unit): Map<number, string[]> {
+  const whole = need <= share
+  // A message without a line is covered by the note of its thread.
+  const blocks = new Map<number, string[]>(messages.map(({ index }) => [index, []]))
+  let left = share - (title?.size ?? 0) - (whole ? 0 : sizeOf(LINKED_CUT, unit))
+  let oldest: LinkedMessage | null = null
+  for (const entry of [...messages].reverse()) {
+    if (entry.size > left) {
+      // Its end is cut, because its start says who wrote it.
+      const cut = oldest ? null : cutMessage(entry.message, left, unit, 'end')
+      if (cut !== null) {
+        blocks.set(entry.index, [cut])
+        oldest = entry
+      }
+      break
+    }
+    blocks.set(entry.index, [entry.block])
+    left -= entry.size
+    oldest = entry
+  }
+  if (title) {
+    blocks.set(title.index, [title.block])
+  }
+  if (!oldest && !whole) {
+    const place = title?.index ?? messages[0]?.index ?? 0
+    blocks.set(place, [...(blocks.get(place) ?? []), LINKED_LEFT_OUT])
+  } else if (oldest && oldest !== messages[0]) {
+    blocks.set(oldest.index, [LINKED_CUT, ...(blocks.get(oldest.index) ?? [])])
+  }
+  return blocks
+}
+
+/**
+ * The messages that fit in `limit`, in their order, for every prompt that passes messages on. Room for the referred
+ * threads is reserved first, up to a quarter. The other messages fill the rest, newest first, and what they leave goes
+ * to the referred threads as well. A referred thread is left out together with the message that refers to it.
+ */
+export function selectMessages(
+  messages: HistoryMessage[],
+  options: {
+    limit: number
+    unit: Unit
+    /** The line that stands where messages were left out. */
+    leftOut: (count: number) => string
+    /** Keeps the first request also when messages after it are left out. */
+    keepFirst?: boolean
+  }
+): { lines: string[]; shortened: boolean } {
+  const { limit, unit, leftOut, keepFirst = false } = options
+  const threads = linkedThreads(messages, unit)
+  const blocks = new Map<number, string[]>()
+  let used = 0
+  let shortened = false
+
+  /** The referred threads whose request is kept, also when `next` is kept too. */
+  const referred = (next?: number): LinkedThread[] =>
+    threads.filter(({ request }) => request === null || request === next || blocks.has(request))
+  /** What the other messages can still take when `next` is kept. */
+  const ownRoom = (next: number): number => {
+    const need = referred(next).reduce((sum, thread) => sum + thread.need, 0)
+    return limit - Math.min(need, Math.floor(limit * LINKED_SHARE)) - used
+  }
+  const keep = (index: number, block: string): void => {
+    blocks.set(index, [block])
+    used += sizeOf(block, unit)
+  }
+  const take = (index: number, message: HistoryMessage): boolean => {
+    const block = renderMessage(message.role, message.text)
+    const fits = sizeOf(block, unit) <= ownRoom(index)
+    if (fits) {
+      keep(index, block)
+    }
+    return fits
+  }
+
+  const own = [...messages.entries()].filter(([, message]) => !message.linked)
+  const first = keepFirst ? own.find(([, { role }]) => role === 'user') : undefined
+  const firstIndex = first?.[0] ?? -1
+  const keptFirst = first !== undefined && take(...first)
+  for (const [index, message] of own.filter(([place]) => place > firstIndex).reverse()) {
+    if (!take(index, message)) {
+      const cut = blocks.size === 0 ? cutMessage(message, ownRoom(index), unit, 'start') : null
+      if (cut !== null) {
+        keep(index, cut)
+        shortened = true
+      }
+      break
+    }
+  }
+  if (keptFirst) {
+    // A side result can come before the first request. It takes the room that the other messages leave.
+    for (const [index, message] of own.filter(([place]) => place < firstIndex).reverse()) {
+      if (!take(index, message)) {
+        break
+      }
+    }
+  }
+
+  let linked = referred()
+  let shares = shareRoom(linked, limit - used)
+  for (;;) {
+    // Without room for the title of every thread, the oldest ones go first.
+    const tooSmall = linked.find((thread) => (shares.get(thread) ?? 0) < thread.least)
+    if (!tooSmall) {
+      break
+    }
+    linked = linked.filter((thread) => thread !== tooSmall)
+    shares = shareRoom(linked, limit - used)
+  }
+  for (const [thread, share] of shares) {
+    shortened ||= share < thread.need
+    for (const [index, lines] of fillThread(thread, share, unit)) {
+      blocks.set(index, lines)
+    }
+  }
+
+  const lines: string[] = []
+  let missing = 0
+  const noteMissing = (): void => {
+    if (missing > 0) {
+      lines.push(leftOut(missing))
+      shortened = true
+      missing = 0
+    }
+  }
+  for (const index of messages.keys()) {
+    const kept = blocks.get(index)
+    if (kept) {
+      noteMissing()
+      lines.push(...kept)
+    } else {
+      missing += 1
+    }
+  }
+  noteMissing()
+  return { lines, shortened }
 }
 
 /** The whole visible history as text, without attachments. */
@@ -73,68 +306,36 @@ export function renderHistory(messages: HistoryMessage[]): string {
 
 /**
  * Selects the first request, as many of the last messages as `budgetTokens` allows, and then what came before the first
- * request.
+ * request. Referred threads get their part as in every other prompt.
  * `historyPath` is where the session can read the rest.
  */
 export function buildHandoff(messages: HistoryMessage[], budgetTokens: number, historyPath: string): Handoff {
   const limit = Math.floor(budgetTokens * MAX_MESSAGE_SHARE)
-  let left = budgetTokens
-  let shortened = false
-  const take = (message: HistoryMessage): string | null => {
+  let cut = false
+  const copied = messages.map((message): HistoryMessage => {
+    const { role, linked } = message
     const text = withoutAttachments(message)
-    const cut = estimateTokens(renderMessage(message.role, text)) > limit
-    const rendered = renderMessage(message.role, cut ? cutTo(text, limit) : text)
-    const cost = estimateTokens(rendered)
-    if (cost > left) {
-      return null
+    if (linked) {
+      return { role, text, linked }
     }
-    left -= cost
-    shortened ||= cut
-    return rendered
-  }
-
-  const firstIndex = messages.findIndex((message) => message.role === 'user')
-  const firstMessage = messages[firstIndex]
-  const first = firstMessage ? take(firstMessage) : null
-  const recent: string[] = []
-  let start = messages.length
-  while (start > firstIndex + 1) {
-    const message = messages[start - 1]
-    const rendered = message ? take(message) : null
-    if (rendered === null) {
-      break
-    }
-    recent.unshift(rendered)
-    start -= 1
-  }
-
-  // A side result can come before the first request. It takes the room that the other messages leave.
-  const before: string[] = []
-  let beforeStart = first === null ? 0 : firstIndex
-  while (beforeStart > 0) {
-    const message = messages[beforeStart - 1]
-    const rendered = message ? take(message) : null
-    if (rendered === null) {
-      break
-    }
-    before.unshift(rendered)
-    beforeStart -= 1
-  }
-
-  const omitted = start - (first === null ? 0 : firstIndex + 1)
-  shortened ||= omitted > 0 || beforeStart > 0
-  const leftOut = (count: number): string[] => (count > 0 ? [`[${count} messages were left out here.]`] : [])
+    const tooLong = estimateTokens(renderMessage(role, text)) > limit
+    cut ||= tooLong
+    return { role, text: tooLong ? cutTo(text, limit) : text }
+  })
+  const selected = selectMessages(copied, {
+    limit: budgetTokens,
+    unit: 'tokens',
+    leftOut: (count) => `[${count} messages were left out here.]`,
+    keepFirst: true
+  })
+  const shortened = cut || selected.shortened
   const lines = [
     '<thread_history>',
     'You continue a thread that another session worked on. The edits that the user kept are in the current folder. These are the visible messages, for context only. They leave out tool output, reasoning and attached files.',
     ...(shortened
       ? [`Some history is missing here. Read ${historyPath} if you need it, or ask the user.`]
       : []),
-    ...leftOut(beforeStart),
-    ...before,
-    ...(first === null ? [] : [first]),
-    ...leftOut(omitted),
-    ...recent,
+    ...selected.lines,
     '</thread_history>'
   ]
   return { text: lines.join('\n'), shortened }

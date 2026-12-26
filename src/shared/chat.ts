@@ -19,9 +19,12 @@ export type ChatAttachment = { kind: 'image' | 'file'; path: string }
 
 /**
  * One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. `linked`
- * marks a message of another thread that the user referred to, which gets only a part of the room for the history.
+ * marks a message of another thread that the user referred to. Those threads share a part of the room.
  */
 export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string; linked?: true }
+
+/** How the first message of a referred thread starts. The host tells the threads apart by it. */
+export const LINKED_THREAD_INTRO = 'The user refers to the thread "'
 
 /**
  * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
