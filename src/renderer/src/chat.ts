@@ -91,16 +91,16 @@ export type Chat = {
   choose: (choice: ModelChoice) => void
   /** Without a choice, the host keeps the model of the thread or picks one. */
   send: (prompt: string, choice?: ModelChoice) => void
-  /** Starts one thread for each model, all with the same prompt. */
-  sendToEach: (prompt: string, choices: ModelChoice[]) => void
+  /** Sends the prompt in this thread, and starts a new thread with it for each of the other models. */
+  sendToEach: (prompt: string, choice: ModelChoice, others: ModelChoice[]) => void
   stop: () => void
   answer: (ask: ChatAsk, answer: { decision: 'allow' | 'deny' } | { answer: string }) => void
 }
 
 type Rail = { threads: ChatThread[]; active: ChatThread }
 
-function newThread(choice: ModelChoice | null = null): ChatThread {
-  return { id: crypto.randomUUID(), state: EMPTY_CHAT, choice }
+function newThread(): ChatThread {
+  return { id: crypto.randomUUID(), state: EMPTY_CHAT, choice: null }
 }
 
 function railOf(threads: ChatThread[], activeId?: string): Rail {
@@ -198,19 +198,16 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     [activeId, sendTo]
   )
 
-  const unused = state.items.length === 0
   const sendToEach = useCallback(
-    (prompt: string, choices: ModelChoice[]) => {
-      const targets = choices.map((choice, index) =>
-        index === 0 && unused ? { id: activeId, choice } : newThread(choice)
-      )
-      const added = targets.filter((target): target is ChatThread => 'state' in target)
-      setRail((rail) => railOf([...rail.threads, ...added], targets[0]?.id))
-      for (const { id, choice } of targets) {
-        sendTo(id, prompt, choice ?? undefined)
+    (prompt: string, choice: ModelChoice, others: ModelChoice[]) => {
+      const added = others.map((other) => ({ ...newThread(), choice: other }))
+      setRail((rail) => railOf([...rail.threads, ...added], rail.active.id))
+      sendTo(activeId, prompt, choice)
+      for (const thread of added) {
+        sendTo(thread.id, prompt, thread.choice)
       }
     },
-    [activeId, sendTo, unused]
+    [activeId, sendTo]
   )
 
   const select = useCallback((id: string) => setRail((rail) => railOf(rail.threads, id)), [])

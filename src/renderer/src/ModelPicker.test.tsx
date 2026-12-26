@@ -230,7 +230,7 @@ describe('the model picker', () => {
     fireEvent.click(await screen.findByText('More model options'))
     await user.click(screen.getByRole('checkbox', { name: 'Claude Haiku' }))
     await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
-    await send('Compare', 'Start 3 threads')
+    await send('Compare', 'Send to 3 threads')
     const sent = api.send.mock.calls.map(([request]) => request)
     expect(sent.map(({ prompt, model }) => [prompt, model])).toEqual([
       ['Compare', 'opus'],
@@ -251,6 +251,21 @@ describe('the model picker', () => {
     expect(screen.getByRole('log')).toHaveTextContent('CompareFrom GPT')
     // The other models were for that one message.
     expect(await send('Go on')).toMatchObject({ chatId: sent[2]?.chatId, model: 'gpt' })
+  })
+
+  it('goes on in a used thread when other models get the message too', async () => {
+    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    fireEvent.click(await screen.findByText('More model options'))
+    const { chatId = '' } = (await send('Build it')) ?? {}
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
+    await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
+    await send('Add tests', 'Send to 2 threads')
+    const [, second, third] = api.send.mock.calls.map(([request]) => request)
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(second).toMatchObject({ chatId, prompt: 'Add tests', provider: 'claude' })
+    expect(third).toMatchObject({ prompt: 'Add tests', provider: 'codex' })
+    expect(third?.chatId).not.toBe(chatId)
+    expect(screen.getByRole('log')).toHaveTextContent('Build itAdd tests')
   })
 
   it('shows the usage limits of the model, and asks again after a turn', async () => {

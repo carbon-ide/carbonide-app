@@ -133,15 +133,15 @@ export function ChatInput({
   const { status } = chat.state
   const ready = enabled && !models?.blocked && status === 'idle' && text.trim().length > 0
   const choice = models?.choice ?? undefined
-  const targets = choice && models?.extras.length ? [choice, ...models.extras] : []
+  const others = models?.extras ?? []
   return (
     <form
       className="chat-rail__form chat-rail__form--input"
       onSubmit={(event) => {
         event.preventDefault()
         if (ready) {
-          if (targets.length > 0) {
-            chat.sendToEach(text.trim(), targets)
+          if (choice && others.length > 0) {
+            chat.sendToEach(text.trim(), choice, others)
             models?.setExtras([])
           } else {
             chat.send(text.trim(), choice)
@@ -160,7 +160,7 @@ export function ChatInput({
       />
       {status === 'idle' ? (
         <Button type="submit" size="small" disabled={!ready}>
-          {targets.length > 0 ? `Start ${targets.length} threads` : 'Send'}
+          {choice && others.length > 0 ? `Send to ${others.length + 1} threads` : 'Send'}
         </Button>
       ) : (
         <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>
