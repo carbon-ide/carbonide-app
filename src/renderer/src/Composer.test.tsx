@@ -626,27 +626,150 @@ describe('follow-ups', () => {
     expect(api.stop).toHaveBeenCalledOnce()
   })
 
-  it('stops a turn once for each message that the agent cannot take, after it took the one before', async () => {
+  it('gives each message that the agent cannot take a full turn, also one that is sent now during such a turn', async () => {
+    const { api, user, begin, end, nameTurn } = setup({ capabilities: { steer: false } })
+    await begin()
+    for (const text of ['A', 'B', 'C']) {
+      await user.type(message(), `${text}{Enter}`)
+    }
+    await sendNow(user, 'A')
+    await sendNow(user, 'B')
+    expect(api.stop).toHaveBeenCalledOnce()
+    end('cancelled')
+    await waitFor(() => expect(waiting()).toEqual(['B', 'C']))
+    nameTurn('turn-2')
+    await sendNow(user, 'C')
+    expect(sent(api)).toEqual(['Work', 'A'])
+    end()
+    await waitFor(() => expect(waiting()).toEqual(['C']))
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'A', 'B', 'C']))
+    expect(api.stop).toHaveBeenCalledOnce()
+
+    // The turn of an ordinary message can be stopped again.
+    end()
+    await user.type(message(), 'Direct{Enter}')
+    await user.type(message(), 'D{Enter}')
+    await sendNow(user, 'D')
+    expect(api.stop).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives two messages with images a full turn each when the running turn takes only text', async () => {
+    const rail = setup({ capabilities: { steerTextOnly: true, attachments: true } })
+    const { api, user, begin, end, nameTurn } = rail
+    await begin()
+    await queueImage(rail, 'Fix the header')
+    await queueImage(rail, 'Fix the footer')
+    await sendNow(user, 'Fix the header')
+    await sendNow(user, 'Fix the footer')
+    end('cancelled')
+    await waitFor(() => expect(waiting()).toEqual(['Fix the footer']))
+    nameTurn('turn-2')
+    expect(api.stop).toHaveBeenCalledOnce()
+    expect(api.steer).not.toHaveBeenCalled()
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Fix the header', 'Fix the footer']))
+  })
+
+  it('does not steer a refused message again when it is sent now, and does not stop the turn for it', async () => {
+    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' } })
+    const gone = 'shot.png is no longer there.'
+    api.steer.mockResolvedValueOnce({ ok: false, error: gone })
+    await begin()
+    await user.type(message(), 'Look{Enter}')
+    await waitFor(() => expect(waiting()).toEqual(['Look']))
+    expect(lines()).toContain(`${gone} The message was queued.`)
+    await sendNow(user, 'Look')
+    expect(waiting()).toEqual(['Look'])
+    expect(api.steer).toHaveBeenCalledOnce()
+    expect(api.stop).not.toHaveBeenCalled()
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Look']))
+  })
+
+  it('lets a compaction finish that refuses a message sent now', async () => {
+    const { api, user, begin, end, nameTurn } = setup({ capabilities: { compact: true } })
+    await begin()
+    end()
+    await user.type(message(), '/compact{Enter}')
+    expect(api.control).toHaveBeenCalledOnce()
+    nameTurn('turn-2')
+    api.steer.mockResolvedValueOnce({ ok: false, error: 'That session cannot be steered.' })
+    await user.type(message(), 'Now{Enter}')
+    await sendNow(user, 'Now')
+    await waitFor(() => expect(lines()).toContain('That session cannot be steered. The message is sent next.'))
+    expect(waiting()).toEqual(['Now'])
+    expect(api.stop).not.toHaveBeenCalled()
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Now']))
+    expect(api.steer).toHaveBeenCalledOnce()
+  })
+
+  /** Sends A now, and its start is refused. B still waits in the queue. */
+  const failStart = async ({ api, user, begin, end }: ReturnType<typeof setup>) => {
+    await begin()
+    await user.type(message(), 'A{Enter}')
+    await user.type(message(), 'B{Enter}')
+    await sendNow(user, 'A')
+    api.send.mockResolvedValueOnce({ ok: false, error: 'shot.png is no longer there.' })
+    end('completed')
+    await waitFor(() => expect(lines()).toContain('shot.png is no longer there.'))
+    expect(waiting()).toEqual(['A', 'B'])
+    expect(button('Resume')).toBeInTheDocument()
+    api.stop.mockClear()
+    api.steer.mockClear()
+  }
+
+  it.each([
+    ['can be steered', true],
+    ['cannot be steered', false]
+  ])('leaves a new turn alone after a message sent now failed to start, when the agent %s', async (_name, steer) => {
+    const rail = setup({ capabilities: { steer } })
+    // The turn takes nothing here, so A needs a turn of its own with either agent.
+    rail.api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+    await failStart(rail)
+    const { api, user, end, nameTurn } = rail
+    await user.type(message(), 'C{Enter}')
+    nameTurn('turn-3')
+    expect(sent(api)).toEqual(['Work', 'A', 'C'])
+    expect(api.stop).not.toHaveBeenCalled()
+    expect(api.steer).not.toHaveBeenCalled()
+    end()
+    expect(waiting()).toEqual(['A', 'B'])
+    expect(api.send).toHaveBeenCalledTimes(3)
+
+    // A click is a new try.
+    await sendNow(user, 'A')
+    await waitFor(() => expect(waiting()).toEqual(['B']))
+    expect(sent(api)).toEqual(['Work', 'A', 'C', 'A'])
+  })
+
+  it('sends another message now at once after one failed to start', async () => {
+    const rail = setup({ capabilities: { steer: false } })
+    await failStart(rail)
+    await sendNow(rail.user, 'B')
+    await waitFor(() => expect(waiting()).toEqual(['A']))
+    expect(sent(rail.api)).toEqual(['Work', 'A', 'B'])
+  })
+
+  it('goes on with the next message that was sent now when the one before fails to start', async () => {
     const { api, user, begin, end } = setup({ capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'A{Enter}')
     await user.type(message(), 'B{Enter}')
     await sendNow(user, 'A')
     await sendNow(user, 'B')
-    expect(api.stop).toHaveBeenCalledOnce()
-    let take: (result: ChatResult) => void = () => undefined
-    api.send.mockReturnValueOnce(new Promise((resolve) => (take = resolve)))
-    end('cancelled')
-    expect(sent(api)).toEqual(['Work', 'A'])
-    expect(api.stop).toHaveBeenCalledOnce()
-    await act(async () => take({ ok: true }))
-    expect(api.stop).toHaveBeenCalledTimes(2)
+    api.send.mockResolvedValueOnce({ ok: false, error: 'shot.png is no longer there.' })
     end('cancelled')
     await waitFor(() => expect(sent(api)).toEqual(['Work', 'A', 'B']))
+    await waitFor(() => expect(waiting()).toEqual(['A']))
+    end()
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(button('Resume')).toBeInTheDocument()
   })
 
   it.each([
-    ['stops the turn that still runs', false],
+    ['waits for the end of the turn that still runs', false],
     ['starts at once when the turn has ended', true]
   ])('sends a message next that was refused as a steer, and %s, also when the queue is paused', async (_name, over) => {
     const rail = setup()
@@ -664,17 +787,17 @@ describe('follow-ups', () => {
     }
     await act(async () => refuse({ ok: false, error: 'The agent is busy.' }))
     expect(lines()).toContain('The agent is busy. The message is sent next.')
-    expect(api.stop).toHaveBeenCalledTimes(over ? 0 : 1)
     if (!over) {
-      expect(waiting()).toEqual(['A', 'B', 'C'])
-      end('cancelled')
+      // The refused one keeps its place and is not steered again, and the next one can still join.
+      await waitFor(() => expect(steered(api)).toEqual(['A', 'B']))
+      expect(waiting()).toEqual(['A', 'C'])
+      end()
     }
     await waitFor(() => expect(sent(api)).toEqual(['Work', 'Direct', 'A']))
-    // The refused one was not steered again, and the next one joins the new turn.
-    expect(steered(api)).toEqual(['A'])
     nameTurn('turn-3')
-    await waitFor(() => expect(steered(api)).toEqual(['A', 'B']))
-    expect(waiting()).toEqual(['C'])
+    await waitFor(() => expect(waiting()).toEqual(['C']))
+    expect(steered(api)).toEqual(['A', 'B'])
+    expect(api.stop).not.toHaveBeenCalled()
     expect(button('Resume')).toBeInTheDocument()
   })
 
@@ -754,9 +877,9 @@ describe('follow-ups', () => {
 
   it.each([
     ['steers', true],
-    ['stops the turn', false]
-  ])('%s once the first agent of a chat is known', async (_name, canSteer) => {
-    const { api, user, emit, nameTurn } = setup()
+    ['waits for the end of the turn', false]
+  ])('%s once the first agent of a chat is known after the click', async (_name, canSteer) => {
+    const { api, user, emit, end, nameTurn } = setup()
     await user.type(message(), 'Work{Enter}')
     await user.type(message(), 'Now{Enter}')
     await user.click(button('Send now'))
@@ -768,8 +891,14 @@ describe('follow-ups', () => {
       capabilities: { ...EMPTY_CAPABILITIES, steer: canSteer }
     } as never)
     nameTurn('turn-1')
-    await waitFor(() => expect(canSteer ? api.steer : api.stop).toHaveBeenCalledOnce())
-    expect(canSteer ? api.stop : api.steer).not.toHaveBeenCalled()
+    if (canSteer) {
+      await waitFor(() => expect(steered(api)).toEqual(['Now']))
+    } else {
+      expect(api.steer).not.toHaveBeenCalled()
+      end()
+      await waitFor(() => expect(sent(api)).toEqual(['Work', 'Now']))
+    }
+    expect(api.stop).not.toHaveBeenCalled()
   })
 
   it('lets the queue go on when the turn that Send now stopped is refused without an end event', async () => {
@@ -1030,8 +1159,8 @@ describe('pickers', () => {
     expect(api.stop).toHaveBeenCalledOnce()
   })
 
-  it('sends a queued message now instead of one that waits for the skills', async () => {
-    const { api, user } = setup()
+  it('does not stop a first message that waits for the skills for one that is sent now', async () => {
+    const { api, user, end } = setup()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
@@ -1039,7 +1168,10 @@ describe('pickers', () => {
     await user.type(message(), 'Now{Enter}')
     await user.click(button('Send now'))
     await act(async () => answer({ files: [], skills: [] }))
-    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Now' }))
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Print $HOME here' }))
+    end()
+    await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Now' })))
+    expect(api.stop).not.toHaveBeenCalled()
   })
 
   it.each([

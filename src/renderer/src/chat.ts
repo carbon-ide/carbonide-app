@@ -56,16 +56,14 @@ export type ChatState = {
   paused: boolean
   /**
    * The messages that the user sent now, by id and in the order of the clicks. They are first in the queue in that
-   * order. Each one joins the turn, or stops it and goes next, also when the queue is paused. Only the agent taking a
-   * message, the user removing it, or a Stop from the user takes it off this list.
+   * order. Each one joins the running turn if it can, or starts when that turn ends, also when the queue is paused. A
+   * message leaves this list when the agent takes it, its own start fails, or the user removes it or presses Stop.
    */
   urgent: string[]
-  /** The turn that refused each message sent now, by message id. The message is not steered into that turn again. */
+  /** The running turn was started for a message sent now, so Send now on another message does not stop it. */
+  urgentTurn: boolean
+  /** The turn that refused to be steered with each message, by message id. The message is not steered into it again. */
   refusedBy: Record<string, string>
-  /** The message sent now whose own turn did not start. It waits for Resume, so it does not fail again and again. */
-  held: string | null
-  /** The turn could not be stopped for a message sent now, so that waits until the turn ends. */
-  stopFailed: boolean
   /** The queued message that is open for editing. It is not sent until that ends. */
   editing: string | null
   agent: Omit<ChatAgentEvent, 'type'> | null
@@ -95,9 +93,8 @@ export const EMPTY_CHAT: ChatState = {
   starting: null,
   paused: false,
   urgent: [],
+  urgentTurn: false,
   refusedBy: {},
-  held: null,
-  stopFailed: false,
   editing: null,
   agent: null,
   sessionId: null,
@@ -130,23 +127,20 @@ function markSending(state: ChatState, id: string, item: ChatItem): ChatState {
   }
 }
 
-/** Puts the message behind the others that were sent now, and all of them before the rest of the queue. */
+/** The messages that were sent now go first, in the order of the clicks. */
+function urgentFirst(queue: QueuedMessage[], urgent: string[]): QueuedMessage[] {
+  return [
+    ...urgent.flatMap((first) => queue.filter(({ id }) => id === first)),
+    ...queue.filter(({ id }) => !urgent.includes(id))
+  ]
+}
+
 function markUrgent(state: ChatState, id: string): ChatState {
-  if (!state.queue.some((entry) => entry.id === id)) {
+  if (state.urgent.includes(id) || !state.queue.some((entry) => entry.id === id)) {
     return state
   }
-  const urgent = state.urgent.includes(id) ? state.urgent : [...state.urgent, id]
-  return {
-    ...state,
-    queue: [
-      ...urgent.flatMap((first) => state.queue.filter((entry) => entry.id === first)),
-      ...state.queue.filter((entry) => !urgent.includes(entry.id))
-    ],
-    urgent,
-    // A new click tries again.
-    held: null,
-    stopFailed: false
-  }
+  const urgent = [...state.urgent, id]
+  return { ...state, queue: urgentFirst(state.queue, urgent), urgent }
 }
 
 /** A message sent now is on its way. The ones after it wait, because it can come back to its place. */
@@ -264,7 +258,7 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgent
       turnId: null,
       starting: null,
       changingGoal: false,
-      stopFailed: false,
+      urgentTurn: false,
       split: true,
       paused: event.reason === 'completed' ? state.paused : pausedAfter(state)
     }
@@ -347,37 +341,35 @@ function missing(state: ChatState, capability: 'compact' | 'goals', what: string
 }
 
 /** A model takes effect with a new turn, so a message for another model cannot join the running turn. */
-function fitsTurn({ state, choice, turn }: ChatThread, draft: Draft): boolean {
+function takesSteer({ state, choice, turn }: ChatThread, draft: Draft): boolean {
   return (
     state.status === 'running' &&
     !state.changingGoal &&
     !draftModel(draft) &&
-    (choice === turn || sameChoice(choice, turn))
+    (choice === turn || sameChoice(choice, turn)) &&
+    state.turnId !== null &&
+    state.agent?.capabilities.steer === true
   )
 }
 
-function takesSteer(thread: ChatThread, draft: Draft): boolean {
-  const { turnId, agent } = thread.state
-  return fitsTurn(thread, draft) && turnId !== null && agent?.capabilities.steer === true
-}
-
 /**
- * What a message sent now does with the running turn. It waits while the turn has no name and may still take it. The
- * host says which agent answers just before it names the turn, so until then the agent of a first turn, or of one for
- * another provider, is not known.
+ * It is known that the running turn cannot take this message. The host says which agent answers just before it names the
+ * turn, so until then the agent of a first turn, or of one for another provider, is not known.
  */
-function joinsTurn(thread: ChatThread, { id, draft }: QueuedMessage): 'steer' | 'wait' | 'stop' {
-  const { turnId, agent, refusedBy } = thread.state
-  const known = agent && (turnId !== null || !thread.turn || thread.turn.provider === agent.provider) ? agent : null
-  const refusesFiles =
-    known?.capabilities.steerTextOnly === true && known.capabilities.attachments && draft.files.some(isSentAsImage)
-  if (!fitsTurn(thread, draft) || known?.capabilities.steer === false || refusesFiles) {
-    return 'stop'
+function cannotJoin({ state, choice, turn }: ChatThread, draft: Draft): boolean {
+  const { turnId, agent } = state
+  const named = draftModel(draft)
+  const sameModel = named
+    ? named.provider === turn?.provider && named.id === turn.model
+    : choice === turn || sameChoice(choice, turn)
+  if (!sameModel) {
+    return true
   }
-  if (turnId === null) {
-    return 'wait'
+  if (!agent || (turnId === null && turn && turn.provider !== agent.provider)) {
+    return false
   }
-  return takesSteer(thread, draft) && refusedBy[id] !== turnId ? 'steer' : 'stop'
+  const { steer, steerTextOnly, attachments } = agent.capabilities
+  return !steer || (steerTextOnly === true && attachments && draft.files.some(isSentAsImage))
 }
 
 /** The model for a message. `refused` says why the one that the message names is not used. */
@@ -582,8 +574,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
             status: 'running',
             starting: item,
             turnId: null,
-            held: null,
-            stopFailed: false,
+            urgentTurn: queuedId !== undefined && state.urgent.includes(queuedId),
             // Without other queued messages there is nothing to resume, and a pause would only hold back later ones.
             paused: state.paused && state.queue.some((entry) => entry.id !== queuedId),
             suggestion: null
@@ -606,10 +597,17 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         id,
         sending,
         (current, error) => {
-          // A message that comes back waits for Resume, unless the turn stopped for one that the user sent now.
-          const held = queuedId !== undefined && current.urgent.includes(queuedId) ? queuedId : null
+          // A message that comes back waits for Resume, unless the turn stopped for one that the user sent now. One that
+          // was sent now itself is an ordinary message again, behind the others that were sent now.
+          const urgent = current.urgent.filter((other) => other !== queuedId)
+          const stoppedForOther = urgent.length > 0 && urgent.length === current.urgent.length
           const kept = isSending(current, item)
-            ? { ...giveBack(current, item), held, paused: current.urgent.length > 0 && !held ? current.paused : true }
+            ? {
+                ...giveBack(current, item),
+                queue: urgentFirst(current.queue, urgent),
+                urgent,
+                paused: stoppedForOther ? current.paused : true
+              }
             : current
           // The end of the turn can arrive as an event first. It already said why, and another turn may run by now.
           return current.starting !== item
@@ -619,6 +617,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
                 asks: [],
                 status: 'idle',
                 starting: null,
+                urgentTurn: false,
                 paused: pausedAfter(current),
                 // Nothing answered yet, so the next turn may choose another agent.
                 agent: current.cwd ? current.agent : null
@@ -656,18 +655,17 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         id,
         sending,
         (current, error) => {
+          const refusedBy = { ...current.refusedBy, [entry.id]: turnId }
           if (queued) {
-            const back = { ...giveBack(current, item), refusedBy: { ...current.refusedBy, [entry.id]: turnId } }
             const next = current.urgent.includes(entry.id) ? 'is sent next' : 'stays in the queue'
-            return withItem(back, 'note', `${error} The message ${next}.`)
+            return withItem({ ...giveBack(current, item), refusedBy }, 'note', `${error} The message ${next}.`)
           }
           // The agent did not get it. The turn may have just ended, so it waits first in the queue, after the messages
           // that were sent now.
-          const kept = { ...current, items: current.items.filter((other) => other !== item) }
-          const isUrgent = ({ id }: QueuedMessage): boolean => current.urgent.includes(id)
+          const kept = { ...current, items: current.items.filter((other) => other !== item), refusedBy }
           return {
             ...withItem(kept, 'note', `${error} The message was queued.`),
-            queue: [...current.queue.filter(isUrgent), entry, ...current.queue.filter((other) => !isUrgent(other))]
+            queue: urgentFirst([entry, ...current.queue], current.urgent)
           }
         },
         (current) => taken(current, item)
@@ -710,7 +708,6 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
           ? {
               ...withItem(current, 'error', error),
               status: 'running',
-              stopFailed: by === 'urgent',
               paused: current.paused && (by === 'urgent' || paused)
             }
           : current
@@ -765,14 +762,15 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const sendNow = useCallback(
     (id: string) => {
       const thread = latest.current.active
-      const { status, sending, agent } = thread.state
-      if (sending.some((sent) => sent.id === id)) {
+      const { queue, status, sending, changingGoal, urgentTurn } = thread.state
+      const entry = queue.find((other) => other.id === id)
+      if (!entry || sending.some((sent) => sent.id === id)) {
         return
       }
       updateState(thread.id, (current) => markUrgent(current, id))
-      // Before the first agent is known, a message that still waits for the skills has not left the rail.
-      const unread = agent === null && unsent.current.has(thread.id)
-      if (unread && status === 'running' && !sendsUrgent(thread.state)) {
+      // Only this click can stop a turn. A goal change ends by itself in a moment, and stopping it would undo what the
+      // user asked for.
+      if (status === 'running' && !changingGoal && !urgentTurn && cannotJoin(thread, entry.draft)) {
         stopTurn(thread, 'urgent')
       }
     },
@@ -782,30 +780,25 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   // The queue of a thread goes on while the rail shows another one.
   useEffect(() => {
     for (const thread of threads) {
-      const { queue, sending, status, paused, urgent, held, stopFailed, editing, changingGoal } = thread.state
-      const [next] = queue
-      if (!next || editing === next.id) {
-        continue
-      }
-      const isUrgent = urgent.includes(next.id)
+      const { queue, sending, status, paused, urgent, editing, changingGoal, turnId, refusedBy } = thread.state
       if (status === 'idle') {
+        const [next] = queue
         // One that is still on its way can come back to its place, so the ones after it wait.
-        if (sending.length === 0 && (isUrgent ? held !== next.id : !paused)) {
+        if (next && editing !== next.id && sending.length === 0 && (urgent.includes(next.id) || !paused)) {
           start(thread, next.draft, { queuedId: next.id })
         }
-        continue
-      }
-      // A goal change ends by itself in a moment, and stopping it would undo what the user asked for.
-      if (isUrgent && status === 'running' && !changingGoal && !sendsUrgent(thread.state)) {
-        const joins = joinsTurn(thread, next)
-        if (joins === 'steer') {
+      } else if (status === 'running' && turnId !== null && !changingGoal && !sendsUrgent(thread.state)) {
+        // A message that this turn cannot take waits for its end, and the ones after it can still join.
+        const next = queue.find(
+          ({ id, draft }) =>
+            urgent.includes(id) && editing !== id && refusedBy[id] !== turnId && !cannotJoin(thread, draft)
+        )
+        if (next) {
           steer(thread, next)
-        } else if (joins === 'stop' && !stopFailed) {
-          stopTurn(thread, 'urgent')
         }
       }
     }
-  }, [start, steer, stopTurn, threads])
+  }, [start, steer, threads])
 
   const editQueued = useCallback(
     (id: string | null) => updateState(activeId, (current) => ({ ...current, editing: id })),
@@ -823,7 +816,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   )
 
   const resume = useCallback(
-    () => updateState(activeId, (current) => ({ ...current, paused: false, held: null })),
+    () => updateState(activeId, (current) => ({ ...current, paused: false })),
     [activeId, updateState]
   )
 

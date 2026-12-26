@@ -383,6 +383,47 @@ describe('the model picker', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Then test', model: 'opus' }))
   })
 
+  it('gives two messages sent now that each name a model a full turn each', async () => {
+    const { api, user, send, emit } = setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    for (const model of ['Opus', 'Haiku']) {
+      await user.type(screen.getByLabelText('Message'), `@${model.toLowerCase()}`)
+      await user.click(await screen.findByRole('option', { name: new RegExp(model) }))
+      await send(`Ask ${model}`, 'Queue')
+    }
+    await user.click(screen.getAllByRole('button', { name: 'Send now' })[0] as HTMLElement)
+    await user.click(screen.getAllByRole('button', { name: 'Send now' })[1] as HTMLElement)
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, { ...ended, reason: 'cancelled' })
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Send now' })).toHaveLength(1))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-2' })
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Ask Opus', model: 'opus' }))
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, ended)
+    await waitFor(() =>
+      expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Ask Haiku', model: 'haiku' }))
+    )
+    expect(api.steer).not.toHaveBeenCalled()
+  })
+
+  it('steers with a message sent now that names the model of the running turn', async () => {
+    const { api, pick, user, send, emit } = setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    await pick('Model', 'Opus')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await user.type(screen.getByLabelText('Message'), '@opus')
+    await user.click(await screen.findByRole('option', { name: /Opus/ }))
+    await send('Use tabs', 'Queue')
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    await waitFor(() => expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Use tabs' })))
+    expect(api.stop).not.toHaveBeenCalled()
+  })
+
   it('keeps the model in a fork, and goes back to the default after /clear', async () => {
     const { pick, send, emit, user } = setup({ claude: 'ready' }, { projectChoices: { [ROOT]: { provider: 'claude' } } })
     await pick('Model', 'Haiku')
