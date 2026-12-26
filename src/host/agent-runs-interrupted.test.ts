@@ -512,6 +512,47 @@ describe('an interrupted accept', () => {
       expect(existsSync(join(dirname(run.cwd), 'outside.txt'))).toBe(true)
     })
 
+    /** A failed Accept of a run with a new folder that holds only a file ignored by its name. */
+    function prepareIgnoredFolder(): StartedRun & { project: string } {
+      const project = newProject({ 'a.txt': 'start\n', 'z-last.txt': 'start\n', '.gitignore': '*.log\n' }, { git: true })
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n', 'logs/build.log': 'ignored\n' })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      return run
+    }
+
+    it.each([
+      { next: 'Accept', cloned: false },
+      { next: 'launch', cloned: false },
+      { next: 'Accept', cloned: true }
+    ])('keeps the copy for a new file in a folder of ignored files, on the next $next (new clone: $cloned)', ({ next, cloned }) => {
+      const run = prepareIgnoredFolder()
+      const { project } = run
+      writeFiles(run.cwd, { 'logs/notes.md': 'later\n' })
+      if (cloned) {
+        renameSync(project, `${project}-old`)
+        git(`${project}-old`, ['clone', '--no-hardlinks', `${project}-old`, project])
+        // The first Accept into a new folder only asks.
+        expect(run.host.accept(run.id, project).ok).toBe(false)
+      }
+      const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+      if (next === 'Accept') {
+        expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      }
+      expect(host.list()).toMatchObject([{ settled: 'accepted', copyKept: true }])
+      expect(host.list()[0]?.warning).toContain(`It is in ${run.cwd}.`)
+      expect(readFileSync(join(project, 'z-last.txt'), 'utf8')).toBe('agent\n')
+      expect(existsSync(join(project, 'logs'))).toBe(false)
+      expect(readFileSync(join(run.cwd, 'logs/notes.md'), 'utf8')).toBe('later\n')
+    })
+
+    it('removes the copy when a folder still holds only ignored files', () => {
+      const run = prepareIgnoredFolder()
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+      expect(existsSync(run.cwd)).toBe(false)
+    })
+
     it('keeps the copy when it cannot be compared with the review', () => {
       const run = prepareHalfApplied(true)
       const link = readFileSync(join(run.cwd, '.git'), 'utf8')

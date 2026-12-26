@@ -1214,12 +1214,24 @@ function copyFolder(record: RunRecord): string {
   return record.worktreeRoot ?? record.cwd
 }
 
+/** True when git cannot read the copy any more, so only the lists from the review are left. */
+function isStaleCopy(record: RunRecord): boolean {
+  return record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
+}
+
 /**
  * Submodule ignore rules come from the project, so an Accept that changes them also changes what is ignored in the copy.
- * Files that were reviewed still count then, and files that were ignored at the review still do not.
+ * Files that were reviewed still count then, and files that were ignored at the review still do not. The folders in the
+ * saved list are left out, because git also names a folder that only happened to hold ignored files. A file added there
+ * later can be a newer edit.
  */
 function skipUnreviewedIgnored(record: RunRecord, reviewed: Record<string, string>): (path: string) => boolean {
-  const ignored = [...ignoredEntriesFor(record, 'cwd'), ...(record.ignoredFiles ?? [])]
+  const listed = ignoredEntriesFor(record, 'cwd')
+  const savedFiles = (record.ignoredFiles ?? []).filter(
+    (path) => !lstatSync(join(record.cwd, path), { throwIfNoEntry: false })?.isDirectory()
+  )
+  // Without its repository, the list above is the saved one too.
+  const ignored = isStaleCopy(record) ? savedFiles : [...listed, ...savedFiles]
   const kept = new Set<string>()
   for (const path of Object.keys(reviewed)) {
     // The folders of a reviewed file must be read too.
@@ -1242,13 +1254,12 @@ function reasonToKeepCopy(record: RunRecord): RunRecord['keptCopy'] {
       linkChanges(record.cwd, record.startLinks, skip).every(skip) &&
       sameSnapshot(snapshotTree(record.cwd, true, skip), reviewed) &&
       extraWorktreeChanges(record).length === 0
-    if (!isReviewed) {
-      return 'newer'
+    // Without its repository, the ignored folders are not known, and the list of changes outside the opened folder is the
+    // one from the review. A file that differs now can be a newer edit or an ignored file.
+    if (isStaleCopy(record)) {
+      return isReviewed && changedOutside(record).length === 0 ? null : 'unchecked'
     }
-    // Without its repository, the list of changes outside the opened folder is the one from the review. A file that
-    // differs now can be a newer edit or an ignored file.
-    const isStale = record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
-    return isStale && changedOutside(record).length > 0 ? 'unchecked' : null
+    return isReviewed ? null : 'newer'
   } catch {
     return 'unchecked'
   }
