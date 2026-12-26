@@ -15,7 +15,7 @@ import {
 } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import type { SkillFileChange, SkillPaste, SkillsResult, SkillsState } from '../../shared/skills'
-import { gitIgnoredPaths } from '../briefs/git'
+import { gitIgnoredPaths, gitRecordsLink } from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
 import { canonicalRoot } from '../project-teardown'
@@ -61,10 +61,18 @@ type Owned = {
 
 type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & { agents: Agents }
 
-export async function checkSkills(root: string): Promise<SkillsState> {
+/**
+ * Whether git records `AGENTS.md` as a link, which can be a plain file on disk. The functions below need the answer.
+ * They do not ask git themselves, so nothing can change between the caller's checks of the folder and their own work.
+ */
+export function agentsLinkInGit(folder: string): Promise<boolean> {
+  return gitRecordsLink(folder, AGENTS_FILE)
+}
+
+export async function checkSkills(root: string, linkInGit: boolean): Promise<SkillsState> {
   // Read before git runs, because the link can be changed in the meantime.
   const folder = canonicalRoot(root)
-  const { agents, notices, ...state } = inspect(root)
+  const { agents, notices, ...state } = inspect(root, linkInGit)
   const paths = [...new Set([...state.present, ...state.changes.map(({ path }) => path)])]
   const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
   if (ignored.length > 0) {
@@ -74,8 +82,8 @@ export async function checkSkills(root: string): Promise<SkillsState> {
 }
 
 /** Writes what is missing or older, but nothing whose path is not in `approved`. */
-export function addSkills(root: string, approved: readonly string[]): SkillsResult {
-  const { agents, changes } = inspect(root)
+export function addSkills(root: string, approved: readonly string[], linkInGit: boolean): SkillsResult {
+  const { agents, changes } = inspect(root, linkInGit)
   const changed: string[] = []
   if (changes.some(({ path }) => !approved.includes(path))) {
     return { ok: false, changed, error: 'The project changed in the meantime, so nothing was added. Look at the files again.' }
@@ -97,8 +105,8 @@ export function addSkills(root: string, approved: readonly string[]): SkillsResu
 }
 
 /** Takes out the block and the files that belong to Carbonide. The briefs stay. */
-export function removeSkills(root: string): SkillsResult {
-  const { agents, present } = inspect(root)
+export function removeSkills(root: string, linkInGit: boolean): SkillsResult {
+  const { agents, present } = inspect(root, linkInGit)
   const changed: string[] = []
   // The pointers go first, so none is left that leads to a skill that is gone.
   for (const path of [...present].reverse()) {
@@ -121,8 +129,8 @@ export function removeSkills(root: string): SkillsResult {
 
 // What is there
 
-function inspect(root: string): Inspection {
-  const agents = readAgents(root)
+function inspect(root: string, linkInGit: boolean): Inspection {
+  const agents = readAgents(root, linkInGit)
   const block = findBlock(agents.text ?? '')
   const damaged = block.status === 'damaged' ? 'its Carbonide markers are damaged, so delete what is left of them first' : null
   const agentsLocked = agents.locked ?? damaged
@@ -221,7 +229,7 @@ function readOwned(root: string, file: OwnedFile): Owned {
     : { file, found: 'present', text: read.text, version: file.versionOf?.(read.text) ?? null, error: '' }
 }
 
-function readAgents(root: string): Agents {
+function readAgents(root: string, linkInGit: boolean): Agents {
   const full = join(root, AGENTS_FILE)
   const locked = (reason: string, linked = false): Agents => ({ path: AGENTS_FILE, text: null, linked, locked: reason })
   let path = AGENTS_FILE
@@ -247,6 +255,10 @@ function readAgents(root: string): Agents {
   }
   if (read.text.includes('\0')) {
     return locked('it is not plain text', linked)
+  }
+  if (!linked && linkInGit) {
+    // Git would commit the whole text as the target of the link.
+    return { path, text: read.text, linked, locked: 'git records it as a link, although it is a plain file here' }
   }
   const names = path.toLowerCase().split('/')
   if (NEVER_EDITED.includes(names.at(-1) ?? '') || names.includes('.git') || names.includes('node_modules')) {

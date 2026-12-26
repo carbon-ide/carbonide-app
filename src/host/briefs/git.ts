@@ -300,6 +300,17 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
 }
 
 /**
+ * Whether git records the path as a link. With `core.symlinks=false` it is a plain file on disk. False when git could
+ * not tell.
+ */
+export async function gitRecordsLink(root: string, path: string): Promise<boolean> {
+  const { code, output } = await runGit(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path])
+  // `<mode> <id> <stage>\t<path>`, more than once during a conflict.
+  const entries = output.toString('utf8').split('\0')
+  return code === 0 && entries.some((entry) => entry.startsWith('120000 ') && entry.endsWith(`\t${path}`))
+}
+
+/**
  * Finds old versions of files by the hash their briefs have. Only versions in the history of HEAD
  * count. A version that was staged but never committed exists in one clone only, and clones must agree.
  */

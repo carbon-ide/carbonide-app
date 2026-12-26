@@ -22,7 +22,7 @@ import { loadProjectInstructions } from '../adapters/instructions'
 import { commitAll, git, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
 import { OWNED_FILES, POINTER_BLOCK, RULE_FILE, SKILLS_VERSION, skillVersion } from './content'
-import { addSkills, checkSkills, removeSkills } from './index'
+import * as skills from './index'
 
 vi.mock('node:fs', async (original) => (await import('../disk.fixtures')).watchDisk(await original<object>()))
 
@@ -64,6 +64,19 @@ function tree(root: string): Record<string, string> {
         return [path.slice(root.length + 1), `${stat.mode} ${content}`]
       })
   )
+}
+
+async function checkSkills(root: string): ReturnType<typeof skills.checkSkills> {
+  return skills.checkSkills(root, await skills.agentsLinkInGit(root))
+}
+
+// Git records no link in most projects here, so these two take that as given.
+function addSkills(root: string, approved: string[], linkInGit = false): ReturnType<typeof skills.addSkills> {
+  return skills.addSkills(root, approved, linkInGit)
+}
+
+function removeSkills(root: string, linkInGit = false): ReturnType<typeof skills.removeSkills> {
+  return skills.removeSkills(root, linkInGit)
 }
 
 async function add(root: string): Promise<ReturnType<typeof addSkills>> {
@@ -234,6 +247,44 @@ describe('AGENTS.md that is left alone', () => {
     expect(read(root, AGENTS)).toBe(text)
     expect(removeSkills(root).ok).toBe(true)
     expect(read(root, AGENTS)).toBe(text)
+  })
+
+  /** A clone in which git checked out the committed links as plain files, as it does on Windows. */
+  function cloneWithoutLinks(root: string): string {
+    commitAll(root)
+    const clone = mkdtempSync(join(tmpdir(), 'carbonide-clone-'))
+    folders.push(clone)
+    git(clone, 'clone', '-q', '-c', 'core.symlinks=false', root, 'app')
+    return realpathSync(join(clone, 'app'))
+  }
+
+  it('is a link in git, but a plain file on disk', async () => {
+    const source = project({ 'CLAUDE.md': '# Claude\n' })
+    symlinkSync('CLAUDE.md', join(source, AGENTS))
+    const root = cloneWithoutLinks(source)
+    expect(lstatSync(join(root, AGENTS)).isFile()).toBe(true)
+    const before = tree(root)
+    const state = await checkSkills(root)
+    expect(state.paste).toEqual({ path: AGENTS, text: POINTER_BLOCK, reason: expect.stringContaining('git records it as a link') })
+    const paths = state.changes.map(({ path }) => path)
+    expect(paths).toEqual(ALL.slice(0, -1))
+    expect(addSkills(root, paths, true)).toEqual({ ok: true, changed: paths })
+    expect(tree(root)).toMatchObject(before)
+    expect(removeSkills(root, true).ok).toBe(true)
+    expect(tree(root)).toEqual(before)
+
+    // Without git, only the disk counts.
+    rmSync(join(root, '.git'), { recursive: true })
+    expect(await checkSkills(root)).toMatchObject({ paste: null, agentsLocked: null })
+  })
+
+  it('is not AGENTS.md when only CLAUDE.md is a link in git', async () => {
+    const source = project({ [AGENTS]: '# Mine\n' })
+    symlinkSync(AGENTS, join(source, 'CLAUDE.md'))
+    const root = cloneWithoutLinks(source)
+    expect(await add(root)).toEqual({ ok: true, changed: ALL })
+    expect(read(root, 'CLAUDE.md')).toBe(AGENTS)
+    expect(git(root, 'status', '--porcelain', '--', 'CLAUDE.md')).toBe('')
   })
 
   it('is a link out of the project, to nothing, or to CLAUDE.md', async () => {

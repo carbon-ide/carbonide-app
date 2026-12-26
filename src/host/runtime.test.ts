@@ -267,6 +267,34 @@ describe('brief skills', () => {
     expect(existsSync(join(root, '.carbon'))).toBe(false)
   })
 
+  it.skipIf(!canCreateSymlink())('leave an AGENTS.md alone that is a link in git and a plain file on disk', async () => {
+    const root = writeNextApp('one')
+    symlinkSync('CLAUDE.md', join(root, 'AGENTS.md'))
+    commitAll(root)
+    unlinkSync(join(root, 'AGENTS.md'))
+    execFileSync('git', ['-c', 'core.symlinks=false', 'checkout', '--', 'AGENTS.md'], { cwd: root })
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const ask = askThroughPort(recorder)
+    await ask({ id: 'open', type: 'project.open', path: root })
+    const text = (): string => readFileSync(join(root, 'AGENTS.md'), 'utf8')
+    expect(text()).toBe('CLAUDE.md')
+    expect(await ask({ id: 'check', type: 'skills.check', root })).toMatchObject({ state: { paste: { path: 'AGENTS.md' } } })
+
+    const folder = realpathSync(root)
+    const files = paths.slice(0, -1)
+    expect(await ask({ id: 'add', type: 'skills.add', root, folder, paths })).toMatchObject({ result: { ok: true, changed: files } })
+    expect(text()).toBe('CLAUDE.md')
+    const pasted = readFileSync(join(root, '.claude/rules/carbonide-briefs.md'), 'utf8')
+    writeFileSync(join(root, 'AGENTS.md'), pasted)
+    expect(await ask({ id: 'remove', type: 'skills.remove', root, folder })).toMatchObject({
+      result: { ok: true, changed: [...files].reverse() }
+    })
+    expect(text()).toBe(pasted)
+  })
+
   it.skipIf(!canCreateSymlink())('are left alone when the project path leads to another folder', async () => {
     const [opened, withSkills, without] = [writeNextApp('one'), writeNextApp('two'), writeNextApp('three')]
     const link = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')

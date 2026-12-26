@@ -38,7 +38,7 @@ import { createChatHost } from './chat'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
-import { addSkills, checkSkills, removeSkills } from './skills'
+import { addSkills, agentsLinkInGit, checkSkills, removeSkills } from './skills'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
@@ -883,12 +883,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   /** The window can show another project by now, and only the open one may be read or changed. */
   async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
+    // Git answers first, so nothing comes between the checks below and the work.
+    const linkInGit =
+      request.root === currentRoot && canonicalCurrentRoot ? await agentsLinkInGit(canonicalCurrentRoot) : false
     const open = request.root === currentRoot
     // The path can be a link that leads to another folder by now, and the user did not open that one.
     const moved = open && canonicalRoot(request.root) !== canonicalCurrentRoot
     const movedError = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
     if (request.type === 'skills.check') {
-      const state = moved ? { error: movedError } : open ? await checkSkills(request.root) : null
+      const state = moved ? { error: movedError } : open ? await checkSkills(request.root, linkInGit) : null
       return { id, type: 'skills.state', state }
     }
     const refuse = (error: string): HostResponse => ({ id, type: 'skills.done', result: { ok: false, changed: [], error } })
@@ -899,7 +902,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       // The link was changed and the project was opened again while the question was on screen.
       return refuse('The question was about another folder, so nothing was changed. Choose the command again.')
     }
-    const result = request.type === 'skills.add' ? addSkills(request.root, request.paths) : removeSkills(request.root)
+    const result =
+      request.type === 'skills.add'
+        ? addSkills(request.root, request.paths, linkInGit)
+        : removeSkills(request.root, linkInGit)
     return { id, type: 'skills.done', result }
   }
 
