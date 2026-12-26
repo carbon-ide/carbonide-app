@@ -726,7 +726,64 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
   })
 
-  it('replaces their own version with a backup when it is put back after a second Accept', () => {
+  it.each([
+    { label: 'wrote', locked: 'z-last.txt' },
+    { label: 'did not reach', locked: 'a-first.txt' }
+  ])('asks when the user put back an edited form of their version of a file that the second Accept $label', ({ locked }) => {
+    const project = newProject({ 'a-first.txt': 'start\n', 'b.txt': text(), 'z-last.txt': 'start\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(project, { 'b.txt': text({ 2: 'mine' }) })
+    writeFiles(run.cwd, { 'a-first.txt': 'agent\n', 'b.txt': text({ 2: 'agent' }), 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'z-last.txt')
+    writeFiles(run.cwd, { 'a-first.txt': 'later\n', 'b.txt': text({ 2: 'agent', 5: 'later' }) })
+    expect(run.host.accept(run.id, project).ok).toBe(false)
+    failAt(run, locked)
+    const edited = text({ 1: 'edited', 2: 'mine' })
+    writeFiles(project, { 'b.txt': edited })
+    const asked = run.host.accept(run.id, project)
+    expect(asked.ok ? '' : asked.error).toContain('still in b.txt')
+    expect(existsSync(run.cwd)).toBe(true)
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true })
+    expect(readTree(project)).toEqual({
+      'package.json': '{}\n',
+      'a-first.txt': 'later\n',
+      'b.txt': edited,
+      'z-last.txt': 'agent\n'
+    })
+  })
+
+  it('does not ask about an earlier edit that the agent itself rewrote before the second Accept', () => {
+    const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': text({ 2: 'agent' }), 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'z-last.txt')
+    writeFiles(run.cwd, { 'a.txt': text({ 2: 'later' }) })
+    expect(run.host.accept(run.id, project).ok).toBe(false)
+    failAt(run, 'z-last.txt')
+    const edited = text({ 2: 'later', 5: 'user' })
+    writeFiles(project, { 'a.txt': edited })
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(edited)
+  })
+
+  it('does not ask again about content the user was asked about when the agent adds another edit', () => {
+    const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': text({ 2: 'agent' }), 'z-last.txt': 'agent\n' })
+    stopRun(run)
+    failAt(run, 'z-last.txt')
+    writeFiles(project, { 'a.txt': text({ 2: 'rewritten' }) })
+    const asked = run.host.accept(run.id, project)
+    expect(asked.ok ? '' : asked.error).toContain('still in a.txt')
+    writeFiles(run.cwd, { 'a.txt': text({ 2: 'agent', 5: 'later' }) })
+    expect(run.host.accept(run.id, project).ok).toBe(false)
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text({ 2: 'rewritten', 5: 'later' }))
+  })
+
+  it.each([false, true])('replaces their own version with a backup when it is put back after a second Accept (restart: %s)', (restart) => {
     const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
     const run = { ...startRun(project), project }
     const mine = text({ 2: 'mine' })
@@ -738,7 +795,11 @@ describe('an interrupted accept', () => {
     expect(run.host.accept(run.id, project).ok).toBe(false)
     failAt(run, 'z-last.txt')
     writeFiles(project, { 'a.txt': mine })
-    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true })
+    if (restart) {
+      expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([{ settled: 'accepted' }])
+    } else {
+      expect(run.host.accept(run.id, project)).toMatchObject({ ok: true })
+    }
     expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text({ 2: 'agent', 5: 'later' }))
     expect(backupsOf(run)).toEqual([mine])
   })

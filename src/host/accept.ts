@@ -79,8 +79,9 @@ type PlannedFile = {
    * there. The hash is empty when it is unclear what the project file has, and null when the agent had deleted it.
    * `before` is the hash the project file had before the first version was written. It is missing in an older record, and
    * when someone else had already made the same edit. `shared` means that Accept has not written the file since then.
+   * `seen` is the hash the project file had when this was decided, so the same content is not judged again.
    */
-  base: { hash: string | null; version: number; before?: string | null; shared?: boolean } | null
+  base: { hash: string | null; version: number; before?: string | null; shared?: boolean; seen?: string | null } | null
 }
 
 /** A saved version of a file. Without a hash there was no file. */
@@ -146,15 +147,21 @@ function agentCopy(run: AcceptRun, file: PlannedFile): string {
 /**
  * The version that both sides are compared with. A project file that was put back to a version without any of the
  * agent's edits uses the starting file, or the edits of the earlier version would look like something the user removed.
+ * It is not `certain` when the project file can lack some of the earlier version, so combining from it could lose that.
  */
-function startOf(run: AcceptRun, file: PlannedFile, current: ProjectFile): Version {
+function startOf(run: AcceptRun, file: PlannedFile, current: ProjectFile): Version & { certain: boolean } {
   const { base } = file
   const started: Version = { hash: run.started[file.path], path: join(startCopyRoot(run.runDir), file.path) }
   if (base === null || current.signature === started.hash || current.signature === base.before) {
-    return started
+    return { ...started, certain: true }
   }
   const earlier: Version = { hash: base.hash ?? undefined, path: join(agentCopyRoot(run.runDir, base.version), file.path) }
-  return current.signature !== base.hash && findAgentEdit(run, started, earlier, current) === 'open' ? started : earlier
+  // Without a file, or without an earlier version, nothing is combined. The agent's whole version is used then.
+  if (!base.hash || current.kind !== 'file' || current.signature === base.hash || current.signature === base.seen) {
+    return { ...earlier, certain: true }
+  }
+  const edit = findAgentEdit(run, started, earlier, current)
+  return edit === 'open' ? { ...started, certain: true } : { ...earlier, certain: edit === 'applied' }
 }
 
 /**
@@ -202,7 +209,8 @@ export function readAcceptState(runDir: string): AcceptState | 'damaged' | 'unre
                 hash: file.base.hash,
                 version: file.base.version,
                 ...(isHash(file.base.before) ? { before: file.base.before } : {}),
-                ...(file.base.shared === true ? { shared: true } : {})
+                ...(file.base.shared === true ? { shared: true } : {}),
+                ...(isHash(file.base.seen) ? { seen: file.base.seen } : {})
               }
             : null
       })),
@@ -448,7 +456,13 @@ function baseAfter(run: AcceptRun, file: PlannedFile, takenBack: boolean): Plann
   const shared = !written && (file.base === null || file.base.shared === true)
   // The user's own version already had the shared edit, so it is not a version without any edit of the agent.
   const before = shared ? undefined : file.base ? file.base.before : written?.before
-  return { hash, version: file.version, ...(before === undefined ? {} : { before }), ...(shared ? { shared } : {}) }
+  return {
+    hash,
+    version: file.version,
+    seen: current.signature,
+    ...(before === undefined ? {} : { before }),
+    ...(shared ? { shared } : {})
+  }
 }
 
 /** The file counts as applied with the content it has now. */
@@ -652,8 +666,7 @@ function progressOf(run: AcceptRun, file: PlannedFile, current: ProjectFile, con
   }
   const written = file.applied ?? file.writing
   if (
-    written === null ||
-    current.signature === written.before ||
+    current.signature === written?.before ||
     current.signature === file.base?.before ||
     current.signature === run.started[file.path]
   ) {
@@ -664,7 +677,10 @@ function progressOf(run: AcceptRun, file: PlannedFile, current: ProjectFile, con
     return 'applied'
   }
   const saved: Version = { hash: file.agent ?? undefined, path: agentCopy(run, file) }
-  return findAgentEdit(run, startOf(run, file, current), saved, current)
+  const start = startOf(run, file, current)
+  const edit = written === null ? 'open' : findAgentEdit(run, start, saved, current)
+  // The newest edit is not there, and it is unclear if the earlier ones are.
+  return edit === 'open' && !start.certain ? 'unclear' : edit
 }
 
 /**
