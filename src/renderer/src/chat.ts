@@ -230,17 +230,16 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   /** Counts the reads of the catalog, so a slow one does not replace a newer one or reach another project. */
   const catalogRead = useRef(0)
 
-  const resetCatalog = useCallback(() => {
-    catalogRead.current += 1
-    setCatalog(EMPTY_CATALOG)
-  }, [])
-
   useEffect(() => {
     setThreads([])
-    resetCatalog()
+    setCatalog(EMPTY_CATALOG)
     setIncoming([])
     history.current = []
-  }, [api, resetCatalog, root])
+    return () => {
+      // An open picker reads the new project's catalog before this effect runs again, but after every cleanup.
+      catalogRead.current += 1
+    }
+  }, [api, root])
 
   useEffect(() => {
     const id = crypto.randomUUID()
@@ -254,7 +253,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       }
       if (event.type === 'chat.released') {
         setThreads([])
-        resetCatalog()
+        catalogRead.current += 1
+        setCatalog(EMPTY_CATALOG)
         setEpoch((count) => count + 1)
       } else {
         setState((current) => applyChatEvent(current, event))
@@ -267,7 +267,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         api?.stop(id).catch(() => undefined)
       }
     }
-  }, [api, resetCatalog, root, epoch])
+  }, [api, root, epoch])
 
   /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left this chat by then. */
   const request = useCallback(

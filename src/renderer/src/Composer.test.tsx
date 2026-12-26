@@ -561,6 +561,20 @@ describe('pickers', () => {
     expect(screen.queryByRole('option', { name: /deleted\.ts/ })).not.toBeInTheDocument()
   })
 
+  it('offers the files of a project that opens while the picker is open, and none of the one before', async () => {
+    const { api, user, openProject } = setup()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    api.catalog.mockResolvedValueOnce({ files: ['page-two.ts'], skills: [] })
+    await user.type(message(), '@pa')
+    openProject('/tmp/two')
+    expect(await screen.findByRole('option', { name: /page-two\.ts/ })).toBeInTheDocument()
+    expect(api.catalog).toHaveBeenLastCalledWith('/tmp/two')
+    await act(async () => answer({ files: ['page-one.ts'], skills: [] }))
+    expect(screen.getByRole('option', { name: /page-two\.ts/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /page-one\.ts/ })).not.toBeInTheDocument()
+  })
+
   it('uses a skill that was named without the picker, in a message and in a steered one', async () => {
     const { api, user, begin } = setup()
     api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
