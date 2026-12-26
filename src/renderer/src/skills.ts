@@ -41,9 +41,9 @@ export function useSkills(
 
   /**
    * Null when no project is showing, or when the answer came after the user left it. The host can close the project
-   * before the window shows the next one, and that is no error either.
+   * before the window shows the next one, and that is no error either. `keepError` leaves the git error on screen.
    */
-  const check = useCallback(async (): Promise<SkillsCheck | SkillsRefusal | null> => {
+  const check = useCallback(async (keepError = false): Promise<SkillsCheck | SkillsRefusal | null> => {
     if (!api || !root) {
       return null
     }
@@ -53,7 +53,7 @@ export function useSkills(
     }
     if (!('error' in next)) {
       setState(next)
-      if (!next.gitError) {
+      if (!next.gitError && !keepError) {
         // Git works again, and the command that showed its error may no longer be in the palette.
         clear(GIT_UNREADABLE)
       }
@@ -139,7 +139,8 @@ export function useSkills(
         if (kind === 'offer' && seen.paste) {
           report(`AGENTS.md was left alone, because ${seen.paste.reason}. ${PASTE_HINT}`)
         }
-        refresh()
+        // The error of this command stays until a later check, even when git already works again.
+        void check(true)
       })
   }
 

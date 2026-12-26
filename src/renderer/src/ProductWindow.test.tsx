@@ -539,12 +539,61 @@ describe('ProductWindow', () => {
       await waitFor(() => expect(shownError()).toBe(otherError))
     }
 
+    // Git still fails, so the error stays.
+    const checks = check.mock.calls.length
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 1))
+    await act(async () => undefined)
+    expect(shownError()).toBe(otherError ?? GIT_UNREADABLE)
+    expect(screen.getByText('Needs attention')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
     check.mockResolvedValue(current)
     await user.keyboard('{Control>}k{/Control}')
     await waitFor(() => expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument())
     expect(screen.getByText('Remove brief skills')).toBeInTheDocument()
     expect(shownError()).toBe(otherError)
     expect(screen.queryAllByText('Needs attention')).toHaveLength(otherError ? 1 : 0)
+  })
+
+  it.each([
+    ['add', 'Add brief skills', 'Add files'],
+    ['remove', 'Remove brief skills', 'Remove files']
+  ] as const)('keeps the git error of a refused %s until the palette opens again', async (method, title, button) => {
+    stubApi()
+    const check = vi.fn().mockResolvedValue({
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'add',
+      ask: false,
+      changes: [{ path: 'AGENTS.md', action: 'create', hash: null, older: false, text: 'Text' }],
+      paste: null,
+      agentsLocked: null,
+      removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'a1', differs: false }],
+      notices: []
+    })
+    window.carbonide.skills.check = check
+    // Git fails only for the command itself, and works for every check.
+    window.carbonide.skills[method] = vi.fn().mockResolvedValue({ ok: false, changed: [], error: GIT_UNREADABLE })
+    const shownError = (): string | null => document.querySelector('.product-shell__error')?.textContent ?? null
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText(title))
+    const confirm = await screen.findByRole('button', { name: button })
+    const checks = check.mock.calls.length
+    await user.click(confirm)
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 1))
+    await act(async () => undefined)
+    expect(shownError()).toBe(GIT_UNREADABLE)
+    expect(screen.getByText('Needs attention')).toBeInTheDocument()
+
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(shownError()).toBeNull())
+    expect(screen.queryByText('Needs attention')).not.toBeInTheDocument()
   })
 
   it('closes the command palette after it was opened from Find a node', async () => {
