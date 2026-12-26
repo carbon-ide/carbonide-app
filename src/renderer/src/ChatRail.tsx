@@ -1,5 +1,6 @@
 import { useState, type ReactElement } from 'react'
 import type { Chat, ChatAsk } from './chat'
+import type { ModelChoices } from './modelChoice'
 import { Button, Checkbox, Field } from './ui'
 
 function ChatAskCard({
@@ -119,17 +120,32 @@ export function ChatTranscript({ chat }: { chat: Chat }): ReactElement {
   )
 }
 
-export function ChatInput({ chat, enabled }: { chat: Chat; enabled: boolean }): ReactElement {
+export function ChatInput({
+  chat,
+  enabled,
+  models
+}: {
+  chat: Chat
+  enabled: boolean
+  models?: ModelChoices
+}): ReactElement {
   const [text, setText] = useState('')
   const { status } = chat.state
-  const ready = enabled && status === 'idle' && text.trim().length > 0
+  const ready = enabled && !models?.blocked && status === 'idle' && text.trim().length > 0
+  const choice = models?.choice ?? undefined
+  const targets = choice && models?.extras.length ? [choice, ...models.extras] : []
   return (
     <form
       className="chat-rail__form chat-rail__form--input"
       onSubmit={(event) => {
         event.preventDefault()
         if (ready) {
-          chat.send(text.trim())
+          if (targets.length > 0) {
+            chat.sendToEach(text.trim(), targets)
+            models?.setExtras([])
+          } else {
+            chat.send(text.trim(), choice)
+          }
           setText('')
         }
       }}
@@ -144,7 +160,7 @@ export function ChatInput({ chat, enabled }: { chat: Chat; enabled: boolean }): 
       />
       {status === 'idle' ? (
         <Button type="submit" size="small" disabled={!ready}>
-          Send
+          {targets.length > 0 ? `Start ${targets.length} threads` : 'Send'}
         </Button>
       ) : (
         <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>

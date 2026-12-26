@@ -1,0 +1,309 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useCallback, useState } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  EMPTY_CAPABILITIES,
+  type AdapterDescriptor,
+  type AdapterEvent,
+  type AdapterLoginState,
+  type VendorProvider
+} from '../../shared/adapters'
+import type { ChatApi, ChatEvent, ChatPreferences } from '../../shared/chat'
+import { useChat } from './chat'
+import { ChatInput, ChatTranscript } from './ChatRail'
+import { shortcutOf, stepEffort, useModelChoices } from './modelChoice'
+import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
+
+const ROOT = '/tmp/one'
+
+const CAPABILITIES: Record<VendorProvider, Partial<AdapterDescriptor['capabilities']>> = {
+  claude: {
+    customModels: true,
+    usageLimits: true,
+    models: [
+      {
+        id: 'opus',
+        label: 'Opus',
+        efforts: ['low', 'high', 'max'],
+        serviceTiers: [
+          { id: 'standard', label: 'Standard' },
+          { id: 'fast', label: 'Fast' }
+        ]
+      },
+      { id: 'haiku', label: 'Haiku' }
+    ]
+  },
+  codex: { models: [{ id: 'gpt', label: 'GPT', efforts: ['low', 'medium'], defaultEffort: 'medium' }] },
+  cursor: { models: [{ id: 'composer', label: 'Composer' }] }
+}
+
+function vendors(states: Partial<Record<VendorProvider, AdapterLoginState>>): AdapterDescriptor[] {
+  return (['claude', 'codex', 'cursor'] as const).map((provider) => {
+    const state = states[provider] ?? 'missing'
+    return {
+      provider,
+      available: true,
+      capabilities: { ...EMPTY_CAPABILITIES, ...CAPABILITIES[provider] },
+      login: { provider, state, hint: state === 'ready' ? null : `Run the ${provider} login.` }
+    }
+  })
+}
+
+function Rail({ api, root, initial, onSave }: {
+  api: ChatApi
+  root: string
+  initial: ChatPreferences
+  onSave: (preferences: ChatPreferences) => void
+}) {
+  const chat = useChat(api, root)
+  const [preferences, setPreferences] = useState(initial)
+  const savePreferences = useCallback(
+    (change: (preferences: ChatPreferences) => ChatPreferences) => setPreferences((current) => change(current)),
+    []
+  )
+  onSave(preferences)
+  const models = useModelChoices({ api, root, chat, preferences, savePreferences })
+  return (
+    <>
+      <ChatThreads chat={chat} models={models} />
+      <ChatTranscript key={chat.activeId} chat={chat} />
+      <ModelPicker chat={chat} models={models} root={root} />
+      <ChatInput chat={chat} enabled models={models} />
+      <EffortKeyFields preferences={preferences} savePreferences={savePreferences} />
+    </>
+  )
+}
+
+function setup(states: Partial<Record<VendorProvider, AdapterLoginState>>, initial: ChatPreferences = {}) {
+  let listener: ((event: ChatEvent) => void) | undefined
+  let saved = initial
+  const api = {
+    options: vi.fn<ChatApi['options']>(async () => vendors(states)),
+    limits: vi.fn<ChatApi['limits']>(async () => []),
+    send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
+    stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
+    answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+    onEvent: (next: (event: ChatEvent) => void) => {
+      listener = next
+      return () => undefined
+    }
+  }
+  const user = userEvent.setup()
+  const rail = (root: string) => (
+    <Rail
+      api={api}
+      root={root}
+      initial={initial}
+      onSave={(preferences) => {
+        saved = preferences
+      }}
+    />
+  )
+  const view = render(rail(ROOT))
+  return {
+    api,
+    user,
+    open: (root: string) => view.rerender(rail(root)),
+    preferences: () => saved,
+    pick: async (label: string, option: string) => {
+      await user.click(await screen.findByRole('combobox', { name: label }))
+      await user.click(screen.getByRole('option', { name: option }))
+    },
+    send: async (text: string, button = 'Send') => {
+      await user.type(screen.getByLabelText('Message'), text)
+      await user.click(screen.getByRole('button', { name: button }))
+      return api.send.mock.lastCall?.[0]
+    },
+    emit: (chatId: string, event: AdapterEvent) => act(() => listener?.({ chatId, event }))
+  }
+}
+
+const value = async (label: string) => (await screen.findByRole('combobox', { name: label })).textContent
+
+describe('the model picker', () => {
+  it('lists only the vendors that are ready', async () => {
+    const { user } = setup({ claude: 'missing', codex: 'ready', cursor: 'ready' })
+    await user.click(await screen.findByRole('combobox', { name: 'Provider' }))
+    const list = screen.getAllByRole('listbox')[0] as HTMLElement
+    expect(within(list).getAllByRole('option').map((option) => option.textContent)).toEqual(['Codex', 'Cursor'])
+    expect(await value('Provider')).toBe('Codex')
+    expect(await value('Effort')).toBe('medium')
+  })
+
+  it('cannot send without a login, and says how to sign in', async () => {
+    const { api, user } = setup({})
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Claude: Run the claude login.')
+    await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(api.send).not.toHaveBeenCalled()
+
+    api.options.mockResolvedValue(vendors({ cursor: 'ready' }))
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Message'), '{Enter}')
+    expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ provider: 'cursor', model: 'composer' }))
+  })
+
+  it('leaves the login check to the host when the vendors could not be asked', async () => {
+    const { api, send } = setup({ claude: 'ready' }, { lastChoice: { provider: 'codex', model: 'gpt' } })
+    api.options.mockResolvedValue([])
+    await screen.findByRole('combobox', { name: 'Provider' })
+    api.options.mockRejectedValueOnce(new Error('Host stopped'))
+    fireEvent.click(screen.getByText('More model options'))
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText('The models could not be loaded.')).toBeInTheDocument()
+    expect(await send('Hello')).toMatchObject({ provider: 'claude' })
+  })
+
+  it('sends the chosen model, effort and speed, and keeps the transcript when the provider changes', async () => {
+    const { api, pick, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    await pick('Effort', 'high')
+    await pick('Speed', 'Fast')
+    const first = await send('Build it')
+    const chatId = first?.chatId ?? ''
+    expect(first).toEqual({ chatId, root: ROOT, prompt: 'Build it', provider: 'claude', model: 'opus', effort: 'high', serviceTier: 'fast' })
+    emit(chatId, { type: 'session.started', sessionId: 'a', provider: 'claude', cwd: '/tmp' })
+    emit(chatId, { type: 'text', sessionId: 'a', text: 'Built.' })
+    emit(chatId, { type: 'context-usage', sessionId: 'a', usedTokens: 50_000, maxTokens: 200_000 })
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
+    expect(screen.getByText('Context: 50k of 200k tokens (25%)')).toBeInTheDocument()
+
+    await pick('Provider', 'Codex')
+    expect(await send('Test it')).toEqual({ chatId, root: ROOT, prompt: 'Test it', provider: 'codex', model: 'gpt', effort: 'medium' })
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('log')).toHaveTextContent(/Build it.*Built\..*Test it/)
+    emit(chatId, { type: 'session.started', sessionId: 'b', provider: 'codex', cwd: '/tmp' })
+    expect(screen.queryByText(/^Context:/)).not.toBeInTheDocument()
+  })
+
+  it('does not move a thread to another vendor when its own is signed out', async () => {
+    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    await screen.findByRole('combobox', { name: 'Provider' })
+    const { chatId = '' } = (await send('Build it')) ?? {}
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
+    api.options.mockResolvedValue(vendors({ codex: 'ready' }))
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('choose another provider')
+    await user.type(screen.getByLabelText('Message'), 'More{Enter}')
+    expect(api.send).toHaveBeenCalledOnce()
+  })
+
+  it('remembers the last choice for new threads, and a project default comes first', async () => {
+    const { user, open, pick, preferences } = setup({ claude: 'ready', codex: 'ready', cursor: 'ready' })
+    await pick('Provider', 'Cursor')
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('checkbox', { name: 'Use for new threads in this project' }))
+    await pick('Provider', 'Codex')
+    expect(preferences()).toEqual({
+      lastChoice: { provider: 'codex', model: 'gpt', effort: 'medium' },
+      projectChoices: { [ROOT]: { provider: 'cursor', model: 'composer' } }
+    })
+    open('/tmp/two')
+    expect(await value('Provider')).toBe('Codex')
+    open(ROOT)
+    expect(await value('Provider')).toBe('Cursor')
+  })
+
+  it('adds a model that the vendor does not list', async () => {
+    const { user, send, preferences, pick } = setup({ claude: 'ready', cursor: 'ready' })
+    fireEvent.click(await screen.findByText('More model options'))
+    await user.type(screen.getByLabelText('Other Claude model ID'), 'claude-next')
+    await user.type(screen.getByLabelText('Display name'), 'Next')
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    expect(preferences().customModels).toEqual([{ provider: 'claude', id: 'claude-next', label: 'Next' }])
+    expect(await value('Model')).toBe('Next')
+    expect(await send('Hello')).toMatchObject({ provider: 'claude', model: 'claude-next' })
+
+    await user.click(screen.getByRole('button', { name: 'Remove this model' }))
+    expect(await value('Model')).toBe('Opus')
+    // Cursor takes only the models it lists.
+    await pick('Provider', 'Cursor')
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+  })
+
+  it('starts one thread for each chosen model with the same prompt', async () => {
+    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    fireEvent.click(await screen.findByText('More model options'))
+    await user.click(screen.getByRole('checkbox', { name: 'Claude Haiku' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
+    await send('Compare', 'Start 3 threads')
+    const sent = api.send.mock.calls.map(([request]) => request)
+    expect(sent.map(({ prompt, model }) => [prompt, model])).toEqual([
+      ['Compare', 'opus'],
+      ['Compare', 'haiku'],
+      ['Compare', 'gpt']
+    ])
+    expect(new Set(sent.map(({ chatId }) => chatId)).size).toBe(3)
+
+    emit(sent[2]?.chatId ?? '', { type: 'text', sessionId: 'c', text: 'From GPT' })
+    emit(sent[2]?.chatId ?? '', { type: 'session.ended', sessionId: 'c', reason: 'completed' })
+    expect(screen.getByRole('log')).not.toHaveTextContent('From GPT')
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Claude Opus (running)',
+      'Claude Haiku (running)',
+      'Codex GPT'
+    ])
+    await user.click(screen.getByRole('tab', { name: 'Codex GPT' }))
+    expect(screen.getByRole('log')).toHaveTextContent('CompareFrom GPT')
+    // The other models were for that one message.
+    expect(await send('Go on')).toMatchObject({ chatId: sent[2]?.chatId, model: 'gpt' })
+  })
+
+  it('shows the usage limits of the model, and asks again after a turn', async () => {
+    const { api, pick, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    api.limits.mockResolvedValue([{ label: '5 hours', usedPercent: 41.6, windowMinutes: 300, resetsAt: null }])
+    expect(await screen.findByText('5 hours: 42% used')).toBeInTheDocument()
+    expect(api.limits).toHaveBeenLastCalledWith({ provider: 'claude', model: 'opus' })
+    const { chatId = '' } = (await send('Work')) ?? {}
+    const asked = api.limits.mock.calls.length
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
+    await waitFor(() => expect(api.limits).toHaveBeenCalledTimes(asked + 1))
+    // Codex does not report limits here.
+    await pick('Provider', 'Codex')
+    expect(screen.queryByText('5 hours: 42% used')).not.toBeInTheDocument()
+    expect(api.limits).toHaveBeenCalledTimes(asked + 1)
+  })
+
+  it('changes the effort with the keys that the user set', async () => {
+    const { preferences } = setup({ claude: 'ready' })
+    await screen.findByRole('combobox', { name: 'Effort' })
+    const up = { key: 'ArrowUp', ctrlKey: true, shiftKey: true }
+    fireEvent.keyDown(window, up)
+    expect(await value('Effort')).toBe('Default')
+
+    const increase = screen.getByLabelText('Increase effort shortcut')
+    fireEvent.keyDown(increase, { key: 'k', ctrlKey: true })
+    expect(increase).toHaveValue('')
+    fireEvent.keyDown(increase, up)
+    expect(increase).toHaveValue('Ctrl+Shift+ArrowUp')
+    fireEvent.keyDown(screen.getByLabelText('Decrease effort shortcut'), { ...up, key: 'ArrowDown' })
+    // Recording a key does not use it.
+    expect(await value('Effort')).toBe('Default')
+
+    fireEvent.keyDown(window, up)
+    fireEvent.keyDown(window, up)
+    expect(await value('Effort')).toBe('high')
+    fireEvent.keyDown(window, { ...up, key: 'ArrowDown' })
+    expect(await value('Effort')).toBe('low')
+    fireEvent.keyDown(increase, { key: 'Backspace' })
+    expect(preferences().effortKeys).toEqual({ decrease: 'Ctrl+Shift+ArrowDown' })
+  })
+})
+
+describe('stepEffort and shortcutOf', () => {
+  it('stop at the ends, and take only combinations with a modifier', () => {
+    const model = { id: 'm', label: 'M', efforts: ['low', 'high'] }
+    expect(stepEffort({ provider: 'claude', effort: 'high' }, model, 1)).toBeNull()
+    expect(stepEffort({ provider: 'claude', effort: 'low' }, model, -1)).toBeNull()
+    expect(stepEffort({ provider: 'claude' }, { id: 'm', label: 'M' }, 1)).toBeNull()
+    const none = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }
+    expect(shortcutOf({ ...none, key: 'e' })).toBeNull()
+    expect(shortcutOf({ ...none, key: 'Control', ctrlKey: true })).toBeNull()
+    expect(shortcutOf({ ...none, key: 'v', metaKey: true })).toBeNull()
+    expect(shortcutOf({ ...none, key: 'e', altKey: true })).toBe('Alt+E')
+  })
+})

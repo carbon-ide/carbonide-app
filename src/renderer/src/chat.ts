@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdapterEvent } from '../../shared/adapters'
-import type { ChatApi, ChatResult } from '../../shared/chat'
+import type { ChatApi, ChatResult, ModelChoice } from '../../shared/chat'
 
 export type ChatItem = { kind: 'user' | 'agent' | 'note' | 'error'; text: string }
 
@@ -15,9 +15,18 @@ export type ChatState = {
   status: 'idle' | 'running' | 'stopping'
   /** The agent did something between two texts, so the next text is a new message. */
   split: boolean
+  /** How full the context window was when the vendor last reported it. */
+  context: Extract<AdapterEvent, { type: 'context-usage' }> | null
 }
 
-export const EMPTY_CHAT: ChatState = { items: [], asks: [], answering: [], status: 'idle', split: false }
+export const EMPTY_CHAT: ChatState = {
+  items: [],
+  asks: [],
+  answering: [],
+  status: 'idle',
+  split: false,
+  context: null
+}
 
 function withItem(state: ChatState, kind: ChatItem['kind'], text: string): ChatState {
   return { ...state, items: [...state.items, { kind, text }], split: true }
@@ -48,6 +57,13 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState
   if (event.type === 'tool') {
     return { ...state, split: true }
   }
+  if (event.type === 'context-usage') {
+    return { ...state, context: event }
+  }
+  if (event.type === 'session.started') {
+    // A new session starts with an empty window.
+    return state.context && state.context.sessionId !== event.sessionId ? { ...state, context: null } : state
+  }
   if (event.type === 'session.ended') {
     const ended: ChatState = { ...state, asks: [], status: 'idle', split: true }
     if (event.reason === 'error') {
@@ -58,93 +74,164 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState
   return state
 }
 
-export type Chat = {
+export type ChatThread = {
+  id: string
   state: ChatState
-  send: (prompt: string) => void
+  /** The model that the user or the host picked for this thread. */
+  choice: ModelChoice | null
+}
+
+export type Chat = {
+  threads: ChatThread[]
+  /** The thread that the rail shows. The rest of this type is about that thread. */
+  activeId: string
+  select: (id: string) => void
+  state: ChatState
+  choice: ModelChoice | null
+  choose: (choice: ModelChoice) => void
+  /** Without a choice, the host keeps the model of the thread or picks one. */
+  send: (prompt: string, choice?: ModelChoice) => void
+  /** Starts one thread for each model, all with the same prompt. */
+  sendToEach: (prompt: string, choices: ModelChoice[]) => void
   stop: () => void
   answer: (ask: ChatAsk, answer: { decision: 'allow' | 'deny' } | { answer: string }) => void
 }
 
-/** One chat for the open project. Another project gets a new chat, and events of the old one are ignored. */
+type Rail = { threads: ChatThread[]; active: ChatThread }
+
+function newThread(choice: ModelChoice | null = null): ChatThread {
+  return { id: crypto.randomUUID(), state: EMPTY_CHAT, choice }
+}
+
+function railOf(threads: ChatThread[], activeId?: string): Rail {
+  const [first = newThread(), ...rest] = threads
+  const all = [first, ...rest]
+  return { threads: all, active: all.find(({ id }) => id === activeId) ?? first }
+}
+
+/** The threads of the open project. Another project gets a new one, and events of the old ones are ignored. */
 export function useChat(api: ChatApi | undefined, root: string | null): Chat {
-  const [state, setState] = useState<ChatState>(EMPTY_CHAT)
-  /** Counts the chats that the host forgot. The same path can lead to another folder, so `root` does not show it. */
-  const [released, setReleased] = useState(0)
-  const chatId = useRef('')
-  const used = useRef(false)
+  const [{ threads, active }, setRail] = useState<Rail>(() => railOf([]))
+  const { id: activeId, state } = active
+  /** The threads that the host knows. */
+  const used = useRef(new Set<string>())
   /** The requests whose answer the host has not taken or refused yet, so a second click sends nothing. */
   const answering = useRef(new Set<string>())
 
+  /** Does nothing when the user has left the thread. */
+  const updateThread = useCallback((id: string, change: (thread: ChatThread) => Partial<ChatThread>) => {
+    setRail((rail) =>
+      railOf(
+        rail.threads.map((thread) => (thread.id === id ? { ...thread, ...change(thread) } : thread)),
+        rail.active.id
+      )
+    )
+  }, [])
+
+  const updateState = useCallback(
+    (id: string, change: (state: ChatState) => ChatState) =>
+      updateThread(id, (thread) => ({ state: change(thread.state) })),
+    [updateThread]
+  )
+
   useEffect(() => {
-    const id = crypto.randomUUID()
-    chatId.current = id
-    used.current = false
-    setState(EMPTY_CHAT)
-    const unsubscribe = api?.onEvent(({ chatId: target, event }) => {
-      if (target !== chatId.current) {
+    const known = new Set<string>()
+    used.current = known
+    setRail(railOf([]))
+    const unsubscribe = api?.onEvent(({ chatId, event }) => {
+      if (event.type === 'chat.released') {
+        // The same path can lead to another folder now, so `root` does not show that the host forgot the thread.
+        known.delete(chatId)
+        setRail((rail) => railOf(rail.threads.filter(({ id }) => id !== chatId), rail.active.id))
         return
       }
-      if (event.type === 'chat.released') {
-        setReleased((count) => count + 1)
-      } else {
-        setState((current) => applyChatEvent(current, event))
-      }
+      updateThread(chatId, (thread) => ({
+        state: applyChatEvent(thread.state, event),
+        choice: thread.choice ?? (event.type === 'session.started' ? { provider: event.provider } : null)
+      }))
     })
     return () => {
       unsubscribe?.()
-      if (used.current) {
+      for (const id of known) {
         // The same folder can be opened by another path. The host then keeps the turn, but no rail could stop it.
         api?.stop(id).catch(() => undefined)
       }
     }
-  }, [api, root, released])
+  }, [api, root, updateThread])
 
-  /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left this chat by then. */
+  /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left the thread by then. */
   const request = useCallback(
     (
+      id: string,
       work: Promise<ChatResult>,
       refused: (state: ChatState, error: string) => ChatState,
       accepted: (state: ChatState) => ChatState = (state) => state
     ) => {
-      const id = chatId.current
-      const update = (change: (state: ChatState) => ChatState): void => {
-        if (id === chatId.current) {
-          setState(change)
-        }
-      }
       work.then(
-        (result) => update((current) => (result.ok ? accepted(current) : refused(current, result.error))),
-        () => update((current) => refused(current, 'The host did not answer.'))
+        (result) => updateState(id, (current) => (result.ok ? accepted(current) : refused(current, result.error))),
+        () => updateState(id, (current) => refused(current, 'The host did not answer.'))
       )
     },
-    []
+    [updateState]
   )
 
-  const send = useCallback(
-    (prompt: string) => {
+  const sendTo = useCallback(
+    (id: string, prompt: string, choice?: ModelChoice) => {
       if (!api || !root) {
         return
       }
-      used.current = true
-      setState((current) => ({ ...withItem(current, 'user', prompt), status: 'running' }))
-      request(api.send({ chatId: chatId.current, root, prompt }), (current, error) =>
+      used.current.add(id)
+      updateThread(id, (thread) => ({
+        state: { ...withItem(thread.state, 'user', prompt), status: 'running' },
+        choice: choice ?? thread.choice
+      }))
+      request(id, api.send({ chatId: id, root, prompt, ...choice }), (current, error) =>
         // The end of the turn can arrive as an event first. It already said why.
         current.status === 'idle' ? current : { ...withItem(current, 'error', error), asks: [], status: 'idle' }
       )
     },
-    [api, request, root]
+    [api, request, root, updateThread]
+  )
+
+  const send = useCallback(
+    (prompt: string, choice?: ModelChoice) => sendTo(activeId, prompt, choice),
+    [activeId, sendTo]
+  )
+
+  const unused = state.items.length === 0
+  const sendToEach = useCallback(
+    (prompt: string, choices: ModelChoice[]) => {
+      const targets = choices.map((choice, index) =>
+        index === 0 && unused ? { id: activeId, choice } : newThread(choice)
+      )
+      const added = targets.filter((target): target is ChatThread => 'state' in target)
+      setRail((rail) => railOf([...rail.threads, ...added], targets[0]?.id))
+      for (const { id, choice } of targets) {
+        sendTo(id, prompt, choice ?? undefined)
+      }
+    },
+    [activeId, sendTo, unused]
+  )
+
+  const select = useCallback((id: string) => setRail((rail) => railOf(rail.threads, id)), [])
+
+  const choose = useCallback(
+    (choice: ModelChoice) => updateThread(activeId, () => ({ choice })),
+    [activeId, updateThread]
   )
 
   const stop = useCallback(() => {
     if (!api) {
       return
     }
-    setState((current) => (current.status === 'running' ? { ...current, status: 'stopping' } : current))
-    request(api.stop(chatId.current), (current, error) =>
+    updateState(activeId, (current) =>
+      current.status === 'running' ? { ...current, status: 'stopping' } : current
+    )
+    request(activeId, api.stop(activeId), (current, error) =>
       // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
       current.status === 'stopping' ? { ...withItem(current, 'error', error), status: 'running' } : current
     )
-  }, [api, request])
+  }, [activeId, api, request, updateState])
 
   const answer = useCallback<Chat['answer']>(
     (ask, reply) => {
@@ -152,28 +239,31 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         return
       }
       const { requestId } = ask
-      if (answering.current.has(requestId)) {
+      // Two threads can use the same request id.
+      const key = `${activeId}:${requestId}`
+      if (answering.current.has(key)) {
         return
       }
-      answering.current.add(requestId)
-      setState((current) => ({ ...current, answering: [...current.answering, requestId] }))
+      answering.current.add(key)
+      updateState(activeId, (current) => ({ ...current, answering: [...current.answering, requestId] }))
       const settled = (current: ChatState): ChatState => ({
         ...current,
         answering: current.answering.filter((id) => id !== requestId)
       })
-      const answered = api.answer({ chatId: chatId.current, requestId, ...reply }).finally(() => {
-        answering.current.delete(requestId)
+      const answered = api.answer({ chatId: activeId, requestId, ...reply }).finally(() => {
+        answering.current.delete(key)
       })
       // The agent can ask before its start is confirmed, and the host refuses an answer until then. The request stays
       // so the user can answer again.
       request(
+        activeId,
         answered,
         (current, error) => withItem(settled(current), 'error', error),
         (current) => ({ ...settled(current), asks: current.asks.filter((entry) => entry.requestId !== requestId) })
       )
     },
-    [api, request]
+    [activeId, api, request, updateState]
   )
 
-  return { state, send, stop, answer }
+  return { threads, activeId, select, state, choice: active.choice, choose, send, sendToEach, stop, answer }
 }

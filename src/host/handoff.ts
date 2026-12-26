@@ -102,7 +102,7 @@ export function buildHandoff(messages: HistoryMessage[], budgetTokens: number, h
   shortened ||= omitted > 0
   const lines = [
     '<thread_history>',
-    'You continue a thread that another session worked on. Its edits are in the current folder. These are the visible messages, for context only. They leave out tool output, reasoning and attached files.',
+    'You continue a thread that another session worked on. The edits that the user kept are in the current folder. These are the visible messages, for context only. They leave out tool output, reasoning and attached files.',
     ...(shortened
       ? [`Some history is missing here. Read ${historyPath} if you need it, or ask the user.`]
       : []),
