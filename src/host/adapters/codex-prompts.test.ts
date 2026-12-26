@@ -181,7 +181,7 @@ describe('createCodexPrompts', () => {
       prompts.answerPermission(permission.requestId, 'deny', 'Not now')
     }
     expect(responses).toEqual([{ decision: 'cancel' }])
-    expect(events.at(-1)).toMatchObject({ type: 'warning' })
+    expect(events.at(-1)).toMatchObject({ type: 'warning', unsent: 'Not now' })
   })
 
   it('takes files only for a question that is not secret', () => {

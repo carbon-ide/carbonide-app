@@ -295,6 +295,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     const reasoning = new Map<string, string>()
     const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
+    /** Replies to an approval that Codex has not accepted yet. */
+    const replies = new Set<{ text: string }>()
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
@@ -313,10 +315,23 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
+    function reportUnsent(reply: { text: string }): void {
+      if (replies.delete(reply)) {
+        emit({
+          type: 'warning',
+          sessionId,
+          message: 'Codex did not take your reply. Send it as a new message.',
+          unsent: reply.text
+        })
+      }
+    }
+
     function finish(reason: 'completed' | 'cancelled' | 'error', error?: string, pause?: AdapterUsagePause): void {
       if (ended) {
         return
       }
+      // A refused reply can arrive together with the end of the turn, and nothing is reported after the end.
+      replies.forEach(reportUnsent)
       emit({
         type: 'session.ended',
         sessionId,
@@ -336,11 +351,13 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       respond: (id, result) => connection?.respond(id, result),
       refuse: (id, message) => connection?.refuse(id, message),
       tell: (askingThread, turnId, text) => {
+        const reply = { text }
+        replies.add(reply)
         connection
-          ?.request('turn/steer', { threadId: askingThread, input: userInput(text), expectedTurnId: turnId })
-          .catch(() =>
-            emit({ type: 'warning', sessionId, message: 'Codex did not take your reply. Send it as a new message.' })
-          )
+          ?.request('turn/steer', { threadId: askingThread, input: userInput(text), expectedTurnId: turnId }, () => {
+            replies.delete(reply)
+          })
+          .catch(() => reportUnsent(reply))
       },
       subagentName: (askingThread) =>
         threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null

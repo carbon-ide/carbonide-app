@@ -42,11 +42,13 @@ export type ChatState = {
   prompt: string
   /** The agent did something in this turn, so its conversation has the prompt. */
   began: boolean
+  /** Replies to an approval in this turn that did not reach the agent. */
+  unsent: string[]
   /** The step of the agent's own plan that it works on. */
   step: string | null
   /** How the last turn ended. Null while one runs, and before the first. */
   outcome: 'completed' | 'cancelled' | 'error' | null
-  /** What to send to go on after a turn that ended early. */
+  /** What to send to go on after a turn that ended early, or that did not take a reply of the user. */
   recovery: { prompt: string; pause: AdapterUsagePause | null } | null
 }
 
@@ -61,6 +63,7 @@ export const EMPTY_CHAT: ChatState = {
   split: false,
   prompt: '',
   began: false,
+  unsent: [],
   step: null,
   outcome: null,
   recovery: null
@@ -105,6 +108,7 @@ export function startTurn(state: ChatState, prompt: string): ChatState {
     status: 'running',
     prompt,
     began: false,
+    unsent: [],
     step: null,
     outcome: null,
     recovery: null
@@ -114,6 +118,8 @@ export function startTurn(state: ChatState, prompt: string): ChatState {
 function endTurn(state: ChatState, outcome: ChatState['outcome'], pause: AdapterUsagePause | null = null): ChatState {
   // A turn that the user did not stop can be cut off too, for example when the project folder goes missing.
   const cutOff = outcome === 'error' || (outcome === 'cancelled' && state.status === 'running')
+  const unsent = state.unsent.join('\n\n')
+  const prompt = unsent || (state.began ? CONTINUE_PROMPT : state.prompt)
   return {
     ...state,
     items: state.items.map((item) =>
@@ -127,7 +133,7 @@ function endTurn(state: ChatState, outcome: ChatState['outcome'], pause: Adapter
     split: true,
     step: null,
     outcome,
-    recovery: cutOff ? { prompt: state.began ? CONTINUE_PROMPT : state.prompt, pause } : null
+    recovery: cutOff || (unsent && outcome === 'completed') ? { prompt, pause } : null
   }
 }
 
@@ -142,7 +148,8 @@ export function refuseTurn(state: ChatState, error: string): ChatState {
 
 export function applyChatEvent(current: ChatState, event: AdapterEvent): ChatState {
   if (event.type === 'warning') {
-    return withItem(current, { kind: 'note', text: event.message })
+    const noted = withItem(current, { kind: 'note', text: event.message })
+    return event.unsent ? { ...noted, unsent: [...noted.unsent, event.unsent] } : noted
   }
   if (event.type === 'request.resolved') {
     return { ...current, asks: current.asks.filter((ask) => ask.requestId !== event.requestId) }

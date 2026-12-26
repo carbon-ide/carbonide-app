@@ -344,6 +344,15 @@ function receive(message) {
     endTurn()
     return
   }
+  if (message.method === 'turn/steer' && message.params.input[0].text === 'too late') {
+    // One write, so the client reads the refusal and the end of the turn together.
+    batch = []
+    send({ id: message.id, error: { code: -32600, message: 'No active turn' } })
+    endTurn()
+    process.stdout.write(batch.join(''))
+    batch = null
+    return
+  }
   if (message.method === 'thread/goal/set' && message.params.objective === 'instant') {
     // One write, so the client reads the reply and the whole goal turn together.
     goal = message.params.objective

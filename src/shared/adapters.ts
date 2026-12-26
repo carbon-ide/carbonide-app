@@ -172,7 +172,13 @@ export type AdapterEvent =
   /** What the model thinks before it answers. It streams like `text`, and only some vendors send it. */
   | { type: 'reasoning'; sessionId: string; text: string }
   /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
-  | { type: 'warning'; sessionId: string; message: string }
+  | {
+      type: 'warning'
+      sessionId: string
+      message: string
+      /** What the user wrote with a denial, when the agent did not get it. The denial itself still counts. */
+      unsent?: string
+    }
   | {
       type: 'tool'
       sessionId: string
@@ -497,7 +503,7 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     )
   }
   if (event.type === 'warning') {
-    return typeof event.message === 'string'
+    return typeof event.message === 'string' && (event.unsent === undefined || typeof event.unsent === 'string')
   }
   if (event.type === 'tool') {
     return (

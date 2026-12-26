@@ -123,7 +123,12 @@ export function createCodexPrompts(options: {
           // Sent first, so the agent has it when it learns of the refusal.
           tell(threadId, turnId, feedback)
         } else if (feedback) {
-          emit({ type: 'warning', sessionId, message: 'Codex could not take your reply here. Send it as a new message.' })
+          emit({
+            type: 'warning',
+            sessionId,
+            message: 'Codex could not take your reply here. Send it as a new message.',
+            unsent: feedback
+          })
         }
         answer(decision)
       }

@@ -210,6 +210,20 @@ describe('createCodexAdapter sessions', () => {
     await codex.waitFor('session.ended')
     expect(codex.text()).toContain('steered:Edit the test:true')
     expect(codex.text()).toContain('edit:decline')
+    expect(codex.events.some((event) => event.type === 'warning')).toBe(false)
+  })
+
+  it('reports a refused reply before the end of the turn that arrives with the refusal', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'too late')
+    await codex.waitFor('session.ended')
+    expect(codex.events.slice(-2)).toEqual([
+      expect.objectContaining({ type: 'warning', unsent: 'too late' }),
+      expect.objectContaining({ type: 'session.ended', reason: 'completed' })
+    ])
+    expect(codex.events.filter((event) => event.type === 'warning')).toHaveLength(1)
   })
 
   it('names the subagent whose thread asks', async () => {

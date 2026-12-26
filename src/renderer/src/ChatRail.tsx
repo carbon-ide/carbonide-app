@@ -160,7 +160,7 @@ function QuestionCard({
 /** What to do about a turn that ended early, or a project that is gone. */
 function ChatRecovery({ chat }: { chat: Chat }): ReactElement | null {
   const { lost, agent, mode } = chat
-  const { status, recovery, began } = chat.state
+  const { status, recovery, began, unsent } = chat.state
   if (lost) {
     return (
       <div className="chat-rail__recovery">
@@ -183,7 +183,7 @@ function ChatRecovery({ chat }: { chat: Chat }): ReactElement | null {
     return possible ? (
       <div className="chat-rail__recovery">
         <Button size="small" kind="secondary" disabled={mode === null} onClick={chat.retry}>
-          Retry
+          {unsent.length > 0 ? 'Send reply again' : 'Retry'}
         </Button>
       </div>
     ) : null
