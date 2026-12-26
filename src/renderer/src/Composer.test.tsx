@@ -554,6 +554,24 @@ describe('pickers', () => {
     expect(lines()).toEqual([])
   })
 
+  it('queues a steered message when another turn runs by the time the skills are read', async () => {
+    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' } })
+    await begin()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    end()
+    await user.type(message(), 'Something else{Enter}')
+    await act(async () => answer({ files: [], skills: [] }))
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(queue()).toHaveTextContent('Print $HOME here')
+    end()
+    await waitFor(() =>
+      expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Print $HOME here' }))
+    )
+  })
+
   it('still sends when the skills cannot be read', async () => {
     const { api, user } = setup()
     api.catalog.mockRejectedValue(new Error('The host exited'))

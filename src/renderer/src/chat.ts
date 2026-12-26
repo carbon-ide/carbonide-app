@@ -215,6 +215,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const answering = useRef(new Set<string>())
   /** Marks the turn whose message still waits for the skills. The host does not know that turn, so it cannot stop it. */
   const unsent = useRef<object | null>(null)
+  /** Marks the newest turn, so a message for an earlier one does not join it. */
+  const newestTurn = useRef<object | null>(null)
   const history = useRef<Draft[]>([])
   const latest = useRef(state)
   latest.current = state
@@ -331,6 +333,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       const chosen = model ? { provider: model.provider, model: model.id } : {}
       const turn = {}
       unsent.current = turn
+      newestTurn.current = turn
       const sending = deliver(draft, async (message) => {
         if (unsent.current !== turn) {
           // Stop already ended this turn in the rail, and another one may run by now.
@@ -364,7 +367,12 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       const { draft } = entry
       const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips: draft.chips }
       setState((current) => ({ ...current, items: [...current.items, item], split: true }))
-      const sending = deliver(draft, (message) => api.steer({ chatId: chatId.current, ...message }))
+      const turn = newestTurn.current
+      const sending = deliver(draft, async (message) =>
+        turn === newestTurn.current
+          ? api.steer({ chatId: chatId.current, ...message })
+          : { ok: false, error: 'The turn ended before the message was ready.' }
+      )
       request(sending, (current, error) => {
         // The agent did not get it. The turn may have just ended, so it waits first in the queue.
         const kept = { ...current, items: current.items.filter((other) => other !== item) }
@@ -542,6 +550,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       note(problem)
       return
     }
+    newestTurn.current = {}
     // The end arrives as `session.ended`, like the end of a turn.
     setState((current) => ({ ...current, status: 'running', suggestion: null }))
     control({ type: 'compact' }, (current) => ({ ...current, status: 'idle' }))
