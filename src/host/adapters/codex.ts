@@ -123,8 +123,17 @@ type NotificationParams = {
  */
 type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; stopping: boolean }
 
-/** `skills` is what the thread was told about Carbonide's skills, in a turn that Codex took. */
-type StoredThread = { threadId: string; planned: boolean; skills: string; unconfirmedRewind?: UnconfirmedRewind }
+/**
+ * `skills` is what the thread was told about Carbonide's skills, in a turn that Codex took. It is null when a rewind may
+ * have dropped that turn. `named` is set once the thread may have been told about any skill.
+ */
+type StoredThread = {
+  threadId: string
+  planned: boolean
+  skills: string | null
+  named: boolean
+  unconfirmedRewind?: UnconfirmedRewind
+}
 
 const SKILLS_REMOVED = 'The project skills that were named earlier in this conversation were removed. Do not use them.'
 
@@ -598,7 +607,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       threadId = opened.thread.id
       const pointers = context.instructions.filter(isSkillPointer)
       const skills = pointers.length > 0 ? ['Project skills:', ...pointers.map(({ text }) => text)].join('\n\n') : ''
-      const told = earlier?.skills ?? ''
+      const told = earlier ? earlier.skills : ''
+      const named = skills !== '' || (earlier?.named ?? false)
       if (skills !== told || (context.reloaded && skills)) {
         // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this until they change.
         input.push({ type: 'text', text: skills || SKILLS_REMOVED, text_elements: [] })
@@ -606,7 +616,13 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
       const collaboration = planned || earlier?.planned
-      threads.set(sessionId, { ...earlier, threadId, planned: planned || (earlier?.planned ?? false), skills: told })
+      threads.set(sessionId, {
+        ...earlier,
+        threadId,
+        planned: planned || (earlier?.planned ?? false),
+        skills: told,
+        named
+      })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -644,7 +660,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             }
           : {})
       })
-      threads.set(sessionId, { threadId, planned, skills })
+      threads.set(sessionId, { threadId, planned, skills, named })
       if (context.serviceTier) {
         tiers.set(sessionId, context.serviceTier)
       } else {
@@ -697,7 +713,9 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     stored: StoredThread,
     turns: number
   ): Promise<void> {
-    const { unconfirmedRewind: earlier, ...confirmed } = stored
+    const { unconfirmedRewind: earlier, ...rest } = stored
+    // The dropped turns can hold the last message about skills, so the next turn has to say again what applies.
+    const confirmed: StoredThread = { ...rest, skills: rest.named ? null : '' }
     const { threadId } = confirmed
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,

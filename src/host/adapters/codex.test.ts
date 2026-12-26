@@ -607,6 +607,56 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.rollbacks()).toBe(2)
   })
 
+  it.each([
+    ['confirmed', {}],
+    ['found to have happened', { FAKE_CODEX_LOSE_ROLLBACK: 'after' }]
+  ])('says which skills apply after a rewind that was %s', async (_name, env) => {
+    const codex = setup(env)
+    const dir = join(codex.cwd, '.carbon/skills/update')
+    const write = (description: string): void => {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: update\ndescription: ${description}\n---\n`)
+    }
+    const told = async (nth: number): Promise<unknown> => {
+      await codex.waitFor('session.ended', nth)
+      return codex.params('turn/start', nth)?.input
+    }
+    const resume = (prompt: string) => codex.host.resume({ sessionId, prompt })
+    const rewind = async (): Promise<void> => {
+      const control = () => codex.host.control(sessionId, { type: 'rewind', turns: 1 })
+      const first = await control()
+      expect(first.ok ? first : await control()).toEqual({ ok: true })
+    }
+    write('First version.')
+    const sessionId = await codex.start('One')
+    await told(0)
+    write('Second version.')
+    await resume('Two')
+    await expect(told(1)).resolves.toMatchObject([{ text: 'Two' }, { text: expect.stringContaining('Second') }])
+
+    await rewind()
+    await resume('Three')
+    await expect(told(2)).resolves.toMatchObject([{ text: 'Three' }, { text: expect.stringContaining('Second') }])
+    await resume('Four')
+    await expect(told(3)).resolves.toHaveLength(1)
+
+    // The rewind brings back the turn that named the skills, so their removal has to be said again.
+    rmSync(join(codex.cwd, '.carbon'), { recursive: true })
+    await resume('Five')
+    await expect(told(4)).resolves.toMatchObject([{ text: 'Five' }, { text: expect.stringContaining('were removed') }])
+    await rewind()
+    await resume('Six')
+    await expect(told(5)).resolves.toMatchObject([{ text: 'Six' }, { text: expect.stringContaining('were removed') }])
+  })
+
+  it('says nothing about skills after a rewind of a thread that never had any', async () => {
+    const codex = await threeTurns({})
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    await codex.host.resume({ sessionId: codex.sessionId, prompt: 'More' })
+    await codex.waitFor('session.ended', 3)
+    expect(codex.params('turn/start', 3)?.input).toHaveLength(1)
+  })
+
   async function cancelRewind(codex: Awaited<ReturnType<typeof threeTurns>>) {
     const rewinding = codex.rewind(1)
     await codex.until(() => codex.rollbacks() === 1)
