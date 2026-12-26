@@ -919,6 +919,29 @@ describe('moving briefs', () => {
     expect(read(root, briefFile(GREET_PATH))).toContain('My own words')
   })
 
+  for (const writer of ['agents', 'people'] as const) {
+    it(`moves nothing when two lines that ${writer} wrote lose their code together and fit the same new place`, async () => {
+      const copy = 'lib/copy.ts'
+      const root = makeProject({ [copy]: GREET })
+      for (const [path, line] of [[GREET_PATH, 'First line'], [copy, 'Second line']] as const) {
+        writeBriefs(root, path, { symbols: { greet: { line } } })
+        if (writer === 'people') {
+          put(root, briefFile(path), read(root, briefFile(path)).replace(line, `${line} by hand`))
+        }
+      }
+      const files = [GREET_PATH, copy].map(briefFile)
+      const before = files.map((file) => read(root, file))
+      const index = await open(root)
+      renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+      rmSync(join(root, copy))
+      await index.reload()
+      await index.refresh()
+      expect(index.status('fn:lib/hello.ts::greet:0')).toBe('missing')
+      expect(existsSync(join(root, briefFile('lib/hello.ts')))).toBe(false)
+      expect(files.map((file) => read(root, file))).toEqual(before)
+    })
+  }
+
   it("stops looking for the code of a person's line after the delay, until the project is opened again", async () => {
     const root = makePersonProject()
     const index = await open(root, 0)
