@@ -42,13 +42,15 @@ export function updateSettings(
 ): CarbonideSettings {
   const current = readSettings(userDataDir)
   const { permissionMode } = patch
+  const chat = patch.chat ?? current.chat
   const next: CarbonideSettings = {
     theme: patch.theme ?? current.theme,
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
     recentProjects: patch.recentProjects ?? current.recentProjects,
     windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds,
-    chat: { ...current.chat, ...patch.chat },
+    ...(chat ? { chat } : {}),
+    chatView: { ...current.chatView, ...patch.chatView },
     permissionModes: permissionMode
       ? {
           ...current.permissionModes,

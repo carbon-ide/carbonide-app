@@ -6,9 +6,11 @@ import {
   isChatId,
   isChatSendRequest,
   isLayoutPositions,
+  isModelChoice,
   isSavedPermissionMode,
   isThemeName,
-  readChatPreferences,
+  parseChatPreferences,
+  readChatView,
   type CarbonideSettings,
   type ChatAgentResult,
   type ChatResult,
@@ -161,12 +163,17 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
-    const { theme, chat, permissionMode } = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
+    const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
+    const { theme, chatView, permissionMode } = raw
     if (isThemeName(theme)) {
       nextPatch.theme = theme
     }
+    const chat = parseChatPreferences(raw.chat)
     if (chat) {
-      nextPatch.chat = readChatPreferences(chat)
+      nextPatch.chat = chat
+    }
+    if (chatView) {
+      nextPatch.chatView = readChatView(chatView)
     }
     if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
       nextPatch.permissionMode = permissionMode
@@ -242,6 +249,13 @@ export function registerIpc(context: IpcContext): void {
       return { ok: false, error: error instanceof Error ? error.message : 'The host could not answer the chat.' }
     }
   }
+
+  // A host that fails here rejects, so the window can tell that apart from a vendor without models.
+  ipcMain.handle(IPC_CHANNELS.chatOptions, () => context.host.chatOptions())
+
+  ipcMain.handle(IPC_CHANNELS.chatLimits, async (_event, request: unknown) =>
+    isModelChoice(request) ? context.host.chatLimits(request) : []
+  )
 
   ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
     isChatSendRequest(request)

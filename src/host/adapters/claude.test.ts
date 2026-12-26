@@ -38,8 +38,16 @@ const MODELS = [
     supportsEffort: true,
     supportedEffortLevels: ['low', 'high']
   },
-  { value: 'small', displayName: 'Small', description: '' }
+  {
+    value: 'small',
+    displayName: 'Small',
+    description: '',
+    resolvedModel: 'claude-sonnet-5-6',
+    supportsFastMode: true
+  }
 ]
+
+const limit = (utilization: number, resets_at: string | null = null) => ({ utilization, resets_at })
 
 function fakeSdk(settings: FakeSdkOptions = {}) {
   const modes = settings.modes ?? ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan']
@@ -139,6 +147,19 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         return { mode }
       },
       interrupt,
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: limit(40, '2026-12-25T12:00:00Z'),
+          seven_day: { utilization: null, resets_at: null },
+          seven_day_opus: limit(70),
+          seven_day_sonnet: limit(5),
+          model_scoped: [
+            { display_name: 'Fable', ...limit(100) },
+            { display_name: 'Opus', ...limit(70) }
+          ]
+        }
+      }),
       close: () => {
         closed = true
         notify()
@@ -389,6 +410,74 @@ describe('createClaudeAdapter', () => {
     expect(questions).toMatchObject([{ files: true }, { files: true }])
     expect(questions[0]?.setId).toBeTruthy()
     expect(questions[0]?.setId).toBe(questions[1]?.setId)
+  })
+
+  it('reports the limits of the chosen model without a turn', async () => {
+    const { host, turns } = setup()
+    await host.describe('claude')
+    const fiveHours = {
+      label: '5 hours',
+      usedPercent: 40,
+      windowMinutes: 300,
+      resetsAt: Date.parse('2026-12-25T12:00:00Z') / 1000
+    }
+    await expect(host.usageLimits('claude', 'small')).resolves.toEqual([
+      fiveHours,
+      expect.objectContaining({ label: '7 days, Sonnet', usedPercent: 5, resetsAt: null })
+    ])
+    await expect(host.usageLimits('claude', 'claude-opus-5-6')).resolves.toEqual([
+      fiveHours,
+      expect.objectContaining({ label: '7 days, Opus', usedPercent: 70 })
+    ])
+    await expect(host.usageLimits('claude', 'claude-fable-5-2')).resolves.toEqual([
+      fiveHours,
+      { label: '7 days, Fable', usedPercent: 100, windowMinutes: 10_080, resetsAt: null }
+    ])
+    // The user's own settings pick the model, so each limit can apply.
+    const all = await host.usageLimits('claude', null)
+    expect(all.map(({ label }) => label)).toEqual(['5 hours', '7 days, Opus', '7 days, Sonnet', '7 days, Fable'])
+    expect(turns).toEqual([])
+  })
+
+  it('knows the context window of a model before it runs', async () => {
+    const { host } = setup()
+    await host.describe('claude')
+    // The list says that this one is Sonnet 5.6.
+    expect(host.contextWindow('claude', 'small')).toBe(1_000_000)
+    for (const large of ['claude-fable-5-2', 'claude-opus-4-7', 'claude-haiku-5-5', 'claude-sonnet-4-6[1m]']) {
+      expect([large, host.contextWindow('claude', large)]).toEqual([large, 1_000_000])
+    }
+    for (const small of ['claude-opus-4-6', 'claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001', 'my-gateway']) {
+      expect([small, host.contextWindow('claude', small)]).toEqual([small, 200_000])
+    }
+    const held = setup({}, { env: { PATH: '/bin', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' } })
+    expect(held.host.contextWindow('claude', 'claude-opus-5-6')).toBe(200_000)
+  })
+
+  it('sets the speed, and reports how full the context window of the main agent is', async () => {
+    const usage = { input_tokens: 10, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 40 }
+    const answer = (model: string, fields: Record<string, unknown> = {}) => ({
+      ...assistant([{ type: 'text', text: 'Hi' }], fields),
+      message: { model, usage, content: [{ type: 'text', text: 'Hi' }] }
+    })
+    const { host, calls, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send(answer('claude-sonnet-5-6'))
+        turn.send(answer('claude-haiku-5-5', { parent_tool_use_id: 'task' }))
+        turn.result({
+          modelUsage: { 'claude-haiku-5-5': { contextWindow: 200 }, 'claude-sonnet-5-6[1m]': { contextWindow: 1000 } }
+        })
+      }
+    })
+    const sessionId = await start({ model: 'small', serviceTier: 'fast' })
+    await expect(waitFor('context-usage')).resolves.toMatchObject({ usedTokens: 100, maxTokens: 1000 })
+    await waitFor('session.ended')
+    expect(calls.at(-1)?.settings).toMatchObject({ fastMode: true })
+    await host.resume({ sessionId, prompt: 'More', replaceModel: true })
+    await waitFor('session.ended', 2)
+    expect(calls.at(-1)?.settings).not.toHaveProperty('fastMode')
+    expect(calls.at(-1)).not.toHaveProperty('model')
+    await expect(start({ model: 'default', serviceTier: 'fast' })).rejects.toThrow('service tier is not available')
   })
 
   it('returns a denial to Claude', async () => {

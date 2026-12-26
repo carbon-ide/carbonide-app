@@ -4,18 +4,18 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { PERMISSION_MODES, PERMISSION_MODE_LABELS, type AdapterEvent } from '../../shared/adapters'
 import { TOO_MANY_FILES, type ChatAgent, type ChatApi, type ChatEvent, type ChatResult } from '../../shared/chat'
-import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/ipc'
+import { DEFAULT_CHAT_VIEW, type ChatViewPreferences } from '../../shared/ipc'
 import { useChat, type ChatOptions } from './chat'
 import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
 import { Dialog } from './ui'
 
 type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
-type RailOptions = ChatOptions & { agent?: ChatAgent; preferences?: Partial<ChatPreferences> }
+type RailOptions = ChatOptions & { agent?: ChatAgent; preferences?: Partial<ChatViewPreferences> }
 
 function Rail({ api, root, options }: { api: ChatApi; root: string | null; options: RailOptions }) {
   const chat = useChat(api, root, options)
-  const preferences = { ...DEFAULT_CHAT_PREFERENCES, ...options.preferences }
+  const preferences = { ...DEFAULT_CHAT_VIEW,...options.preferences }
   const [display, setDisplay] = useState(preferences.toolDisplay)
   return (
     <>
@@ -37,6 +37,8 @@ function setup(root: string | null = '/tmp/one', options: RailOptions = {}) {
   const { agent } = options
   const listeners = new Set<(event: ChatEvent) => void>()
   const api = {
+    options: vi.fn<ChatApi['options']>(async () => []),
+    limits: vi.fn<ChatApi['limits']>(async () => []),
     send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
     stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
     answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),

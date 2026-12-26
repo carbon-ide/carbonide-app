@@ -20,6 +20,7 @@ import {
   type AdapterRewindResult,
   type AdapterStartRequest,
   type AdapterTurnOptions,
+  type AdapterUsageWindow,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
@@ -39,8 +40,12 @@ const CLOSE_TIMEOUT_MS = 5000
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
-  /** One adapter and its login, without asking again for what it already reported. */
-  describe: (provider: AdapterProvider) => Promise<AdapterDescriptor>
+  /** One adapter and its login. Only `refresh` asks again for what it already reported. */
+  describe: (provider: AdapterProvider, options?: { refresh?: boolean }) => Promise<AdapterDescriptor>
+  /** The usage limits that apply to a model. Empty when the vendor reports none. Starts no turn. */
+  usageLimits: (provider: AdapterProvider, model: string | null) => Promise<AdapterUsageWindow[]>
+  /** The context window of a model that has not run yet. Undefined when the adapter cannot tell. */
+  contextWindow: (provider: AdapterProvider, model: string | null) => number | undefined
   /** With a new `sessionId` of its own, the caller can cancel the session while it still starts. */
   start: (
     request: AdapterStartRequest,
@@ -89,6 +94,7 @@ type SessionRecord = {
   permissionMode: PermissionMode
   model: string | undefined
   effort: string | undefined
+  serviceTier: string | undefined
   mcpServers: AdapterMcpServers | undefined
   trustProject: boolean | undefined
 }
@@ -217,7 +223,17 @@ function unsupported(
   if (exposed) {
     return `The MCP server "${exposed[0]}" sends headers, so its URL must use https.`
   }
-  const { effort, model } = record
+  const { effort, model, serviceTier } = record
+  // An adapter that lists no models yet leaves the check to the vendor.
+  if (
+    serviceTier !== undefined &&
+    capabilities.models.length > 0 &&
+    !capabilities.models.some(
+      (entry) => (!model || entry.id === model) && entry.serviceTiers?.some((tier) => tier.id === serviceTier)
+    )
+  ) {
+    return 'That service tier is not available for this model.'
+  }
   if (effort === undefined) {
     return null
   }
@@ -431,6 +447,7 @@ export function createSessionHost(
       model: record.model ?? null,
       instructions: loadProjectInstructions(record.cwd),
       effort: record.effort,
+      serviceTier: record.serviceTier,
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
@@ -553,7 +570,16 @@ export function createSessionHost(
       const providers: AdapterProvider[] = ['claude', 'codex', 'cursor', 'fake']
       return Promise.all(providers.map((provider) => describe(provider, true)))
     },
-    describe: (provider) => describe(provider, false),
+    describe: (provider, { refresh = false } = {}) => describe(provider, refresh),
+    usageLimits: async (provider, model) => {
+      try {
+        return (await adapters.get(provider)?.usageLimits?.(model)) ?? []
+      } catch {
+        // The limits are extra information, so a vendor that cannot give them blocks nothing.
+        return []
+      }
+    },
+    contextWindow: (provider, model) => adapters.get(provider)?.contextWindow?.(model),
     start: (request, sessionId) =>
       begin(
         {
@@ -563,6 +589,7 @@ export function createSessionHost(
           permissionMode: request.permissionMode,
           model: request.model,
           effort: request.effort,
+          serviceTier: request.serviceTier,
           mcpServers: request.mcpServers,
           trustProject: request.trustProject
         },
@@ -578,11 +605,14 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const model = request.model ?? record.model
-      // A new model may not take the effort that was chosen for the earlier one.
-      const effort = request.effort ?? (model === record.model ? record.effort : undefined)
+      const { replaceModel } = request
+      const model = request.model ?? (replaceModel ? undefined : record.model)
+      // A new model may not take the effort and tier that were chosen for the earlier one.
+      const keep = !replaceModel && model === record.model
+      const effort = request.effort ?? (keep ? record.effort : undefined)
+      const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
       const permissionMode = request.permissionMode ?? record.permissionMode
-      return begin({ ...record, model, effort, permissionMode }, request, request.sessionId)
+      return begin({ ...record, model, effort, serviceTier, permissionMode }, request, request.sessionId)
     },
     control: runControl,
     compact,

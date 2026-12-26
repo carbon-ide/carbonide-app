@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_LABELS,
+  type AdapterProvider,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
-import type { ChatAgent, ChatApi, ChatResult } from '../../shared/chat'
+import type { ChatAgent, ChatApi, ChatResult, ModelChoice } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   EMPTY_CHAT,
@@ -24,26 +25,60 @@ export type ChatReply =
   | { decision: PermissionDecision; feedback?: string }
   | { answer: string; files?: string[] }
 
-export type Chat = {
+export type ChatThread = {
+  id: string
   state: ChatState
-  /** Null until the host names it, and while no agent is ready. */
+  /** The model that the user or the host picked for this thread. */
+  choice: ModelChoice | null
+  /** The choice that was last sent to each provider. */
+  sent: Partial<Record<AdapterProvider, ModelChoice>>
+  /** The agent that the host named for this thread. Null until then, and while no agent is ready. */
+  hostAgent: ChatAgent | null
+  /** Null until the user picks a mode or sends a message, so the default of the project applies. */
+  chosenMode: PermissionMode | null
+  /** Plan texts that go with the next message. */
+  citations: string[]
+}
+
+/** What the model picker knows about the next message. */
+export type ChatTarget = {
+  /** Null while no provider is picked, so the host decides. */
+  provider: AdapterProvider | null
+  /** The agents that can take a message. */
+  agents: ChatAgent[]
+}
+
+export type Chat = {
+  threads: ChatThread[]
+  /** The thread that the rail shows. The rest of this type is about that thread, unless it says otherwise. */
+  activeId: string
+  select: (id: string) => void
+  state: ChatState
+  choice: ModelChoice | null
+  sent: ChatThread['sent']
+  choose: (choice: ModelChoice) => void
+  /** Tells every thread which agent the picker chose, so the modes on screen belong to that agent. */
+  follow: (target: ChatTarget) => void
+  /** The agent of the next message. Null until it is known, and while none is ready. */
   agent: ChatAgent | null
   /** Null when the agent offers neither the default mode nor Supervised, so the user must choose. */
   mode: PermissionMode | null
   setMode: (mode: PermissionMode) => void
   /** Asks again which agent is ready, when none was. */
   findAgent: () => void
-  /** Plan texts that go with the next message. */
   citations: string[]
   cite: (text: string) => void
   uncite: (index: number) => void
-  send: (text: string) => void
+  /** Without a choice, the host keeps the model of the thread or picks one. */
+  send: (text: string, choice?: ModelChoice) => void
+  /** Sends the text in this thread, and starts a new thread with it for each of the other models. */
+  sendToEach: (text: string, choice: ModelChoice, others: ModelChoice[]) => void
   stop: () => void
   /** Resolves true when the host took the answer. */
   answer: (ask: ChatAsk, reply: ChatReply) => Promise<boolean>
   attach: (ask: ChatAsk) => void
   detach: (ask: ChatAsk, path: string) => void
-  /** Set when the project of this chat is no longer open, for example because its folder is missing. */
+  /** Set when the project of the threads is no longer open, for example because its folder is missing. */
   lost: { error: string | null } | null
   /** Opens a lost project again, or goes on after a turn that ended early. */
   retry: () => void
@@ -95,188 +130,270 @@ function quoted(citations: string[], text: string): string {
   return [...quotes, text].join('\n\n')
 }
 
+type Rail = { threads: ChatThread[]; active: ChatThread }
+
+function newThread(choice: ModelChoice | null = null): ChatThread {
+  return {
+    id: crypto.randomUUID(),
+    state: EMPTY_CHAT,
+    choice,
+    sent: {},
+    hostAgent: null,
+    chosenMode: null,
+    citations: []
+  }
+}
+
+function railOf(threads: ChatThread[], activeId?: string): Rail {
+  const [first = newThread(), ...rest] = threads
+  const all = [first, ...rest]
+  return { threads: all, active: all.find(({ id }) => id === activeId) ?? first }
+}
+
+const NO_TARGET: ChatTarget = { provider: null, agents: [] }
+
+function agentFor(
+  { hostAgent }: ChatThread,
+  agents: ChatAgent[],
+  provider: AdapterProvider | null | undefined
+): ChatAgent | null {
+  if (!provider) {
+    return hostAgent
+  }
+  const listed = agents.find((agent) => agent.provider === provider)
+  return listed ?? (hostAgent?.provider === provider ? hostAgent : null)
+}
+
 /**
- * One chat for the open project. Another project gets a new chat, and events of the old one are ignored. A project
- * that is no longer open keeps its chat, because its folder can come back.
+ * The threads of the open project. Another project gets a new one, and events of the old ones are ignored. A project
+ * that is no longer open keeps its threads, because its folder can come back.
  */
 export function useChat(api: ChatApi | undefined, root: string | null, options: ChatOptions = {}): Chat {
   const { defaultMode = 'supervised', folder = null, reopen } = options
-  const [state, setState] = useState<ChatState>(EMPTY_CHAT)
+  const [{ threads, active }, setRail] = useState<Rail>(() => railOf([]))
+  const { id: activeId, state, choice, sent, citations } = active
   const [chatRoot, setChatRoot] = useState(root)
   const [chatFolder, setChatFolder] = useState(folder)
-  /** Counts the chats that ended with the root unchanged: the host forgot it, or another folder is at the path. */
-  const [released, setReleased] = useState(0)
-  const [agent, setAgent] = useState<ChatAgent | null>(null)
-  const [chosenMode, setMode] = useState<PermissionMode | null>(null)
-  const [citations, setCitations] = useState<string[]>([])
+  /** Counts how often another folder was found at the same path. */
+  const [replaced, setReplaced] = useState(0)
+  const [target, follow] = useState(NO_TARGET)
   const [reopenError, setReopenError] = useState<string | null>(null)
-  const chatId = useRef('')
-  const used = useRef(false)
+  /** The threads that the host knows. */
+  const used = useRef(new Set<string>())
   const reopening = useRef(false)
   /** The requests whose answer the host has not taken or refused yet, so a second click sends nothing. */
   const answering = useRef(new Set<string>())
   if (root !== null && root !== chatRoot) {
     setChatRoot(root)
+    setRail(railOf([]))
   }
   if (folder && !matchesFolder(folder, chatFolder)) {
     setChatFolder(folder)
     if (chatFolder && root === chatRoot) {
       // The host does not know a chat without a message, so it cannot say that this one ended.
-      setReleased((count) => count + 1)
+      setReplaced((count) => count + 1)
+      setRail(railOf([]))
     }
   }
   const isLost = root === null && chatRoot !== null
-  const wantedMode = chosenMode ?? defaultMode
-  const mode = effectiveMode(wantedMode, agent)
+  const agent = agentFor(active, target.agents, target.provider)
+  const mode = effectiveMode(active.chosenMode ?? defaultMode, agent)
 
-  /** Applies a late result only while its chat is still the one on screen. */
-  const forThisChat = useCallback(<Args extends unknown[]>(work: (...args: Args) => void) => {
-    const id = chatId.current
-    return (...args: Args): void => {
-      if (id === chatId.current) {
-        work(...args)
-      }
-    }
+  /** Does nothing when the user has left the thread. */
+  const updateThread = useCallback((id: string, change: (thread: ChatThread) => Partial<ChatThread>) => {
+    setRail((rail) =>
+      railOf(
+        rail.threads.map((thread) => (thread.id === id ? { ...thread, ...change(thread) } : thread)),
+        rail.active.id
+      )
+    )
   }, [])
 
-  const findAgent = useCallback(() => {
-    if (!api || !chatId.current) {
-      return
-    }
-    const found = forThisChat(setAgent)
-    api.agent(chatId.current).then(
-      (result) => found(result.ok ? result.agent : null),
-      () => found(null)
-    )
-  }, [api, forThisChat])
+  const updateState = useCallback(
+    (id: string, change: (state: ChatState) => ChatState) =>
+      updateThread(id, (thread) => ({ state: change(thread.state) })),
+    [updateThread]
+  )
+
+  const findAgentOf = useCallback(
+    (id: string) => {
+      const found = (hostAgent: ChatAgent | null): void => updateThread(id, () => ({ hostAgent }))
+      api?.agent(id).then(
+        (result) => found(result.ok ? result.agent : null),
+        () => found(null)
+      )
+    },
+    [api, updateThread]
+  )
 
   useEffect(() => {
-    const id = crypto.randomUUID()
-    chatId.current = id
-    used.current = false
-    setState(EMPTY_CHAT)
-    setAgent(null)
-    setMode(null)
-    setCitations([])
-    setReopenError(null)
     if (chatRoot !== null) {
-      findAgent()
+      findAgentOf(activeId)
     }
-    const unsubscribe = api?.onEvent(({ chatId: target, event }) => {
-      if (target !== chatId.current) {
+  }, [activeId, chatRoot, findAgentOf])
+
+  useEffect(() => {
+    const known = new Set<string>()
+    used.current = known
+    const unsubscribe = api?.onEvent(({ chatId, event }) => {
+      if (event.type === 'chat.released') {
+        // The same path can lead to another folder now, so `root` does not show that the host forgot the thread.
+        known.delete(chatId)
+        setRail((rail) => railOf(rail.threads.filter(({ id }) => id !== chatId), rail.active.id))
         return
       }
-      if (event.type === 'chat.released') {
-        setReleased((count) => count + 1)
-      } else {
-        setState((current) => applyChatEvent(current, event))
-      }
+      updateThread(chatId, (thread) => ({
+        state: applyChatEvent(thread.state, event),
+        choice: thread.choice ?? (event.type === 'session.started' ? { provider: event.provider } : null)
+      }))
     })
     return () => {
       unsubscribe?.()
-      if (used.current) {
+      for (const id of known) {
         // The same folder can be opened by another path. The host then keeps the turn, but no rail could stop it.
         api?.stop(id).catch(() => undefined)
       }
     }
-  }, [api, chatRoot, findAgent, released])
+  }, [api, chatRoot, replaced, updateThread])
 
   useEffect(() => {
     setReopenError(null)
-    if (isLost && used.current) {
-      // The user cannot see what the turn changes any more.
-      used.current = false
-      api?.stop(chatId.current).catch(() => undefined)
+    if (isLost) {
+      // The user cannot see what the turns change any more.
+      for (const id of used.current) {
+        api?.stop(id).catch(() => undefined)
+      }
+      used.current.clear()
     }
   }, [api, isLost])
 
-  /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left this chat by then. */
+  /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left the thread by then. */
   const request = useCallback(
     async (
+      id: string,
       work: Promise<ChatResult>,
       refused: (state: ChatState, error: string) => ChatState,
       accepted: (state: ChatState) => ChatState = (state) => state
     ): Promise<boolean> => {
-      const update = forThisChat(setState)
       const result = await work.catch((): ChatResult => ({ ok: false, error: 'The host did not answer.' }))
-      update((current) => (result.ok ? accepted(current) : refused(current, result.error)))
+      updateState(id, (current) => (result.ok ? accepted(current) : refused(current, result.error)))
       return result.ok
     },
-    [forThisChat]
+    [updateState]
   )
 
-  const submit = useCallback(
-    (prompt: string) => {
-      if (!api || !root || !mode) {
+  const sendTo = useCallback(
+    (thread: ChatThread, prompt: string, next?: ModelChoice) => {
+      if (!api || !root) {
         return
       }
-      used.current = true
-      // A later change of the project's default is for new chats. While no agent is known, Supervised is only for this
-      // message, so the chat keeps the mode that the user wants.
-      setMode(agent ? mode : wantedMode)
-      setState((current) => startTurn(current, prompt))
-      const refreshAgent = forThisChat(findAgent)
+      const { id } = thread
+      const taker = agentFor(thread, target.agents, next?.provider ?? target.provider)
+      const wanted = thread.chosenMode ?? defaultMode
+      const taken = effectiveMode(wanted, taker)
+      used.current.add(id)
+      updateThread(id, (current) => ({
+        state: startTurn(current.state, prompt),
+        choice: next ?? current.choice,
+        sent: next ? { ...current.sent, [next.provider]: next } : current.sent,
+        // A later change of the project's default is for new chats. While no agent is known, Supervised is only for
+        // this message, so the chat keeps the mode that the user wants.
+        chosenMode: taker && taken ? taken : wanted
+      }))
       void request(
+        id,
         api.send({
-          chatId: chatId.current,
+          chatId: id,
           root,
           folder,
           prompt,
-          permissionMode: mode,
+          // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
+          permissionMode: taken ?? 'supervised',
           // The user chose from the modes of this agent, so the turn must not go to another one.
-          ...(agent ? { provider: agent.provider } : {})
+          ...(next ?? (taker ? { provider: taker.provider } : {}))
         }),
         refuseTurn
       ).then((ok) => {
-        if (!ok || !agent) {
-          refreshAgent()
+        if (!ok || !taker) {
+          findAgentOf(id)
         }
       })
     },
-    [agent, api, findAgent, folder, forThisChat, mode, request, root, wantedMode]
+    [api, defaultMode, findAgentOf, folder, request, root, target, updateThread]
   )
 
-  const send = useCallback(
-    (text: string) => {
-      submit(quoted(citations, text))
-      setCitations([])
+  const setCitations = useCallback(
+    (id: string, change: (citations: string[]) => string[]) =>
+      updateThread(id, (thread) => ({ citations: change(thread.citations) })),
+    [updateThread]
+  )
+
+  const sendToEach = useCallback(
+    (text: string, next: ModelChoice | undefined, others: ModelChoice[]) => {
+      if (!mode) {
+        return
+      }
+      const prompt = quoted(citations, text)
+      // The mode on screen is for the agent of this thread, so the new ones start in the default of the project.
+      const added = others.map((other) => newThread(other))
+      if (added.length > 0) {
+        setRail((rail) => railOf([...rail.threads, ...added], rail.active.id))
+      }
+      sendTo(active, prompt, next)
+      setCitations(activeId, () => [])
+      for (const thread of added) {
+        sendTo(thread, prompt, thread.choice ?? undefined)
+      }
     },
-    [citations, submit]
+    [active, activeId, citations, mode, sendTo, setCitations]
+  )
+
+  const send = useCallback((text: string, next?: ModelChoice) => sendToEach(text, next, []), [sendToEach])
+
+  const select = useCallback((id: string) => setRail((rail) => railOf(rail.threads, id)), [])
+
+  const choose = useCallback(
+    (next: ModelChoice) => updateThread(activeId, () => ({ choice: next })),
+    [activeId, updateThread]
   )
 
   const stop = useCallback(() => {
     if (!api) {
       return
     }
-    setState((current) => (current.status === 'running' ? { ...current, status: 'stopping' } : current))
-    void request(api.stop(chatId.current), (current, error) =>
+    updateState(activeId, (current) =>
+      current.status === 'running' ? { ...current, status: 'stopping' } : current
+    )
+    void request(activeId, api.stop(activeId), (current, error) =>
       // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
       current.status === 'stopping'
         ? { ...withItem(current, { kind: 'error', text: error }), status: 'running' }
         : current
     )
-  }, [api, request])
+  }, [activeId, api, request, updateState])
 
   const answer = useCallback<Chat['answer']>(
     async (ask, reply) => {
       const { requestId } = ask
-      if (!api || answering.current.has(requestId)) {
+      // Two threads can use the same request id.
+      const key = `${activeId}:${requestId}`
+      if (!api || answering.current.has(key)) {
         return false
       }
       const feedback = 'decision' in reply && reply.feedback ? quoted(citations, reply.feedback) : null
-      answering.current.add(requestId)
-      setState((current) => ({ ...current, answering: [...current.answering, requestId] }))
+      answering.current.add(key)
+      updateState(activeId, (current) => ({ ...current, answering: [...current.answering, requestId] }))
       const settled = (current: ChatState): ChatState => ({
         ...current,
         answering: current.answering.filter((id) => id !== requestId)
       })
       const sending = api
-        .answer({ chatId: chatId.current, requestId, ...reply, ...(feedback ? { feedback } : {}) })
-        .finally(() => answering.current.delete(requestId))
-      const updateCitations = forThisChat(setCitations)
+        .answer({ chatId: activeId, requestId, ...reply, ...(feedback ? { feedback } : {}) })
+        .finally(() => answering.current.delete(key))
       // The agent can ask before its start is confirmed, and the host refuses an answer until then. The request stays
       // so the user can answer again.
       const ok = await request(
+        activeId,
         sending,
         (current, error) => withItem(settled(current), { kind: 'error', text: error }),
         (current) => {
@@ -286,28 +403,30 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       )
       if (ok && feedback) {
         // What the user cited since then was not sent.
-        updateCitations((current) => current.filter((citation) => !citations.includes(citation)))
+        setCitations(activeId, (current) => current.filter((citation) => !citations.includes(citation)))
       }
       return ok
     },
-    [api, citations, forThisChat, request]
+    [activeId, api, citations, request, setCitations, updateState]
   )
 
   const attach = useCallback<Chat['attach']>(
     ({ requestId }) => {
-      const update = forThisChat(setState)
       api?.pickFiles().then(
-        (paths) => update((current) => addFiles(current, requestId, paths)),
-        () => update((current) => withItem(current, { kind: 'error', text: 'The files could not be chosen.' }))
+        (paths) => updateState(activeId, (current) => addFiles(current, requestId, paths)),
+        () =>
+          updateState(activeId, (current) =>
+            withItem(current, { kind: 'error', text: 'The files could not be chosen.' })
+          )
       )
     },
-    [api, forThisChat]
+    [activeId, api, updateState]
   )
 
   const retry = useCallback(() => {
     if (!isLost) {
-      if (state.recovery && state.status === 'idle') {
-        submit(state.recovery.prompt)
+      if (state.recovery && state.status === 'idle' && mode) {
+        sendTo(active, state.recovery.prompt, choice ?? undefined)
       }
       return
     }
@@ -315,28 +434,35 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       return
     }
     reopening.current = true
-    const report = forThisChat(setReopenError)
     void reopen(chatRoot)
-      .then(report, () => report('The project could not be opened.'))
+      .then(setReopenError, () => setReopenError('The project could not be opened.'))
       .finally(() => {
         reopening.current = false
       })
-  }, [chatRoot, forThisChat, isLost, reopen, state.recovery, state.status, submit])
+  }, [active, chatRoot, choice, isLost, mode, reopen, sendTo, state.recovery, state.status])
 
   return {
+    threads,
+    activeId,
+    select,
     state,
+    choice,
+    sent,
+    choose,
+    follow,
     agent,
     mode,
-    setMode,
-    findAgent,
+    setMode: (next) => updateThread(activeId, () => ({ chosenMode: next })),
+    findAgent: () => findAgentOf(activeId),
     citations,
-    cite: (text) => setCitations((current) => (current.includes(text) ? current : [...current, text])),
-    uncite: (index) => setCitations((current) => current.filter((_, position) => position !== index)),
+    cite: (text) => setCitations(activeId, (current) => (current.includes(text) ? current : [...current, text])),
+    uncite: (index) => setCitations(activeId, (current) => current.filter((_, position) => position !== index)),
     send,
+    sendToEach,
     stop,
     answer,
     attach,
-    detach: ({ requestId }, path) => setState((current) => removeFile(current, requestId, path)),
+    detach: ({ requestId }, path) => updateState(activeId, (current) => removeFile(current, requestId, path)),
     lost: isLost ? { error: reopenError } : null,
     retry
   }

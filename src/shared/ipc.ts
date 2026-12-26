@@ -18,6 +18,7 @@ import type {
   AdapterResumeRequest,
   AdapterRewindResult,
   AdapterStartRequest,
+  AdapterUsageWindow,
   PermissionDecision,
   PermissionMode
 } from './adapters'
@@ -34,11 +35,37 @@ import {
 } from './adapters'
 
 import { isFolderIdentity, type FolderIdentity } from './folder'
-import type { ChatAgentResult, ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
-import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
+import type {
+  ChatAgentResult,
+  ChatAnswerRequest,
+  ChatApi,
+  ChatEvent,
+  ChatLimitsRequest,
+  ChatPreferences,
+  ChatResult,
+  ChatSendRequest
+} from './chat'
+import {
+  isChatAnswerRequest,
+  isChatEvent,
+  isChatId,
+  isChatSendRequest,
+  isModelChoice,
+  parseChatPreferences
+} from './chat'
 
-export type { ChatAgentResult, ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest }
-export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest }
+export type {
+  AdapterUsageWindow,
+  ChatAgentResult,
+  ChatAnswerRequest,
+  ChatApi,
+  ChatEvent,
+  ChatLimitsRequest,
+  ChatPreferences,
+  ChatResult,
+  ChatSendRequest
+}
+export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice, parseChatPreferences }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
@@ -82,6 +109,8 @@ export const IPC_CHANNELS = {
   agentRunAccept: 'carbonide:agent-run:accept',
   agentRunDiscard: 'carbonide:agent-run:discard',
   agentRunUpdated: 'carbonide:agent-run:updated',
+  chatOptions: 'carbonide:chat:options',
+  chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
@@ -137,7 +166,8 @@ export const TOOL_DISPLAYS = ['all', 'hide-successful', 'hide-all', 'zen'] as co
 /** Which tool calls the chat shows. Zen also hides everything but the last message of each turn. */
 export type ToolDisplay = (typeof TOOL_DISPLAYS)[number]
 
-export type ChatPreferences = {
+/** How the chat is shown and announced. The model choices are in `ChatPreferences`. */
+export type ChatViewPreferences = {
   toolDisplay: ToolDisplay
   /** Read each message of the agent to a screen reader. */
   announceMessages: boolean
@@ -152,7 +182,9 @@ export type CarbonideSettings = {
   lastProjectPath: string | null
   recentProjects: string[]
   windowBounds: WindowBounds | null
-  chat: ChatPreferences
+  /** Absent until the user picks a model or sets a chat option. */
+  chat?: ChatPreferences
+  chatView: ChatViewPreferences
   /**
    * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
    * repository cannot give an agent more access.
@@ -168,7 +200,10 @@ export type SavedPermissionMode = {
 
 export type SettingsPatch = {
   theme?: ThemeName
-  chat?: Partial<ChatPreferences>
+  /** Replaces all of the saved chat preferences. */
+  chat?: ChatPreferences
+  /** Changes only the fields it has. */
+  chatView?: Partial<ChatViewPreferences>
   permissionMode?: { root: string } & SavedPermissionMode
 }
 
@@ -236,6 +271,8 @@ export type HostRequest =
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
+  | { id: string; type: 'chat.options' }
+  | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
@@ -279,6 +316,8 @@ export type HostResponse =
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatResult }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
+  | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
+  | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -299,7 +338,7 @@ export type HostEvent =
   /** An event of a session that no chat owns. */
   | { type: 'adapter.event'; payload: AdapterEvent }
 
-export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
+export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
   toolDisplay: 'all',
   announceMessages: false,
   announceSteps: false,
@@ -311,16 +350,16 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   lastProjectPath: null,
   recentProjects: [],
   windowBounds: null,
-  chat: DEFAULT_CHAT_PREFERENCES,
+  chatView: DEFAULT_CHAT_VIEW,
   permissionModes: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
 
 /** Keeps the fields that are valid. */
-export function readChatPreferences(value: unknown): Partial<ChatPreferences> {
-  const raw = (value && typeof value === 'object' ? value : {}) as Partial<ChatPreferences>
-  const read: Partial<ChatPreferences> = {}
+export function readChatView(value: unknown): Partial<ChatViewPreferences> {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<ChatViewPreferences>
+  const read: Partial<ChatViewPreferences> = {}
   if (raw.toolDisplay && TOOL_DISPLAYS.includes(raw.toolDisplay)) {
     read.toolDisplay = raw.toolDisplay
   }
@@ -399,6 +438,8 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
   }
   const request = value as HostRequest
   return (
+    request.type === 'chat.options' ||
+    (request.type === 'chat.limits' && isModelChoice(request)) ||
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request))
@@ -509,6 +550,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
           height: bounds.height
         }
       : null
+  const chat = parseChatPreferences(raw.chat)
 
   return {
     theme: isThemeName(raw.theme) ? raw.theme : 'graphite',
@@ -520,7 +562,8 @@ export function parseSettings(value: unknown): CarbonideSettings {
       ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
       : [],
     windowBounds,
-    chat: { ...DEFAULT_CHAT_PREFERENCES, ...readChatPreferences(raw.chat) },
+    ...(chat ? { chat } : {}),
+    chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
     permissionModes: readPermissionModes(raw.permissionModes)
   }
 }

@@ -50,6 +50,8 @@ export type ChatState = {
   outcome: 'completed' | 'cancelled' | 'error' | null
   /** What to send to go on after a turn that ended early, or that did not take a reply of the user. */
   recovery: { prompt: string; pause: AdapterUsagePause | null } | null
+  /** How full the context window was when the vendor last reported it. */
+  context: Extract<AdapterEvent, { type: 'context-usage' }> | null
 }
 
 export const EMPTY_CHAT: ChatState = {
@@ -66,7 +68,8 @@ export const EMPTY_CHAT: ChatState = {
   unsent: [],
   step: null,
   outcome: null,
-  recovery: null
+  recovery: null,
+  context: null
 }
 
 export const CONTINUE_PROMPT = 'Continue where you stopped.'
@@ -155,6 +158,13 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent): ChatSta
   }
   if (event.type === 'request.resolved') {
     return { ...current, asks: current.asks.filter((ask) => ask.requestId !== event.requestId) }
+  }
+  if (event.type === 'context-usage') {
+    return { ...current, context: event }
+  }
+  if (event.type === 'session.started') {
+    // A new session starts with an empty window.
+    return current.context && current.context.sessionId !== event.sessionId ? { ...current, context: null } : current
   }
   if (event.type === 'session.ended') {
     const ended = endTurn(current, event.reason, event.usagePause ?? null)

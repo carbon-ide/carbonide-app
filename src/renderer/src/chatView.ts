@@ -1,4 +1,4 @@
-import type { ChatPreferences, ToolDisplay } from '../../shared/ipc'
+import type { ChatViewPreferences, ToolDisplay } from '../../shared/ipc'
 import type { ChatItem, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
 
 type Activity = ChatTool | ChatSubagent
@@ -130,7 +130,7 @@ function finishedMessages(state: ChatState): string[] {
 export function announcements(
   before: ChatState,
   after: ChatState,
-  { announceMessages, announceSteps }: Pick<ChatPreferences, 'announceMessages' | 'announceSteps'>
+  { announceMessages, announceSteps }: Pick<ChatViewPreferences, 'announceMessages' | 'announceSteps'>
 ): string[] {
   const said: string[] = []
   if (before.status === 'idle' && after.status !== 'idle') {

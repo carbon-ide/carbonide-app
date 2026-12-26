@@ -192,6 +192,11 @@ async function runTurn(text) {
     const reply = await ask('item/tool/call', { tool: 'x' })
     say(`refused:${reply.error.code}`)
   }
+  notify('thread/tokenUsage/updated', {
+    threadId: thread,
+    turnId: activeTurn,
+    tokenUsage: { total: { totalTokens: 90000 }, last: { totalTokens: 60000 }, modelContextWindow: 200000 }
+  })
   setTimeout(() => {
     endTurn()
     runGoal()
@@ -234,7 +239,8 @@ const methods = {
               displayName: 'Default',
               isDefault: true,
               supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
-              defaultReasoningEffort: 'low'
+              defaultReasoningEffort: 'low',
+              serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Faster' }]
             }
           ],
           nextCursor: null

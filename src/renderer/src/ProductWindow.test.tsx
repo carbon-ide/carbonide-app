@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import {
   DEFAULT_SETTINGS,
   type BriefSnapshot,
@@ -174,11 +175,12 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     },
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
-      set: vi.fn().mockImplementation(async ({ theme, chat, permissionMode }: SettingsPatch) => {
+      set: vi.fn().mockImplementation(async ({ theme, chat, chatView, permissionMode }: SettingsPatch) => {
         settings = {
           ...settings,
           theme: theme ?? settings.theme,
-          chat: { ...settings.chat, ...chat },
+          chat: chat ?? settings.chat,
+          chatView: { ...settings.chatView, ...chatView },
           permissionModes: permissionMode
             ? {
                 ...settings.permissionModes,
@@ -198,6 +200,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     chat: {
+      options: vi.fn().mockResolvedValue([]),
+      limits: vi.fn().mockResolvedValue([]),
       send: vi.fn().mockResolvedValue({ ok: true }),
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
@@ -255,6 +259,51 @@ describe('ProductWindow', () => {
     )
   })
 
+  it('saves the chosen model with the other chat preferences', async () => {
+    stubApi()
+    const effortKeys = { increase: 'Alt+E' }
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...DEFAULT_SETTINGS, chat: { effortKeys } })
+    window.carbonide.chat.options = vi.fn().mockResolvedValue([
+      {
+        provider: 'claude',
+        available: true,
+        capabilities: {
+          ...EMPTY_CAPABILITIES,
+          permissionModes: ['accept-edits'],
+          models: [
+            { id: 'opus', label: 'Opus' },
+            { id: 'haiku', label: 'Haiku' }
+          ]
+        },
+        login: { provider: 'claude', state: 'ready', hint: null }
+      }
+    ])
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await user.click(await screen.findByRole('combobox', { name: 'Model' }))
+    await user.click(screen.getByRole('option', { name: 'Haiku' }))
+    const lastChoice = { provider: 'claude', model: 'haiku' }
+    await waitFor(() =>
+      expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { effortKeys, lastChoice } })
+    )
+    // The agent does not offer Supervised, so the user has to choose a mode before the first message.
+    await user.type(screen.getByLabelText('Message'), 'Hello')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await user.click(screen.getByRole('combobox', { name: 'Permissions for Claude' }))
+    await user.click(screen.getByRole('option', { name: 'Auto-accept edits' }))
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(window.carbonide.chat.send).toHaveBeenCalledWith(
+      expect.objectContaining({ ...lastChoice, permissionMode: 'accept-edits' })
+    )
+
+    // Saving another setting keeps the model that was just chosen.
+    await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
+    await user.click(screen.getByRole('option', { name: 'Zen' }))
+    expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Haiku')
+  })
+
   it('keeps the chat and its turn while the host cannot say what is open', async () => {
     const { emitHeartbeat } = stubApi()
     const user = userEvent.setup()
@@ -302,7 +351,7 @@ describe('ProductWindow', () => {
     ] as const) {
       const box = dialog.getByRole('checkbox', { name })
       await user.click(box)
-      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { [key]: true } })
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { [key]: true } })
       expect(box).toBeChecked()
     }
     await user.click(dialog.getByRole('button', { name: 'Done' }))
@@ -310,7 +359,7 @@ describe('ProductWindow', () => {
 
     await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
     await user.click(screen.getByRole('option', { name: 'Zen' }))
-    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { toolDisplay: 'zen' } })
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { toolDisplay: 'zen' } })
     expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
   })
 

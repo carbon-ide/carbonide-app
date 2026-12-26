@@ -11,7 +11,7 @@ import {
   type HostRequest,
   type HostResponse
 } from '../shared/ipc'
-import { FAKE_CAPABILITIES } from '../shared/adapters'
+import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
@@ -529,10 +529,22 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.options') {
+      const adapters = await Promise.all(
+        VENDOR_PROVIDERS.map((provider) => sessions.describe(provider, { refresh: true }))
+      )
+      send({ id: request.id, type: 'chat.options', adapters })
+      return
+    }
+
+    if (request.type === 'chat.limits') {
+      const windows = await sessions.usageLimits(request.provider, request.model ?? null)
+      send({ id: request.id, type: 'chat.limits', windows })
+      return
+    }
+
     if (request.type === 'chat.send') {
-      const { chatId, root, folder, prompt, provider, permissionMode } = request
-      const result = await chat.send({ chatId, root, folder, prompt, provider, permissionMode })
-      send({ id: request.id, type: 'chat.done', result })
+      send({ id: request.id, type: 'chat.done', result: await chat.send(request) })
       return
     }
 
@@ -1080,6 +1092,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     stop: () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()
+      chat.close()
       return sessions.close()
     }
   }

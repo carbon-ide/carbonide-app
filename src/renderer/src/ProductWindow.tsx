@@ -6,6 +6,7 @@ import {
   type AgentRunSnapshot,
   type BriefSnapshot,
   type CarbonideSettings,
+  type ChatPreferences,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -20,6 +21,8 @@ import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions, useChat } from './chat'
 import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
+import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
+import { useModelChoices } from './modelChoice'
 import {
   Button,
   Checkbox,
@@ -46,6 +49,8 @@ import {
   SidebarIcon,
   StopIcon
 } from './ui/icons/Icon'
+
+const NO_PREFERENCES: ChatPreferences = {}
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -97,6 +102,24 @@ export function ProductWindow(): ReactElement {
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
+
+  const saving = useRef(Promise.resolve())
+  const savePreferences = useCallback(
+    (change: (preferences: ChatPreferences) => ChatPreferences) => {
+      if (!api) {
+        return
+      }
+      setSettings((current) => ({ ...current, chat: change(current.chat ?? {}) }))
+      // One at a time and from the saved state, because a save replaces all chat preferences.
+      saving.current = saving.current
+        .then(async () => {
+          const saved = await api.settings.get()
+          await api.settings.set({ chat: change(saved.chat ?? {}) })
+        })
+        .catch(() => pushLine('The chat preferences could not be saved.'))
+    },
+    [api, pushLine]
+  )
 
   const reportLayoutNotices = useCallback(
     (root: string | null, notices: string[]) => {
@@ -384,12 +407,20 @@ export function ProductWindow(): ReactElement {
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
   const chat = useChat(api?.chat, projectRoot, { defaultMode, folder: projectFolder, reopen: openRecent })
+  const models = useModelChoices({
+    api: api?.chat,
+    root: projectRoot,
+    chat,
+    preferences: settings.chat ?? NO_PREFERENCES,
+    savePreferences
+  })
 
   const defaultCaution =
     projectRoot && chat.agent ? modeCaution(chat.agent, effectiveMode(defaultMode, chat.agent)) : null
 
   const saveSettings = (patch: SettingsPatch): void => {
-    void api?.settings.set(patch).then(setSettings)
+    // A changed model choice can still wait to be saved, so the answer may not have it yet.
+    void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat ?? next.chat })))
   }
 
   const saveLayout = useCallback(
@@ -554,11 +585,13 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
+          <ChatThreads chat={chat} models={models} />
           <div className="product-shell__chat-body">
             <ChatTranscript
+              key={chat.activeId}
               chat={chat}
-              display={settings.chat.toolDisplay}
-              onDisplayChange={(toolDisplay) => saveSettings({ chat: { toolDisplay } })}
+              display={settings.chatView.toolDisplay}
+              onDisplayChange={(toolDisplay) => saveSettings({ chatView: { toolDisplay } })}
             />
             {agentRuns
               .filter(
@@ -639,8 +672,9 @@ export function ProductWindow(): ReactElement {
               })}
             {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
-          <ChatInput chat={chat} enabled={projectRoot !== null} />
-          <ChatAnnouncer chat={chat} preferences={settings.chat} />
+          {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
+          <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />
+          <ChatAnnouncer chat={chat} preferences={settings.chatView} />
         </aside>
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
@@ -671,7 +705,7 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Settings are saved on this machine."
+        description="Settings are saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
@@ -704,23 +738,24 @@ export function ProductWindow(): ReactElement {
           ) : null}
           {defaultCaution ? <p className="chat-rail__weak">{defaultCaution}</p> : null}
           <Checkbox
-            checked={settings.chat.announceMessages}
-            onChange={(event) => saveSettings({ chat: { announceMessages: event.target.checked } })}
+            checked={settings.chatView.announceMessages}
+            onChange={(event) => saveSettings({ chatView: { announceMessages: event.target.checked } })}
           >
             Read agent messages to a screen reader
           </Checkbox>
           <Checkbox
-            checked={settings.chat.announceSteps}
-            onChange={(event) => saveSettings({ chat: { announceSteps: event.target.checked } })}
+            checked={settings.chatView.announceSteps}
+            onChange={(event) => saveSettings({ chatView: { announceSteps: event.target.checked } })}
           >
             Read the current step to a screen reader
           </Checkbox>
           <Checkbox
-            checked={settings.chat.titleStatus}
-            onChange={(event) => saveSettings({ chat: { titleStatus: event.target.checked } })}
+            checked={settings.chatView.titleStatus}
+            onChange={(event) => saveSettings({ chatView: { titleStatus: event.target.checked } })}
           >
             Show the chat status in the window title
           </Checkbox>
+          <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
         </div>
       </Dialog>
     </div>

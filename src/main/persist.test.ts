@@ -13,7 +13,7 @@ describe('persist', () => {
       lastProjectPath: null,
       recentProjects: [],
       windowBounds: null,
-      chat: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
+      chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: {}
     })
   })
@@ -25,7 +25,7 @@ describe('persist', () => {
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
-      chat: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
+      chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
       permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } }
     }
     writeSettings(dir, settings)
@@ -45,6 +45,25 @@ describe('persist', () => {
     const next = rememberOpenedProject(dir, '/tmp/two')
     expect(next.lastProjectPath).toBe('/tmp/two')
     expect(next.recentProjects).toEqual(['/tmp/two', '/tmp/one'])
+  })
+
+  it('keeps the chat preferences when something else is saved, and drops damaged ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
+    const lastChoice = { provider: 'codex' as const, model: 'gpt', effort: 'high' }
+    const custom = { provider: 'claude' as const, id: 'claude-next', label: 'Next' }
+    updateSettings(dir, {
+      chat: {
+        lastChoice,
+        projectChoices: { '/tmp/one': { provider: 'claude' }, '/tmp/two': { provider: 'gone' as 'claude' } },
+        customModels: [custom, { ...custom, id: '' }]
+      }
+    })
+    rememberOpenedProject(dir, '/tmp/one')
+    expect(updateSettings(dir, { theme: 'docs' }).chat).toEqual({
+      lastChoice,
+      projectChoices: { '/tmp/one': { provider: 'claude' } },
+      customModels: [custom]
+    })
   })
 
   it('updates only the patched theme', () => {

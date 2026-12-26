@@ -18,6 +18,7 @@ import {
   type AdapterCapabilities,
   type AdapterQuestionOption,
   type AdapterUsagePause,
+  type AdapterUsageWindow,
   type PermissionMode,
   type SubagentStatus
 } from '../../shared/adapters'
@@ -67,6 +68,54 @@ const QUIET_OPTIONS: Options = {
   settings: { disableAllHooks: true },
   settingsDelivery: 'argv',
   strictMcpConfig: true
+}
+
+const SERVICE_TIERS = [
+  { id: 'standard', label: 'Standard' },
+  { id: 'fast', label: 'Fast' }
+]
+
+const WEEK_MINUTES = 10_080
+
+/**
+ * The plan limits that Claude reports in fields of their own. One with a `model` counts only for models of that name.
+ * Claude lists the weekly limits of other models in `model_scoped`.
+ */
+const LIMIT_WINDOWS = [
+  { key: 'five_hour', label: '5 hours', minutes: 300, model: '' },
+  { key: 'seven_day', label: '7 days', minutes: WEEK_MINUTES, model: '' },
+  { key: 'seven_day_opus', label: '7 days, Opus', minutes: WEEK_MINUTES, model: 'opus' },
+  { key: 'seven_day_sonnet', label: '7 days, Sonnet', minutes: WEEK_MINUTES, model: 'sonnet' }
+] as const
+
+/** Makes a display name such as `Fable 5.2` comparable with a model id such as `claude-fable-5-2`. */
+function nameKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+}
+
+const SMALL_WINDOW = 200_000
+const LARGE_WINDOW = 1_000_000
+/** The first version of each family that Claude Code runs with the large window. */
+const LARGE_WINDOW_SINCE: Record<string, readonly [number, number]> = {
+  fable: [0, 0],
+  opus: [4, 7],
+  sonnet: [5, 0],
+  haiku: [5, 5]
+}
+
+/** The window that Claude Code gives a model by its full name. The small one when the name is not known. */
+function windowByName(name: string): number {
+  if (name.endsWith('[1m]')) {
+    return LARGE_WINDOW
+  }
+  // The minor version is short. A longer number is the date of the model.
+  const [, family = '', major, minor = '0'] = /(fable|opus|sonnet|haiku)-(\d{1,2})(?!\d)(?:-(\d{1,2})(?!\d))?/.exec(name) ?? []
+  const since = LARGE_WINDOW_SINCE[family]
+  if (!since) {
+    return SMALL_WINDOW
+  }
+  const isLarge = Number(major) > since[0] || (Number(major) === since[0] && Number(minor) >= since[1])
+  return isLarge ? LARGE_WINDOW : SMALL_WINDOW
 }
 
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
@@ -190,6 +239,8 @@ export function createClaudeAdapter(
   let capabilities = EMPTY_CAPABILITIES
   let probing: Promise<void> | null = null
   let probed = false
+  /** The full name behind a model of the list, for example of `default`. */
+  const resolvedModels = new Map<string, string>()
 
   function login(): ReturnType<NonNullable<AgentAdapter['login']>> {
     return detectVendorLogin('claude', { env, run: options.run, command: resolveBinary(env)?.path })
@@ -207,8 +258,11 @@ export function createClaudeAdapter(
     }
   }
 
-  /** Opens Claude without a prompt, so nothing is sent to a model, and records what it says it supports. */
-  async function probe(): Promise<void> {
+  /** Opens Claude without a prompt, so nothing is sent to a model. */
+  async function withQuietQuery<Result>(
+    read: (sdk: ClaudeSdk, query: Query) => Promise<Result>,
+    timeoutMessage: string
+  ): Promise<Result> {
     const sdk = await loadSdk()
     const input = createPromptInput()
     const query = sdk.query({
@@ -224,15 +278,62 @@ export function createClaudeAdapter(
       }
     })
     try {
-      capabilities = await withTimeout(
-        readCapabilities(sdk, query),
-        PROBE_TIMEOUT_MS,
-        'Claude did not report its capabilities in time.'
-      )
+      return await withTimeout(read(sdk, query), PROBE_TIMEOUT_MS, timeoutMessage)
     } finally {
       input.end()
       query.close()
     }
+  }
+
+  /** Records what Claude says it supports. */
+  async function probe(): Promise<void> {
+    capabilities = await withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.')
+  }
+
+  function contextWindow(model: string | null): number {
+    // The user can hold every model at the small window. Without a model, the user's own settings pick any of them.
+    const held = !['', '0', 'false'].includes((env.CLAUDE_CODE_DISABLE_1M_CONTEXT ?? '').toLowerCase())
+    if (held || model === null) {
+      return SMALL_WINDOW
+    }
+    return windowByName((resolvedModels.get(model) ?? model).toLowerCase())
+  }
+
+  async function usageLimits(model: string | null): Promise<AdapterUsageWindow[]> {
+    if (!capabilities.usageLimits) {
+      return []
+    }
+    const { rate_limits: limits } = await withQuietQuery(
+      (_sdk, query) => query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+      'Claude did not report its usage limits in time.'
+    )
+    // Without a model, the user's own settings pick one that is not known here, so every limit is shown.
+    const name = model === null ? null : nameKey(resolvedModels.get(model) ?? model)
+    const reported = [
+      ...LIMIT_WINDOWS.map((window) => ({ ...window, limit: limits?.[window.key] })),
+      ...(limits?.model_scoped ?? []).map((limit) => ({
+        label: `7 days, ${limit.display_name}`,
+        minutes: WEEK_MINUTES,
+        model: nameKey(limit.display_name),
+        limit
+      }))
+    ]
+    const windows = new Map<string, AdapterUsageWindow>()
+    for (const { label, minutes, model: only, limit } of reported) {
+      // Claude can report the same limit in a field of its own and in the list.
+      const applies = name === null || name.includes(only)
+      if (typeof limit?.utilization !== 'number' || !applies || windows.has(label)) {
+        continue
+      }
+      const resetsAt = Date.parse(limit.resets_at ?? '') / 1000
+      windows.set(label, {
+        label,
+        usedPercent: limit.utilization,
+        windowMinutes: minutes,
+        resetsAt: Number.isFinite(resetsAt) ? resetsAt : null
+      })
+    }
+    return [...windows.values()]
   }
 
   async function accepts(query: Query, mode: ClaudePermissionMode): Promise<boolean> {
@@ -254,7 +355,15 @@ export function createClaudeAdapter(
     const streams = typeof query.streamInput === 'function'
     const models = declared.models.map((model) => {
       const efforts = model.supportsEffort ? model.supportedEffortLevels?.filter(isAdapterEffort) : undefined
-      return { id: model.value, label: model.displayName, ...(efforts?.length ? { efforts } : {}) }
+      if (model.resolvedModel) {
+        resolvedModels.set(model.value, model.resolvedModel)
+      }
+      return {
+        id: model.value,
+        label: model.displayName,
+        ...(efforts?.length ? { efforts } : {}),
+        ...(model.supportsFastMode ? { serviceTiers: SERVICE_TIERS } : {})
+      }
     })
     return {
       permissionModes,
@@ -268,7 +377,9 @@ export function createClaudeAdapter(
       compact: declared.commands.some((command) => command.name === 'compact'),
       plans: sdk.BUILTIN_TOOL_NAMES.includes('ExitPlanMode') && (await accepts(query, 'plan')),
       subagents: declared.agents.length > 0,
-      mcpServers: typeof query.setMcpServers === 'function'
+      mcpServers: typeof query.setMcpServers === 'function',
+      usageLimits: typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET === 'function',
+      customModels: true
     }
   }
 
@@ -340,6 +451,7 @@ export function createClaudeAdapter(
     const settings: Exclude<Options['settings'], string | undefined> = {
       // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
       ...(context.permissionMode === 'auto' ? {} : { useAutoModeDuringPlan: false }),
+      ...(context.serviceTier ? { fastMode: context.serviceTier === 'fast' } : {}),
       ...(Object.keys(rules).length > 0 ? { permissions: rules } : {})
     }
     const input = createPromptInput()
@@ -362,6 +474,8 @@ export function createClaudeAdapter(
     let failure: string | null = null
     let usagePause: AdapterUsagePause | null = null
     let feedback: string | undefined
+    /** The last answer of the main agent. Its tokens are what the context window holds. */
+    let answered: { model: string; usedTokens: number } | null = null
 
     /** Shows one request at a time and waits for the user. Resolves null when nobody can answer any more. */
     function ask(signal: AbortSignal, show: (requestId: string) => void): Promise<string | null> {
@@ -534,6 +648,7 @@ export function createClaudeAdapter(
         // Claude cannot return to a point before the summary.
         conversation.checkpoints = []
         conversation.lastEntry = null
+        answered = null
         emit({ type: 'compacted', sessionId, trigger: message.compact_metadata.trigger })
       } else if (message.subtype === 'status' && message.compact_result === 'failed') {
         // An ordinary turn can carry on after an automatic compaction fails. Its result decides how it ended.
@@ -567,6 +682,11 @@ export function createClaudeAdapter(
       }
       if (message.error === 'rate_limit') {
         usagePause ??= { resetsAt: null }
+      }
+      const { model, usage } = message.message
+      if (message.parent_tool_use_id === null && usage) {
+        const cached = (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0)
+        answered = { model, usedTokens: usage.input_tokens + cached + usage.output_tokens }
       }
       for (const block of message.message.content) {
         if (block.type === 'text' && message.parent_tool_use_id === null) {
@@ -609,7 +729,22 @@ export function createClaudeAdapter(
       }
     }
 
+    function reportContext(models: Extract<SDKMessage, { type: 'result' }>['modelUsage'] | undefined): void {
+      if (!answered) {
+        return
+      }
+      const { model, usedTokens } = answered
+      // The name can have a suffix here, such as `[1m]`.
+      const used = Object.entries(models ?? {}).find(
+        ([name, entry]) => name === model || name.startsWith(`${model}[`) || entry.canonicalModel === model
+      )?.[1]
+      if (used && used.contextWindow > 0) {
+        emit({ type: 'context-usage', sessionId, usedTokens, maxTokens: used.contextWindow })
+      }
+    }
+
     function onResult(message: Extract<SDKMessage, { type: 'result' }>): void {
+      reportContext(message.modelUsage)
       for (const uuid of message.user_message_uuids ??
         (message.user_message_uuid ? [message.user_message_uuid] : [...unanswered])) {
         unanswered.delete(uuid)
@@ -813,6 +948,8 @@ export function createClaudeAdapter(
     capabilities: () => capabilities,
     prepare,
     login,
+    usageLimits,
+    contextWindow,
     start: (context) => {
       const conversation: Conversation = {
         claudeSessionId: null,

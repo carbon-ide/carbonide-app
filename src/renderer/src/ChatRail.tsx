@@ -1,17 +1,13 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { PERMISSION_MODES } from '../../shared/adapters'
 import { TOO_MANY_FILES } from '../../shared/chat'
-import {
-  DEFAULT_CHAT_PREFERENCES,
-  TOOL_DISPLAYS,
-  type ChatPreferences,
-  type ToolDisplay
-} from '../../shared/ipc'
+import { DEFAULT_CHAT_VIEW, TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
 import { modeCaution, permissionModeOptions, type Chat } from './chat'
-import type { ChatAsk, ChatText } from './chatState'
+import { EMPTY_CHAT, type ChatAsk, type ChatText } from './chatState'
 import { ChatPlan, ChatReasoning, ChatToolGroup } from './ChatActivity'
 import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
+import type { ModelChoices } from './modelChoice'
 import { Button, Checkbox, Field, SearchField, Select } from './ui'
 
 function fileName(path: string): string {
@@ -334,21 +330,36 @@ function useEscapeToStop(running: boolean, stop: () => void): void {
   }, [running, stop])
 }
 
-export function ChatInput({ chat, enabled }: { chat: Chat; enabled: boolean }): ReactElement {
+export function ChatInput({
+  chat,
+  enabled,
+  models
+}: {
+  chat: Chat
+  enabled: boolean
+  models?: ModelChoices
+}): ReactElement {
   const [text, setText] = useState('')
+  const choice = models?.choice ?? undefined
+  const others = choice ? (models?.extras ?? []) : []
   const { agent, mode, citations } = chat
   const { status, asks, answering } = chat.state
   const approval = status === 'running' ? asks.find((ask) => ask.type === 'permission') : undefined
   const declining = approval !== undefined && answering.includes(approval.requestId)
   const written = enabled && text.trim().length > 0
-  const ready = written && (approval ? !declining : status === 'idle' && mode !== null)
+  const ready = written && (approval ? !declining : status === 'idle' && mode !== null && !models?.blocked)
   const caution = enabled && agent ? modeCaution(agent, mode) : null
   useEscapeToStop(status === 'running', chat.stop)
 
   const submit = (): void => {
     const message = text.trim()
     if (!approval) {
-      chat.send(message)
+      if (choice && others.length > 0) {
+        chat.sendToEach(message, choice, others)
+        models?.setExtras([])
+      } else {
+        chat.send(message, choice)
+      }
       setText('')
       return
     }
@@ -405,7 +416,7 @@ export function ChatInput({ chat, enabled }: { chat: Chat; enabled: boolean }): 
         ) : null}
         {status === 'idle' ? (
           <Button type="submit" size="small" disabled={!ready}>
-            Send
+            {others.length > 0 ? `Send to ${others.length + 1} threads` : 'Send'}
           </Button>
         ) : (
           <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>
@@ -439,25 +450,33 @@ const MAX_ANNOUNCED = 20
 /** Says what happens in the chat to a screen reader, and in the window title when the user wants that. */
 export function ChatAnnouncer({
   chat,
-  preferences = DEFAULT_CHAT_PREFERENCES
+  preferences = DEFAULT_CHAT_VIEW
 }: {
   chat: Chat
-  preferences?: ChatPreferences
+  preferences?: ChatViewPreferences
 }): ReactElement {
-  const { state } = chat
+  const { state, threads, activeId } = chat
   const { announceMessages, announceSteps, titleStatus } = preferences
   const [lines, setLines] = useState<Array<{ id: number; text: string }>>([])
-  const previous = useRef(state)
+  const previous = useRef(threads)
   const nextId = useRef(0)
 
   useEffect(() => {
-    const said = announcements(previous.current, state, { announceMessages, announceSteps })
-    previous.current = state
+    const said = threads.flatMap((thread, index) => {
+      const before = previous.current.find(({ id }) => id === thread.id)?.state ?? EMPTY_CHAT
+      if (thread.id === activeId) {
+        return announcements(before, thread.state, { announceMessages, announceSteps })
+      }
+      // A thread that is not on screen can still need the user, but its messages would mix with the ones on screen.
+      const quiet = { announceMessages: false, announceSteps: false }
+      return announcements(before, thread.state, quiet).map((text) => `Thread ${index + 1}: ${text}`)
+    })
+    previous.current = threads
     if (said.length > 0) {
       const added = said.map((text) => ({ id: nextId.current++, text }))
       setLines((current) => [...current, ...added].slice(-MAX_ANNOUNCED))
     }
-  }, [announceMessages, announceSteps, state])
+  }, [activeId, announceMessages, announceSteps, threads])
 
   const status = titleStatus ? chatStatus(state) : null
   useEffect(() => {

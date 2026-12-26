@@ -192,7 +192,8 @@ describe('theme and settings', () => {
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next', 2, ''],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
-      chat: { toolDisplay: 'hide-all', titleStatus: 'yes' },
+      chat: { lastChoice: { provider: 'claude', model: 'opus' } },
+      chatView: { toolDisplay: 'hide-all', titleStatus: 'yes' },
       permissionModes: {
         '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } },
         '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
@@ -205,7 +206,8 @@ describe('theme and settings', () => {
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
-      chat: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
+      chat: { lastChoice: { provider: 'claude', model: 'opus' } },
+      chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } }
     })
   })
