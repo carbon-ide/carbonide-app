@@ -543,6 +543,39 @@ describe('usage limits', () => {
     expect(api.send).toHaveBeenCalledTimes(4)
   })
 
+  it('does not settle a thread in the sweep that resumes its side chat', async () => {
+    const { manager, api, emit, get, section, status, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    emit(side, limitAt(Date.now() + HOUR))
+    vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
+    manager.sweep()
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(status(side)).toBe('working')
+    expect(section(id)).toBe('Active')
+    emit(side, limitAt(Date.now() + HOUR))
+    expect(get(side).limit?.resume).toBe(true)
+  })
+
+  it('does not settle a thread after a week while its side chat is running', async () => {
+    const { manager, emit, get, section, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
+    manager.sweep()
+    expect(section(id)).toBe('Active')
+    emit(side, limitAt(Date.now() + HOUR))
+    expect(get(side).limit?.resume).toBe(true)
+    manager.resume(side)
+    emit(side, { type: 'session.ended', reason: 'completed' })
+    manager.sweep()
+    expect(section(id)).toBe('Settled')
+  })
+
   it('waits between attempts when the limit still holds after its reset, and gives up in the end', async () => {
     const { api, emit, get, talk } = await setup({ onLimit: 'resume' })
     vi.setSystemTime(1_800_000_000_000)

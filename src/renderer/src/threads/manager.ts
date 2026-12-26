@@ -462,8 +462,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
   function sweep(): void {
     const time = now()
+    // A side chat that runs or waits to resume keeps its parent from settling, because that would end its resume.
+    const kept = new Set(state.threads.filter((side) => side.running || side.limit?.resume).map((side) => side.parentId))
     const swept = state.threads.map((thread) =>
-      sweepThread(thread, thread.running || (state.live[thread.id]?.asks.length ?? 0) > 0, time)
+      sweepThread(
+        thread,
+        thread.running || kept.has(thread.id) || (state.live[thread.id]?.asks.length ?? 0) > 0,
+        time
+      )
     )
     if (swept.some((thread, index) => thread !== state.threads[index])) {
       set({ threads: swept })
