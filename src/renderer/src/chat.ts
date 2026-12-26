@@ -213,6 +213,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const used = useRef(false)
   /** The requests whose answer the host has not taken or refused yet, so a second click sends nothing. */
   const answering = useRef(new Set<string>())
+  /** Marks the turn whose message still waits for the skills. The host does not know that turn, so it cannot stop it. */
+  const unsent = useRef<object | null>(null)
   const history = useRef<Draft[]>([])
   const latest = useRef(state)
   latest.current = state
@@ -233,6 +235,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     const id = crypto.randomUUID()
     chatId.current = id
     used.current = false
+    unsent.current = null
     setState(EMPTY_CHAT)
     const unsubscribe = api?.onEvent(({ chatId: target, event }) => {
       if (target !== chatId.current) {
@@ -326,9 +329,16 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         model
       }))
       const chosen = model ? { provider: model.provider, model: model.id } : {}
-      const sending = deliver(draft, (message) =>
-        api.send({ chatId: chatId.current, root, ...message, ...chosen, goal })
-      )
+      const turn = {}
+      unsent.current = turn
+      const sending = deliver(draft, async (message) => {
+        if (unsent.current !== turn) {
+          // Stop already ended this turn in the rail, and another one may run by now.
+          return { ok: true }
+        }
+        unsent.current = null
+        return api.send({ chatId: chatId.current, root, ...message, ...chosen, goal })
+      })
       request(sending, (current, error) =>
         // The end of the turn can arrive as an event first. It already said why.
         current.status === 'idle'
@@ -367,6 +377,13 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const stopTurn = useCallback(
     (urgent: string | null) => {
       if (!api) {
+        return
+      }
+      if (unsent.current) {
+        unsent.current = null
+        setState((current) =>
+          applyChatEvent({ ...current, urgent }, { type: 'session.ended', sessionId: '', reason: 'cancelled' })
+        )
         return
       }
       setState((current) =>

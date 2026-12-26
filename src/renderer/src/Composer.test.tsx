@@ -13,6 +13,7 @@ import {
   MAX_ATTACHMENTS,
   MESSAGE_LIMIT,
   type ChatApi,
+  type ChatCatalog,
   type ChatResult,
   type FilesApi
 } from '../../shared/chat'
@@ -492,6 +493,37 @@ describe('pickers', () => {
     fireEvent.change(message(), { target: { value: '$update again' } })
     fireEvent.keyDown(message(), { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ context })))
+  })
+
+  it('does not send a message that was stopped while the skills were read', async () => {
+    const { api, user } = setup()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
+    await user.click(button('Send'))
+    await user.click(button('Stop turn'))
+    expect(api.stop).not.toHaveBeenCalled()
+    expect(lines()).toEqual(['Print $HOME here', 'Stopped.'])
+
+    await user.type(message(), 'Something else{Enter}')
+    await act(async () => answer({ files: [], skills: [] }))
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Something else' }))
+    // The late answer leaves the new turn alone, and the host can stop that one.
+    expect(lines()).toEqual(['Print $HOME here', 'Stopped.', 'Something else'])
+    await user.click(button('Stop turn'))
+    expect(api.stop).toHaveBeenCalledOnce()
+  })
+
+  it('sends a queued message now instead of one that waits for the skills', async () => {
+    const { api, user } = setup()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
+    await user.click(button('Send'))
+    await user.type(message(), 'Now{Enter}')
+    await user.click(button('Send now'))
+    await act(async () => answer({ files: [], skills: [] }))
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Now' }))
   })
 
   it('still sends when the skills cannot be read', async () => {
