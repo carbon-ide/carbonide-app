@@ -1,0 +1,186 @@
+import type { AdapterProvider } from '../../shared/adapters'
+import {
+  CONTEXT_LIMIT,
+  MESSAGE_LIMIT,
+  attachmentsProblem,
+  type ChatFile,
+  type ChatMessage,
+  type ChatSkill
+} from '../../shared/chat'
+
+export type ChosenModel = { provider: AdapterProvider; id: string; label: string }
+
+/** Something the message refers to besides its text and files. */
+export type ContextChip = {
+  id: string
+  kind: 'file' | 'project' | 'thread' | 'model' | 'quote' | 'review'
+  label: string
+  /** What the agent reads. A model chip has none, because it only chooses who answers. */
+  text?: string
+  model?: ChosenModel
+}
+
+export type Draft = { text: string; files: ChatFile[]; chips: ContextChip[] }
+
+export type ChatThread = { id: string; root: string; title: string; text: string }
+
+export const EMPTY_DRAFT: Draft = { text: '', files: [], chips: [] }
+
+/** The host refuses a message without text, so files or chips alone still say what they are for. */
+const ONLY_CONTEXT = 'Look at what I attached.'
+const MAX_THREAD = 100_000
+
+export function isEmptyDraft({ text, files, chips }: Draft): boolean {
+  return text.trim().length === 0 && files.length === 0 && chips.every((chip) => chip.kind === 'model')
+}
+
+export function draftModel(draft: Draft): ChosenModel | null {
+  return draft.chips.find((chip) => chip.model)?.model ?? null
+}
+
+/** A chip replaces the one with the same id, and a message has one model at most. */
+export function withChip(draft: Draft, chip: ContextChip): Draft {
+  const others = draft.chips.filter((other) => other.id !== chip.id && (chip.kind !== 'model' || other.kind !== 'model'))
+  return { ...draft, chips: [...others, chip] }
+}
+
+function skillsIn(text: string, skills: ChatSkill[]): string[] {
+  const named = new Set([...text.matchAll(/(?:^|\s)\$([\w-]+)/g)].map((match) => match[1]))
+  return skills
+    .filter((skill) => named.has(skill.name))
+    .map((skill) => `Use the skill "${skill.name}". Read ${skill.path} and follow it.`)
+}
+
+export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = []): ChatMessage {
+  const context = [...skillsIn(text, skills), ...chips.flatMap((chip) => (chip.text ? [chip.text] : []))]
+  return {
+    // Spaces at the start of a line can be Markdown, so only empty lines go.
+    prompt: text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() || ONLY_CONTEXT,
+    attachments: files.length > 0 ? files.map(({ kind, path }) => ({ kind, path })) : undefined,
+    context: context.length > 0 ? context.join('\n\n') : undefined
+  }
+}
+
+/** Why the message cannot be sent, or null. */
+export function draftProblem(draft: Draft): string | null {
+  const { prompt, context } = toMessage(draft)
+  if (prompt.length > MESSAGE_LIMIT) {
+    const limit = MESSAGE_LIMIT.toLocaleString('en-US')
+    return `The message has ${prompt.length.toLocaleString('en-US')} characters. The limit is ${limit}.`
+  }
+  // Leaves room for the skills that are added when the message is sent.
+  if ((context?.length ?? 0) > CONTEXT_LIMIT - 10_000) {
+    return 'The quotes and threads are too long together. Remove one.'
+  }
+  return attachmentsProblem(draft.files)
+}
+
+function shorten(text: string, length = 40): string {
+  const line = text.trim().replace(/\s+/g, ' ')
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line
+}
+
+function quoted(text: string): string {
+  return text
+    .trim()
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n')
+}
+
+export function quoteChip(from: 'reply' | 'plan', text: string, comment: string): ContextChip {
+  const note = comment.trim()
+  return {
+    id: crypto.randomUUID(),
+    kind: 'quote',
+    label: `Quote: ${shorten(note || text)}`,
+    text: `About this part of your ${from}:\n${quoted(text)}${note ? `\nMy comment: ${note}` : ''}`
+  }
+}
+
+export function reviewChip(path: string, comment: string): ContextChip {
+  return {
+    id: crypto.randomUUID(),
+    kind: 'review',
+    label: `${path}: ${shorten(comment)}`,
+    text: `Review comment on your change to ${path}: ${comment.trim()}`
+  }
+}
+
+export function fileChip(path: string): ContextChip {
+  return {
+    id: `file:${path}`,
+    kind: 'file',
+    label: path,
+    text: `Mentioned ${path.endsWith('/') ? 'folder' : 'file'}: ${path}`
+  }
+}
+
+export function projectChip(root: string): ContextChip {
+  return {
+    id: `project:${root}`,
+    kind: 'project',
+    label: root,
+    text: `Mentioned project folder: ${root}. You may be working in an isolated copy of it.`
+  }
+}
+
+export function modelChip(model: ChosenModel): ContextChip {
+  return { id: `model:${model.provider}:${model.id}`, kind: 'model', label: model.label, model }
+}
+
+export function threadChip(thread: ChatThread): ContextChip {
+  return {
+    id: `thread:${thread.id}`,
+    kind: 'thread',
+    label: thread.title,
+    text: `An earlier conversation, "${thread.title}":\n\n${thread.text}`
+  }
+}
+
+/** Keeps what was said. The end matters most, so a long conversation loses its start. */
+export function toThread(root: string, items: Array<{ kind: string; text: string }>): ChatThread | null {
+  const said = items.filter(({ kind }) => kind === 'user' || kind === 'agent' || kind === 'plan')
+  if (said.length === 0) {
+    return null
+  }
+  const text = said.map((item) => `${item.kind === 'user' ? 'User' : 'Agent'}: ${item.text}`).join('\n\n')
+  return {
+    id: crypto.randomUUID(),
+    root,
+    title: shorten(said[0]?.text ?? ''),
+    text: text.length > MAX_THREAD ? `(The start is left out.)\n${text.slice(-MAX_THREAD)}` : text
+  }
+}
+
+export type StashedDraft = { id: string; draft: Draft }
+
+function stashKey(root: string): string {
+  return `carbonide.chat.stash:${root}`
+}
+
+function isDraft(value: Partial<Draft> | null | undefined): value is Draft {
+  return typeof value?.text === 'string' && Array.isArray(value.files) && Array.isArray(value.chips)
+}
+
+export function readStash(root: string | null): StashedDraft[] {
+  if (!root) {
+    return []
+  }
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(stashKey(root)) ?? '[]')
+    return Array.isArray(saved) ? saved.filter((entry: StashedDraft | null) => isDraft(entry?.draft)) : []
+  } catch {
+    return []
+  }
+}
+
+/** Returns false when there is no room left, so the caller can keep the draft. */
+export function writeStash(root: string, stash: StashedDraft[]): boolean {
+  try {
+    localStorage.setItem(stashKey(root), JSON.stringify(stash))
+    return true
+  } catch {
+    return false
+  }
+}

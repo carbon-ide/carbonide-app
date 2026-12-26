@@ -3,6 +3,7 @@ import type {
   BriefSnapshot,
   AgentRunSnapshot,
   CarbonideSettings,
+  ChatSettings,
   GraphFailedEvent,
   GraphSnapshot,
   HeartbeatPayload,
@@ -14,7 +15,11 @@ import type {
 import { DEFAULT_CHAT_SETTINGS, DEFAULT_SETTINGS } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
 import { useChat } from './chat'
-import { ChatInput, ChatTranscript } from './ChatRail'
+import { ChatTranscript } from './ChatRail'
+import { CommentForm } from './CommentForm'
+import { Composer } from './Composer'
+import { reviewChip } from './draft'
+import { FilePreviewDialog } from './FilePreview'
 import { GraphCanvas } from './GraphCanvas'
 import {
   Button,
@@ -27,6 +32,7 @@ import {
   SearchField,
   Select,
   Status,
+  Toggle,
   Toolbar,
   ToolbarSeparator,
   type CommandItem,
@@ -71,7 +77,16 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
+  /** The changed file of a run that the user is commenting on. */
+  const [commenting, setCommenting] = useState<{ runId: string; path: string } | null>(null)
+  const [previewPath, setPreviewPath] = useState<string | null>(null)
   const chat = useChat(api?.chat, projectRoot)
+  const chatFolder = chat.state.cwd
+  // The agent names files in its own copy first. A file it did not change is also in the project.
+  const chatBases = useMemo(
+    () => [chatFolder, projectRoot].filter((folder): folder is string => folder !== null),
+    [chatFolder, projectRoot]
+  )
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -459,6 +474,11 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const chatSettings = settings.chat ?? DEFAULT_CHAT_SETTINGS
+  const changeChatSettings = (change: Partial<ChatSettings>): void => {
+    void api?.settings.set({ chat: change }).then(setSettings)
+  }
+
   const statusKind = error ? 'error' : projectRoot ? 'ready' : 'idle'
   const statusLabel = error ? 'Needs attention' : projectRoot ? 'Ready' : 'Idle'
 
@@ -546,7 +566,7 @@ export function ProductWindow(): ReactElement {
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
           <div className="product-shell__chat-body">
-            <ChatTranscript chat={chat} />
+            <ChatTranscript chat={chat} files={api?.files} bases={chatBases} onPreview={setPreviewPath} />
             {agentRuns
               .filter(
                 (run) =>
@@ -588,6 +608,28 @@ export function ProductWindow(): ReactElement {
                         {run.changes.map((change) => (
                           <li key={change.path}>
                             {change.kind} {change.path}
+                            {/* Only the agent of this chat knows these changes. */}
+                            {run.settled || run.cwd !== chatFolder ? null : commenting?.runId === run.id &&
+                              commenting.path === change.path ? (
+                              <CommentForm
+                                label={`Comment on ${change.path}`}
+                                confirmLabel="Add comment"
+                                onAdd={(comment) => {
+                                  chat.addChip(reviewChip(change.path, comment))
+                                  setCommenting(null)
+                                }}
+                                onCancel={() => setCommenting(null)}
+                              />
+                            ) : (
+                              <Button
+                                size="small"
+                                kind="ghost"
+                                aria-label={`Comment on ${change.path}`}
+                                onClick={() => setCommenting({ runId: run.id, path: change.path })}
+                              >
+                                Comment
+                              </Button>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -626,7 +668,13 @@ export function ProductWindow(): ReactElement {
               })}
             {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
-          <ChatInput chat={chat} enabled={projectRoot !== null} />
+          <Composer
+            chat={chat}
+            enabled={projectRoot !== null}
+            files={api?.files}
+            settings={chatSettings}
+            onPreview={setPreviewPath}
+          />
         </aside>
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
@@ -657,7 +705,7 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Theme is saved on this machine."
+        description="Settings are saved on this machine."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
@@ -679,7 +727,37 @@ export function ProductWindow(): ReactElement {
             })
           }}
         />
+        <Toggle
+          checked={chatSettings.liveMarkdown}
+          onCheckedChange={(liveMarkdown) => changeChatSettings({ liveMarkdown })}
+        >
+          Style Markdown while typing
+        </Toggle>
+        <Select
+          label="While the agent works"
+          value={chatSettings.followUp}
+          options={[
+            { value: 'queue', label: 'Queue the next message' },
+            { value: 'steer', label: 'Steer the running turn' }
+          ]}
+          onValueChange={(value) => changeChatSettings({ followUp: value === 'steer' ? 'steer' : 'queue' })}
+        />
+        <Select
+          label="Send with"
+          value={chatSettings.sendKey}
+          options={[
+            { value: 'enter', label: 'Enter' },
+            { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+          ]}
+          onValueChange={(value) => changeChatSettings({ sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' })}
+        />
       </Dialog>
+      <FilePreviewDialog
+        files={api?.files}
+        path={previewPath}
+        bases={chatBases}
+        onClose={() => setPreviewPath(null)}
+      />
     </div>
   )
 }

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
+import { DEFAULT_SETTINGS, type BriefSnapshot, type GraphSnapshot } from '../../shared/ipc'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
@@ -235,6 +235,80 @@ describe('ProductWindow', () => {
     await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
     expect(window.carbonide.chat.send).toHaveBeenCalledWith(
       expect.objectContaining({ root: '/tmp/mini-next', prompt: 'Explain the Pages node' })
+    )
+  })
+
+  it('saves the chat settings and uses them', async () => {
+    stubApi()
+    let saved = DEFAULT_SETTINGS
+    window.carbonide.settings.set = vi.fn<typeof window.carbonide.settings.set>(async ({ chat }) => {
+      saved = { ...saved, chat: { ...saved.chat, ...chat } }
+      return saved
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
+    await user.click(dialog.getByRole('switch', { name: 'Style Markdown while typing' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { liveMarkdown: false } })
+    await user.click(dialog.getByRole('combobox', { name: 'While the agent works' }))
+    await user.click(dialog.getByRole('option', { name: 'Steer the running turn' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { followUp: 'steer' } })
+    await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
+    await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { sendKey: 'mod-enter' } })
+    await user.click(dialog.getByRole('button', { name: 'Done' }))
+
+    await user.type(screen.getByLabelText('Message'), '# One{Enter}Two')
+    expect(document.querySelector('.chat-markdown--heading')).toBeNull()
+    expect(window.carbonide.chat.send).not.toHaveBeenCalled()
+    await user.keyboard('{Control>}{Enter}{/Control}')
+    expect(window.carbonide.chat.send).toHaveBeenCalledWith(expect.objectContaining({ prompt: '# One\nTwo' }))
+  })
+
+  it("adds a comment on a changed file of the chat's own run to the message", async () => {
+    stubApi()
+    const { api: chat, listeners } = stubChatApi()
+    window.carbonide.chat = chat
+    window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          projectRoot: '/tmp/mini-next',
+          canonicalRoot: '/tmp/mini-next',
+          cwd: '/runs/1',
+          status: 'stopped',
+          warning: null,
+          settled: null,
+          backups: [],
+          changed: ['a.ts'],
+          changes: [{ path: 'a.ts', kind: 'edited' }]
+        }
+      ]
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+    expect(screen.queryByRole('button', { name: 'Comment on a.ts' })).not.toBeInTheDocument()
+    const chatId = chat.send.mock.lastCall?.[0].chatId ?? ''
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          chatId,
+          event: { type: 'session.started', sessionId: 's', provider: 'claude', cwd: '/runs/1' }
+        })
+        listener({ chatId, event: { type: 'session.ended', sessionId: 's', reason: 'completed' } })
+      }
+    })
+    await user.click(await screen.findByRole('button', { name: 'Comment on a.ts' }))
+    await user.type(screen.getByLabelText('Comment on a.ts'), 'Rename this{Enter}')
+    await user.type(screen.getByLabelText('Message'), 'Fix it{Enter}')
+    expect(chat.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ prompt: 'Fix it', context: 'Review comment on your change to a.ts: Rename this' })
     )
   })
 

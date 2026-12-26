@@ -1,0 +1,633 @@
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactElement
+} from 'react'
+import {
+  LARGE_PASTE_BYTES,
+  MESSAGE_LIMIT,
+  attachmentsProblem,
+  fileProblem,
+  mediaKind,
+  type ChatFile,
+  type FilesApi,
+  type FilesResult
+} from '../../shared/chat'
+import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
+import type { Chat, FollowUp } from './chat'
+import { ChatQueue } from './ChatQueue'
+import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
+import {
+  EMPTY_DRAFT,
+  draftModel,
+  draftProblem,
+  isEmptyDraft,
+  modelChip,
+  readStash,
+  threadChip,
+  toMessage,
+  withChip,
+  writeStash,
+  type Draft,
+  type StashedDraft
+} from './draft'
+import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
+import { Button, IconButton } from './ui'
+import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
+
+/** A single full path. A network path is left out, because only looking at it can send a login to that server. */
+const ONE_PATH = /^(?:~?\/(?!\/)|[A-Za-z]:[\\/])[^\n]*$/
+
+export type ComposerProps = {
+  chat: Chat
+  enabled: boolean
+  files?: FilesApi
+  settings?: ChatSettings
+  onPreview?: (path: string) => void
+}
+
+export function Composer({
+  chat,
+  enabled,
+  files: filesApi,
+  settings = DEFAULT_CHAT_SETTINGS,
+  onPreview
+}: ComposerProps): ReactElement {
+  const { state, root, incoming, takeIncoming, loadCatalog, loadAgents } = chat
+  const { status, suggestion } = state
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
+  const [caret, setCaret] = useState(0)
+  const [problem, setProblem] = useState<string | null>(null)
+  /** Files that are still being read. A message sent now would leave them out. */
+  const [reading, setReading] = useState(0)
+  const [recalled, setRecalled] = useState<{ index: number; original: Draft } | null>(null)
+  const [stash, setStash] = useState<StashedDraft[]>([])
+  const [stashOpen, setStashOpen] = useState(false)
+  const [activeOption, setActiveOption] = useState(0)
+  /** Where the picker was closed with Escape, so it stays closed for that word. */
+  const [dismissed, setDismissed] = useState<number | null>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  /** Where the caret goes after a change that was not typed. */
+  const nextCaret = useRef<number | null>(null)
+  const latest = useRef(draft)
+  latest.current = draft
+  const inputId = useId()
+  const menuId = useId()
+
+  useEffect(() => {
+    setStash(readStash(root))
+    setStashOpen(false)
+    // Chips name files and conversations of the project that was open.
+    setDraft((current) => (current.chips.length > 0 ? { ...current, chips: [] } : current))
+  }, [root])
+
+  useEffect(() => {
+    if (incoming.length > 0) {
+      setDraft((current) => incoming.reduce(withChip, current))
+      takeIncoming()
+      input.current?.focus()
+    }
+  }, [incoming, takeIncoming])
+
+  useLayoutEffect(() => {
+    if (nextCaret.current !== null) {
+      input.current?.setSelectionRange(nextCaret.current, nextCaret.current)
+      setCaret(nextCaret.current)
+      nextCaret.current = null
+    }
+  }, [draft])
+
+  const found = enabled ? triggerAt(draft.text, caret) : null
+  const trigger = found && found.start !== dismissed ? found : null
+  const kind = trigger?.kind ?? null
+  const query = trigger?.query
+  const { threads, agents, catalog } = chat
+  const options = useMemo(
+    () => menuOptions(kind === null ? null : { kind, query: query ?? '', start: 0 }, { state, root, threads, agents, catalog }),
+    [agents, catalog, kind, query, root, state, threads]
+  )
+  const active = options[Math.min(activeOption, options.length - 1)]
+  useEffect(() => setActiveOption(0), [kind, query])
+  useEffect(() => {
+    if (found === null) {
+      setDismissed(null)
+    }
+  }, [found === null])
+
+  const needsAgents = kind === '@' && agents === null
+  useEffect(() => {
+    if (kind === '@' || kind === '$') {
+      loadCatalog()
+    }
+  }, [kind, loadCatalog])
+  useEffect(() => {
+    if (needsAgents) {
+      loadAgents()
+    }
+  }, [loadAgents, needsAgents])
+
+  const replaceDraft = (next: Draft): void => {
+    nextCaret.current = next.text.length
+    setDraft(next)
+    setProblem(null)
+  }
+
+  const insertText = (text: string): void => {
+    const start = input.current?.selectionStart ?? latest.current.text.length
+    const end = input.current?.selectionEnd ?? start
+    nextCaret.current = start + text.length
+    setRecalled(null)
+    setDraft((current) => ({ ...current, text: current.text.slice(0, start) + text + current.text.slice(end) }))
+  }
+
+  const addFiles = (result: FilesResult): void => {
+    const { files } = latest.current
+    const accepted: ChatFile[] = []
+    const problems = [...result.errors]
+    for (const file of result.files) {
+      if ([...files, ...accepted].some((other) => other.path === file.path)) {
+        continue
+      }
+      const refused = attachmentsProblem([...files, ...accepted, file])
+      if (refused) {
+        problems.push(refused)
+      } else {
+        accepted.push(file)
+      }
+    }
+    setProblem(problems.length > 0 ? [...new Set(problems)].join(' ') : null)
+    if (accepted.length > 0) {
+      latest.current = { ...latest.current, files: [...files, ...accepted] }
+      setDraft((current) => ({ ...current, files: [...current.files, ...accepted] }))
+    }
+  }
+
+  const reads = async (work: () => Promise<void>): Promise<void> => {
+    setReading((count) => count + 1)
+    try {
+      await work()
+    } catch {
+      setProblem('The files could not be read.')
+    } finally {
+      setReading((count) => count - 1)
+    }
+  }
+
+  const attach = (dropped: File[]): void => {
+    if (!filesApi) {
+      return
+    }
+    void reads(async () => {
+      const onDisk = dropped.map(filesApi.pathFor).filter(Boolean)
+      const results = onDisk.length > 0 ? [await filesApi.describe(onDisk)] : []
+      for (const file of dropped.filter((entry) => !filesApi.pathFor(entry))) {
+        const name = file.name || 'pasted-file'
+        const refused = fileProblem({ kind: mediaKind(name) ?? 'file', name, size: file.size })
+        results.push(
+          refused
+            ? { files: [], errors: [refused] }
+            : await filesApi.save(name, new Uint8Array(await file.arrayBuffer()))
+        )
+      }
+      addFiles({ files: results.flatMap((result) => result.files), errors: results.flatMap((result) => result.errors) })
+    })
+  }
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (!filesApi) {
+      return
+    }
+    const pasted = [...event.clipboardData.files]
+    const text = event.clipboardData.getData('text/plain')
+    // A spreadsheet copies its cells as text and also as a picture. The text is what the user means.
+    if (pasted.length > 0 && (!text || pasted.some((file) => filesApi.pathFor(file)))) {
+      event.preventDefault()
+      attach(pasted)
+      return
+    }
+    const { selectionStart, selectionEnd, value } = event.currentTarget
+    const bytes = new TextEncoder().encode(text)
+    if (
+      bytes.byteLength >= LARGE_PASTE_BYTES ||
+      value.length - (selectionEnd - selectionStart) + text.length > MESSAGE_LIMIT
+    ) {
+      event.preventDefault()
+      void reads(async () => addFiles(await filesApi.save('pasted-text.txt', bytes)))
+      return
+    }
+    const path = text.trim()
+    if (ONE_PATH.test(path)) {
+      event.preventDefault()
+      void reads(async () => {
+        const result = await filesApi.describe([path]).catch((): FilesResult => ({ files: [], errors: [] }))
+        const folder = result.files.filter((file) => file.kind === 'folder')
+        if (folder.length > 0) {
+          addFiles({ files: folder, errors: [] })
+        } else {
+          insertText(text)
+        }
+      })
+    }
+  }
+
+  const pasteInline = (): void => {
+    navigator.clipboard.readText().then(insertText, () => setProblem('The clipboard could not be read.'))
+  }
+
+  const pick = (what: 'files' | 'folder'): void => {
+    if (filesApi) {
+      void reads(async () => addFiles(await filesApi.pick(what)))
+    }
+  }
+
+  const runCommand = (typed: string): boolean => {
+    const command = typedCommand(typed)
+    if (!command) {
+      return false
+    }
+    const { name, text } = command
+    let next: Draft = { ...latest.current, text: '' }
+    if (name === 'compact') {
+      chat.compact()
+    } else if (name === 'context') {
+      chat.note(describeContext(chat))
+    } else if (name === 'usage-limits') {
+      chat.note(describeUsage(state))
+    } else if (name === 'goal') {
+      const { goal } = state
+      if (text === 'clear') {
+        chat.setGoal(null)
+      } else if (goal && (text === 'pause' || text === 'resume')) {
+        chat.setGoal(goal.objective, text === 'pause')
+      } else if (text && text !== 'pause' && text !== 'resume') {
+        chat.setGoal(text)
+      } else {
+        chat.note(goal ? `Goal: ${goal.objective}` : 'There is no goal. Write one after /goal.')
+      }
+    } else if (status !== 'idle') {
+      chat.note('Wait for the current turn to finish, or stop it first.')
+    } else {
+      const thread = chat.clear()
+      if (name === 'fork' && thread) {
+        next = withChip(next, threadChip(thread))
+        next = state.model ? withChip(next, modelChip(state.model)) : next
+      }
+    }
+    replaceDraft(next)
+    return true
+  }
+
+  const limitProblem = useMemo(() => draftProblem(draft), [draft])
+  const empty = isEmptyDraft(draft)
+  const ready = enabled && !empty && reading === 0 && limitProblem === null
+
+  const send = (followUp: FollowUp): void => {
+    if (!ready || runCommand(draft.text)) {
+      return
+    }
+    chat.submit(draft, followUp)
+    setRecalled(null)
+    replaceDraft(EMPTY_DRAFT)
+  }
+
+  const choose = (option: MenuOption): void => {
+    if (option.type === 'command') {
+      runCommand(`/${option.command}`)
+      return
+    }
+    const { text } = draft
+    const start = trigger?.start ?? caret
+    const inserted = option.type === 'insert' ? option.text : ''
+    const next = { ...draft, text: text.slice(0, start) + inserted + text.slice(caret) }
+    replaceDraft(option.type === 'chip' ? withChip(next, option.chip) : next)
+    nextCaret.current = start + inserted.length
+    input.current?.focus()
+  }
+
+  /** Goes to an earlier or later prompt. Going past the newest one brings the unsent draft back. */
+  const recall = (step: -1 | 1): boolean => {
+    const history = chat.history()
+    const index = (recalled?.index ?? history.length) + step
+    const original = recalled?.original ?? draft
+    if (step === 1 && !recalled) {
+      return false
+    }
+    const earlier = history[index]
+    if (!earlier && index !== history.length) {
+      return recalled !== null
+    }
+    setRecalled(earlier ? { index, original } : null)
+    replaceDraft(earlier ?? original)
+    return true
+  }
+
+  const saveStash = (next: StashedDraft[]): boolean => {
+    if (!root || !writeStash(root, next)) {
+      setProblem('The draft could not be stashed.')
+      return false
+    }
+    setStash(next)
+    setStashOpen((open) => open && next.length > 0)
+    return true
+  }
+
+  const stashDraft = (): void => {
+    if (saveStash([{ id: crypto.randomUUID(), draft }, ...stash])) {
+      replaceDraft(EMPTY_DRAFT)
+    }
+  }
+
+  const restore = (entry: StashedDraft): void => {
+    const others = stash.filter((other) => other.id !== entry.id)
+    // Text that is in the composer now takes the place of the restored draft.
+    if (saveStash(empty ? others : [{ id: crypto.randomUUID(), draft }, ...others])) {
+      replaceDraft(entry.draft)
+      input.current?.focus()
+    }
+  }
+
+  const opposite: FollowUp = settings.followUp === 'queue' ? 'steer' : 'queue'
+  const suggested = status === 'idle' && draft.text === '' ? suggestion : null
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.nativeEvent.isComposing) {
+      return
+    }
+    const { key, shiftKey } = event
+    const mod = event.ctrlKey || event.metaKey
+    const plain = !mod && !shiftKey && !event.altKey
+    if (active && plain) {
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        event.preventDefault()
+        const step = key === 'ArrowDown' ? 1 : -1
+        setActiveOption((Math.min(activeOption, options.length - 1) + step + options.length) % options.length)
+        return
+      }
+      if (key === 'Enter' || key === 'Tab') {
+        event.preventDefault()
+        choose(active)
+        return
+      }
+      if (key === 'Escape') {
+        event.preventDefault()
+        setDismissed(trigger?.start ?? null)
+        return
+      }
+    }
+    if (mod && shiftKey && key.toLowerCase() === 'v') {
+      event.preventDefault()
+      pasteInline()
+      return
+    }
+    if (key === 'Enter') {
+      const sendsOnEnter = settings.sendKey === 'enter'
+      if (mod && (shiftKey || sendsOnEnter)) {
+        event.preventDefault()
+        send(opposite)
+      } else if (sendsOnEnter ? !shiftKey : mod) {
+        event.preventDefault()
+        send(settings.followUp)
+      }
+      return
+    }
+    if (suggested && plain && (key === 'Tab' || key === 'ArrowRight')) {
+      event.preventDefault()
+      replaceDraft({ ...draft, text: suggested })
+      return
+    }
+    const { selectionStart, selectionEnd } = event.currentTarget
+    const atStart = selectionStart === 0 && selectionEnd === 0
+    if (plain && ((key === 'ArrowUp' && (atStart || recalled)) || (key === 'ArrowDown' && recalled))) {
+      if (recall(key === 'ArrowUp' ? -1 : 1)) {
+        event.preventDefault()
+      }
+    }
+  }
+
+  const styled = settings.liveMarkdown && draft.text.length <= LIVE_MARKDOWN_LIMIT
+  const parts = useMemo(() => (styled ? markdownParts(draft.text) : []), [draft.text, styled])
+  const steers =
+    settings.followUp === 'steer' &&
+    status === 'running' &&
+    state.agent?.capabilities.steer === true &&
+    !draftModel(draft)
+  const shownProblem = problem ?? limitProblem
+  const placeholder = !enabled ? 'Open a project to chat' : (suggested ?? 'Ask anything')
+
+  return (
+    <>
+      <ChatQueue chat={chat} />
+      <form
+        className="chat-composer"
+        aria-label="Composer"
+        onSubmit={(event) => {
+          event.preventDefault()
+          send(settings.followUp)
+        }}
+        onDragOver={(event: DragEvent) => {
+          if (enabled && event.dataTransfer.types.includes('Files')) {
+            event.preventDefault()
+          }
+        }}
+        onDrop={(event: DragEvent) => {
+          if (event.dataTransfer.files.length > 0) {
+            event.preventDefault()
+            if (enabled) {
+              attach([...event.dataTransfer.files])
+            }
+          }
+        }}
+      >
+        {stashOpen ? (
+          <ul className="chat-composer__stash" aria-label="Stashed drafts">
+            {stash.map((entry) => (
+              <li key={entry.id} className="chat-composer__stashed">
+                <span className="chat-queue__text">{toMessage(entry.draft).prompt}</span>
+                <Button size="small" kind="ghost" onClick={() => restore(entry)}>
+                  Restore
+                </Button>
+                <Button
+                  size="small"
+                  kind="ghost"
+                  onClick={() => saveStash(stash.filter((other) => other.id !== entry.id))}
+                >
+                  Delete
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {draft.files.length + draft.chips.length > 0 ? (
+          <ul className="chat-composer__chips" aria-label="Attached">
+            {draft.files.map((file) => (
+              <li key={file.path} className="chat-chip">
+                {file.kind === 'folder' ? <FolderIcon size={12} /> : <FileIcon size={12} />}
+                {file.kind === 'folder' || !onPreview ? (
+                  <span className="chat-chip__label" title={file.path}>
+                    {file.name}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="chat-chip__label chat-link"
+                    title={file.path}
+                    onClick={() => onPreview(file.path)}
+                  >
+                    {file.name}
+                  </button>
+                )}
+                <IconButton
+                  label={`Remove ${file.name}`}
+                  onClick={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      files: current.files.filter((other) => other.path !== file.path)
+                    }))
+                  }
+                >
+                  <XCircleIcon size={12} />
+                </IconButton>
+              </li>
+            ))}
+            {draft.chips.map((chip) => (
+              <li key={chip.id} className="chat-chip">
+                <span className="chat-chip__label" title={chip.text}>
+                  {chip.label}
+                </span>
+                <IconButton
+                  label={`Remove ${chip.label}`}
+                  onClick={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      chips: current.chips.filter((other) => other.id !== chip.id)
+                    }))
+                  }
+                >
+                  <XCircleIcon size={12} />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className="chat-composer__field">
+          {options.length > 0 ? (
+            <ul id={menuId} className="chat-composer__menu" role="listbox" aria-label="Suggestions">
+              {options.map((option, index) => (
+                <li
+                  key={option.key}
+                  id={`${menuId}-${index}`}
+                  ref={option === active ? (element) => element?.scrollIntoView?.({ block: 'nearest' }) : undefined}
+                  role="option"
+                  aria-selected={option === active}
+                  className="chat-composer__option"
+                  // Keeps the caret in the message.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => choose(option)}
+                >
+                  <span className="chat-composer__option-label">{option.label}</span>
+                  <span className="chat-composer__option-detail">{option.detail}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <label className="chat-composer__label" htmlFor={inputId}>
+            Message
+          </label>
+          <div className={`chat-composer__text${styled ? ' chat-composer__text--styled' : ''}`}>
+            {styled ? (
+              <div ref={backdrop} className="chat-composer__backdrop" aria-hidden="true">
+                {parts.map((part, index) => (
+                  <span key={index} className={`chat-markdown chat-markdown--${part.kind}`}>
+                    {part.text}
+                  </span>
+                ))}
+                {'\n'}
+              </div>
+            ) : null}
+            <textarea
+              ref={input}
+              id={inputId}
+              className="chat-composer__input"
+              rows={2}
+              placeholder={placeholder}
+              disabled={!enabled}
+              value={draft.text}
+              aria-autocomplete="list"
+              aria-controls={options.length > 0 ? menuId : undefined}
+              aria-activedescendant={active ? `${menuId}-${options.indexOf(active)}` : undefined}
+              onChange={(event) => {
+                const { value, selectionStart } = event.target
+                setRecalled(null)
+                setProblem(null)
+                setCaret(selectionStart)
+                setDraft((current) => ({ ...current, text: value }))
+              }}
+              onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+              onScroll={(event) => {
+                if (backdrop.current) {
+                  backdrop.current.scrollTop = event.currentTarget.scrollTop
+                }
+              }}
+              onPaste={onPaste}
+              onKeyDown={onKeyDown}
+            />
+          </div>
+        </div>
+        {suggested ? <p className="chat-composer__hint">Press Tab to use the suggestion.</p> : null}
+        {shownProblem ? (
+          <p className="chat-composer__problem" role="alert">
+            {shownProblem}
+          </p>
+        ) : null}
+        <div className="chat-composer__bar">
+          <IconButton label="Attach files" disabled={!enabled || !filesApi} onClick={() => pick('files')}>
+            <PlusIcon size={16} />
+          </IconButton>
+          <IconButton label="Attach folder" disabled={!enabled || !filesApi} onClick={() => pick('folder')}>
+            <FolderIcon size={16} />
+          </IconButton>
+          {enabled && !empty ? (
+            <Button size="small" kind="ghost" disabled={reading > 0} onClick={stashDraft}>
+              Stash
+            </Button>
+          ) : null}
+          {stash.length > 0 ? (
+            <Button
+              size="small"
+              kind="ghost"
+              aria-expanded={stashOpen}
+              onClick={() => setStashOpen((open) => !open)}
+            >
+              Stashed ({stash.length})
+            </Button>
+          ) : null}
+          <span className="chat-composer__space" />
+          {status === 'idle' ? (
+            <Button type="submit" size="small" disabled={!ready}>
+              Send
+            </Button>
+          ) : (
+            <>
+              {empty ? null : (
+                <Button type="submit" size="small" disabled={!ready}>
+                  {steers ? 'Steer' : 'Queue'}
+                </Button>
+              )}
+              <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>
+                {status === 'stopping' ? 'Stopping' : 'Stop turn'}
+              </Button>
+            </>
+          )}
+        </div>
+      </form>
+    </>
+  )
+}

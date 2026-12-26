@@ -1,0 +1,65 @@
+import { mediaKind } from '../../shared/chat'
+import type { ChatItem } from './chat'
+
+export type TextPart = { text: string; path?: string }
+
+const LINK = /!?\[[^\]\n]*\]\(([^)\n]+)\)|`([^`\n]+)`|(?<=^|\s)(\/[\w@.+/-]+\.\w{1,8}(?::\d+)*)/g
+const FILE_NAME =
+  /\.(?:[cm]?[jt]sx?|json|mdx?|css|scss|html?|ya?ml|toml|txt|csv|zip|pdf|py|rb|go|rs|java|sh|sql|png|jpe?g|gif|webp|svg|avif|mp4|webm|mov)$/i
+
+/** The file that a link names, or null when it leads anywhere else. */
+function linkedPath(target: string): string | null {
+  let path = target.trim().replace(/^<|>$/g, '').replace(/\s+"[^"]*"$/, '')
+  if (/^file:\/\//i.test(path)) {
+    path = path.slice('file://'.length)
+  } else if (path.startsWith('#') || path.startsWith('//') || (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path) && !/^[^:]+:\d+/.test(path))) {
+    return null
+  }
+  path = path.replace(/#.*$/, '').replace(/(?::\d+)+$/, '')
+  try {
+    path = decodeURI(path)
+  } catch {
+    // A percent sign can be part of the name.
+  }
+  return path || null
+}
+
+/** Finds the files that a message names. The parts joined together are always exactly the message. */
+export function textParts(text: string): TextPart[] {
+  const parts: TextPart[] = []
+  let end = 0
+  for (const match of text.matchAll(LINK)) {
+    const [whole, target, code, bare] = match
+    const named = code && !/\s/.test(code) && FILE_NAME.test(code.replace(/(?::\d+)+$/, '')) ? code : bare
+    const path = target ? linkedPath(target) : named ? linkedPath(named) : null
+    if (!path) {
+      continue
+    }
+    if (match.index > end) {
+      parts.push({ text: text.slice(end, match.index) })
+    }
+    parts.push({ text: whole, path })
+    end = match.index + whole.length
+  }
+  return end < text.length ? [...parts, { text: text.slice(end) }] : parts
+}
+
+/** The images and videos on this computer that a reply shows with Markdown. */
+export function shownMedia(text: string): string[] {
+  const paths = textParts(text).flatMap((part) => (part.path && part.text.startsWith('![') ? [part.path] : []))
+  return [...new Set(paths)].filter((path) => mediaKind(path) !== null)
+}
+
+export type FindMatch = { item: number; start: number; length: number }
+
+export function findMatches(items: ChatItem[], query: string): FindMatch[] {
+  if (!query) {
+    return []
+  }
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  return items.flatMap(({ kind, text }, item) =>
+    kind === 'media'
+      ? []
+      : [...text.matchAll(pattern)].map((match) => ({ item, start: match.index, length: match[0].length }))
+  )
+}

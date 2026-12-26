@@ -1,0 +1,667 @@
+import { useState } from 'react'
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES, type AdapterCapabilities, type AdapterEvent } from '../../shared/adapters'
+import { LARGE_PASTE_BYTES, MAX_ATTACHMENTS, MESSAGE_LIMIT, type ChatApi, type FilesApi } from '../../shared/chat'
+import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
+import { useChat } from './chat'
+import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
+import { ChatTranscript } from './ChatRail'
+import { Composer } from './Composer'
+import { FilePreviewDialog } from './FilePreview'
+
+type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
+
+const ROOT = '/tmp/one'
+const BASES = [ROOT]
+
+function Rail({ api, files, settings }: { api: ChatApi; files: FilesApi; settings: ChatSettings }) {
+  const chat = useChat(api, ROOT)
+  const [preview, setPreview] = useState<string | null>(null)
+  return (
+    <>
+      <ChatTranscript chat={chat} files={files} bases={BASES} onPreview={setPreview} />
+      <Composer chat={chat} enabled files={files} settings={settings} onPreview={setPreview} />
+      <FilePreviewDialog files={files} path={preview} bases={BASES} onClose={() => setPreview(null)} />
+    </>
+  )
+}
+
+const message = (): HTMLTextAreaElement => screen.getByLabelText<HTMLTextAreaElement>('Message')
+const log = (): HTMLElement => screen.getByRole('log', { name: 'Conversation' })
+const lines = (): Array<string | null> => [...log().querySelectorAll('p')].map((line) => line.textContent)
+const queue = (): HTMLElement => screen.getByRole('region', { name: 'Queued messages' })
+const button = (name: string): HTMLElement => screen.getByRole('button', { name })
+
+function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Partial<AdapterCapabilities> } = {}) {
+  const { api, listeners } = stubChatApi()
+  const files = stubFilesApi()
+  const user = userEvent.setup()
+  render(<Rail api={api} files={files} settings={{ ...DEFAULT_CHAT_SETTINGS, ...options.settings }} />)
+  const chatId = (): string => api.send.mock.lastCall?.[0].chatId ?? ''
+  const emit = (event: Unsent): void =>
+    act(() => {
+      for (const listener of listeners) {
+        listener({ chatId: chatId(), event: { ...event, sessionId: 's' } as AdapterEvent })
+      }
+    })
+  return {
+    api,
+    files,
+    user,
+    emit,
+    end: (reason: 'completed' | 'cancelled' = 'completed') => emit({ type: 'session.ended', reason }),
+    /** Starts a turn and says which agent answers. */
+    begin: async (text = 'Work') => {
+      await user.type(message(), `${text}{Enter}`)
+      act(() => {
+        for (const listener of listeners) {
+          listener({
+            chatId: chatId(),
+            event: {
+              type: 'chat.agent',
+              provider: 'claude',
+              label: 'Claude',
+              capabilities: { ...EMPTY_CAPABILITIES, steer: true, ...options.capabilities }
+            }
+          })
+        }
+      })
+    }
+  }
+}
+
+function paste(data: { text?: string; files?: File[] }): void {
+  fireEvent.paste(message(), { clipboardData: { getData: () => data.text ?? '', files: data.files ?? [] } })
+}
+
+const attached = async (name: string): Promise<HTMLElement> =>
+  within(await screen.findByRole('list', { name: 'Attached' })).findByText(name)
+
+beforeEach(() => {
+  localStorage.clear()
+  URL.createObjectURL = vi.fn(() => 'blob:test')
+  URL.revokeObjectURL = vi.fn()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('attachments', () => {
+  it('sends a prompt with an image and a file', async () => {
+    const { api, files, user } = setup()
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/shot.png'), fileOf('/tmp/notes.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('shot.png')
+    await user.type(message(), 'Compare these{Enter}')
+    expect(api.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: 'Compare these',
+        attachments: [
+          { kind: 'image', path: '/tmp/shot.png' },
+          { kind: 'file', path: '/tmp/notes.txt' }
+        ]
+      })
+    )
+    expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+    expect(within(log()).getByText('shot.png')).toBeInTheDocument()
+  })
+
+  it('attaches a folder, removes an attachment, and sends attachments without text', async () => {
+    const { api, files, user } = setup()
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/designs/')], errors: [] })
+    await user.click(button('Attach folder'))
+    await attached('designs')
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('a.txt')
+    await user.click(button('Remove a.txt'))
+    await user.click(button('Send'))
+    expect(api.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: 'Look at what I attached.',
+        attachments: [{ kind: 'folder', path: '/tmp/designs' }]
+      })
+    )
+  })
+
+  it('attaches pasted and dropped files, by their path when they have one', async () => {
+    const { files } = setup()
+    const image = new File([new Uint8Array([1, 2])], 'image.png', { type: 'image/png' })
+    // jsdom has no `arrayBuffer` on a file.
+    image.arrayBuffer = async () => new Uint8Array([1, 2]).buffer
+    paste({ files: [image] })
+    await attached('image.png')
+    expect(files.save).toHaveBeenCalledWith('image.png', new Uint8Array([1, 2]))
+
+    files.pathFor.mockReturnValue('/home/me/clip.mp4')
+    const form = screen.getByRole('form', { name: 'Composer' })
+    const drop = createEvent.drop(form, { dataTransfer: { files: [new File(['x'], 'clip.mp4')], types: ['Files'] } })
+    fireEvent(form, drop)
+    expect(drop.defaultPrevented).toBe(true)
+    await attached('clip.mp4')
+    expect(files.describe).toHaveBeenCalledWith(['/home/me/clip.mp4'])
+    expect(files.save).toHaveBeenCalledOnce()
+  })
+
+  it('leaves a short paste to the text field', () => {
+    setup()
+    const input = message()
+    const event = createEvent.paste(input, { clipboardData: { getData: () => 'short text', files: [] } })
+    fireEvent(input, event)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('turns a large paste into a text attachment, and a smaller one that would pass the message limit too', async () => {
+    const { files } = setup()
+    paste({ text: 'é'.repeat(LARGE_PASTE_BYTES / 2) })
+    await attached('pasted-text.txt')
+    expect(files.save.mock.calls[0]?.[1].byteLength).toBe(LARGE_PASTE_BYTES)
+    expect(message()).toHaveValue('')
+
+    fireEvent.change(message(), { target: { value: 'x'.repeat(MESSAGE_LIMIT - 10) } })
+    paste({ text: 'more than ten characters' })
+    await waitFor(() => expect(files.save).toHaveBeenCalledTimes(2))
+    expect(message().value).toHaveLength(MESSAGE_LIMIT - 10)
+  })
+
+  it('pastes inline with the shortcut, and refuses to send a message over the limit', async () => {
+    const { api, files, user } = setup()
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue('x'.repeat(MESSAGE_LIMIT + 1))
+    await user.click(message())
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    await waitFor(() => expect(message().value).toHaveLength(MESSAGE_LIMIT + 1))
+    expect(files.save).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('The limit is 120,000')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(api.send).not.toHaveBeenCalled()
+  })
+
+  it('attaches a pasted folder path, and pastes any other path as text', async () => {
+    const { files } = setup()
+    paste({ text: '/tmp/designs' })
+    await attached('designs')
+    expect(message()).toHaveValue('')
+    paste({ text: '/tmp/a.txt' })
+    await waitFor(() => expect(message()).toHaveValue('/tmp/a.txt'))
+    // Looking at a network path can send a login to that server.
+    paste({ text: '//server/share' })
+    expect(files.describe).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses files that are too large or too many, and says why', async () => {
+    const { files, user } = setup()
+    const many = Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) => fileOf(`/tmp/${index}.txt`))
+    files.pick.mockResolvedValueOnce({ files: many, errors: ['big.png is too large.'] })
+    await user.click(button('Attach files'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('big.png is too large.')
+    expect(screen.getByRole('alert')).toHaveTextContent('up to 100 attachments')
+    expect(within(screen.getByRole('list', { name: 'Attached' })).getAllByRole('listitem')).toHaveLength(MAX_ATTACHMENTS)
+  })
+})
+
+describe('sending and Markdown', () => {
+  it('sends on Enter, adds a line on Shift+Enter, and keeps the typed Markdown', async () => {
+    const { api, user } = setup()
+    await user.type(message(), '# Plan{Shift>}{Enter}{/Shift}- **one**{Enter}')
+    expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ prompt: '# Plan\n- **one**' }))
+  })
+
+  it('sends on mod+Enter when the setting says so', async () => {
+    const { api, user } = setup({ settings: { sendKey: 'mod-enter' } })
+    await user.type(message(), 'One{Enter}Two')
+    expect(api.send).not.toHaveBeenCalled()
+    await user.type(message(), '{Control>}{Enter}{/Control}')
+    expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'One\nTwo' }))
+  })
+
+  it.each([true, false])('styles Markdown while typing only when it is on (%s)', async (liveMarkdown) => {
+    const { user } = setup({ settings: { liveMarkdown } })
+    await user.type(message(), '# Title')
+    expect(document.querySelectorAll('.chat-markdown--heading')).toHaveLength(liveMarkdown ? 1 : 0)
+    expect(message()).toHaveValue('# Title')
+  })
+
+  it('shows no voice controls', async () => {
+    const { begin, emit } = setup()
+    await begin()
+    emit({ type: 'text', text: 'Done.' })
+    const names = screen.getAllByRole('button').map((control) => control.getAttribute('aria-label') ?? control.textContent)
+    expect(names.filter((name) => /mic|voice|dictat|record|speak|read aloud|listen/i.test(name ?? ''))).toEqual([])
+  })
+})
+
+describe('follow-ups', () => {
+  it('queues by default and sends when the turn ends', async () => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    await user.type(message(), 'Next{Enter}')
+    await user.type(message(), 'Last{Enter}')
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(queue()).toHaveTextContent('Next')
+    end()
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Next' }))
+    expect(queue()).toHaveTextContent('Last')
+    expect(queue()).not.toHaveTextContent('Next')
+    end()
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Last' }))
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+  })
+
+  it('steers with the opposite shortcut when queueing is the default', async () => {
+    const { api, user, begin } = setup()
+    await begin()
+    await user.type(message(), 'Use tabs{Control>}{Enter}{/Control}')
+    expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Use tabs' }))
+    expect(lines()).toEqual(['Work', 'Use tabs'])
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+  })
+
+  it('steers by default when the setting says so, and the opposite shortcut queues', async () => {
+    const { api, user, begin } = setup({ settings: { followUp: 'steer' } })
+    await begin()
+    await user.type(message(), 'Use tabs')
+    await user.click(button('Steer'))
+    expect(api.steer).toHaveBeenCalledOnce()
+    await user.type(message(), 'Then test{Control>}{Enter}{/Control}')
+    expect(api.steer).toHaveBeenCalledOnce()
+    expect(queue()).toHaveTextContent('Then test')
+  })
+
+  it('has an opposite shortcut when mod+Enter sends', async () => {
+    const { api, user, begin } = setup()
+    await begin()
+    await user.type(message(), 'Use tabs{Control>}{Shift>}{Enter}{/Shift}{/Control}')
+    expect(api.steer).toHaveBeenCalledOnce()
+  })
+
+  it('queues when the agent cannot be steered, and keeps a message that it refused', async () => {
+    const { api, user, begin } = setup({ settings: { followUp: 'steer' }, capabilities: { steer: false } })
+    await begin()
+    await user.type(message(), 'Use tabs{Enter}')
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(queue()).toHaveTextContent('Use tabs')
+  })
+
+  it('puts a refused steer first in the queue', async () => {
+    const { api, user, begin } = setup()
+    api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+    await begin()
+    await user.type(message(), 'Later{Enter}')
+    await user.type(message(), 'Use tabs{Control>}{Enter}{/Control}')
+    await waitFor(() => expect(within(queue()).getAllByRole('listitem')).toHaveLength(2))
+    expect(within(queue()).getAllByRole('listitem')[0]).toHaveTextContent('Use tabs')
+    expect(lines()).toEqual(['Work', 'The agent is busy. The message was queued.'])
+  })
+
+  it('edits and removes queued messages, and does not send one that is being edited', async () => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    await user.type(message(), 'Frist{Enter}')
+    await user.type(message(), 'Second{Enter}')
+    await user.click(within(queue()).getAllByRole('button', { name: 'Remove' })[1] as HTMLElement)
+    expect(queue()).not.toHaveTextContent('Second')
+    await user.click(within(queue()).getByRole('button', { name: 'Edit' }))
+    end()
+    expect(api.send).toHaveBeenCalledOnce()
+    const editor = screen.getByLabelText('Edit queued message')
+    await user.clear(editor)
+    expect(button('Save')).toBeDisabled()
+    await user.type(editor, 'First')
+    await user.click(button('Save'))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' }))
+  })
+
+  it('pauses the queue after Stop until Resume', async () => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    await user.type(message(), 'Next{Enter}')
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(queue()).toHaveTextContent('The queue is paused.')
+
+    // A new message goes ahead, and the queue still waits.
+    await user.type(message(), 'Something else{Enter}')
+    end()
+    expect(api.send).toHaveBeenCalledTimes(2)
+    await user.click(button('Resume'))
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Next' }))
+  })
+
+  it('pauses after a failed turn', async () => {
+    const { api, user, begin, emit } = setup()
+    await begin()
+    await user.type(message(), 'Next{Enter}')
+    emit({ type: 'session.ended', reason: 'error', error: 'Overloaded' })
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(button('Resume')).toBeInTheDocument()
+  })
+
+  it('sends a queued message now by steering, or by stopping the turn', async () => {
+    const steered = setup()
+    await steered.begin()
+    await steered.user.type(message(), 'Now{Enter}')
+    await steered.user.click(button('Send now'))
+    expect(steered.api.steer).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Now' }))
+    expect(steered.api.stop).not.toHaveBeenCalled()
+  })
+
+  it('stops the turn for a message that is sent now when the agent cannot be steered', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    await begin()
+    await user.type(message(), 'Later{Enter}')
+    await user.type(message(), 'Now{Enter}')
+    await user.click(within(queue()).getAllByRole('button', { name: 'Send now' })[1] as HTMLElement)
+    expect(api.stop).toHaveBeenCalledOnce()
+    end('cancelled')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Now' }))
+    end()
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Later' }))
+  })
+})
+
+describe('quotes, history, stash, and suggestions', () => {
+  it('quotes a selected part of a reply and a whole plan', async () => {
+    const { api, user, begin, emit, end } = setup()
+    await begin()
+    emit({ type: 'text', text: 'Use a map here.' })
+    emit({ type: 'plan', explanation: '1. Edit a.ts', steps: [] })
+    end()
+    const text = screen.getByText('Use a map here.').firstChild as Text
+    const range = document.createRange()
+    range.setStart(text, 6)
+    range.setEnd(text, 9)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Quote' })[0] as HTMLElement)
+    await user.type(screen.getByLabelText('Comment (optional)'), 'Why?{Enter}')
+    await user.click(screen.getAllByRole('button', { name: 'Quote' })[1] as HTMLElement)
+    await user.click(button('Add quote'))
+    await user.type(message(), 'Explain{Enter}')
+    expect(api.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prompt: 'Explain',
+        context:
+          'About this part of your reply:\n> map\nMy comment: Why?\n\nAbout this part of your plan:\n> 1. Edit a.ts'
+      })
+    )
+  })
+
+  it('recalls earlier prompts and comes back to the draft', async () => {
+    const { user, begin, end } = setup()
+    await begin('First')
+    end()
+    await user.type(message(), 'Second{Enter}')
+    end()
+    await user.type(message(), 'Draft')
+    message().setSelectionRange(0, 0)
+    await user.keyboard('{ArrowUp}')
+    expect(message()).toHaveValue('Second')
+    await user.keyboard('{ArrowUp}{ArrowUp}')
+    expect(message()).toHaveValue('First')
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    expect(message()).toHaveValue('Draft')
+  })
+
+  it('stashes a draft with its attachments and restores it', async () => {
+    const { api, files, user } = setup()
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('a.txt')
+    await user.type(message(), 'For later')
+    await user.click(button('Stash'))
+    expect(message()).toHaveValue('')
+    expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+
+    await user.type(message(), 'Now')
+    await user.click(button('Stashed (1)'))
+    await user.click(button('Restore'))
+    expect(message()).toHaveValue('For later')
+    // The draft that was there took its place.
+    expect(within(screen.getByRole('list', { name: 'Stashed drafts' })).getByText('Now')).toBeInTheDocument()
+    await user.click(button('Send'))
+    expect(api.send).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: 'For later', attachments: [{ kind: 'file', path: '/tmp/a.txt' }] })
+    )
+  })
+
+  it.each(['{Tab}', '{ArrowRight}'])('accepts the suggested prompt with %s', async (key) => {
+    const { user, begin, emit, end } = setup()
+    await begin()
+    emit({ type: 'suggestion', text: 'Run the tests' })
+    end()
+    expect(message()).toHaveAttribute('placeholder', 'Run the tests')
+    await user.click(message())
+    await user.keyboard(key)
+    expect(message()).toHaveValue('Run the tests')
+  })
+})
+
+describe('pickers', () => {
+  const SKILLS = ['initialize', 'update'].map((name) => ({
+    name,
+    description: `The ${name} skill`,
+    path: `.carbon/skills/${name}/SKILL.md`
+  }))
+
+  it.each([
+    ['$init', 'initialize'],
+    [':up', 'update']
+  ])('inserts a brief skill for %s', async (typed, name) => {
+    const { api, user } = setup()
+    api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
+    await user.type(message(), typed)
+    await user.click(await screen.findByRole('option', { name: new RegExp(name) }))
+    expect(message()).toHaveValue(`$${name} `)
+    await user.type(message(), 'the briefs{Enter}')
+    expect(api.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: `$${name} the briefs`,
+        context: `Use the skill "${name}". Read .carbon/skills/${name}/SKILL.md and follow it.`
+      })
+    )
+  })
+
+  it('adds files, the project, and a model as chips', async () => {
+    const { api, user } = setup()
+    api.catalog.mockResolvedValue({ files: ['app/', 'app/page.tsx'], skills: [] })
+    api.agents.mockResolvedValue([
+      {
+        provider: 'codex',
+        available: true,
+        login: null,
+        capabilities: { ...EMPTY_CAPABILITIES, models: [{ id: 'gpt', label: 'GPT' }] }
+      }
+    ])
+    await user.type(message(), 'Read @page')
+    await screen.findByRole('option', { name: /page\.tsx/ })
+    await user.keyboard('{Enter}')
+    expect(message()).toHaveValue('Read ')
+    await user.type(message(), '@')
+    await user.click(await screen.findByRole('option', { name: /GPT/ }))
+    await user.type(message(), '@one')
+    await user.click(await screen.findByRole('option', { name: /Project/ }))
+    await user.type(message(), 'it{Enter}')
+    expect(api.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: 'Read it',
+        provider: 'codex',
+        model: 'gpt',
+        context: expect.stringMatching(/Mentioned file: app\/page\.tsx[\s\S]*Mentioned project folder: \/tmp\/one/)
+      })
+    )
+  })
+
+  it('closes with Escape and then sends the text as it is', async () => {
+    const { api, user } = setup()
+    api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
+    await user.type(message(), 'Cost $up')
+    await screen.findByRole('option')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('option')).not.toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Cost $up' }))
+  })
+})
+
+describe('commands', () => {
+  it('compacts when the agent can, and says when it cannot', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    await begin()
+    end()
+    await user.type(message(), '/comp{Enter}')
+    expect(api.control).toHaveBeenCalledWith(expect.objectContaining({ control: { type: 'compact' } }))
+    expect(message()).toHaveValue('')
+    expect(button('Stop turn')).toBeInTheDocument()
+    end()
+    expect(button('Send')).toBeInTheDocument()
+  })
+
+  it('says that the agent cannot compact', async () => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    end()
+    await user.type(message(), '/compact{Enter}')
+    expect(api.control).not.toHaveBeenCalled()
+    expect(lines().at(-1)).toBe('Claude does not support compacting.')
+  })
+
+  it('clears the chat and offers the old one as a thread', async () => {
+    const { api, user, begin, emit, end } = setup()
+    await begin('Explain pages')
+    emit({ type: 'text', text: 'They are routes.' })
+    end()
+    const first = api.send.mock.lastCall?.[0].chatId
+    await user.type(message(), '/clear{Enter}')
+    expect(lines()).toEqual([])
+    await user.type(message(), '@Explain')
+    await user.click(await screen.findByRole('option', { name: /Explain pages/ }))
+    await user.type(message(), 'Go on{Enter}')
+    const sent = api.send.mock.lastCall?.[0]
+    expect(sent?.chatId).not.toBe(first)
+    expect(sent?.context).toContain('User: Explain pages\n\nAgent: They are routes.')
+  })
+
+  it('forks the conversation into a new chat', async () => {
+    const { api, user, begin, end } = setup()
+    await begin('Explain pages')
+    end()
+    await user.type(message(), '/fork{Enter}')
+    expect(lines()).toEqual([])
+    await user.type(message(), 'Go on{Enter}')
+    expect(api.send.mock.lastCall?.[0].context).toContain('User: Explain pages')
+  })
+
+  it('starts a turn for a new goal, and pauses only a goal that the agent confirmed', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { goals: true } })
+    await begin()
+    end()
+    await user.type(message(), '/goal All tests pass{Enter}')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ goal: 'All tests pass' }))
+    await user.type(message(), '/goal pause{Enter}')
+    expect(api.control).not.toHaveBeenCalled()
+  })
+
+  it('follows the goal that the agent reports', async () => {
+    const { api, user, begin, emit, end } = setup({ capabilities: { goals: true } })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    await user.type(message(), '/goal pause{Enter}')
+    expect(api.control).toHaveBeenLastCalledWith(
+      expect.objectContaining({ control: { type: 'goal', objective: 'All tests pass', paused: true } })
+    )
+    end()
+    await user.type(message(), '/goal resume{Enter}')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ goal: 'All tests pass' }))
+    await user.type(message(), '/goal clear{Enter}')
+    expect(api.control).toHaveBeenLastCalledWith(
+      expect.objectContaining({ control: { type: 'goal', objective: null, paused: undefined } })
+    )
+    expect(lines().at(-1)).toBe('The goal was cleared.')
+  })
+
+  it('shows the context and the usage limits, and passes an unknown command to the agent', async () => {
+    const { api, user, begin, emit, end } = setup({ capabilities: { usageLimits: true } })
+    await begin()
+    emit({ type: 'session.started', provider: 'claude', cwd: '/runs/1' })
+    emit({ type: 'usage-limits', windows: [{ label: '5 hours', usedPercent: 41.6, windowMinutes: 300, resetsAt: null }] })
+    end()
+    await user.type(message(), '/context{Enter}')
+    expect(lines().at(-1)).toContain('Agent: Claude\nFolder: /runs/1')
+    await user.type(message(), '/usage{Enter}')
+    expect(lines().at(-1)).toBe('5 hours: 42% used')
+    await user.type(message(), '/review{Enter}')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: '/review' }))
+  })
+})
+
+describe('the thread', () => {
+  it('finds text in an earlier reply and in a plan, and steps through the matches', async () => {
+    const { user, begin, emit, end } = setup()
+    const scrolled: Array<string | null> = []
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.textContent)
+    }
+    await begin()
+    emit({ type: 'text', text: 'The Router is in `app/router.ts`.' })
+    emit({ type: 'plan', explanation: '1. Move the router', steps: [] })
+    emit({ type: 'text', text: 'Shall I start?' })
+    end()
+    await user.keyboard('{Control>}f{/Control}')
+    await user.type(screen.getByRole('searchbox', { name: 'Find in chat' }), 'router')
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 3')
+    expect(scrolled.at(-1)).toBe('The Router is in `app/router.ts`.')
+    await user.keyboard('{Enter}{Enter}')
+    expect(screen.getByRole('status')).toHaveTextContent('3 of 3')
+    expect(scrolled.at(-1)).toBe('1. Move the router')
+    expect(screen.getByText('1. Move the router')).toHaveAttribute('data-found')
+    await user.click(button('Next'))
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 3')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('search')).not.toBeInTheDocument()
+  })
+
+  it('shows images and videos from the agent, and opens a linked file read-only', async () => {
+    const { files, user, begin, emit } = setup()
+    const data = new Uint8Array([1])
+    files.preview.mockImplementation(async ({ path }) => ({
+      ok: true,
+      preview: path.endsWith('.md')
+        ? { kind: 'markdown', path, name: 'notes.md', outside: true, text: '# Notes\n\n- one', truncated: false }
+        : path.endsWith('.mp4')
+          ? { kind: 'video', path, name: path, outside: false, mimeType: 'video/mp4', data }
+          : { kind: 'image', path, name: path, outside: false, mimeType: 'image/png', data }
+    }))
+    await begin()
+    emit({ type: 'media', path: 'shot.png' })
+    emit({ type: 'media', path: 'clip.mp4' })
+    emit({ type: 'text', text: '![Chart](chart.png) See [notes](/other/notes.md) and [web](https://example.com).' })
+    expect(await screen.findByRole('img', { name: 'shot.png' })).toHaveAttribute('src', 'blob:test')
+    expect(await screen.findByRole('img', { name: 'chart.png' })).toBeInTheDocument()
+    expect(await screen.findByLabelText('clip.mp4')).toHaveProperty('tagName', 'VIDEO')
+    expect(screen.queryByRole('button', { name: /web/ })).not.toBeInTheDocument()
+
+    await user.click(button('[notes](/other/notes.md)'))
+    const dialog = await screen.findByRole('dialog', { name: 'notes.md' })
+    expect(dialog).toHaveTextContent('Outside the project, read-only.')
+    expect(within(dialog).getByRole('heading', { name: 'Notes' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('listitem')).toHaveTextContent('one')
+  })
+
+  it('previews an attached file before it is sent', async () => {
+    const { files, user } = setup()
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/data.csv')], errors: [] })
+    files.preview.mockResolvedValueOnce({
+      ok: true,
+      preview: { kind: 'csv', path: '/tmp/data.csv', name: 'data.csv', outside: true, text: 'a,b\n"1,5",2\n', truncated: false }
+    })
+    await user.click(button('Attach files'))
+    await user.click(await attached('data.csv'))
+    expect(await screen.findByRole('cell', { name: '1,5' })).toBeInTheDocument()
+  })
+})

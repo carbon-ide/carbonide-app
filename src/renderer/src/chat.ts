@@ -1,10 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AdapterEvent } from '../../shared/adapters'
-import type { ChatApi, ChatResult } from '../../shared/chat'
+import type { AdapterDescriptor, AdapterEvent, AdapterUsageWindow } from '../../shared/adapters'
+import type { ChatAgentEvent, ChatApi, ChatCatalog, ChatControl, ChatFile, ChatResult } from '../../shared/chat'
+import {
+  EMPTY_DRAFT,
+  draftModel,
+  toMessage,
+  toThread,
+  type ChatThread,
+  type ChosenModel,
+  type ContextChip,
+  type Draft
+} from './draft'
 
-export type ChatItem = { kind: 'user' | 'agent' | 'note' | 'error'; text: string }
+export type ChatItem = {
+  /** The text of a `media` item is the path of the image or video. */
+  kind: 'user' | 'agent' | 'plan' | 'note' | 'error' | 'media'
+  text: string
+  files?: ChatFile[]
+  chips?: ContextChip[]
+}
 
 export type ChatAsk = Extract<AdapterEvent, { type: 'permission' | 'question' }>
+
+export type QueuedMessage = { id: string; draft: Draft }
+
+export type FollowUp = 'queue' | 'steer'
 
 export type ChatState = {
   items: ChatItem[]
@@ -15,15 +35,49 @@ export type ChatState = {
   status: 'idle' | 'running' | 'stopping'
   /** The agent did something between two texts, so the next text is a new message. */
   split: boolean
+  queue: QueuedMessage[]
+  /** Queued messages wait for Resume, because the last turn did not end by itself. */
+  paused: boolean
+  /** The queued message that the user sent now. It starts as soon as the turn ends, also when the queue is paused. */
+  urgent: string | null
+  /** The queued message that is open for editing. It is not sent until that ends. */
+  editing: string | null
+  agent: Omit<ChatAgentEvent, 'type'> | null
+  model: ChosenModel | null
+  /** The folder the agent works in. */
+  cwd: string | null
+  instructions: string[]
+  usage: AdapterUsageWindow[] | null
+  goal: { objective: string; status: string | null } | null
+  suggestion: string | null
 }
 
-export const EMPTY_CHAT: ChatState = { items: [], asks: [], answering: [], status: 'idle', split: false }
-
-function withItem(state: ChatState, kind: ChatItem['kind'], text: string): ChatState {
-  return { ...state, items: [...state.items, { kind, text }], split: true }
+export const EMPTY_CHAT: ChatState = {
+  items: [],
+  asks: [],
+  answering: [],
+  status: 'idle',
+  split: false,
+  queue: [],
+  paused: false,
+  urgent: null,
+  editing: null,
+  agent: null,
+  model: null,
+  cwd: null,
+  instructions: [],
+  usage: null,
+  goal: null,
+  suggestion: null
 }
 
-export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState {
+const EMPTY_CATALOG: ChatCatalog = { files: [], skills: [] }
+
+function withItem(state: ChatState, kind: ChatItem['kind'], text: string, more?: Partial<ChatItem>): ChatState {
+  return { ...state, items: [...state.items, { kind, text, ...more }], split: true }
+}
+
+export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgentEvent): ChatState {
   if (event.type === 'text') {
     const last = state.items.at(-1)
     return !state.split && last?.kind === 'agent'
@@ -33,8 +87,12 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState
   if (event.type === 'plan') {
     // A plan with steps is a progress update that comes again and again. Without steps, it is the answer itself.
     return event.explanation && event.steps.length === 0
-      ? withItem(state, 'agent', event.explanation)
+      ? withItem(state, 'plan', event.explanation)
       : { ...state, split: true }
+  }
+  if (event.type === 'media') {
+    const last = state.items.at(-1)
+    return last?.kind === 'media' && last.text === event.path ? state : withItem(state, 'media', event.path)
   }
   if (event.type === 'warning') {
     return withItem(state, 'note', event.message)
@@ -48,8 +106,37 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState
   if (event.type === 'tool') {
     return { ...state, split: true }
   }
+  if (event.type === 'chat.agent') {
+    const { provider, label, capabilities } = event
+    return { ...state, agent: { provider, label, capabilities } }
+  }
+  if (event.type === 'session.started') {
+    return { ...state, cwd: event.cwd }
+  }
+  if (event.type === 'instructions') {
+    return { ...state, instructions: event.files }
+  }
+  if (event.type === 'usage-limits') {
+    return { ...state, usage: event.windows }
+  }
+  if (event.type === 'goal') {
+    return { ...state, goal: event.objective ? { objective: event.objective, status: event.status } : null }
+  }
+  if (event.type === 'suggestion') {
+    return { ...state, suggestion: event.text }
+  }
+  if (event.type === 'compacted') {
+    return withItem(state, 'note', 'The conversation was compacted.')
+  }
   if (event.type === 'session.ended') {
-    const ended: ChatState = { ...state, asks: [], status: 'idle', split: true }
+    const ended: ChatState = {
+      ...state,
+      asks: [],
+      status: 'idle',
+      split: true,
+      // A message that was sent now is why the turn stopped, so the rest of the queue goes on after it.
+      paused: event.reason === 'completed' || state.urgent ? state.paused : true
+    }
     if (event.reason === 'error') {
       return withItem(ended, 'error', event.error ?? 'The agent stopped with an error.')
     }
@@ -60,20 +147,69 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState
 
 export type Chat = {
   state: ChatState
-  send: (prompt: string) => void
+  root: string | null
+  /** Sends the message, or hands it to the running turn as `followUp` says. */
+  submit: (draft: Draft, followUp: FollowUp) => void
+  sendNow: (id: string) => void
+  editQueued: (id: string | null) => void
+  saveQueued: (id: string, text: string) => void
+  removeQueued: (id: string) => void
+  resume: () => void
   stop: () => void
   answer: (ask: ChatAsk, answer: { decision: 'allow' | 'deny' } | { answer: string }) => void
+  compact: () => void
+  /** A null objective clears the goal. `paused` changes the current goal, and without it a new one is set. */
+  setGoal: (objective: string | null, paused?: boolean) => void
+  /** Starts an empty chat and returns the old one, which can still be mentioned. */
+  clear: () => ChatThread | null
+  note: (text: string) => void
+  /** Prompts from earlier, oldest first. */
+  history: () => Draft[]
+  threads: ChatThread[]
+  catalog: ChatCatalog
+  /** Null until the vendors answered. */
+  agents: AdapterDescriptor[] | null
+  /** Reads the project's files and skills again. They can change at any time. */
+  loadCatalog: () => void
+  loadAgents: () => void
+  /** Chips from outside the composer that it has not taken yet. */
+  incoming: ContextChip[]
+  addChip: (chip: ContextChip) => void
+  takeIncoming: () => void
+}
+
+/** Null when the agent can do it, or when no agent has been chosen yet. */
+function missing(state: ChatState, capability: 'compact' | 'goals', what: string): string | null {
+  return state.agent && !state.agent.capabilities[capability] ? `${state.agent.label} does not support ${what}.` : null
 }
 
 /** One chat for the open project. Another project gets a new chat, and events of the old one are ignored. */
 export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const [state, setState] = useState<ChatState>(EMPTY_CHAT)
-  /** Counts the chats that the host forgot. The same path can lead to another folder, so `root` does not show it. */
-  const [released, setReleased] = useState(0)
+  /** Counts the chats that ended while the project stayed open. The same path can lead to another folder. */
+  const [epoch, setEpoch] = useState(0)
+  const [threads, setThreads] = useState<ChatThread[]>([])
+  const [catalog, setCatalog] = useState<ChatCatalog>(EMPTY_CATALOG)
+  const [agents, setAgents] = useState<AdapterDescriptor[] | null>(null)
+  const [incoming, setIncoming] = useState<ContextChip[]>([])
   const chatId = useRef('')
   const used = useRef(false)
   /** The requests whose answer the host has not taken or refused yet, so a second click sends nothing. */
   const answering = useRef(new Set<string>())
+  const history = useRef<Draft[]>([])
+  const latest = useRef(state)
+  latest.current = state
+  const skills = useRef(catalog.skills)
+  skills.current = catalog.skills
+  const openRoot = useRef(root)
+  openRoot.current = root
+
+  useEffect(() => {
+    setThreads([])
+    setCatalog(EMPTY_CATALOG)
+    setIncoming([])
+    history.current = []
+  }, [api, root])
 
   useEffect(() => {
     const id = crypto.randomUUID()
@@ -85,8 +221,10 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         return
       }
       if (event.type === 'chat.released') {
-        setReleased((count) => count + 1)
-      } else if (event.type !== 'chat.agent') {
+        setThreads([])
+        setCatalog(EMPTY_CATALOG)
+        setEpoch((count) => count + 1)
+      } else {
         setState((current) => applyChatEvent(current, event))
       }
     })
@@ -97,7 +235,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         api?.stop(id).catch(() => undefined)
       }
     }
-  }, [api, root, released])
+  }, [api, root, epoch])
 
   /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left this chat by then. */
   const request = useCallback(
@@ -120,31 +258,165 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     []
   )
 
-  const send = useCallback(
-    (prompt: string) => {
+  const note = useCallback((text: string) => setState((current) => withItem(current, 'note', text)), [])
+
+  const start = useCallback(
+    (draft: Draft, goal?: string) => {
       if (!api || !root) {
         return
       }
       used.current = true
-      setState((current) => ({ ...withItem(current, 'user', prompt), status: 'running' }))
-      request(api.send({ chatId: chatId.current, root, prompt }), (current, error) =>
+      const message = toMessage(draft, skills.current)
+      const model = draftModel(draft) ?? latest.current.model
+      setState((current) => ({
+        ...withItem(current, 'user', message.prompt, { files: draft.files, chips: draft.chips }),
+        status: 'running',
+        // Without queued messages there is nothing to resume, and a pause would only hold back later ones.
+        paused: current.paused && current.queue.length > 0,
+        suggestion: null,
+        model
+      }))
+      const chosen = model ? { provider: model.provider, model: model.id } : {}
+      request(api.send({ chatId: chatId.current, root, ...message, ...chosen, goal }), (current, error) =>
         // The end of the turn can arrive as an event first. It already said why.
-        current.status === 'idle' ? current : { ...withItem(current, 'error', error), asks: [], status: 'idle' }
+        current.status === 'idle'
+          ? current
+          : {
+              ...withItem(current, 'error', error),
+              asks: [],
+              status: 'idle',
+              paused: true,
+              // Nothing answered yet, so the next turn may choose another agent.
+              agent: current.cwd ? current.agent : null
+            }
       )
     },
     [api, request, root]
   )
 
-  const stop = useCallback(() => {
-    if (!api) {
-      return
+  const steer = useCallback(
+    (entry: QueuedMessage) => {
+      if (!api) {
+        return
+      }
+      const { draft } = entry
+      const message = toMessage(draft, skills.current)
+      const item: ChatItem = { kind: 'user', text: message.prompt, files: draft.files, chips: draft.chips }
+      setState((current) => ({ ...current, items: [...current.items, item], split: true }))
+      request(api.steer({ chatId: chatId.current, ...message }), (current, error) => {
+        // The agent did not get it. The turn may have just ended, so it waits first in the queue.
+        const kept = { ...current, items: current.items.filter((other) => other !== item) }
+        return { ...withItem(kept, 'note', `${error} The message was queued.`), queue: [entry, ...current.queue] }
+      })
+    },
+    [api, request]
+  )
+
+  const stopTurn = useCallback(
+    (urgent: string | null) => {
+      if (!api) {
+        return
+      }
+      setState((current) =>
+        current.status === 'idle'
+          ? current
+          : { ...current, status: 'stopping', urgent, paused: urgent ? current.paused : true }
+      )
+      request(api.stop(chatId.current), (current, error) =>
+        // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
+        current.status === 'stopping'
+          ? { ...withItem(current, 'error', error), status: 'running', urgent: null, paused: urgent ? current.paused : false }
+          : current
+      )
+    },
+    [api, request]
+  )
+
+  const stop = useCallback(() => stopTurn(null), [stopTurn])
+
+  /** A model takes effect with a new turn, so a message that chooses one cannot join the running turn. */
+  const canSteer = useCallback((draft: Draft): boolean => {
+    const { status, agent } = latest.current
+    return status === 'running' && agent?.capabilities.steer === true && !draftModel(draft)
+  }, [])
+
+  const submit = useCallback(
+    (draft: Draft, followUp: FollowUp) => {
+      history.current = [...history.current, draft]
+      const entry = { id: crypto.randomUUID(), draft }
+      if (latest.current.status === 'idle') {
+        start(draft)
+      } else if (followUp === 'steer' && canSteer(draft)) {
+        steer(entry)
+      } else {
+        setState((current) => ({ ...current, queue: [...current.queue, entry] }))
+      }
+    },
+    [canSteer, start, steer]
+  )
+
+  const dequeue = useCallback(
+    (id: string) =>
+      setState((current) => ({
+        ...current,
+        queue: current.queue.filter((entry) => entry.id !== id),
+        urgent: current.urgent === id ? null : current.urgent,
+        editing: current.editing === id ? null : current.editing
+      })),
+    []
+  )
+
+  const sendNow = useCallback(
+    (id: string) => {
+      const entry = latest.current.queue.find((queued) => queued.id === id)
+      if (!entry) {
+        return
+      }
+      if (latest.current.status === 'idle') {
+        dequeue(id)
+        start(entry.draft)
+      } else if (canSteer(entry.draft)) {
+        dequeue(id)
+        steer(entry)
+      } else {
+        setState((current) => ({
+          ...current,
+          queue: [entry, ...current.queue.filter((queued) => queued.id !== id)],
+          urgent: id
+        }))
+        if (latest.current.status === 'running') {
+          stopTurn(id)
+        }
+      }
+    },
+    [canSteer, dequeue, start, steer, stopTurn]
+  )
+
+  const next = state.queue[0]
+  const due =
+    next && state.status === 'idle' && (!state.paused || state.urgent === next.id) && state.editing !== next.id
+      ? next
+      : null
+  useEffect(() => {
+    if (due) {
+      dequeue(due.id)
+      start(due.draft)
     }
-    setState((current) => (current.status === 'running' ? { ...current, status: 'stopping' } : current))
-    request(api.stop(chatId.current), (current, error) =>
-      // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
-      current.status === 'stopping' ? { ...withItem(current, 'error', error), status: 'running' } : current
-    )
-  }, [api, request])
+  }, [dequeue, due, start])
+
+  const editQueued = useCallback((id: string | null) => setState((current) => ({ ...current, editing: id })), [])
+
+  const saveQueued = useCallback(
+    (id: string, text: string) =>
+      setState((current) => ({
+        ...current,
+        editing: null,
+        queue: current.queue.map((entry) => (entry.id === id ? { id, draft: { ...entry.draft, text } } : entry))
+      })),
+    []
+  )
+
+  const resume = useCallback(() => setState((current) => ({ ...current, paused: false })), [])
 
   const answer = useCallback<Chat['answer']>(
     (ask, reply) => {
@@ -175,5 +447,111 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     [api, request]
   )
 
-  return { state, send, stop, answer }
+  const control = useCallback(
+    (change: ChatControl, accepted?: (state: ChatState) => ChatState) => {
+      if (api) {
+        const id = chatId.current
+        request(
+          api.control({ chatId: id, control: change }),
+          (current, error) => ({
+            ...withItem(current, 'error', error),
+            status: change.type === 'compact' ? 'idle' : current.status
+          }),
+          accepted
+        )
+      }
+    },
+    [api, request]
+  )
+
+  const compact = useCallback(() => {
+    const problem =
+      missing(latest.current, 'compact', 'compacting') ??
+      (latest.current.status === 'idle' ? null : 'Wait for the current turn to finish, or stop it first.')
+    if (problem) {
+      note(problem)
+      return
+    }
+    // The end arrives as `session.ended`, like the end of a turn.
+    setState((current) => ({ ...current, status: 'running', suggestion: null }))
+    control({ type: 'compact' })
+  }, [control, note])
+
+  const setGoal = useCallback<Chat['setGoal']>(
+    (objective, paused) => {
+      const problem = missing(latest.current, 'goals', 'goals')
+      if (problem) {
+        note(problem)
+      } else if (objective && !paused && latest.current.status === 'idle') {
+        // Only a turn makes the agent work, so a goal without one would just sit there.
+        const lead = paused === false ? 'Continue with this goal' : 'Work on this goal'
+        start({ ...EMPTY_DRAFT, text: `${lead}: ${objective}` }, objective)
+      } else {
+        control({ type: 'goal', objective, paused }, (current) =>
+          withItem(
+            { ...current, goal: objective ? { objective, status: paused ? 'paused' : 'active' } : null },
+            'note',
+            !objective ? 'The goal was cleared.' : paused ? 'The goal is paused.' : `Goal: ${objective}`
+          )
+        )
+      }
+    },
+    [control, note, start]
+  )
+
+  const clear = useCallback((): ChatThread | null => {
+    const thread = root ? toThread(root, latest.current.items) : null
+    if (thread) {
+      setThreads((current) => [thread, ...current])
+    }
+    setEpoch((count) => count + 1)
+    return thread
+  }, [root])
+
+  const loadCatalog = useCallback(() => {
+    if (api && root) {
+      api.catalog(root).then(
+        (found) => {
+          if (openRoot.current === root) {
+            setCatalog(found)
+          }
+        },
+        () => undefined
+      )
+    }
+  }, [api, root])
+
+  const loadAgents = useCallback(() => {
+    api?.agents().then(setAgents, () => undefined)
+  }, [api])
+
+  const addChip = useCallback((chip: ContextChip) => setIncoming((current) => [...current, chip]), [])
+  const takeIncoming = useCallback(() => setIncoming([]), [])
+  const readHistory = useCallback(() => history.current, [])
+
+  return {
+    state,
+    root,
+    submit,
+    sendNow,
+    editQueued,
+    saveQueued,
+    removeQueued: dequeue,
+    resume,
+    stop,
+    answer,
+    compact,
+    setGoal,
+    clear,
+    note,
+    history: readHistory,
+    threads,
+    catalog,
+    agents,
+    loadCatalog,
+    loadAgents,
+    incoming,
+    addChip,
+    takeIncoming
+  }
 }

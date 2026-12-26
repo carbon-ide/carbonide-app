@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest'
+import { triggerAt } from './composerMenu'
+import { EMPTY_DRAFT, toMessage, toThread } from './draft'
+import { csvRows } from './FilePreview'
+import { markdownParts } from './liveMarkdown'
+import { shownMedia, textParts } from './transcriptText'
+
+describe('live Markdown', () => {
+  it('marks each part and changes no character', () => {
+    const source = [
+      '# Title',
+      '- [ ] do **this** and *that*',
+      '1. one',
+      '> quoted',
+      'snake_case_name, 2 * 3 * 4, `code`, [a](b)',
+      '```ts',
+      '# not a heading',
+      '```',
+      '',
+      'end'
+    ].join('\n')
+    const parts = markdownParts(source)
+    expect(parts.map((part) => part.text).join('')).toBe(source)
+    expect(parts.filter((part) => part.kind !== 'text')).toEqual([
+      { kind: 'heading', text: '# Title' },
+      { kind: 'marker', text: '- [ ] ' },
+      { kind: 'strong', text: '**this**' },
+      { kind: 'emphasis', text: '*that*' },
+      { kind: 'marker', text: '1. ' },
+      { kind: 'quote', text: '> quoted' },
+      { kind: 'code', text: '`code`' },
+      { kind: 'link', text: '[a](b)' },
+      { kind: 'fence', text: '```ts' },
+      { kind: 'fence', text: '# not a heading' },
+      { kind: 'fence', text: '```' }
+    ])
+  })
+})
+
+describe('files in a reply', () => {
+  it('finds links, code, and full paths, and drops the line number', () => {
+    const text = 'See [a](src/a.ts#L3), `src/b.ts:12`, `chat.send`, /tmp/c.log and [d](file:///tmp/my%20file.md) [e](mailto:x@y.z)'
+    const parts = textParts(text)
+    expect(parts.map((part) => part.text).join('')).toBe(text)
+    expect(parts.flatMap((part) => part.path ?? [])).toEqual(['src/a.ts', 'src/b.ts', '/tmp/c.log', '/tmp/my file.md'])
+  })
+
+  it('shows only local images and videos', () => {
+    expect(shownMedia('![a](a.png) ![b](https://x.y/b.png) ![c](c.txt) ![d](C:\\d.webm) ![a](a.png)')).toEqual([
+      'a.png',
+      'C:\\d.webm'
+    ])
+  })
+})
+
+describe('the picker trigger', () => {
+  it.each([
+    ['/cl', '/', 'cl'],
+    ['use $up', '$', 'up'],
+    [':in', '$', 'in'],
+    ['a @src/a', '@', 'src/a']
+  ])('opens for %s', (text, kind, query) => {
+    expect(triggerAt(text, text.length)).toMatchObject({ kind, query })
+  })
+
+  it.each(['say /clear', 'me@example.com', 'note: ', 'a :', '@file done'])('stays closed for %s', (text) => {
+    expect(triggerAt(text, text.length)).toBeNull()
+  })
+})
+
+describe('messages', () => {
+  it('keeps the indentation of the first line', () => {
+    expect(toMessage({ ...EMPTY_DRAFT, text: '\n  \n    code\n\n' }).prompt).toBe('    code')
+  })
+
+  it('keeps the end of a very long conversation', () => {
+    const thread = toThread('/p', [
+      { kind: 'user', text: 'x'.repeat(200_000) },
+      { kind: 'note', text: 'Stopped.' },
+      { kind: 'agent', text: 'The end' }
+    ])
+    expect(thread?.text.length).toBeLessThan(101_000)
+    expect(thread?.text).toMatch(/^\(The start is left out\.\)[\s\S]*Agent: The end$/)
+    expect(toThread('/p', [])).toBeNull()
+  })
+
+  it('reads quoted CSV cells', () => {
+    expect(csvRows('a,"b ""c"", d"\r\n1,\n')).toEqual([
+      ['a', 'b "c", d'],
+      ['1', '']
+    ])
+  })
+})

@@ -5,7 +5,8 @@ import type { AdapterEvent } from '../../shared/adapters'
 import type { ChatApi, ChatResult } from '../../shared/chat'
 import { useChat } from './chat'
 import { stubChatApi } from './chat.fixtures'
-import { ChatInput, ChatTranscript } from './ChatRail'
+import { ChatTranscript } from './ChatRail'
+import { Composer } from './Composer'
 
 type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
@@ -14,7 +15,7 @@ function Rail({ api, root }: { api: ChatApi; root: string | null }) {
   return (
     <>
       <ChatTranscript chat={chat} />
-      <ChatInput chat={chat} enabled={root !== null} />
+      <Composer chat={chat} enabled={root !== null} />
     </>
   )
 }
