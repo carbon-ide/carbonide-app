@@ -340,14 +340,23 @@ async function recordedLink(root: string, path: string): Promise<GitLink | null>
   if (code !== 0 || !id) {
     return null
   }
-  const blob = others.length === 0 ? (await readBlobs(root, [id])).blobs.get(id) : undefined
-  if (!blob || blob.length === 0 || blob.length > MAX_LINK_BYTES || blob.includes(0)) {
+  // The size comes first, because a project can record a blob of any size as a link.
+  const size = others.length === 0 ? await blobSize(root, id) : null
+  const blob = size && size <= MAX_LINK_BYTES ? (await readBlobs(root, [id])).blobs.get(id) : undefined
+  if (!blob || blob.includes(0)) {
     return { target: null }
   }
   const text = blob.toString('utf8')
   const target = relative(root, resolvePath(root, dirname(path), text)).replaceAll(sep, '/')
   const outside = target === '' || target === '..' || target.startsWith('../') || isAbsolute(target)
   return { target: outside ? null : target }
+}
+
+/** The size in bytes, without reading the content. Null when there is no such blob, or when git could not tell. */
+async function blobSize(root: string, id: string): Promise<number | null> {
+  const { code, output } = await runGit(root, ['cat-file', '--batch-check'], `${id}\n`)
+  const size = /^[0-9a-f]+ blob (\d+)$/m.exec(output.toString('utf8'))?.[1]
+  return code === 0 && size !== undefined ? Number(size) : null
 }
 
 /**

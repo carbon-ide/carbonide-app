@@ -41,6 +41,27 @@ describe('finding the git directory', () => {
 })
 
 describe('a link in git without links on disk', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  /** Puts a git first in PATH that notes the arguments of each command, and fails the ones that match `failing`. */
+  function noteCommands(failing = 'nothing'): () => string[] {
+    const path = process.env.PATH ?? ''
+    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+    const log = join(tools, 'commands')
+    put(tools, 'commands', '')
+    put(
+      tools,
+      'git',
+      `#!/bin/sh\necho "$*" >> '${log}'\ncase "$*" in *${failing}*) exit 128;; esac\nexec '${real}' "$@"\n`
+    )
+    chmodSync(join(tools, 'git'), 0o755)
+    vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
+    return () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
+  }
+
   it('has no target when its text is longer than a path can be', async () => {
     const root = makeProject()
     git(root, 'init', '-q')
@@ -54,6 +75,23 @@ describe('a link in git without links on disk', () => {
     expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: 'a'.repeat(4096) })
     record('a'.repeat(4097))
     expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: null })
+  })
+
+  it.skipIf(process.platform === 'win32')('is not loaded when its text is longer than a path can be', async () => {
+    const root = makeProject()
+    git(root, 'init', '-q')
+    git(root, 'config', 'core.symlinks', 'false')
+    const reads: number[] = []
+    for (const length of [4096, 4097]) {
+      put(root, 'AGENTS.md', 'a'.repeat(length))
+      const id = git(root, 'hash-object', '-w', 'AGENTS.md').trim()
+      git(root, 'update-index', '--add', '--cacheinfo', `120000,${id},AGENTS.md`)
+      const commands = noteCommands()
+      await gitLinkAsFile(root, 'AGENTS.md')
+      reads.push(commands().filter((command) => command.endsWith('cat-file --batch')).length)
+      vi.unstubAllEnvs()
+    }
+    expect(reads).toEqual([1, 0])
   })
 
   it('gets an answer when the command line is too long to start git', async () => {
