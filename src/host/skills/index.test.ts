@@ -448,6 +448,21 @@ describe('a failed write', () => {
     expect(tree(root)).toEqual(before)
   })
 
+  it('removes only the folders it made when a folder cannot be made', async () => {
+    const root = project()
+    mkdirSync(join(root, '.carbon'))
+    const before = tree(root)
+    let made = 0
+    disk.before = (_path, operation) => {
+      if (operation === 'mkdirSync' && ++made === 3) {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    }
+    expect(await add(root)).toMatchObject({ ok: false, changed: [], error: expect.stringContaining('Nothing was added.') })
+    expect(made).toBe(3)
+    expect(tree(root)).toEqual(before)
+  })
+
   it('still adds, updates and removes on a disk that refuses the mode', async () => {
     const root = project({ [AGENTS]: '# Mine\n' })
     let refusals = 0

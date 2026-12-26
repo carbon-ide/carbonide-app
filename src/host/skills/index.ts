@@ -286,7 +286,7 @@ function replaceFile(root: string, path: string, content: string | Buffer): void
     renameSync(temp, full)
   } catch (error) {
     rmSync(temp, { force: true })
-    removeEmptyFolders(root, dirname(path), made.length)
+    removeWhileEmpty(made.reverse())
     throw error
   }
 }
@@ -302,11 +302,20 @@ function makeFolders(root: string, folder: string, made: string[]): void {
   }
 }
 
-/** Goes up from `folder`, for at most `limit` folders. */
-function removeEmptyFolders(root: string, folder: string, limit = Infinity): void {
-  for (let path = folder, count = 0; path !== '.' && count < limit; path = dirname(path), count += 1) {
+/** Goes up from `folder` to the project root. */
+function removeEmptyFolders(root: string, folder: string): void {
+  const folders: string[] = []
+  for (let path = folder; path !== '.'; path = dirname(path)) {
+    folders.push(join(root, path))
+  }
+  removeWhileEmpty(folders)
+}
+
+/** The deepest folder comes first. */
+function removeWhileEmpty(folders: readonly string[]): void {
+  for (const folder of folders) {
     try {
-      rmdirSync(join(root, path))
+      rmdirSync(folder)
     } catch {
       // Something else is in it.
       return
