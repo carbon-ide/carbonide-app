@@ -386,8 +386,14 @@ describe('the catalog', () => {
       { name: 'update', description: 'Update briefs.', path: '.carbon/skills/update/SKILL.md' },
       { name: 'Code Review', description: 'Review code.', path: join(home, '.claude/skills/review/SKILL.md') }
     ])
-    await expect(request({ type: 'chat.catalog', root: '/etc' })).resolves.toMatchObject({
-      catalog: { files: [], skills: [] }
-    })
+  })
+
+  it('fails for a root that is not the open project', async () => {
+    const { adapter } = agent()
+    const { root, request } = await open(adapter)
+    const rejected = { type: 'chat.catalog-rejected', error: 'That project is not open.' }
+    await expect(request({ type: 'chat.catalog', root: '/etc' })).resolves.toMatchObject(rejected)
+    await request({ type: 'project.close' })
+    await expect(request({ type: 'chat.catalog', root })).resolves.toMatchObject(rejected)
   })
 })

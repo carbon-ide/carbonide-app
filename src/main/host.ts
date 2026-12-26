@@ -558,7 +558,12 @@ export function createHostRuntime(options: {
     controlChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.control' }),
     getChatCatalog: async (root) => {
       const response = await request({ id: randomUUID(), type: 'chat.catalog', root })
-      return response.type === 'chat.cataloged' ? response.catalog : { files: [], skills: [] }
+      if (response.type !== 'chat.cataloged') {
+        throw new Error(
+          response.type === 'chat.catalog-rejected' ? response.error : 'The host could not read the files and skills.'
+        )
+      }
+      return response.catalog
     },
     listAgents: async () => {
       const response = await request({ id: randomUUID(), type: 'adapter.list' })

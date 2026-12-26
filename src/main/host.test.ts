@@ -106,6 +106,27 @@ describe('createHostRuntime', () => {
     ])
   })
 
+  it('fails to read the catalog when the host refuses it', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const answer = (response: object): void => {
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      port2.emit('message', { data: { id: request.id, ...response } })
+    }
+    const refused = runtime.getChatCatalog('/tmp/mini-next')
+    answer({ type: 'chat.catalog-rejected', error: 'That project is not open.' })
+    await expect(refused).rejects.toThrow('That project is not open.')
+
+    const catalog = { files: ['app/page.tsx'], skills: [] }
+    const read = runtime.getChatCatalog('/tmp/mini-next')
+    answer({ type: 'chat.cataloged', catalog })
+    await expect(read).resolves.toEqual(catalog)
+  })
+
   it('notes once in a finished chat that a restarted host forgot it', () => {
     const children: FakeChild[] = []
     const port2 = new FakePort()

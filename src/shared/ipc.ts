@@ -318,6 +318,8 @@ export type HostResponse =
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
+  /** The catalog was not read. An empty one would say that there are no files and skills. */
+  | { id: string; type: 'chat.catalog-rejected'; error: string }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }

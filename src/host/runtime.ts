@@ -556,8 +556,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'chat.catalog') {
-      const catalog =
-        request.root === currentRoot ? await readChatCatalog(currentRoot, options.home) : { files: [], skills: [] }
+      if (request.root !== currentRoot) {
+        send({ id: request.id, type: 'chat.catalog-rejected', error: 'That project is not open.' })
+        return
+      }
+      const catalog = await readChatCatalog(currentRoot, options.home)
       send({ id: request.id, type: 'chat.cataloged', catalog })
       return
     }
