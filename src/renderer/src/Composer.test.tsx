@@ -633,6 +633,53 @@ describe('commands', () => {
     expect(api.send.mock.lastCall?.[0].context).toContain('User: Explain pages')
   })
 
+  it.each([
+    ['picked before the text', '/clear', 'Try the other approach'],
+    ['picked with the caret inside the command', '/cl', 'ear Try the other approach'],
+    ['typed in front of the text', '/clear Try the other approach', '']
+  ])('keeps the message when a command is %s', async (_name, before, after) => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    end()
+    const input = message()
+    fireEvent.change(input, { target: { value: before + after } })
+    input.setSelectionRange(before.length, before.length)
+    fireEvent.select(input)
+    await user.keyboard('{Enter}')
+    expect(lines()).toEqual([])
+    expect(message()).toHaveValue('Try the other approach')
+    await user.keyboard('{Enter}')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Try the other approach' }))
+  })
+
+  it('opens a chat with a goal, with the model and the files from the composer', async () => {
+    const { api, files, user } = setup()
+    api.agents.mockResolvedValue([
+      {
+        provider: 'codex',
+        available: true,
+        login: null,
+        capabilities: { ...EMPTY_CAPABILITIES, goals: true, models: [{ id: 'gpt', label: 'GPT' }] }
+      }
+    ])
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('a.txt')
+    await user.type(message(), '@gpt')
+    await user.click(await screen.findByRole('option', { name: /GPT/ }))
+    await user.type(message(), '/goal All tests pass{Enter}')
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        goal: 'All tests pass',
+        provider: 'codex',
+        model: 'gpt',
+        attachments: [{ kind: 'file', path: '/tmp/a.txt' }]
+      })
+    )
+    expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+    expect(message()).toHaveValue('')
+  })
+
   it('starts a turn for a new goal, and pauses only a goal that the agent confirmed', async () => {
     const { api, user, begin, end } = setup({ capabilities: { goals: true } })
     await begin()

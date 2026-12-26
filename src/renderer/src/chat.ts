@@ -167,8 +167,11 @@ export type Chat = {
   stop: () => void
   answer: (ask: ChatAsk, answer: { decision: 'allow' | 'deny' } | { answer: string }) => void
   compact: () => void
-  /** A null objective clears the goal. `paused` changes the current goal, and without it a new one is set. */
-  setGoal: (objective: string | null, paused?: boolean) => void
+  /**
+   * A null objective clears the goal. `paused` changes the current goal, and without it a new one is set. Returns true
+   * when that started a turn, which took the files and chips of the draft.
+   */
+  setGoal: (objective: string | null, paused?: boolean, draft?: Draft) => boolean
   /** Starts an empty chat and returns the old one, which can still be mentioned. */
   clear: () => ChatThread | null
   note: (text: string) => void
@@ -523,23 +526,26 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   }, [control, note])
 
   const setGoal = useCallback<Chat['setGoal']>(
-    (objective, paused) => {
+    (objective, paused, draft = EMPTY_DRAFT) => {
       const problem = missing(latest.current, 'goals', 'goals')
       if (problem) {
         note(problem)
-      } else if (objective && !paused && latest.current.status === 'idle') {
+        return false
+      }
+      if (objective && !paused && latest.current.status === 'idle') {
         // Only a turn makes the agent work, so a goal without one would just sit there.
         const lead = paused === false ? 'Continue with this goal' : 'Work on this goal'
-        start({ ...EMPTY_DRAFT, text: `${lead}: ${objective}` }, objective)
-      } else {
-        control({ type: 'goal', objective, paused }, (current) =>
-          withItem(
-            { ...current, goal: objective ? { objective, status: paused ? 'paused' : 'active' } : null },
-            'note',
-            !objective ? 'The goal was cleared.' : paused ? 'The goal is paused.' : `Goal: ${objective}`
-          )
-        )
+        start({ ...draft, text: `${lead}: ${objective}` }, objective)
+        return true
       }
+      control({ type: 'goal', objective, paused }, (current) =>
+        withItem(
+          { ...current, goal: objective ? { objective, status: paused ? 'paused' : 'active' } : null },
+          'note',
+          !objective ? 'The goal was cleared.' : paused ? 'The goal is paused.' : `Goal: ${objective}`
+        )
+      )
+      return false
     },
     [control, note, start]
   )

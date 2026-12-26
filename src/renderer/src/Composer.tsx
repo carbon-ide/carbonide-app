@@ -248,13 +248,14 @@ export function Composer({
     }
   }
 
-  const runCommand = (typed: string): boolean => {
+  /** `rest` is the message after the command. Only a goal takes text, so any other text stays in the composer. */
+  const runCommand = (typed: string, rest = ''): boolean => {
     const command = typedCommand(typed)
     if (!command) {
       return false
     }
     const { name, text } = command
-    let next: Draft = { ...latest.current, text: '' }
+    let next: Draft = { ...latest.current, text: rest || (name === 'goal' ? '' : text) }
     if (name === 'compact') {
       chat.compact()
     } else if (name === 'context') {
@@ -268,7 +269,7 @@ export function Composer({
       } else if (goal && (text === 'pause' || text === 'resume')) {
         chat.setGoal(goal.objective, text === 'pause')
       } else if (text && text !== 'pause' && text !== 'resume') {
-        chat.setGoal(text)
+        next = chat.setGoal(text, undefined, latest.current) ? EMPTY_DRAFT : next
       } else {
         chat.note(goal ? `Goal: ${goal.objective}` : 'There is no goal. Write one after /goal.')
       }
@@ -299,11 +300,15 @@ export function Composer({
   }
 
   const choose = (option: MenuOption): void => {
+    const { text } = draft
     if (option.type === 'command') {
-      runCommand(`/${option.command}`)
+      const after = text.slice(caret)
+      const word = /^\S*/.exec(after)?.[0] ?? ''
+      // With the caret inside the command, the end of its word is not part of the message.
+      const rest = option.command.startsWith(`${trigger?.query ?? ''}${word}`) ? after.slice(word.length) : after
+      runCommand(`/${option.command}`, rest.trimStart())
       return
     }
-    const { text } = draft
     const start = trigger?.start ?? caret
     const inserted = option.type === 'insert' ? option.text : ''
     const next = { ...draft, text: text.slice(0, start) + inserted + text.slice(caret) }
