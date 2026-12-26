@@ -1071,7 +1071,7 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false)
   })
 
   it('hides Accept until a run is ready for review and filters other projects', async () => {
@@ -1390,7 +1390,7 @@ describe('ProductWindow', () => {
     expect(review).not.toHaveTextContent('Stop')
     expect(review).not.toHaveTextContent('Discard')
     await user.click(screen.getByRole('button', { name: 'Remove copy' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled')
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled', false)
   })
 
   describe('after an accept', () => {
@@ -1435,7 +1435,7 @@ describe('ProductWindow', () => {
       expect(review).toHaveTextContent('keeps the backups')
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
       await userEvent.click(within(review).getByRole('button', { name: 'Dismiss' }))
-      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false)
     })
 
     it('says that dismissing also removes an isolated copy that is still there', async () => {
@@ -1457,11 +1457,36 @@ describe('ProductWindow', () => {
       expect(review).toHaveTextContent('stays until you remove it')
       expect(review.textContent?.includes('keeps the backups')).toBe(keepsBackups)
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Remove copy'])
+    })
 
+    it('keeps the question about a kept copy until the copy is gone, and says that it was shown', async () => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const other = { ...run, id: 'run-2', cwd: '/tmp/carbonide-runs/run-2/tree' }
+      const publish = await showRuns([kept, other])
+      const [review, otherReview] = await screen.findAllByRole('region', { name: 'Agent run review' })
       const question = 'Choose Remove copy again to delete it with these edits.'
-      window.carbonide.agentRun.discard = vi.fn().mockResolvedValue({ ok: false, error: question })
-      await userEvent.click(within(review).getByRole('button', { name: 'Remove copy' }))
-      expect(await screen.findByText(question)).toBeInTheDocument()
+      const discard = vi.fn().mockResolvedValue({ ok: false, error: question, asksAboutCopy: true })
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = within(review!).getByRole('button', { name: 'Remove copy' })
+      await userEvent.click(removeCopy)
+      expect(await within(review!).findByText(question)).toBeInTheDocument()
+      expect(discard).toHaveBeenLastCalledWith('run-1', false)
+
+      // Another run changes, and an action on it fails.
+      publish([kept, { ...other, changed: ['a.txt'] }])
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error: 'The disk is full.' })
+      await userEvent.click(within(otherReview!).getByRole('button', { name: 'Accept' }))
+      expect(await screen.findByText('The disk is full.')).toBeInTheDocument()
+      expect(within(review!).getByText(question)).toBeInTheDocument()
+
+      await userEvent.click(removeCopy)
+      expect(discard).toHaveBeenLastCalledWith('run-1', true)
+      const removed = { ...kept, copyKept: false }
+      publish([removed, other])
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+      // A copy that is kept again needs a new question.
+      publish([kept, other])
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
     })
 
     it('offers only Discard when the saved state of an accept cannot be read', async () => {

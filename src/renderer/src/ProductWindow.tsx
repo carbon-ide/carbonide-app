@@ -81,6 +81,8 @@ export function ProductWindow(): ReactElement {
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
+  /** What Remove copy asked before it deletes edits that were not accepted, by run. */
+  const [copyQuestions, setCopyQuestions] = useState<Record<string, string>>({})
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const chat = useChat(api?.chat, projectRoot)
   const heartbeatCount = useRef<number | null>(null)
@@ -349,6 +351,12 @@ export function ProductWindow(): ReactElement {
       setRunError((current) =>
         list.runs.some((run) => run.id === current?.runId && !run.settled) ? current : null
       )
+      // The next Remove copy deletes the edits, so its question stays for as long as the copy is kept.
+      setCopyQuestions((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([id]) => list.runs.some((run) => run.id === id && run.copyKept))
+        )
+      )
     })
 
     return () => {
@@ -446,10 +454,18 @@ export function ProductWindow(): ReactElement {
     [api, pushLine, reportLayoutNotices]
   )
 
-  const runAction = (runId: string, action: 'stop' | 'accept' | 'discard'): void => {
+  const runAction = (runId: string, action: 'stop' | 'accept' | 'discard', copyQuestionShown = false): void => {
     setBusyRunIds((current) => (current.includes(runId) ? current : [...current, runId]))
-    void api?.agentRun[action](runId)
-      .then((result) => setRunError(result.ok ? null : { runId, text: result.error }))
+    const work = action === 'discard' ? api?.agentRun.discard(runId, copyQuestionShown) : api?.agentRun[action](runId)
+    void work
+      ?.then((result) => {
+        if (!result.ok && result.asksAboutCopy) {
+          setCopyQuestions((current) => ({ ...current, [runId]: result.error }))
+          setRunError(null)
+          return
+        }
+        setRunError(result.ok ? null : { runId, text: result.error })
+      })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
@@ -595,6 +611,7 @@ export function ProductWindow(): ReactElement {
               )
               .map((run) => {
                 const busy = busyRunIds.includes(run.id)
+                const copyQuestion = run.copyKept ? copyQuestions[run.id] : undefined
                 const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
                 return (
                   <section key={run.id} className="product-shell__run" aria-label="Agent run review">
@@ -631,6 +648,11 @@ export function ProductWindow(): ReactElement {
                         ))}
                       </ul>
                     ) : null}
+                    {copyQuestion ? (
+                      <p className="product-shell__error" role="alert">
+                        {copyQuestion}
+                      </p>
+                    ) : null}
                     <div className="product-shell__run-actions">
                       {run.settled ? null : run.status === 'running' ? (
                         <Button
@@ -655,7 +677,7 @@ export function ProductWindow(): ReactElement {
                         kind={keptForBackups ? 'secondary' : 'danger'}
                         size="small"
                         disabled={busy}
-                        onClick={() => runAction(run.id, 'discard')}
+                        onClick={() => runAction(run.id, 'discard', copyQuestion !== undefined)}
                       >
                         {keptForBackups ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
                       </Button>

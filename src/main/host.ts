@@ -57,7 +57,7 @@ export type HostRuntime = {
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
-  discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
+  discardAgentRun: (runId: string, copyQuestionShown?: boolean) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
@@ -324,10 +324,13 @@ export function createHostRuntime(options: {
    * Accept and Discard are saved before they change anything, and a restarted host finishes them. So when the
    * host exits before it answers, its new run list says what happened.
    */
-  async function settleAgentRun(type: 'agent-run.accept' | 'agent-run.discard', runId: string): Promise<AgentRunActionResult> {
-    const action = type === 'agent-run.accept' ? 'accept' : 'discard'
+  async function settleAgentRun(
+    work: { type: 'agent-run.accept' } | { type: 'agent-run.discard'; copyQuestionShown: boolean },
+    runId: string
+  ): Promise<AgentRunActionResult> {
+    const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
     try {
-      const response = await request({ id: randomUUID(), type, runId })
+      const response = await request({ ...work, id: randomUUID(), runId })
       if (response.type === 'agent-run.accepted') {
         return { ok: true, run: response.run }
       }
@@ -335,7 +338,7 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (response.type === 'agent-run.rejected') {
-        return { ok: false, error: response.error }
+        return { ok: false, error: response.error, ...(response.asksAboutCopy ? { asksAboutCopy: true } : {}) }
       }
       return { ok: false, error: `The host could not ${action} the agent run.` }
     } catch (error) {
@@ -515,8 +518,9 @@ export function createHostRuntime(options: {
       return { ok: false, error: 'The host could not stop the agent run.' }
     },
     listAgentRuns,
-    acceptAgentRun: (runId) => settleAgentRun('agent-run.accept', runId),
-    discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
+    acceptAgentRun: (runId) => settleAgentRun({ type: 'agent-run.accept' }, runId),
+    discardAgentRun: (runId, copyQuestionShown = false) =>
+      settleAgentRun({ type: 'agent-run.discard', copyQuestionShown }, runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     },

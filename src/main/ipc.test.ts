@@ -295,6 +295,12 @@ describe('agent run IPC', () => {
     expect(stopAgentRun).not.toHaveBeenCalled()
     expect(acceptAgentRun).not.toHaveBeenCalled()
 
+    // Only a real true says that the window showed the question about a kept copy.
+    for (const [shown, passed] of [[true, true], [undefined, false], ['yes', false]]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', passed)
+    }
+
     context.host.stopAgentRun = async () => {
       throw new Error('The host exited')
     }

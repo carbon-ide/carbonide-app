@@ -63,7 +63,8 @@ export function createCarbonideApi(): CarbonideApi {
       stop: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunStop, runId),
       list: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunList),
       accept: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunAccept, runId),
-      discard: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId),
+      discard: (runId: string, copyQuestionShown?: boolean) =>
+        ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId, copyQuestionShown),
       onUpdated: (listener) => subscribe<AgentRunList>(IPC_CHANNELS.agentRunUpdated, listener)
     },
     chat: {

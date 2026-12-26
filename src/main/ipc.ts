@@ -216,12 +216,12 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.agentRunDiscard, async (_event, runId: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.agentRunDiscard, async (_event, runId: unknown, copyQuestionShown: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
       return { ok: false, error: 'That agent run is not available.' }
     }
     try {
-      return await context.host.discardAgentRun(runId)
+      return await context.host.discardAgentRun(runId, copyQuestionShown === true)
     } catch (error) {
       return {
         ok: false,

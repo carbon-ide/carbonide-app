@@ -99,7 +99,11 @@ export type AgentRunHost = {
   blocksAgents: (folder: string) => string | null
   /** Returns the run when it stays listed, so its backups can be shown. */
   accept: (runId: string, openRoot: string | null) => AgentRunAcceptResult
-  discard: (runId: string) => { ok: true; run: null } | { ok: false; error: string }
+  /** Deletes a kept copy with edits that were not accepted only when the user could see the question about it. */
+  discard: (
+    runId: string,
+    copyQuestionShown?: boolean
+  ) => { ok: true; run: null } | { ok: false; error: string; asksAboutCopy?: boolean }
 }
 
 type RunRecord = {
@@ -1626,7 +1630,6 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   /** What a message said about Discard. It is not saved, because the host can exit before that message arrives. */
   const toldBackups = new Set<string>()
   const toldChanges = new Set<string>()
-  const toldCopies = new Set<string>()
   /** Finished runs whose isolated copy could not be removed completely. */
   const copiesLeft = new Set<string>()
 
@@ -2266,7 +2269,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       return completeAccept(record, record.accept)
     },
-    discard: (runId) => {
+    discard: (runId, copyQuestionShown = false) => {
       const record = runs.get(runId)
       if (!record) {
         return { ok: false, error: 'That agent run is not available.' }
@@ -2296,9 +2299,12 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       const keptCopy = keptCopyText(record)
       if (keptCopy !== null) {
-        if (!toldCopies.has(record.id)) {
-          toldCopies.add(record.id)
-          return { ok: false, error: `${keptCopy} Choose Remove copy again to delete it with these edits.` }
+        if (!copyQuestionShown) {
+          return {
+            ok: false,
+            error: `${keptCopy} Choose Remove copy again to delete it with these edits.`,
+            asksAboutCopy: true
+          }
         }
         record.keptCopy = null
         try {

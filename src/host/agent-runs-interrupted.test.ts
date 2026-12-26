@@ -478,8 +478,11 @@ describe('an interrupted accept', () => {
       const asked = host.discard(run.id)
       expect(asked.ok ? '' : asked.error).toContain('holds newer edits that were not accepted')
       expect(asked.ok ? '' : asked.error).toContain('Choose Remove copy again')
+      expect(asked).toMatchObject({ asksAboutCopy: true })
+      // The host asks again for as long as the window does not say that it shows the question.
+      expect(host.discard(run.id)).toEqual(asked)
       expect(existsSync(run.cwd)).toBe(true)
-      expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(host.discard(run.id, true)).toEqual({ ok: true, run: null })
       expect(existsSync(join(run.runsDir, run.id))).toBe(false)
       expect(readTree(run.project)).toEqual(APPLIED)
     })
@@ -601,7 +604,7 @@ describe('an interrupted accept', () => {
       expect(readTree(run.project)).toEqual(FINISHED)
       expect(run.host.list()[0]?.warning).toContain('app/same.txt, gone.txt, logo.png')
       expect(run.host.discard(run.id).ok).toBe(false)
-      expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(run.host.discard(run.id, true)).toEqual({ ok: true, run: null })
       expect(backupsOf(run).sort()).toEqual(REPLACED)
     })
 
@@ -615,7 +618,7 @@ describe('an interrupted accept', () => {
           throw new Error('EBUSY: resource busy or locked')
         }
       }
-      expect(run.host.discard(run.id).ok).toBe(false)
+      expect(run.host.discard(run.id, true).ok).toBe(false)
       disk.before = null
       expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
       expect(existsSync(join(run.runsDir, run.id))).toBe(false)

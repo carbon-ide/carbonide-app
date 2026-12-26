@@ -69,7 +69,8 @@ export type AgentRunStartResult =
 
 export type AgentRunActionResult =
   | { ok: true; run: AgentRunSnapshot | null }
-  | { ok: false; error: string }
+  /** `asksAboutCopy` marks the question that Remove copy asks before it deletes edits that were not accepted. */
+  | { ok: false; error: string; asksAboutCopy?: boolean }
 
 export function isAgentRunIsolation(value: unknown): value is AgentRunIsolation {
   return typeof value === 'string' && (AGENT_RUN_ISOLATIONS as readonly string[]).includes(value)

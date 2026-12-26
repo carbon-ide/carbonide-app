@@ -702,10 +702,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
-        const discarded = agentRuns.discard(request.runId)
+        const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true)
         if (!discarded.ok) {
           publishRuns()
-          send({ id: request.id, type: 'agent-run.rejected', error: discarded.error })
+          const { error, asksAboutCopy } = discarded
+          send({ id: request.id, type: 'agent-run.rejected', error, ...(asksAboutCopy ? { asksAboutCopy } : {}) })
           return
         }
         publishRuns()

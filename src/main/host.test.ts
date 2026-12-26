@@ -672,8 +672,16 @@ describe('createHostRuntime', () => {
     })
     await expect(discarded).resolves.toEqual({ ok: true, run: null })
 
+    const asked = runtime.discardAgentRun('run-3', true)
+    const askRequest = port2.sent[3] as { request: { id: string } }
+    expect(askRequest.request).toMatchObject({ type: 'agent-run.discard', runId: 'run-3', copyQuestionShown: true })
+    port2.emit('message', {
+      data: { id: askRequest.request.id, type: 'agent-run.rejected', error: 'Remove it?', asksAboutCopy: true }
+    })
+    await expect(asked).resolves.toEqual({ ok: false, error: 'Remove it?', asksAboutCopy: true })
+
     const rejected = runtime.stopAgentRun('missing')
-    const rejectRequest = port2.sent[3] as { request: { id: string } }
+    const rejectRequest = port2.sent[4] as { request: { id: string } }
     port2.emit('message', {
       data: { id: rejectRequest.request.id, type: 'agent-run.rejected', error: 'That agent run is not available.' }
     })

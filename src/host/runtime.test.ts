@@ -2462,6 +2462,37 @@ describe('a live session in the folder of a run', () => {
     })
   })
 
+  it('removes a kept copy only when the request says that the question about it was shown', async () => {
+    const { runId, cwd, runsDir, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // The first Accept cannot be saved, and the copy is edited before the next one.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    await respond({ id: 'accept', type: 'agent-run.accept', runId })
+    writeFileSync(join(cwd, 'newer.txt'), 'newer\n')
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+    expect(await respond({ id: 'accept-again', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      run: { copyKept: true }
+    })
+
+    for (const id of ['remove', 'remove-again']) {
+      expect(await respond({ id, type: 'agent-run.discard', runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        asksAboutCopy: true
+      })
+      expect(existsSync(join(cwd, 'newer.txt'))).toBe(true)
+    }
+    expect(
+      await respond({ id: 'remove-shown', type: 'agent-run.discard', runId, copyQuestionShown: true })
+    ).toEqual({ id: 'remove-shown', type: 'agent-run.discarded' })
+    expect(existsSync(cwd)).toBe(false)
+  })
+
   it('ends before Stop reviews the edits', async () => {
     const { runId, respond, work, ended } = await startLiveRun()
     await work('session')
