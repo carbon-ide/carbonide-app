@@ -49,6 +49,7 @@ import {
   copyFile,
   ensureParent,
   exactEntry,
+  flushFolder,
   folderIdentity,
   hashFile,
   isFolderIdentity,
@@ -2226,6 +2227,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           // Deleting needs no free space. The next launch does not list a run without run.json, and removes the rest of it.
           try {
             rmSync(join(runDirFor(runsDir, record), META_NAME), { force: true })
+            // A power cut must not bring the record back after the files it needs to recover are gone.
+            flushFolder(runDirFor(runsDir, record))
           } catch {
             return {
               ok: false,

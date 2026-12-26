@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readAcceptState } from './accept'
@@ -958,6 +958,34 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
     expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
     expect(readTree(run.project)).toEqual(project)
+  })
+
+  // Only Linux can say which file or folder a descriptor belongs to.
+  it.runIf(process.platform === 'linux')('keeps the recovery files until the removal of the record is flushed', () => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    const runDir = join(run.runsDir, run.id)
+    const { 'run.json': _record, ...kept } = readTree(runDir)
+    const backups = backupsOf(run)
+    expect(backups).not.toEqual([])
+    disk.before = (path, operation) => {
+      if (operation === 'writeFileSync') {
+        throw new Error('ENOSPC: no space left on device')
+      }
+      if (operation === 'fsyncSync' && readlinkSync(`/proc/self/fd/${path}`) === runDir) {
+        throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
+      }
+    }
+    const failed = run.host.discard(run.id)
+    disk.before = null
+    expect(failed.ok ? '' : failed.error).toContain('This run was not discarded, because that could not be saved')
+    expect(run.host.list()).toMatchObject([{ settled: null }])
+    expect(readTree(runDir)).toEqual(kept)
+    expect(backupsOf(run)).toEqual(backups)
+
+    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(existsSync(runDir)).toBe(false)
+    expect(backupsOf(run)).toEqual([])
   })
 
   it('says that the run was discarded when only the record of its Accept cannot be deleted', () => {
