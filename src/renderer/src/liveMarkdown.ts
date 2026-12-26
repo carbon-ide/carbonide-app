@@ -6,8 +6,9 @@ export type MarkdownPart = {
 /** Styling runs on every key press, so a very long draft stays plain. */
 export const LIVE_MARKDOWN_LIMIT = 20_000
 
+/** A link ends its search where the next one could start. Otherwise each bracket would read the rest of the line. */
 const INLINE =
-  /(?<code>`[^`\n]+`)|(?<strong>\*\*[^*\n]+\*\*|__[^_\n]+__)|(?<link>!?\[[^\]\n]*\]\([^)\n]*\))|(?<emphasis>(?<![\w*])\*[^*\s][^*\n]*\*|(?<![\w_])_[^_\s][^_\n]*_(?!\w))/g
+  /(?<code>`[^`\n]+`)|(?<strong>\*\*[^*\n]+\*\*|__[^_\n]+__)|(?<link>!?\[[^[\]\n]*\]\((?:(?!\]\()[^)\n])*\))|(?<emphasis>(?<![\w*])\*[^*\s][^*\n]*\*|(?<![\w_])_[^_\s][^_\n]*_(?!\w))/g
 
 function inline(line: string): MarkdownPart[] {
   const parts: MarkdownPart[] = []

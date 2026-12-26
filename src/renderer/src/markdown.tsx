@@ -25,6 +25,13 @@ function inline(line: string): ReactNode[] {
   })
 }
 
+/** A longer line is data and not text to read, so it is shown as it was written. */
+const MAX_STYLED_LINE = 10_000
+
+function isLong(line: string): boolean {
+  return line.length > MAX_STYLED_LINE
+}
+
 const LIST_ITEM = /^\s*(?:[-*+]|(\d+)[.)])\s+/
 const RULE = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/
 
@@ -43,8 +50,8 @@ export function Markdown({ text }: { text: string }): ReactElement {
   while (at < lines.length) {
     const line = lines[at] ?? ''
     const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]
-    const heading = /^ {0,3}(#{1,6})\s+(.*)$/.exec(line)
-    const list = LIST_ITEM.exec(line)
+    const heading = isLong(line) ? null : /^ {0,3}(#{1,6})\s+(.*)$/.exec(line)
+    const list = isLong(line) ? null : LIST_ITEM.exec(line)
     if (fence) {
       // Only a line of at least as many of the same signs, and nothing else, ends the code.
       const code = take((other) => {
@@ -53,6 +60,9 @@ export function Markdown({ text }: { text: string }): ReactElement {
       }, at + 1)
       blocks.push(<pre key={at}>{code.join('\n')}</pre>)
       at += code.length + 2
+    } else if (isLong(line)) {
+      blocks.push(<p key={at}>{line}</p>)
+      at += 1
     } else if (heading) {
       const Heading = `h${heading[1]?.length ?? 1}` as 'h1'
       blocks.push(<Heading key={at}>{inline(heading[2] ?? '')}</Heading>)
@@ -63,7 +73,7 @@ export function Markdown({ text }: { text: string }): ReactElement {
     } else if (list) {
       const ordered = list[1] !== undefined
       const entries = take((other) => {
-        const next = LIST_ITEM.exec(other)
+        const next = isLong(other) ? null : LIST_ITEM.exec(other)
         return next !== null && (next[1] !== undefined) === ordered
       }, at)
       const children = entries.map((entry, index) => <li key={index}>{inline(entry.replace(LIST_ITEM, ''))}</li>)
@@ -78,14 +88,14 @@ export function Markdown({ text }: { text: string }): ReactElement {
       )
       at += entries.length
     } else if (/^ {0,3}>/.test(line)) {
-      const quote = take((other) => /^ {0,3}>/.test(other), at)
+      const quote = take((other) => !isLong(other) && /^ {0,3}>/.test(other), at)
       blocks.push(<blockquote key={at}>{inline(quote.map((entry) => entry.replace(/^ {0,3}>\s?/, '')).join('\n'))}</blockquote>)
       at += quote.length
     } else if (line.trim() === '') {
       at += 1
     } else {
       const starts = (other: string): boolean =>
-        other.trim() === '' || LIST_ITEM.test(other) || RULE.test(other) || /^\s*(?:`{3,}|~{3,}|>|#{1,6}\s)/.test(other)
+        isLong(other) || other.trim() === '' || LIST_ITEM.test(other) || RULE.test(other) || /^\s*(?:`{3,}|~{3,}|>|#{1,6}\s)/.test(other)
       const rest = take((other) => !starts(other), at + 1)
       blocks.push(<p key={at}>{inline([line, ...rest].join('\n'))}</p>)
       at += rest.length + 1

@@ -1796,6 +1796,19 @@ describe('the thread', () => {
     expect(container.querySelector('p:last-child')).toHaveTextContent('Line 299 more')
   })
 
+  it('does not style a line of more than 10,000 characters in a Markdown preview, and shows it at once', () => {
+    const styled = `**a** ${'x'.repeat(9994)}`
+    const long = `# **b** ${'['.repeat(1024 * 1024)}`
+    const item = `- **c** ${'x'.repeat(10_000)}`
+    const start = performance.now()
+    const { container } = render(<Markdown text={['Intro', styled, long, '- one', item, '- **two**'].join('\n')} />)
+    expect(performance.now() - start).toBeLessThan(2000)
+    expect([...container.querySelectorAll('strong')].map((part) => part.textContent)).toEqual(['a', 'two'])
+    const paragraphs = [...container.querySelectorAll('p')].map((part) => part.textContent)
+    expect(paragraphs[0]).toHaveLength('Intro\n'.length + 9996)
+    expect(paragraphs.slice(1)).toEqual([long, item])
+  })
+
   it('previews an attached file before it is sent', async () => {
     const { files, user } = setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/data.csv')], errors: [] })

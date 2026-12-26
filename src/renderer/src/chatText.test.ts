@@ -35,6 +35,21 @@ describe('live Markdown', () => {
       { kind: 'fence', text: '```' }
     ])
   })
+
+  it('keeps a link whose target has parentheses or that holds an image', () => {
+    const links = (text: string): string[] =>
+      markdownParts(text).flatMap((part) => (part.kind === 'link' ? [part.text] : []))
+    expect(links('[page](app/(marketing)/page.tsx) and ![b](b.png)')).toEqual(['[page](app/(marketing)', '![b](b.png)'])
+    expect(links('[![b](b.png)](https://x.y) [a [c](d)')).toEqual(['![b](b.png)', '[c](d)'])
+  })
+
+  it.each(['[', '![', '[a](', '[a](b', '[a]'])('takes little time for a long line of %s', (sign) => {
+    const line = sign.repeat(Math.ceil((1024 * 1024) / sign.length))
+    const start = performance.now()
+    expect(markdownParts(line)).toEqual([{ kind: 'text', text: line }])
+    // When each bracket reads the rest of the line, this takes minutes.
+    expect(performance.now() - start).toBeLessThan(2000)
+  })
 })
 
 describe('files in a reply', () => {
