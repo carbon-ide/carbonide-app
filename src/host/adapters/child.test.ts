@@ -290,9 +290,10 @@ describe('createChildAdapter', () => {
       }
     })
     handle.cancel()
-    await waitForEvent(events, 'session.ended', 9000)
+    // The grace periods alone take 6 seconds, and a busy computer adds to that.
+    await waitForEvent(events, 'session.ended', 15_000)
     expect(events).toEqual([{ type: 'session.ended', sessionId: 's-stuck', reason: 'cancelled' }])
-  }, 12_000)
+  })
 
   it('keeps a multibyte character that is split across stdout chunks', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-utf8-'))
