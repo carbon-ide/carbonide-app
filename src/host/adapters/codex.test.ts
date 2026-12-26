@@ -28,7 +28,7 @@ vi.mock('node:child_process', async (original) => {
   return { ...actual, spawn }
 })
 
-const SERVER =resolve(__dirname, 'fake-codex-app-server.mjs')
+const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
 /** Every wait is on a real child process, which a busy computer can hold up for seconds. Shorter than the test limit, so a hang still lists the events. */
 const WAIT_MS = 15_000
 
