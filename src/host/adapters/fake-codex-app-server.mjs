@@ -175,6 +175,12 @@ async function runTurn(text) {
     const item = { type: 'collabAgentToolCall', id: 'c-1', prompt: 'Look', receiverThreadIds: [CHILD] }
     notify('item/started', { threadId: thread, item: { ...item, agentsStates: {} } })
     say('child text', CHILD)
+    const command = { type: 'commandExecution', id: 'child-cmd', command: 'ls' }
+    notify('item/started', { threadId: CHILD, item: command })
+    notify('item/completed', {
+      threadId: CHILD,
+      item: { ...command, status: 'completed', aggregatedOutput: 'a.ts', exitCode: 0 }
+    })
     notify('turn/completed', { threadId: CHILD, turn: { id: 'child-turn', status: 'completed', error: null } })
     notify('item/completed', {
       threadId: thread,

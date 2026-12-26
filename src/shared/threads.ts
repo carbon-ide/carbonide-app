@@ -48,7 +48,14 @@ export type ThreadTool = {
   diff: string | null
 }
 
-export type ThreadSubagent = { kind: 'subagent'; id: string; status: SubagentStatus; text: string }
+export type ThreadSubagent = {
+  kind: 'subagent'
+  id: string
+  status: SubagentStatus
+  text: string
+  /** What the subagent did, as far as the vendor reports it. */
+  items?: Array<ThreadText | ThreadTool>
+}
 
 export type ThreadItem = ThreadText | ThreadTool | ThreadSubagent
 
@@ -259,7 +266,14 @@ function isThreadItem(value: unknown): value is ThreadItem {
     )
   }
   if (value.kind === 'subagent') {
-    return typeof value.id === 'string' && CALL_STATUSES.includes(value.status) && typeof value.text === 'string'
+    return (
+      typeof value.id === 'string' &&
+      CALL_STATUSES.includes(value.status) &&
+      typeof value.text === 'string' &&
+      (value.items === undefined ||
+        (Array.isArray(value.items) &&
+          value.items.every((item) => isThreadItem(item) && item.kind !== 'subagent')))
+    )
   }
   return (
     TEXT_KINDS.includes(value.kind) &&

@@ -1381,6 +1381,24 @@ describe('switching the model of a thread', () => {
     expect(claude.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Back$/)
   })
 
+  it('hands over no text of a subagent, which can come in the middle of a message', async () => {
+    const claude = vendor('claude', 'ready', (context) => {
+      const { sessionId } = context
+      say(context, 'I look ')
+      context.emit({ type: 'text', sessionId, text: 'Subagent notes.', subagentId: 'a' })
+      say(context, 'around.')
+    })
+    const codex = reporting('codex', 1000)
+    const { send, waitFor, events } = await openChat([claude, codex])
+    await send('Work', { provider: 'claude' })
+    await waitFor('session.ended')
+    expect(events('text')).toContainEqual(expect.objectContaining({ text: 'Subagent notes.', subagentId: 'a' }))
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toContain('I look around.')
+    expect(codex.turns[0]?.context.prompt).not.toContain('Subagent notes.')
+  })
+
   it('hands over the messages from before a restart, and the added context', async () => {
     const codex = reporting('codex', 1000)
     const { send, waitFor } = await openChat([reporting('claude', 1000), codex])

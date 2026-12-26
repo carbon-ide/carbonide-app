@@ -71,7 +71,9 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
           .map((line) => JSON.parse(line) as Sent)
       : []
   const params = (method: string, nth = 0) => sent().filter((message) => message.method === method)[nth]?.params
-  const text = (): string => events.map((event) => (event.type === 'text' ? event.text : '')).join('')
+  /** What the main agent wrote. */
+  const text = (): string =>
+    events.map((event) => (event.type === 'text' && !event.subagentId ? event.text : '')).join('')
 
   async function start(prompt: string, options: Partial<AdapterStartRequest> = {}): Promise<string> {
     const started = await host.start({
@@ -749,6 +751,14 @@ describe('createCodexAdapter capabilities', () => {
       { subagentId: 'thread-child', status: 'completed', description: 'Found it' }
     ])
     expect(codex.text()).toBe('Hello café after subagent')
+    const done = codex.events.filter((event) => 'subagentId' in event && event.type !== 'subagent')
+    expect(done).toMatchObject([
+      { type: 'text', subagentId: 'thread-child', text: 'child text' },
+      { type: 'tool', subagentId: 'thread-child', callId: 'child-cmd', target: 'ls' }
+    ])
+    expect(codex.events).toContainEqual(
+      expect.objectContaining({ type: 'tool.ended', callId: 'child-cmd', status: 'completed', output: 'a.ts' })
+    )
   })
 
   it('reports usage limits', async () => {

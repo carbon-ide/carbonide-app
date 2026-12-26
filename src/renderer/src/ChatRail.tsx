@@ -5,10 +5,17 @@ import { TOO_MANY_FILES } from '../../shared/chat'
 import { TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
 import type { Thread } from '../../shared/threads'
-import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
+import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog, SubagentTimeline } from './ChatActivity'
 import { modeCaution, permissionModeOptions, type ChatReply } from './chat'
-import { EMPTY_CHAT, type ChatAsk, type ChatState, type ChatText } from './chatState'
-import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
+import {
+  EMPTY_CHAT,
+  type ChatAsk,
+  type ChatState,
+  type ChatSubagent,
+  type ChatText,
+  type ChatTool
+} from './chatState'
+import { TOOL_DISPLAY_LABELS, announcements, callStatus, chatEntries, chatStatus, matches } from './chatView'
 import type { ModelChoices } from './modelChoice'
 import { chatState, statusOf, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
@@ -200,9 +207,8 @@ function ChatTranscript({
   const { items, asks, answering, status } = chat
   const [query, setQuery] = useState('')
   const [position, setPosition] = useState(0)
-  /** The index of the call whose diff is open. */
-  const [diffIndex, setDiffIndex] = useState<number | null>(null)
-  const diffCall = diffIndex === null ? undefined : items[diffIndex]
+  /** The call whose diff is open. */
+  const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   const log = useRef<HTMLDivElement>(null)
   const found = items.flatMap((item, index) => (matches(item, query) ? [index] : []))
   const current = found.length > 0 ? found[position % found.length] : undefined
@@ -318,7 +324,10 @@ function ChatTranscript({
                   group={entry}
                   subagentName={subagentName}
                   query={query}
-                  onOpenDiff={setDiffIndex}
+                  onOpenDiff={setDiffCall}
+                  onOpenSubagent={
+                    manager && thread ? (subagentId) => manager.openSubagent(thread.id, subagentId) : undefined
+                  }
                 />
               ) : (
                 renderText(entry.item, entry.index)
@@ -356,10 +365,57 @@ function ChatTranscript({
           )
         )}
       </div>
-      {diffCall?.kind === 'tool' && diffCall.diff ? (
-        <DiffDialog tool={diffCall} onClose={() => setDiffIndex(null)} />
-      ) : null}
+      {diffCall ? <DiffDialog tool={diffCall} onClose={() => setDiffCall(null)} /> : null}
     </>
+  )
+}
+
+/** Moves what is open next to a thread to the place of the thread, and back. */
+function PlaceButton({ wide, manager }: { wide: boolean; manager: ThreadManager }): ReactElement {
+  return (
+    <Button size="small" kind="ghost" onClick={() => manager.setWide(!wide)}>
+      {wide ? 'Open beside' : 'Open in main view'}
+    </Button>
+  )
+}
+
+/** A subagent of a turn. It takes no messages, because only the agent that started it can talk to it. */
+export function SubagentPane({
+  subagent,
+  thread,
+  manager,
+  wide,
+  lead
+}: {
+  subagent: ChatSubagent
+  thread: Thread
+  manager: ThreadManager | null
+  wide: boolean
+  lead?: ReactNode
+}): ReactElement {
+  const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
+  return (
+    <div className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'} role="region" aria-label="Subagent">
+      <div className="chat-pane__top">
+        {lead}
+        <div className="product-shell__chat-tab">{`Subagent: ${subagent.text}`}</div>
+        {manager ? (
+          <>
+            <PlaceButton wide={wide} manager={manager} />
+            <IconButton label="Close subagent" onClick={() => manager.closeSubagent()}>
+              <XCircleIcon size={16} />
+            </IconButton>
+          </>
+        ) : null}
+      </div>
+      <div className="product-shell__chat-body">
+        <SubagentTimeline subagent={subagent} onOpenDiff={setDiffCall} />
+      </div>
+      <p className="chat-rail__weak chat-pane__note">
+        {`${callStatus(subagent)}. A subagent takes no messages. Write to "${threadTitle(thread)}" instead.`}
+      </p>
+      {diffCall ? <DiffDialog tool={diffCall} onClose={() => setDiffCall(null)} /> : null}
+    </div>
   )
 }
 
@@ -752,6 +808,8 @@ export type ThreadPaneProps = {
   onCopy: (text: string) => void
   /** Shown before the title, for the button that shows or hides the list. */
   lead?: ReactNode
+  /** The side chat takes the place of its parent. */
+  wide?: boolean
   /** The run reviews of this thread. */
   children?: ReactNode
 }
@@ -769,6 +827,7 @@ export function ThreadPane({
   pathOf,
   onCopy,
   lead,
+  wide = false,
   children
 }: ThreadPaneProps): ReactElement {
   const body = useRef<HTMLDivElement>(null)
@@ -802,7 +861,7 @@ export function ThreadPane({
 
   return (
     <div
-      className={['chat-pane', isSide ? 'chat-pane--side' : ''].filter(Boolean).join(' ')}
+      className={isSide && !wide ? 'chat-pane chat-pane--side' : 'chat-pane'}
       role={isSide ? 'region' : undefined}
       aria-label={isSide ? 'Side chat' : undefined}
       onKeyDown={(event) => {
@@ -833,9 +892,12 @@ export function ThreadPane({
           </IconButton>
         ) : null}
         {isSide && manager ? (
-          <IconButton label="Close side chat" onClick={() => manager.closeSide()}>
-            <XCircleIcon size={16} />
-          </IconButton>
+          <>
+            <PlaceButton wide={wide} manager={manager} />
+            <IconButton label="Close side chat" onClick={() => manager.closeSide()}>
+              <XCircleIcon size={16} />
+            </IconButton>
+          </>
         ) : null}
       </div>
       <div className="product-shell__chat-body" ref={body} onMouseUp={readSelection} onKeyUp={readSelection}>

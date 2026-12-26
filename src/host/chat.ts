@@ -695,7 +695,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         const lost = chat.history.filter(({ role, text }) => role === 'user' && text === event.unsent).at(-1)
         chat.history = chat.history.filter((message) => message !== lost)
       }
-      if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {
+      if (event.type !== 'subagent' && 'subagentId' in event && event.subagentId) {
+        // The work of a subagent is not part of the conversation, and the agent can be writing next to it.
+      } else if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {
         const text = event.type === 'text' ? event.text : (event.explanation ?? '')
         if (turn.reply && event.type === 'text') {
           turn.reply.text += text

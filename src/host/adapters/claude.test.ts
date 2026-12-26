@@ -1044,10 +1044,14 @@ describe('createClaudeAdapter', () => {
             description: 'Look around'
           })
           turn.send(
-            assistant([{ type: 'tool_use', name: 'Read', input: { file_path: 'b.ts' } }], {
-              parent_tool_use_id: 'agent-call',
-              agent_id: 'sub-1'
-            })
+            assistant(
+              [
+                { type: 'thinking', thinking: 'Which file?' },
+                { type: 'text', text: 'Reading b.ts.' },
+                { type: 'tool_use', name: 'Read', input: { file_path: 'b.ts' } }
+              ],
+              { parent_tool_use_id: 'agent-call', agent_id: 'sub-1' }
+            )
           )
           turn.send({ type: 'system', subtype: 'task_notification', task_id: 'sub-1', status: 'completed' })
         }
@@ -1063,6 +1067,9 @@ describe('createClaudeAdapter', () => {
       { subagentId: 'sub-1', status: 'running' },
       { subagentId: 'sub-1', status: 'completed' }
     ])
+    expect(turns[0]?.options.forwardSubagentText).toBe(true)
+    expect(events).toContainEqual({ type: 'reasoning', sessionId, text: 'Which file?', subagentId: 'sub-1' })
+    expect(events).toContainEqual({ type: 'text', sessionId, text: 'Reading b.ts.', subagentId: 'sub-1' })
     expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Read', target: 'b.ts', subagentId: 'sub-1' })
 
     await host.resume({ sessionId, prompt: 'Again' })

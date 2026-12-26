@@ -39,7 +39,8 @@ import {
   stopCalls,
   withItem,
   type ChatAsk,
-  type ChatState
+  type ChatState,
+  type ChatSubagent
 } from '../chatState'
 import { readyAgents } from '../modelChoice'
 import {
@@ -105,6 +106,10 @@ export type ThreadsState = {
   openId: string | null
   /** The side chat that is open next to its parent. */
   sideId: string | null
+  /** The subagent that is open next to its thread, in front of a side chat. */
+  subagent: { threadId: string; id: string } | null
+  /** The side chat or the subagent takes the place of the open thread. */
+  wide: boolean
   /** The last action that can still be undone. */
   undo: string | null
   /** What the model picker shows for the open thread. */
@@ -138,8 +143,29 @@ const EMPTY_STATE: ThreadsState = {
   live: {},
   openId: null,
   sideId: null,
+  subagent: null,
+  wide: false,
   undo: null,
   target: NO_TARGET
+}
+
+/** What is open next to the thread, if anything. */
+export function besideOf(state: ThreadsState): { thread: Thread; subagent: ChatSubagent | null } | null {
+  const { subagent: open, sideId } = state
+  const item = open
+    ? state.threads
+        .find(({ id }) => id === open.threadId)
+        ?.items.findLast((entry) => entry.kind === 'subagent' && entry.id === open.id)
+    : undefined
+  const thread = state.threads.find(({ id }) => id === (item ? open?.threadId : sideId))
+  return thread ? { thread, subagent: item?.kind === 'subagent' ? item : null } : null
+}
+
+/** The threads whose conversation is on screen. */
+function seenThreads(state: ThreadsState): string[] {
+  const beside = besideOf(state)
+  const side = beside && !beside.subagent ? [beside.thread.id] : []
+  return state.openId === null || (state.wide && beside) ? side : [state.openId, ...side]
 }
 
 export function chatState(state: ThreadsState, thread: Thread): ChatState {
@@ -174,7 +200,10 @@ function savedRecovery({ items }: Thread): Recovery | null {
   }
 }
 
-function savedItem(item: ThreadItem): ThreadItem {
+function savedItem<Item extends ThreadItem>(item: Item): Item {
+  if (item.kind === 'subagent') {
+    return item.items ? { ...item, items: item.items.map(savedItem) } : item
+  }
   if (item.kind !== 'tool' || Math.max(item.output.length, item.diff?.length ?? 0) <= MAX_SAVED_DETAIL) {
     return item
   }
@@ -362,7 +391,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function isSeen(id: string): boolean {
-    return id === state.openId || id === state.sideId
+    return seenThreads(state).includes(id)
+  }
+
+  /** Changes what is on screen. The user sees the threads that appear, so their results are read. */
+  function show(change: Partial<Pick<ThreadsState, 'openId' | 'sideId' | 'subagent' | 'wide' | 'threads'>>): void {
+    const before = seenThreads(state)
+    const after = seenThreads({ ...state, ...change })
+    const threads = change.threads ?? state.threads
+    const isRead = (thread: Thread): boolean => thread.unread && after.includes(thread.id)
+    set({
+      ...change,
+      ...(change.threads || threads.some(isRead)
+        ? { threads: threads.map((thread) => (isRead(thread) ? { ...thread, unread: false } : thread)) }
+        : {})
+    })
+    after.filter((id) => !before.includes(id)).forEach(findAgent)
   }
 
   /**
@@ -686,16 +730,18 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const main = find(thread.parentId) ?? thread
     const side = main === thread ? null : thread
     const kept = side ?? (find(state.sideId)?.parentId === main.id ? find(state.sideId) : null)
-    const appeared = [main.id, kept?.id].filter((entry) => entry !== undefined && !isSeen(entry))
-    set({
+    const isSameSide = side !== null && side.id === state.sideId && state.subagent === null
+    show({
       openId: main.id,
       sideId: kept?.id ?? null,
-      threads: state.threads
-        // An unused draft that nobody looks at has nothing to come back for.
-        .filter((entry) => entry.id === main.id || entry.id === kept?.id || !isUnused(state.threads, entry))
-        .map((entry) => (entry.unread && (entry.id === main.id || entry.id === kept?.id) ? { ...entry, unread: false } : entry))
+      subagent: side === null && main.id === state.openId ? state.subagent : null,
+      // The user can be at work in the side chat that takes the place of the thread.
+      wide: state.wide && isSameSide,
+      // An unused draft that nobody looks at has nothing to come back for.
+      threads: state.threads.filter(
+        (entry) => entry.id === main.id || entry.id === kept?.id || !isUnused(state.threads, entry)
+      )
     })
-    appeared.forEach((entry) => entry && findAgent(entry))
   }
 
   /** Opens an empty draft. It has no model of its own, so the preferences for new threads decide. */
@@ -1203,11 +1249,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
     startSide,
     closeSide: () => {
       const side = find(state.sideId)
-      set({
+      show({
         sideId: null,
+        wide: false,
         ...(side && isEmptyDraft(side) ? { threads: state.threads.filter((thread) => thread !== side) } : {})
       })
     },
+    openSubagent: (threadId: string, id: string) => show({ subagent: { threadId, id }, wide: false }),
+    closeSubagent: () => show({ subagent: null, wide: false }),
+    /** Shows the side chat or the subagent in the place of the open thread, or next to it again. */
+    setWide: (wide: boolean) => show({ wide }),
     /** Adds the last reply of a side chat to its parent. The parent's agent gets it with the next message. */
     addSideResult: (sideId: string) => {
       const side = find(sideId)

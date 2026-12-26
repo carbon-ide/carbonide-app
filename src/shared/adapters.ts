@@ -177,9 +177,10 @@ export type AdapterUsagePause = { resetsAt: number | null }
 
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
-  | { type: 'text'; sessionId: string; text: string }
+  /** With a `subagentId`, a subagent wrote it. It belongs to the timeline of that subagent, not to the answer. */
+  | { type: 'text'; sessionId: string; text: string; subagentId?: string }
   /** What the model thinks before it answers. It streams like `text`, and only some vendors send it. */
-  | { type: 'reasoning'; sessionId: string; text: string }
+  | { type: 'reasoning'; sessionId: string; text: string; subagentId?: string }
   /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
   | {
       type: 'warning'
@@ -506,7 +507,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     return isAdapterProvider(event.provider) && typeof event.cwd === 'string' && event.cwd.length > 0
   }
   if (event.type === 'text' || event.type === 'reasoning') {
-    return typeof event.text === 'string'
+    return (
+      typeof event.text === 'string' && (event.subagentId === undefined || typeof event.subagentId === 'string')
+    )
   }
   if (event.type === 'tool.output') {
     return isNonEmptyString(event.callId) && typeof event.text === 'string'

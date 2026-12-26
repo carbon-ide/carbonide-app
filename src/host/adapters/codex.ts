@@ -458,18 +458,43 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       finishWhenIdle()
     }
 
-    function onReasoning(method: string, { itemId = '', delta }: NotificationParams): void {
+    function onReasoning(
+      method: string,
+      { itemId = '', delta }: NotificationParams,
+      subagent: { subagentId?: string } = {}
+    ): void {
       const kind = method === 'item/reasoning/textDelta' ? 'raw' : 'summary'
       if (method === 'item/reasoning/summaryPartAdded') {
         if (reasoning.get(itemId) === kind) {
-          emit({ type: 'reasoning', sessionId, text: '\n\n' })
+          emit({ type: 'reasoning', sessionId, text: '\n\n', ...subagent })
         }
         return
       }
       if (delta && (reasoning.get(itemId) ?? kind) === kind) {
         reasoning.set(itemId, kind)
         streamed.add(itemId)
-        emit({ type: 'reasoning', sessionId, text: delta })
+        emit({ type: 'reasoning', sessionId, text: delta, ...subagent })
+      }
+    }
+
+    /** Subagents run in threads of their own. Their turns must not end this session or mix into its text. */
+    function onSubagentNotification(subagentId: string, method: string, params: NotificationParams): void {
+      const { item, itemId, delta } = params
+      if (method === 'item/agentMessage/delta' && delta) {
+        streamed.add(itemId ?? '')
+        emit({ type: 'text', sessionId, text: delta, subagentId })
+      } else if (method.startsWith('item/reasoning/')) {
+        onReasoning(method, params, { subagentId })
+      } else if (method === 'item/commandExecution/outputDelta' && itemId && delta) {
+        emit({ type: 'tool.output', sessionId, callId: itemId, text: delta })
+      } else if ((method === 'item/started' || method === 'item/completed') && item && !streamed.has(item.id)) {
+        for (const event of itemEvents(sessionId, item, method === 'item/started' ? 'started' : 'completed')) {
+          if (event.type === 'text' || event.type === 'reasoning' || event.type === 'tool') {
+            emit({ ...event, subagentId })
+          } else if (event.type === 'tool.ended' || event.type === 'subagent') {
+            emit(event)
+          }
+        }
       }
     }
 
@@ -495,8 +520,11 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         }
         return
       }
-      // Subagents run in threads of their own. Their turns must not end this session or mix into its text.
-      if (!threadId || params.threadId !== threadId) {
+      if (!threadId || !params.threadId) {
+        return
+      }
+      if (params.threadId !== threadId) {
+        onSubagentNotification(params.threadId, method, params)
         return
       }
       if (method === 'turn/started' && params.turn) {

@@ -2,14 +2,14 @@ import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import type { AgentRunSnapshot, CarbonideApi, ChatViewPreferences } from '../../../shared/ipc'
 import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences } from '../../../shared/threads'
 import type { Chat } from '../chat'
-import { ChatAnnouncer, ThreadPane, useEscapeToStop } from '../ChatRail'
+import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../ChatRail'
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
 import { RunReview } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
-import { chatState } from './manager'
+import { besideOf, chatState } from './manager'
 import { choiceOf } from './model'
 import { ThreadList } from './ThreadList'
 import type { OpenThreads } from './useThreads'
@@ -93,6 +93,8 @@ export function ThreadRail({
   const manager = open?.manager ?? null
   const thread = state?.threads.find((entry) => entry.id === state.openId) ?? null
   const side = state?.threads.find((entry) => entry.id === state.sideId) ?? null
+  const beside = state && besideOf(state)
+  const wide = beside !== null && state?.wide === true
 
   const threadId = thread?.id ?? null
   const choose = useCallback<Chat['choose']>(
@@ -150,6 +152,15 @@ export function ThreadRail({
     pathOf,
     onCopy
   }
+  const listToggle = manager ? (
+    <IconButton
+      label={listHidden ? 'Show thread list' : 'Hide thread list'}
+      onClick={() => savePreferences((saved) => ({ ...saved, listHidden: !listHidden }))}
+    >
+      <SidebarIcon size={16} />
+    </IconButton>
+  ) : null
+  const error = runError ? <p className="product-shell__error">{runError}</p> : null
 
   return (
     <aside className="product-shell__chat" aria-label="Chat">
@@ -167,29 +178,32 @@ export function ThreadRail({
           />
         </>
       ) : null}
-      <ThreadPane
-        {...pane}
-        thread={thread}
-        lost={open?.lost}
-        models={models}
-        picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
-        lead={
-          manager ? (
-            <IconButton
-              label={listHidden ? 'Show thread list' : 'Hide thread list'}
-              onClick={() => savePreferences((saved) => ({ ...saved, listHidden: !listHidden }))}
-            >
-              <SidebarIcon size={16} />
-            </IconButton>
-          ) : null
-        }
-      >
-        {runs.filter((run) => !elsewhere.has(run.id)).map(review)}
-        {runError ? <p className="product-shell__error">{runError}</p> : null}
-      </ThreadPane>
-      {side ? (
-        <ThreadPane {...pane} thread={side}>
-          {runs.filter((run) => run.id === side.runId).map(review)}
+      {wide ? null : (
+        <ThreadPane
+          {...pane}
+          thread={thread}
+          lost={open?.lost}
+          models={models}
+          picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
+          lead={listToggle}
+        >
+          {runs.filter((run) => !elsewhere.has(run.id)).map(review)}
+          {error}
+        </ThreadPane>
+      )}
+      {beside?.subagent ? (
+        <SubagentPane
+          key={`${beside.thread.id} ${beside.subagent.id}`}
+          subagent={beside.subagent}
+          thread={beside.thread}
+          manager={manager}
+          wide={wide}
+          lead={wide ? listToggle : null}
+        />
+      ) : beside ? (
+        <ThreadPane {...pane} thread={beside.thread} wide={wide} lead={wide ? listToggle : null}>
+          {runs.filter((run) => run.id === beside.thread.runId).map(review)}
+          {wide ? error : null}
         </ThreadPane>
       ) : null}
       <ChatAnnouncer state={state} preferences={view} />

@@ -615,6 +615,7 @@ export function createClaudeAdapter(
         canUseTool,
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
+        forwardSubagentText: true,
         enableFileCheckpointing: true,
         extraArgs: { 'replay-user-messages': null },
         ...(model ? { model } : {}),
@@ -721,13 +722,20 @@ export function createClaudeAdapter(
         answered = { model, usedTokens: usage.input_tokens + cached + usage.output_tokens }
       }
       for (const block of message.message.content) {
-        if (block.type === 'text' && message.parent_tool_use_id === null) {
+        if (message.parent_tool_use_id !== null && (block.type === 'text' || block.type === 'thinking')) {
+          // Claude streams only the main agent, so the text of a subagent comes whole.
+          const text = block.type === 'text' ? block.text : block.thinking
+          if (text && message.agent_id) {
+            const type = block.type === 'text' ? 'text' : 'reasoning'
+            emit({ type, sessionId, text, subagentId: message.agent_id })
+          }
+        } else if (block.type === 'text') {
           // The stream already carried this text, except when Claude sends a message whole.
           if (!streamedText && block.text) {
             emit({ type: 'text', sessionId, text: block.text })
           }
           streamedText = false
-        } else if (block.type === 'thinking' && message.parent_tool_use_id === null) {
+        } else if (block.type === 'thinking') {
           if (!streamedReasoning && block.thinking) {
             emit({ type: 'reasoning', sessionId, text: block.thinking })
           }
