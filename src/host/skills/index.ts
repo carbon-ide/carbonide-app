@@ -127,12 +127,12 @@ export function addSkills(root: string, approved: readonly SkillApproval[], link
   if (!isApproved(changes, approved)) {
     return { ok: false, changed, error: 'The files changed in the meantime, so nothing was added. Look at them again.' }
   }
-  for (const { path, text } of changes) {
+  for (const { path, text, hash } of changes) {
     try {
       if (path === agents.path) {
-        replaceFile(root, path, Buffer.from(addBlock(agents.text, text), 'latin1'))
+        replaceFile(root, path, hash, Buffer.from(addBlock(agents.text, text), 'latin1'))
       } else {
-        replaceFile(root, path, text)
+        replaceFile(root, path, hash, text)
       }
       changed.push(path)
     } catch (error) {
@@ -156,12 +156,14 @@ export function removeSkills(root: string, approved: readonly SkillApproval[], l
   if (!isApproved(removals, approved)) {
     return { ok: false, changed, error: 'The files changed in the meantime, so nothing was removed. Look at them again.' }
   }
-  for (const { path, action } of removals) {
+  for (const { path, action, hash } of removals) {
     try {
       if (action === 'edit') {
-        replaceFile(root, path, Buffer.from(removeBlock(agents.text ?? '') ?? '', 'latin1'))
+        replaceFile(root, path, hash, Buffer.from(removeBlock(agents.text ?? '') ?? '', 'latin1'))
       } else {
-        rmSync(insidePath(root, path))
+        const full = insidePath(root, path)
+        expectUnchanged(root, full, hash)
+        rmSync(full)
         removeEmptyFolders(root, dirname(path))
       }
       changed.push(path)
@@ -442,8 +444,24 @@ function insidePath(root: string, path: string): string {
   return full
 }
 
-/** Writes a new file next to the old one and swaps them, so a failed write leaves the old one or nothing. */
-function replaceFile(root: string, path: string, content: string | Buffer): void {
+/**
+ * Throws when the file is not the one that the user approved, because an editor or git can change it during the work.
+ * No file system call ties this to the write on all platforms, so the caller must write or delete right after it.
+ */
+function expectUnchanged(root: string, full: string, approved: string | null): void {
+  const read = readContainedFile(root, full, { maxBytes: MAX_AGENTS_BYTES, refuseLink: true, encoding: 'latin1' })
+  // A link to nothing also reads as a missing file.
+  const same = read.status === 'ok' ? hashOf(read.text) === approved : approved === null && !isThere(full)
+  if (!same) {
+    throw new Error('it changed in the meantime, so it and the files after it were left alone')
+  }
+}
+
+/**
+ * Writes a new file next to the old one and swaps them, so a failed write leaves the old one or nothing. `approved` is
+ * the hash of the old one, or null when there must be none.
+ */
+function replaceFile(root: string, path: string, approved: string | null, content: string | Buffer): void {
   const full = insidePath(root, path)
   const temp = `${full}.${process.pid}.${randomUUID()}.tmp`
   const made: string[] = []
@@ -462,6 +480,7 @@ function replaceFile(root: string, path: string, content: string | Buffer): void
         // Keep the content even if this disk cannot store the mode.
       }
     }
+    expectUnchanged(root, full, approved)
     renameSync(temp, full)
   } catch (error) {
     rmSync(temp, { force: true })

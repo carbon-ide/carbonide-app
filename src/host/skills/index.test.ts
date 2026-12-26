@@ -1033,6 +1033,85 @@ describe('files that changed after the user saw them', () => {
     expect(tree(root)).toEqual(before)
   })
 
+  const DURING = 'it changed in the meantime, so it and the files after it were left alone'
+
+  it.each<[string, string, boolean, string | null]>([
+    ['is edited', UPDATE, true, '// edited\n'],
+    ['has other text and is edited', AGENTS, true, '# Edited\n'],
+    ['is deleted', INITIALIZE, true, null],
+    ['is created', INITIALIZE, false, '// created\n']
+  ])('stop Add at a file that %s right before its own write', async (_name, path, there, text) => {
+    const root = project()
+    putVersion(root, SKILLS_VERSION - 1)
+    if (!there) {
+      rmSync(join(root, path))
+    }
+    const { changes } = await checkSkills(root)
+    const later = ALL.slice(ALL.indexOf(path) + 1)
+    const before = later.map((file) => read(root, file))
+    disk.before = (changed, operation) => {
+      // The host is about to write the new text next to the old file, and swaps them after that.
+      if (operation === 'writeFileSync' && changed.startsWith(join(root, path))) {
+        if (text === null) {
+          rmSync(join(root, path))
+        } else {
+          writeFileSync(join(root, path), text)
+        }
+      }
+    }
+    const result = skills.addSkills(root, changes, null)
+    disk.before = null
+    const done = ALL.slice(0, ALL.indexOf(path))
+    const error = `${path} could not be written: ${DURING}. These were added: ${done.join(', ')}.`
+    expect(result).toEqual({ ok: false, changed: done, error })
+    expect(existsSync(join(root, path)) ? read(root, path) : null).toBe(text)
+    expect(later.map((file) => read(root, file))).toEqual(before)
+    expect(Object.keys(tree(root)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it.skipIf(!LINKS)('stop Add when a link to nothing took the place of a new file', async () => {
+    const root = project()
+    const { changes } = await checkSkills(root)
+    disk.before = (changed, operation) => {
+      if (operation === 'writeFileSync' && changed.startsWith(join(root, AGENTS))) {
+        symlinkSync('missing.md', join(root, AGENTS))
+      }
+    }
+    expect(skills.addSkills(root, changes, null)).toMatchObject({ ok: false, changed: ALL.slice(0, -1) })
+    expect(readlinkSync(join(root, AGENTS))).toBe('missing.md')
+  })
+
+  it('stop Remove at a file that is edited during the work', async () => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    await add(root)
+    const { removals } = await checkSkills(root)
+    disk.before = (changed, operation) => {
+      if (operation === 'rmSync' && changed === join(root, RULE_FILE)) {
+        writeFileSync(join(root, INITIALIZE), '// edited\n')
+      }
+    }
+    const done = [AGENTS, RULE_FILE]
+    const error = `${INITIALIZE} could not be removed: ${DURING}. These were removed: ${done.join(', ')}.`
+    expect(skills.removeSkills(root, removals, null)).toEqual({ ok: false, changed: done, error })
+    disk.before = null
+    expect(read(root, INITIALIZE)).toBe('// edited\n')
+    expect([SCRIPT, UPDATE].filter((path) => !existsSync(join(root, path)))).toEqual([])
+  })
+
+  it('stop Remove when AGENTS.md is edited right before the block is taken out', async () => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    await add(root)
+    const { removals } = await checkSkills(root)
+    disk.before = (_changed, operation) => {
+      if (operation === 'writeFileSync') {
+        writeFileSync(join(root, AGENTS), '# Edited\n')
+      }
+    }
+    const error = `${AGENTS} could not be removed: ${DURING}. Nothing was removed.`
+    expect(skills.removeSkills(root, removals, null)).toEqual({ ok: false, changed: [], error })
+    expect(read(root, AGENTS)).toBe('# Edited\n')
+  })
+
   it('names what a removal does to each file, and its hash', async () => {
     const root = project()
     await add(root)
