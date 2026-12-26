@@ -636,22 +636,30 @@ describe('an interrupted accept', () => {
       }
     })
 
-    it('keeps a new file of the user that they put back after a second Accept, when the agent deletes its own', () => {
-      const project = newProject({ 'z-last.txt': 'start\n' })
+    it.each([
+      { label: 'wrote', locked: 'z-last.txt', left: 'agent, later\n' },
+      { label: 'did not reach', locked: 'a-first.txt', left: 'agent\n' }
+    ])('keeps a new file that the user put back after a second Accept $label it, when the agent deletes its own', ({ locked, left }) => {
+      const project = newProject({ 'a-first.txt': 'start\n', 'z-last.txt': 'start\n' })
       const run = { ...startRun(project), project }
-      change(run.cwd, { 'new.txt': 'agent\n', 'z-last.txt': 'agent\n' })
+      change(run.cwd, { 'a-first.txt': 'agent\n', 'new.txt': 'agent\n', 'z-last.txt': 'agent\n' })
       change(project, { 'new.txt': 'mine\n' })
       stopRun(run)
       failAt(run, 'z-last.txt')
-      change(run.cwd, { 'new.txt': 'agent, later\n' })
+      change(run.cwd, { 'a-first.txt': 'later\n', 'new.txt': 'agent, later\n' })
       expect(run.host.accept(run.id, project).ok).toBe(false)
-      failAt(run, 'z-last.txt')
-      expect(readFileSync(join(project, 'new.txt'), 'utf8')).toBe('agent, later\n')
+      failAt(run, locked)
+      expect(readFileSync(join(project, 'new.txt'), 'utf8')).toBe(left)
       change(project, { 'new.txt': 'mine\n' })
       change(run.cwd, { 'new.txt': null })
       const host = refuse(run)
       expect(host.accept(run.id, project)).toMatchObject({ ok: true })
-      expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'new.txt': 'mine\n', 'z-last.txt': 'agent\n' })
+      expect(readTree(project)).toEqual({
+        'package.json': '{}\n',
+        'a-first.txt': 'later\n',
+        'new.txt': 'mine\n',
+        'z-last.txt': 'agent\n'
+      })
     })
 
     it('uses only the newest edit in a project folder that was replaced', () => {

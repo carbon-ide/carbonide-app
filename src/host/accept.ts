@@ -440,13 +440,14 @@ export function planAccept(
  */
 function baseAfter(run: AcceptRun, file: PlannedFile, takenBack: boolean): PlannedFile['base'] {
   const written = [file.applied, file.writing].find((step) => step !== null && step.before !== file.result)
-  if (!written && takenBack) {
+  const isUnwritten = !written && takenBack
+  if (isUnwritten && (file.base === null || file.base.shared)) {
     // Someone else can have made the same edit. The project file is theirs then, so it stays as it is.
-    return file.base?.shared ? null : file.base
+    return null
   }
   // Nothing is written here, so a path that a file or folder still blocks is only empty. A deletion is read like that.
   const current = readProjectFile(run, { ...file, agent: null })
-  const progress = progressOf(run, file, current, true)
+  const progress = isUnwritten ? 'open' : progressOf(run, file, current, true)
   if (progress === 'open') {
     // A file that is back at a version from before the first Accept has no version of the agent any more.
     const isBack = current.signature === file.base?.before || current.signature === (run.started[file.path] ?? null)
