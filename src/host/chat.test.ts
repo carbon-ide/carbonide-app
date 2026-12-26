@@ -667,6 +667,44 @@ describe('switching the model of a thread', () => {
     expect(prompt).not.toContain('Never answered?')
   })
 
+  it('hands over what the agent says to an answer after that answer, and no refused answer', async () => {
+    let finish: (() => void) | undefined
+    let confirm: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      say(context, 'Before ')
+      context.emit({ type: 'question', sessionId: context.sessionId, requestId: 'q1', prompt: 'Which port?' })
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    })
+    const { start } = claude
+    claude.start = async (context) => {
+      const handle = await start(context)
+      await new Promise<void>((resolve) => {
+        confirm = resolve
+      })
+      return { ...handle, answerQuestion: () => say(context, 'Port is not valid.') }
+    }
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor } = await openChat([claude, codex])
+    const sending = send('Start it', { provider: 'claude' })
+    await waitFor('question')
+    const answer = (text: string) => chat({ type: 'chat.answer', chatId: CHAT, requestId: 'q1', answer: text })
+    await expect(answer('too early')).resolves.toMatchObject({ ok: false })
+    confirm?.()
+    await sending
+    await expect(answer('abc')).resolves.toEqual({ ok: true })
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt ?? ''
+    expect(prompt).toMatch(/Before[\s\S]*Which port\?[\s\S]*from="user">\nabc\n[\s\S]*Port is not valid\./)
+    expect(prompt.match(/Which port\?/g)).toHaveLength(1)
+    expect(prompt).not.toContain('too early')
+  })
+
   it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
     const claude = reporting('claude', 1000)
     let turn = 0

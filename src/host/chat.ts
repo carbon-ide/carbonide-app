@@ -440,17 +440,27 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if ('decision' in request) {
         return sessions.answerPermission(turn.sessionId, request.requestId, request.decision)
       }
-      const result = sessions.answerQuestion(turn.sessionId, request.requestId, request.answer)
+      const { chat, reply } = turn
       const question = turn.questions.get(request.requestId)
-      if (result.ok && question) {
-        turn.questions.delete(request.requestId)
+      let noted: HistoryMessage[] = []
+      if (question) {
         // An answer is a decision of the user that a later session has to know. A secret one is never passed on.
         const answer = question.secret ? '[This answer is secret and was left out.]' : request.answer
-        turn.chat.history.push(
+        noted = [
           { role: 'agent', text: question.prompt },
           { role: 'user', text: answer || '[No answer]' }
-        )
+        ]
+        // The agent can react before the call returns, and its reaction comes after the answer.
+        chat.history.push(...noted)
         turn.reply = null
+      }
+      const result = sessions.answerQuestion(turn.sessionId, request.requestId, request.answer)
+      if (result.ok) {
+        turn.questions.delete(request.requestId)
+      } else if (question) {
+        // A refused answer never reached the agent.
+        chat.history = chat.history.filter((message) => !noted.includes(message))
+        turn.reply = reply
       }
       return result
     },
