@@ -52,6 +52,7 @@ import {
   draftPrompt,
   hasWork,
   historyOf,
+  isPartOf,
   isPrompt,
   isReply,
   linkedThread,
@@ -576,8 +577,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
           const items = [...kept, ...leftOut]
           const changed = kept.length < known.length || leftOut.length > 0
           // The whole of a thread can lack the same part again. The user still waits for that part, so it goes with the
-          // next message that does not refer to the thread.
-          const send = current.leftOut?.send === true && known.some(isCovered) && leftOut.some(isCovered)
+          // next message that does not refer to the thread. The user did not choose that for anything that is new here.
+          const send =
+            current.leftOut?.send === true &&
+            leftOut.some(isCovered) &&
+            leftOut.every((entry) => isPartOf(known, entry))
           // The turn can end before the agent does anything, also before this answer.
           const accepted = {
             ...current,

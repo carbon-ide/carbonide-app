@@ -723,6 +723,27 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toBeUndefined()
     })
 
+    it.each([true, false])('does not go along unasked when it is of a new thread, next to a known one: %s', async (both) => {
+      const rail = await setup()
+      const known = await rail.talk('Pick a color', 'Blue.')
+      const fresh = await rail.talk('Pick a font', 'Switzer.')
+      const part = { ...lost, threadId: known }
+      const newPart = { ...lost, thread: 'Pick a font', threadId: fresh }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, true)
+      rail.manager.setDraft(id, {
+        threads: [
+          { id: known, title: 'Pick a color' },
+          { id: fresh, title: 'Pick a font' }
+        ]
+      })
+      const items = both ? [part, newPart] : [newPart]
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: items })
+      await sendText(rail, id, 'Look at both')
+      expect(rail.get(id).leftOut).toEqual({ items, send: false })
+    })
+
     it('stays when it did not go with a message that did not arrive', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')
