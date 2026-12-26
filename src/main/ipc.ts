@@ -11,6 +11,7 @@ import {
   isThemeName,
   parseChatPreferences,
   readChatView,
+  readDiffView,
   type CarbonideSettings,
   type ChatAgentResult,
   type ChatResult,
@@ -21,8 +22,10 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { isChatRewindRequest, type ChatRewindResult } from '../shared/chat'
 import { APP_NAME } from '../shared/shell'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
+import { isWorkspaceCall, type WorkspaceResult } from '../shared/workspace'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -168,7 +171,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
-    const { theme, chat, chatView, permissionMode } = raw
+    const { theme, chat, chatView, diffView, permissionMode } = raw
     if (isThemeName(theme)) {
       nextPatch.theme = theme
     }
@@ -178,6 +181,9 @@ export function registerIpc(context: IpcContext): void {
     }
     if (chatView) {
       nextPatch.chatView = readChatView(chatView)
+    }
+    if (diffView) {
+      nextPatch.diffView = readDiffView(diffView)
     }
     if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
       nextPatch.permissionMode = permissionMode
@@ -285,6 +291,28 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  ipcMain.handle(IPC_CHANNELS.chatRewind, async (_event, request: unknown): Promise<ChatRewindResult> => {
+    if (!isChatRewindRequest(request)) {
+      return { ok: false, error: 'That message is not available any more.' }
+    }
+    try {
+      return await context.host.rewindChat(request)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not rewind the chat.' }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.workspace, async (_event, call: unknown): Promise<WorkspaceResult> => {
+    if (!isWorkspaceCall(call)) {
+      return { ok: false, error: 'That file request is not valid.' }
+    }
+    try {
+      return await context.host.workspace(call)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not read the files.' }
+    }
+  })
 
   /** The folders that were read and may be written. The window can name no other one. */
   const threadKeys = new Set<string>()

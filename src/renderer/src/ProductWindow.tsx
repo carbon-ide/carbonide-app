@@ -682,6 +682,8 @@ export function ProductWindow(): ReactElement {
           savePreferences={savePreferences}
           view={settings.chatView}
           onViewChange={(chatView) => saveSettings({ chatView })}
+          diffView={settings.diffView}
+          onDiffViewChange={(diffView) => saveSettings({ diffView })}
           runs={agentRuns.filter(
             (run) =>
               !projectRoot ||
@@ -780,6 +782,18 @@ export function ProductWindow(): ReactElement {
             onChange={(event) => saveSettings({ chatView: { titleStatus: event.target.checked } })}
           >
             Show the chat status in the window title
+          </Checkbox>
+          <Checkbox
+            checked={settings.diffView.colorblind}
+            onChange={(event) => saveSettings({ diffView: { colorblind: event.target.checked } })}
+          >
+            Show changes in blue and orange, for color blindness
+          </Checkbox>
+          <Checkbox
+            checked={settings.diffView.collapsed}
+            onChange={(event) => saveSettings({ diffView: { collapsed: event.target.checked } })}
+          >
+            Start with the files of a diff closed
           </Checkbox>
           <Select
             label="When a usage limit stops a thread"

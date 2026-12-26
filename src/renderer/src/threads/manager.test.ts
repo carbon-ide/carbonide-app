@@ -779,6 +779,27 @@ describe('side chats and forks', () => {
     expect(section(draft)).toBe('Active')
   })
 
+  it('starts a new run in a new thread after another one went back to before its first message', async () => {
+    const { manager, get, api, emit, publish, openId } = await setup()
+    manager.newThread()
+    const id = openId()
+    manager.setDraft(id, { text: 'Rename it' })
+    manager.send(id)
+    await vi.advanceTimersByTimeAsync(0)
+    publish({ chatId: id, event: { type: 'chat.started', runId: 'old-run', provider: 'claude', branch: 'main' } })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await manager.rewind(id, 0, false)
+    expect(get(id)).toMatchObject({ items: [], runId: 'old-run', draft: { text: 'Rename it' } })
+    manager.setDraft(id, { text: '' })
+
+    manager.newThread()
+    manager.setDraft(openId(), { text: 'Another task' })
+    manager.send(openId())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Another task' })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('runId')
+  })
+
   it('sends no history with the first message of a new thread that was an unused side chat', async () => {
     const before = await setup()
     const parent = await before.talk('Build it', 'Built.')

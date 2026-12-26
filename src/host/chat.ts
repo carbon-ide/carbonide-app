@@ -21,12 +21,15 @@ import {
   type ChatEvent,
   type ChatMessage,
   type ChatResult,
+  type ChatRewindRequest,
+  type ChatRewindResult,
   type ChatSendRequest,
   type ModelChoice
 } from '../shared/chat'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
 import { gitHead } from './briefs/git'
+import { endOf, type Checkpoints } from './checkpoints'
 import {
   buildHandoff,
   estimateTokens,
@@ -40,6 +43,7 @@ import {
 } from './handoff'
 import { canonicalRoot } from './project-teardown'
 import { isSameFolder, type FolderIdentity } from './run-files'
+import type { WorkspaceHost } from './workspace'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
@@ -48,6 +52,8 @@ export type ChatHost = {
   answer: (request: ChatAnswerRequest) => ChatResult
   /** The agent of the chat, or the one its first turn would use. */
   agent: (chatId: string) => Promise<ChatAgentResult>
+  /** Goes back to before a message. The agent keeps its session when it can rewind it, and gets a new one otherwise. */
+  rewind: (request: ChatRewindRequest) => Promise<ChatRewindResult>
   /** Handles an event of a chat's session. Returns false when no chat owns that session. */
   take: (event: AdapterEvent) => boolean
   /** Forgets the chats of every project but the open one and says so. Whatever their sessions still send is dropped. */
@@ -59,7 +65,9 @@ export type ChatHost = {
 export type ChatHostOptions = {
   sessions: SessionHost
   agentRuns: AgentRunHost
-  project: () => { root: string; canonicalRoot: string } | null
+  checkpoints: Checkpoints
+  workspace: Pick<WorkspaceHost, 'turnEnded' | 'forget'>
+  project:() => { root: string; canonicalRoot: string } | null
   /** Runs work in turn with project and run requests, so none of them changes a run halfway. */
   inProjectQueue: <T>(work: () => T) => Promise<T>
   publish: (event: ChatEvent) => void
@@ -98,6 +106,11 @@ type Chat = {
   /** A private folder outside the project, once a session needed the whole history. */
   historyDir: string | null
   turn: Turn | null
+  /** The turns that the agent got, in order. A rewind counts them. */
+  turns: Turn[]
+  rewinding: boolean
+  /** Why the last checkpoint could not be saved, so the user is told only once. */
+  checkpointProblem: string | null
   released: boolean
 }
 
@@ -106,6 +119,10 @@ type Turn = {
   /** Null until the session is registered, which happens after the login check. */
   sessionId: string | null
   runId: string | null
+  /** The files before the message. Null when they could not be saved. */
+  checkpointId: string | null
+  /** The vendor's own checkpoint, when it reports one. */
+  vendorCheckpoint: string | null
   cancelled: boolean
   /** The agent sent an event of this turn, so the turn began even if its start reports a failure. */
   answered: boolean
@@ -230,7 +247,7 @@ function modelKey({ provider, model = '' }: ModelChoice): string {
 }
 
 export function createChatHost(options: ChatHostOptions): ChatHost {
-  const { sessions, agentRuns, project, inProjectQueue, publish, publishRuns } = options
+  const { sessions, agentRuns, checkpoints, workspace, project, inProjectQueue, publish, publishRuns } = options
   const chats = new Map<string, Chat>()
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
@@ -274,6 +291,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       history: [],
       historyDir: null,
       turn: null,
+      turns: [],
+      rewinding: false,
+      checkpointProblem: null,
       released: false
     }
     if (known) {
@@ -361,6 +381,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return started.ok ? { ok: true, id: started.run.id, cwd: started.run.cwd, reused: false } : started
   }
 
+  /** Saves the files before the agent gets the message. Without it the turn still runs, but cannot be reverted. */
+  function saveCheckpoint(runId: string): { id: string | null; problem: string | null } {
+    const run = agentRuns.workspace(runId)
+    if (!run) {
+      return { id: null, problem: null }
+    }
+    const id = randomUUID()
+    const saved = checkpoints.save(run, id)
+    return saved.ok ? { id, problem: null } : { id: null, problem: saved.error }
+  }
+
   /** Runs in the project queue. The session is registered before this returns, so leaving the project stops it. */
   function startTurn(
     request: ChatSendRequest,
@@ -446,9 +477,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       { role: 'user', text: recorded ? request.prompt : asked, ...(attachments ? { attachments } : {}) },
       ...toHistory(request.added ?? [])
     ]
+    const checkpoint = saveCheckpoint(run.id)
     turn.sessionId = sessionId
     turn.runId = run.id
+    turn.checkpointId = checkpoint.id
     turns.set(sessionId, turn)
+    chat.turns.push(turn)
     chat.agent = agent
     chat.session = {
       id: sessionId,
@@ -458,9 +492,22 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       usedTokens: resuming ? previous.usedTokens : null
     }
     chat.history.push(...messages)
-    publish({ chatId: chat.id, event: { type: 'chat.started', runId: run.id, provider, branch } })
+    publish({
+      chatId: chat.id,
+      event: {
+        type: 'chat.started',
+        runId: run.id,
+        provider,
+        branch,
+        ...(checkpoint.id ? { checkpointId: checkpoint.id } : {})
+      }
+    })
     const note = (text: string): void =>
       publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: text } })
+    if (checkpoint.problem && checkpoint.problem !== chat.checkpointProblem) {
+      note(`The files could not be saved before this message, so they cannot be reverted to it. ${checkpoint.problem}`)
+    }
+    chat.checkpointProblem = checkpoint.problem
     if (handingOff) {
       const label = PROVIDER_LABELS[provider]
       note(
@@ -489,6 +536,118 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
   }
 
+  /** Saves what the turn left behind, and asks about files that the user and the agent both changed. */
+  function endTurn(runId: string, { chat, sessionId, checkpointId }: Turn): void {
+    const run = agentRuns.workspace(runId)
+    if (run && !run.locked && checkpointId) {
+      // Without this, the diff of the turn compares with the start of the next one, or with the files as they are now.
+      checkpoints.save(run, endOf(checkpointId))
+    }
+    const paths = workspace.turnEnded(runId).map(({ path }) => path)
+    if (paths.length > 0 && sessionId && !chat.released) {
+      const message = `You and the agent both changed ${paths.join(', ')}. Open Changes to choose which text to keep.`
+      publish({ chatId: chat.id, event: { type: 'warning', sessionId, message } })
+    }
+  }
+
+  /** Puts the files of a run back to a checkpoint. Runs in the project queue. */
+  function revertFiles({ chatId, root, runId, checkpointId }: ChatRewindRequest): ChatResult {
+    if (!runId || !checkpointId) {
+      return failed('The files were not saved before this message, so they cannot be reverted.')
+    }
+    const relation = agentRuns.relation(runId, root)
+    const run = relation === 'own' || relation === 'moved' ? agentRuns.workspace(runId) : null
+    if (!run) {
+      return failed('The edits of this message were already accepted or discarded, so its files cannot be reverted.')
+    }
+    if (run.locked) {
+      return failed(run.locked)
+    }
+    if ([...chats.values()].some((other) => other.id !== chatId && other.session?.runId === runId)) {
+      return failed('Another thread works in the same copy of the project, so its files were not reverted.')
+    }
+    if (sessions.worksIn(run.folder)) {
+      return failed('An agent still works in this copy of the project. Try again in a moment.')
+    }
+    const restored = checkpoints.restore(run, checkpointId)
+    if (restored.ok) {
+      workspace.forget(runId)
+    }
+    try {
+      agentRuns.refreshReview(runId)
+    } catch {
+      // Accept reads the files again and then asks for a new review.
+    }
+    publishRuns()
+    return restored
+  }
+
+  /** Drops the turns in the vendor's own conversation. False when it cannot, so a new session has to take over. */
+  async function rewindSession(chat: Chat, index: number, filesReverted: boolean): Promise<boolean> {
+    const dropped = chat.turns.slice(index)
+    const session = chat.session
+    // The first turn of a session can hold the messages before it as text, so the session goes with it.
+    const ownsAll = [chat.turns[index - 1], ...dropped].every((turn) => turn?.sessionId === session?.id && turn?.answered)
+    if (!session?.answered || index < 1 || !ownsAll) {
+      return false
+    }
+    const checkpoint = dropped[0]?.vendorCheckpoint
+    if (checkpoint) {
+      // This also restores files, which the user did not always ask for.
+      return filesReverted && (await sessions.rewind(session.id, checkpoint)).ok
+    }
+    return (await sessions.control(session.id, { type: 'rewind', turns: dropped.length })).ok
+  }
+
+  async function rewindChat(request: ChatRewindRequest): Promise<ChatRewindResult> {
+    const chat = chats.get(request.chatId)
+    if (chat?.turn || chat?.rewinding) {
+      return failed('Wait for the current turn to finish, or stop it first.')
+    }
+    if (project()?.root !== request.root) {
+      return failed('Open the project of this thread first.')
+    }
+    if (chat) {
+      chat.rewinding = true
+    }
+    try {
+      if (request.revertFiles) {
+        // The files go first. When they cannot be reverted, the conversation must not go back without them.
+        const reverted = await inProjectQueue(() => revertFiles(request))
+        if (!reverted.ok) {
+          return reverted
+        }
+      }
+      if (!chat) {
+        return { ok: true, note: null }
+      }
+      const index = request.checkpointId
+        ? chat.turns.findIndex(({ checkpointId }) => checkpointId === request.checkpointId)
+        : -1
+      const sessionKept = await rewindSession(chat, index, request.revertFiles)
+      if (sessionKept && request.revertFiles && chat.turns[index]?.vendorCheckpoint) {
+        // The vendor restored its own copies, and only the checkpoint has every file.
+        await inProjectQueue(() => revertFiles(request))
+      }
+      const hadSession = chat.session !== null
+      chat.session = sessionKept && chat.session ? { ...chat.session, usedTokens: null } : null
+      chat.history = toHistory(request.history)
+      chat.turns = chat.turns.slice(0, Math.max(index, 0))
+      const label = chat.agent?.label ?? 'The agent'
+      return {
+        ok: true,
+        note:
+          hadSession && !sessionKept && request.history.length > 0
+            ? `${label} starts a new session from here. It gets the messages that you kept as text.`
+            : null
+      }
+    } finally {
+      if (chat) {
+        chat.rewinding = false
+      }
+    }
+  }
+
   /** Reads the edits of a turn that ended, so the user can accept or discard them. */
   async function reviewRun(runId: string, turn: Turn, discardUnchanged = false): Promise<void> {
     await inProjectQueue(() => {
@@ -499,6 +658,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const reviewed = agentRuns.stop(runId, project()?.root)
       if (discardUnchanged && reviewed.ok && agentRuns.unchanged(runId)) {
         agentRuns.discard(runId)
+      } else {
+        endTurn(runId, turn)
       }
       publishRuns()
     }).catch(() => {
@@ -547,6 +708,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const endedUnsent = turn.cancelled && !turn.answered && chat.turn !== turn
       if (endedUnsent) {
         forgetRequest()
+        chat.turns = chat.turns.filter((other) => other !== turn)
         return failed(STOPPED)
       }
       return { ok: true }
@@ -555,6 +717,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const { previous } = started
     if (!turn.answered) {
       forgetRequest()
+      chat.turns = chat.turns.filter((other) => other !== turn)
     }
     if (!began && chat.session?.id === started.sessionId) {
       // After a failed switch the earlier session can still go on. Without one, the next turn checks the login again.
@@ -615,10 +778,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (chat.turn) {
         return failed('Wait for the current turn to finish, or stop it first.')
       }
+      if (chat.rewinding) {
+        return failed('The thread is still going back to an earlier message. Send this again in a moment.')
+      }
       const turn: Turn = {
         chat,
         sessionId: null,
         runId: null,
+        checkpointId: null,
+        vendorCheckpoint: null,
         cancelled: false,
         answered: false,
         reply: null,
@@ -678,6 +846,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       return result
     },
+    rewind: async (request) => {
+      try {
+        return await rewindChat(request)
+      } catch (error) {
+        return failed(error instanceof Error ? error.message : 'The thread could not go back to that message.')
+      }
+    },
     take: (event) => {
       const turn = turns.get(event.sessionId)
       if (!turn) {
@@ -706,6 +881,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         }
       } else if (!SILENT_EVENTS.has(event.type)) {
         turn.reply = null
+      }
+      if (event.type === 'checkpoint') {
+        turn.vendorCheckpoint ??= event.checkpointId
       }
       if (event.type === 'question') {
         turn.questions.set(event.requestId, event)

@@ -17,6 +17,7 @@ import {
   isDraft,
   isEmptyDraft,
   type OnLimit,
+  type ReviewComment,
   type Thread,
   type ThreadDraft,
   type ThreadItem,
@@ -45,6 +46,7 @@ import { readyAgents } from '../modelChoice'
 import {
   SECTIONS,
   attachmentOf,
+  canSendDraft,
   canResumeAtReset,
   choiceOf,
   compareThreads,
@@ -186,6 +188,11 @@ function savedItem(item: ThreadItem): ThreadItem {
   }
 }
 
+/** A checkpoint belongs to the run of its thread, which a fork must not change. */
+function withoutCheckpoint(item: ThreadItem): ThreadItem {
+  return isPrompt(item) && item.checkpoint ? { ...item, checkpoint: undefined } : item
+}
+
 export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
   return threadStatus(thread, state.live[thread.id]?.asks[0]?.type)
 }
@@ -233,6 +240,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
    * change it.
    */
   const turns = new Map<string, Turn>()
+  /** The threads that go back to an earlier message right now. They cannot send until the host is done. */
+  const rewinding = new Set<string>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
@@ -449,7 +458,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       links = [],
       original = null,
       again = false,
-      atReset = false
+      atReset = false,
+      draft
     }: {
       files?: string[]
       links?: ThreadLink[]
@@ -459,10 +469,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
       again?: boolean
       /** The thread goes on by itself, because its limit was reset. */
       atReset?: boolean
+      /** What the prompt was made of. */
+      draft?: ThreadDraft
     } = {}
   ): boolean {
     const thread = find(id)
-    if (!thread || thread.running || !prompt.trim()) {
+    if (!thread || thread.running || rewinding.has(id) || !prompt.trim()) {
       return false
     }
     resumedAtReset.delete(id)
@@ -499,7 +511,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
             text: prompt,
             ...(files.length > 0 ? { files } : {}),
             ...(links.length > 0 ? { threads: links } : {}),
-            ...(linked.length > 0 ? { linked } : {})
+            ...(linked.length > 0 ? { linked } : {}),
+            // Without these, the prompt is just the text of the draft.
+            ...(draft && (draft.quote !== null || draft.citations?.length || draft.comments?.length) ? { draft } : {})
           }
         ]
       }),
@@ -623,13 +637,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
         options.onReleased()
       }
     } else if (event.type === 'chat.started') {
-      const { provider, runId, branch }: ChatStartedEvent = event
+      const { provider, runId, branch, checkpointId }: ChatStartedEvent = event
       const turn = turns.get(chatId)
       if (turn) {
         turn.provider = provider
       }
       // The user can pick another provider for the next message while the turn starts.
-      update(chatId, (current) => ({ ...current, provider: current.provider ?? provider, runId, branch }))
+      update(chatId, (current) => {
+        const at = current.items.findLastIndex(isPrompt)
+        const prompt = current.items[at]
+        const items =
+          checkpointId && prompt && isPrompt(prompt)
+            ? current.items.with(at, { ...prompt, checkpoint: { id: checkpointId, runId } })
+            : current.items
+        return { ...current, provider: current.provider ?? provider, runId, branch, items }
+      })
     } else if (thread.running || event.type === 'warning') {
       // A turn that was stopped when the project was left can still send events after the user came back. A warning is
       // always shown, because a host that restarts sends one to the threads whose turn is over.
@@ -787,7 +809,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     set({ threads: [...state.threads, side] })
     open(side.id)
     if (asks) {
-      post(side.id, draftPrompt(draft), { files: draft.files, links: draft.threads })
+      post(side.id, draftPrompt(draft), { files: draft.files, links: draft.threads, draft })
     }
   }
 
@@ -959,7 +981,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         startSide(id, { ...draft, text: question }, target)
         return
       }
-      if (!draft.text.trim() || thread.running) {
+      if (!canSendDraft(draft) || thread.running || rewinding.has(id)) {
         return
       }
       const order = threadSections(state).flatMap(({ section, threads }) =>
@@ -969,7 +991,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const sent = { ...withChoice(thread, target ?? choiceOf(thread)), draft: EMPTY_DRAFT }
       set({ threads: [...added, ...state.threads.map((entry) => (entry.id === id ? sent : entry))] })
       for (const entry of [sent, ...added]) {
-        post(entry.id, draftPrompt(draft), { files: draft.files, links: draft.threads })
+        post(entry.id, draftPrompt(draft), { files: draft.files, links: draft.threads, draft })
       }
       if (mode === 'background') {
         openDraft()
@@ -1026,6 +1048,78 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...thread,
         draft: { ...draft, citations: draft.citations?.filter((_, position) => position !== index) }
       })),
+
+    /** Adds a review comment to the next message. */
+    comment: (id: string, comment: ReviewComment) =>
+      update(id, ({ draft, ...thread }) => ({
+        ...thread,
+        draft: { ...draft, comments: [...(draft.comments ?? []), comment] }
+      })),
+    uncomment: (id: string, index: number) =>
+      update(id, ({ draft, ...thread }) => ({
+        ...thread,
+        draft: { ...draft, comments: draft.comments?.filter((_, position) => position !== index) }
+      })),
+
+    /**
+     * Takes the thread back to before one message of the user, and puts that message in the draft again. The files of
+     * the run go back too when the user wants that. Nothing changes when the host refuses.
+     */
+    rewind: async (id: string, itemIndex: number, revertFiles: boolean): Promise<void> => {
+      const thread = find(id)
+      const message = thread?.items[itemIndex]
+      if (!thread || thread.running || rewinding.has(id) || !message || !isPrompt(message)) {
+        return
+      }
+      const kept = thread.items.slice(0, itemIndex)
+      const { checkpoint } = message
+      rewinding.add(id)
+      const result = await chat
+        .rewind({
+          chatId: id,
+          root,
+          ...(checkpoint ? { checkpointId: checkpoint.id, runId: checkpoint.runId } : {}),
+          history: historyOf({ ...thread, items: kept }),
+          revertFiles
+        })
+        .catch(() => ({ ok: false as const, error: 'The host did not answer.' }))
+      rewinding.delete(id)
+      if (disposed || !find(id)) {
+        return
+      }
+      if (!result.ok) {
+        updateChat(id, (current) => withItem(current, { kind: 'error', text: result.error }))
+        return
+      }
+      turns.delete(id)
+      resumedAtReset.delete(id)
+      const { text, files = [], threads: links = [] } = message
+      const before = message.draft ?? { ...EMPTY_DRAFT, text, files, threads: links }
+      const known = new Set(before.threads.map((link) => link.id))
+      // The agent got these results with a message that is gone now, or not at all.
+      const pending = kept
+        .slice(kept.findLastIndex(isPrompt) + 1)
+        .flatMap((item) => (item.kind === 'side' ? [sideResult(item.text)] : []))
+      update(id, ({ draft: typed, ...current }) => ({
+        ...current,
+        items: result.note ? [...kept, { kind: 'note', text: result.note }] : kept,
+        undelivered: pending,
+        limit: null,
+        activeAt: now(),
+        title: kept.length === 0 && !current.titleFixed ? '' : current.title,
+        // What the user already wrote for the next message stays.
+        draft: {
+          text: [before.text, typed.text].filter((part) => part.trim()).join('\n\n'),
+          quote: before.quote ?? typed.quote,
+          files: [...new Set([...before.files, ...typed.files])],
+          threads: [...before.threads, ...typed.threads.filter((link) => !known.has(link.id))],
+          citations: [...new Set([...(before.citations ?? []), ...(typed.citations ?? [])])],
+          comments: [...(before.comments ?? []), ...(typed.comments ?? [])]
+        }
+      }))
+      setLive(id, { ...NOT_LIVE, hostAgent: state.live[id]?.hostAgent ?? null })
+      findAgent(id)
+    },
 
     /** Lets the user choose files for the answer to a question. */
     pickAnswerFiles: (id: string, { requestId }: ChatAsk): void => {
@@ -1240,7 +1334,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           context: thread.context,
           mode: thread.mode,
           // A call of the turn that still runs has no result in the fork.
-          items: stopCalls(thread.items.slice(0, itemIndex + 1))
+          items: stopCalls(thread.items.slice(0, itemIndex + 1)).map(withoutCheckpoint)
         }),
         choiceOf(thread)
       )

@@ -2195,6 +2195,8 @@ describe('agent run isolation', () => {
         relation: () => 'own',
         folder: () => null,
         foldersOf: () => [],
+        workspace: () => null,
+        refreshReview: () => undefined,
         blocksAgents: () => null,
         accept: () => {
           throw new Error('The isolated edits could not be applied.')

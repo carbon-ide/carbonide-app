@@ -1,0 +1,414 @@
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DiffFile } from '../../../shared/diff'
+import type { AgentRunSnapshot } from '../../../shared/ipc'
+import type { FileKind, WorkspaceFile } from '../../../shared/workspace'
+import { lines, log, memoryStore, setupRail } from '../threads/rail.fixture'
+
+const FIRST = '11111111-1111-4111-8111-111111111111'
+const SECOND = '22222222-2222-4222-8222-222222222222'
+
+const RUN: AgentRunSnapshot = {
+  id: 'run',
+  projectRoot: '/tmp/one',
+  cwd: '/runs/run',
+  isolation: 'worktree',
+  warning: null,
+  status: 'review',
+  changed: ['app/page.tsx'],
+  changes: [],
+  canonicalRoot: '/tmp/one',
+  settled: null,
+  copyLeft: false,
+  backups: [],
+  projectMissing: false
+}
+
+const PAGE: DiffFile = {
+  path: 'app/page.tsx',
+  status: 'edited',
+  added: 1,
+  removed: 1,
+  patch: '@@ -1,2 +1,2 @@\n const title = 1\n-return <Old />\n+return <New />\n',
+  note: null
+}
+
+const NOTES: DiffFile = {
+  path: 'notes.md',
+  status: 'added',
+  added: 1,
+  removed: 0,
+  patch: '@@ -0,0 +1 @@\n+a new note\n',
+  note: null
+}
+
+const textFile = (text: string, hash: string, fields: Partial<WorkspaceFile> = {}): WorkspaceFile => ({
+  path: 'app/page.tsx',
+  kind: 'text',
+  text,
+  hash,
+  editable: true,
+  note: null,
+  ...fields
+})
+
+/** A thread with finished turns, each with a checkpoint. */
+async function setup(prompts = ['Rename it'], runs = [RUN], store = memoryStore()) {
+  const rail = await setupRail('/tmp/one', store, { runs })
+  rail.workspace.diff.mockResolvedValue({ ok: true, files: [PAGE, NOTES] })
+  let id = ''
+  for (const [index, prompt] of prompts.entries()) {
+    id = await rail.send(prompt)
+    const checkpointId = [FIRST, SECOND][index]
+    rail.publish({ chatId: id, event: { type: 'chat.started', runId: 'run', provider: 'claude', branch: null, checkpointId } })
+    rail.emit(id, { type: 'text', text: `Did ${index + 1}, see \`app/page.tsx:2\`.` })
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+  }
+  const click = (name: string | RegExp, within_ = screen as Pick<typeof screen, 'getByRole'>) =>
+    rail.user.click(within_.getByRole('button', { name }))
+  const pane = () => within(screen.getByRole('region', { name: 'Changes and files' }))
+  const file = (path: string) => within(pane().getByRole('region', { name: `Changes in ${path}` }))
+  const pick = async (label: string, option: string | RegExp) => {
+    await rail.user.click(pane().getByRole('combobox', { name: label }))
+    await rail.user.click(pane().getByRole('option', { name: option }))
+  }
+  return { ...rail, id, click, pane, file, pick }
+}
+
+/** Opens the page of the run in the editor. */
+async function setupEditor(text = 'one\n', hash = 'h1') {
+  const rail = await setup()
+  rail.workspace.read.mockResolvedValue({ ok: true, file: textFile(text, hash) })
+  await rail.click('app/page.tsx:2')
+  await rail.click('Edit')
+  return { ...rail, editor: () => screen.getByRole('textbox', { name: 'Text of app/page.tsx' }) }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('the changes of a run', () => {
+  it('shows what a turn changed before the user accepts, and lets them choose another comparison', async () => {
+    const { user, workspace, click, file, pane, pick } = await setup(['Rename it', 'Add a note'])
+    workspace.history.mockResolvedValue({
+      ok: true,
+      git: true,
+      commits: [{ id: 'c'.repeat(40), title: 'Earlier work', at: 1 }],
+      bases: ['main', 'next'],
+      base: 'main'
+    })
+    await click('Open changes')
+    const last = () => workspace.diff.mock.lastCall?.[0]
+    expect(last()).toEqual({ runId: 'run', scope: { type: 'turn', checkpointId: SECOND }, hideWhitespace: false })
+    expect(file('app/page.tsx').getByText('return <New />')).toBeInTheDocument()
+    expect(file('app/page.tsx').getByText('return <Old />')).toBeInTheDocument()
+
+    await pick('Changes', 'Turn 1: Rename it')
+    expect(last()?.scope).toEqual({ type: 'turn', checkpointId: FIRST })
+    await pick('Changes', 'Uncommitted changes')
+    expect(last()?.scope).toEqual({ type: 'uncommitted' })
+    await pick('Changes', 'Compared with a branch')
+    expect(last()?.scope).toEqual({ type: 'branch', base: 'main' })
+    await pick('Branch', 'next')
+    expect(last()?.scope).toEqual({ type: 'branch', base: 'next' })
+    await pick('Changes', 'Commit ccccccc: Earlier work')
+    expect(last()?.scope).toEqual({ type: 'commit', commit: 'c'.repeat(40) })
+    await user.click(pane().getByRole('checkbox', { name: 'Hide whitespace' }))
+    expect(last()?.hideWhitespace).toBe(true)
+  })
+
+  it('opens the changes of the message that the user picks', async () => {
+    const { workspace, user } = await setup(['Rename it', 'Add a note'])
+    await user.click(within(log()).getAllByRole('button', { name: 'View changes' })[0]!)
+    expect(workspace.diff.mock.lastCall?.[0].scope).toEqual({ type: 'turn', checkpointId: FIRST })
+  })
+
+  it('shows both sides next to each other, closes files, and finds text in a closed one', async () => {
+    const { user, click, file, pane, pick } = await setup()
+    await click('Open changes')
+    await pick('Layout', 'Split')
+    const row = file('app/page.tsx').getByText('return <Old />').closest('.diff__row')
+    expect(row).toHaveTextContent('return <New />')
+
+    await click(/^notes\.md/, file('notes.md'))
+    expect(file('notes.md').queryByText('a new note')).not.toBeInTheDocument()
+    await user.type(pane().getByLabelText('Find in changes'), 'RETURN')
+    expect(pane().getByText('1 of 2')).toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    expect(pane().getByText('2 of 2')).toBeInTheDocument()
+    await user.clear(pane().getByLabelText('Find in changes'))
+    await user.type(pane().getByLabelText('Find in changes'), 'new note')
+    expect(file('notes.md').getByText('a new note').closest('.is-current')).not.toBeNull()
+  })
+
+  it('says why the changes cannot be shown', async () => {
+    const { workspace, click } = await setup()
+    workspace.diff.mockResolvedValue({ ok: false, error: 'That checkpoint no longer exists.' })
+    await click('Open changes')
+    expect(screen.getByRole('alert')).toHaveTextContent('That checkpoint no longer exists.')
+  })
+})
+
+describe('review comments', () => {
+  it('go with the next message as chips', async () => {
+    const { api, user, click, file, pane } = await setup()
+    await click('Open changes')
+    await click('Comment on removed line 2 of app/page.tsx', file('app/page.tsx'))
+    await user.type(screen.getByRole('textbox', { name: /^Comment on removed line 2/ }), 'Why remove this?')
+    await click('Add comment')
+    await click('Comment on line 2 of app/page.tsx', file('app/page.tsx'))
+    await user.type(screen.getByRole('textbox', { name: /^Comment on line 2/ }), 'Use the old name')
+    await click('Add comment')
+    await click('Comment on notes.md', file('notes.md'))
+    await user.type(screen.getByRole('textbox', { name: 'Comment on notes.md' }), 'Not needed')
+    await click('Add comment')
+    expect(pane().queryByRole('textbox', { name: /^Comment/ })).not.toBeInTheDocument()
+
+    await click('Remove Comment: page.tsx:2 (removed)')
+    expect(screen.getByText('Comment: page.tsx:2')).toBeInTheDocument()
+    await click('Send')
+    expect(api.send.mock.lastCall?.[0].prompt).toBe(
+      [
+        'Review comments:',
+        '`app/page.tsx`, line 2:\n> return <New />\nUse the old name',
+        '`notes.md`, whole file:\nNot needed'
+      ].join('\n\n')
+    )
+    expect(screen.queryByText(/^Comment: /)).not.toBeInTheDocument()
+  })
+
+  it('can be about a line of a file', async () => {
+    const { api, user, workspace, click } = await setup()
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\ntwo\n', 'h1') })
+    await click('app/page.tsx:2')
+    await click('Comment on line 1 of app/page.tsx')
+    await user.type(screen.getByRole('textbox', { name: /^Comment on line 1/ }), 'Say more')
+    await click('Add comment')
+    await user.type(screen.getByLabelText('Message'), 'Please fix')
+    await click('Send')
+    expect(api.send.mock.lastCall?.[0].prompt).toBe(
+      'Please fix\n\nReview comments:\n\n`app/page.tsx`, line 1:\n> one\nSay more'
+    )
+  })
+})
+
+describe('the files of a run', () => {
+  it('opens from a link of the agent, from the changes and from the file list', async () => {
+    const { user, workspace, click, file, pane } = await setup()
+    workspace.files.mockResolvedValue({ ok: true, paths: ['app/layout.tsx', 'app/page.tsx'] })
+    workspace.read.mockImplementation(async ({ path }) => ({ ok: true, file: textFile(`text of ${path}\nb\n`, 'h', { path }) }))
+    await click('app/page.tsx:2')
+    expect(workspace.read).toHaveBeenLastCalledWith({ runId: 'run', path: 'app/page.tsx' })
+    expect(pane().getByText('b').closest('.is-current')).not.toBeNull()
+
+    await click('All files')
+    await user.type(pane().getByLabelText('Find a file'), 'layout')
+    await click('app/layout.tsx', pane())
+    expect(pane().getByText('text of app/layout.tsx')).toBeInTheDocument()
+
+    await user.click(pane().getByRole('tab', { name: 'Changes' }))
+    await click('Open notes.md', file('notes.md'))
+    expect(pane().getByText('text of notes.md')).toBeInTheDocument()
+  })
+
+  it('reads the open project while there is no run, and offers no edit there', async () => {
+    const { workspace, click, pane } = await setup([], [])
+    workspace.files.mockResolvedValue({ ok: true, paths: ['app/page.tsx'] })
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\n', 'h', { editable: false, note: 'Read only.' }) })
+    await click('Open changes and files')
+    await click('app/page.tsx', pane())
+    expect(workspace.read).toHaveBeenLastCalledWith({ runId: null, path: 'app/page.tsx' })
+    expect(pane().getByText('Read only.')).toBeInTheDocument()
+    expect(pane().queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+  })
+
+  it('previews Markdown, JSON, HTML, CSV, PDF and ZIP', async () => {
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })
+    )
+    const { user, workspace, click, pane } = await setup()
+    const show = async (kind: FileKind, fields: Partial<WorkspaceFile>) => {
+      workspace.read.mockResolvedValue({ ok: true, file: textFile('', kind, { kind, ...fields }) })
+      await click('Close changes and files')
+      await click('Open changes and files')
+      await user.click(screen.getByRole('tab', { name: 'Files' }))
+      await click('app/page.tsx', pane())
+    }
+    workspace.files.mockResolvedValue({ ok: true, paths: ['app/page.tsx'] })
+    await click('Open changes')
+
+    await show('markdown', { text: '# Title\n\nSome **bold** <b>text</b>\n\n- one\n- two\n' })
+    expect(pane().getByRole('heading', { name: 'Title' })).toBeInTheDocument()
+    expect(pane().getByText('bold').tagName).toBe('STRONG')
+    expect(pane().getByText(/<b>text<\/b>/)).toBeInTheDocument()
+    expect(pane().getAllByRole('listitem')).toHaveLength(2)
+    await click('Show source')
+    expect(pane().getByText('# Title')).toBeInTheDocument()
+
+    await show('json', { text: '{"a":[1]}' })
+    expect(pane().getByText(/"a": \[/).textContent).toBe('{\n  "a": [\n    1\n  ]\n}')
+
+    await show('html', { text: '<script>x</script>' })
+    const page = pane().getByTitle('Preview of app/page.tsx')
+    expect(page).toHaveAttribute('sandbox', '')
+    expect(page).toHaveAttribute('srcdoc', '<script>x</script>')
+
+    await show('csv', { text: 'name,note\nAda,"a, ""b"""\n' })
+    expect(pane().getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Ada', 'a, "b"'])
+
+    await show('pdf', { text: undefined, data: btoa('%PDF'), editable: false })
+    expect(await pane().findByTitle('Preview of app/page.tsx')).toHaveAttribute('src', 'blob:preview')
+
+    await show('zip', { text: undefined, entries: [{ path: 'docs/a.txt', size: 2048 }], editable: false })
+    expect(pane().getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['docs/a.txt', '2 KB'])
+  })
+
+  it('saves an edit with the line ends of the file', async () => {
+    const { user, workspace, click, editor } = await setupEditor('one\r\ntwo\r\n')
+    await user.clear(editor())
+    await user.type(editor(), 'one{Enter}2{Enter}')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\r\n2\r\n', 'h2') })
+    await click('Save')
+    expect(workspace.save).toHaveBeenCalledWith({ runId: 'run', path: 'app/page.tsx', text: 'one\r\n2\r\n', base: 'h1' })
+    expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
+  })
+
+  it('keeps a text that is not saved while another thread is open', async () => {
+    const { user, click, editor } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await click('New thread')
+    expect(screen.queryByRole('region', { name: 'Changes and files' })).not.toBeInTheDocument()
+    await click(/^Rename it/)
+    expect(editor()).toHaveValue('one\nmine')
+  })
+})
+
+describe('a file that the user and the agent both changed', () => {
+  const versions = () => within(screen.getByRole('region', { name: 'Two versions of app/page.tsx' }))
+
+  it('shows both texts when the agent writes during an edit, and keeps the one that the user chooses', async () => {
+    const { user, workspace, id, emit, send, click, editor } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await send('Go on')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('agent\n', 'h2') })
+    emit(id, { type: 'tool', callId: 'c', name: 'Edit', target: 'app/page.tsx' })
+    emit(id, { type: 'tool.ended', callId: 'c', status: 'completed' })
+    await act(async () => undefined)
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nmine')
+    expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('agent\n')
+    expect(workspace.save).not.toHaveBeenCalled()
+
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nmine', 'h3') })
+    await click('Keep my text', versions())
+    expect(workspace.resolve).toHaveBeenCalledWith({
+      runId: 'run',
+      path: 'app/page.tsx',
+      keep: 'mine',
+      text: 'one\nmine',
+      hash: 'h2'
+    })
+    expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
+  })
+
+  it('shows both texts when a save is refused, also when the agent deleted the file', async () => {
+    const { user, workspace, click, editor } = await setupEditor()
+    await user.type(editor(), 'mine')
+    workspace.save.mockResolvedValue({
+      ok: false,
+      conflict: { path: 'app/page.tsx', mine: 'one\nmine', agent: null, hash: null }
+    })
+    workspace.read.mockResolvedValue({ ok: false, error: 'It does not exist.', missing: true })
+    await click('Save')
+    expect(versions().getByRole('alert')).toHaveTextContent('the agent deleted it')
+    await click('Leave it deleted', versions())
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'agent', hash: null })
+  })
+
+  it('takes the new text of the agent while the user has not typed anything', async () => {
+    const { workspace, id, emit, send, editor } = await setupEditor()
+    await send('Go on')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('agent\n', 'h2') })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await waitFor(() => expect(editor()).toHaveValue('agent\n'))
+  })
+
+  it('asks about a saved text that the agent wrote over', async () => {
+    const { workspace, user, click } = await setup()
+    const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
+    await click('Open changes')
+    await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'both')
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [] })
+    await click('Keep my text', versions())
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'mine\nboth', hash: 'h2' })
+    await waitFor(() => expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument())
+  })
+})
+
+describe('Edit from here', () => {
+  const editFrom = async ({ user }: Awaited<ReturnType<typeof setup>>, nth: number) =>
+    user.click(within(log()).getAllByRole('button', { name: 'Edit from here' })[nth]!)
+  const revert = () => screen.getByRole('checkbox', { name: /^Also put the files back/ })
+
+  it('goes back to before a message, with the files when the user wants that', async () => {
+    const rail = await setup(['Rename it', 'Add a note'])
+    const { api, user, id, click, send } = rail
+    api.rewind.mockResolvedValue({ ok: true, note: 'The next message starts a new session.' })
+    await editFrom(rail, 1)
+    await user.click(revert())
+    await click('Go back')
+    expect(api.rewind).toHaveBeenCalledWith({
+      chatId: id,
+      root: '/tmp/one',
+      checkpointId: SECOND,
+      runId: 'run',
+      history: [
+        { from: 'user', text: 'Rename it' },
+        { from: 'agent', text: 'Did 1, see `app/page.tsx:2`.' }
+      ],
+      revertFiles: true
+    })
+    expect(lines()).toEqual(['Rename it', 'Did 1, see app/page.tsx:2.', 'The next message starts a new session.'])
+    expect(screen.getByLabelText('Message')).toHaveValue('Add a note')
+    await send(' and a title')
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Add a note and a title', runId: 'run' })
+  })
+
+  it('keeps the files unless asked, and changes nothing when the host refuses', async () => {
+    const rail = await setup()
+    rail.api.rewind.mockResolvedValue({ ok: false, error: 'The agent still works.' })
+    await editFrom(rail, 0)
+    await rail.click('Go back')
+    expect(rail.api.rewind.mock.lastCall?.[0]).toMatchObject({ revertFiles: false, history: [] })
+    expect(lines()).toEqual(['Rename it', 'Did 1, see app/page.tsx:2.', 'The agent still works.'])
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
+  it('cannot put files back once the run was accepted', async () => {
+    const rail = await setup(['Rename it'], [{ ...RUN, settled: 'accepted' }])
+    await editFrom(rail, 0)
+    expect(revert()).toBeDisabled()
+    expect(within(log()).queryByRole('button', { name: 'View changes' })).not.toBeInTheDocument()
+  })
+
+  it('gives the comments of the message back, also after a restart', async () => {
+    const store = memoryStore()
+    const first = await setup(['Rename it'], [RUN], store)
+    await first.click('Open changes')
+    await first.click('Comment on notes.md', first.file('notes.md'))
+    await first.user.type(screen.getByRole('textbox', { name: 'Comment on notes.md' }), 'Not needed')
+    await first.click('Add comment')
+    const id = await first.send('Again')
+    first.emit(id, { type: 'session.ended', reason: 'completed' })
+    first.close()
+
+    const rail = await setup([], [RUN], memoryStore(store.saved))
+    await editFrom(rail, 1)
+    await rail.click('Go back')
+    expect(screen.getByLabelText('Message')).toHaveValue('Again')
+    expect(screen.getByText('Comment: notes.md')).toBeInTheDocument()
+  })
+})

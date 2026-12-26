@@ -1,16 +1,23 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react'
-import type { AgentRunSnapshot, CarbonideApi, ChatViewPreferences } from '../../../shared/ipc'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import type {
+  AgentRunSnapshot,
+  CarbonideApi,
+  ChatViewPreferences,
+  DiffViewPreferences
+} from '../../../shared/ipc'
 import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences } from '../../../shared/threads'
 import type { Chat } from '../chat'
 import { ChatAnnouncer, ThreadPane, useEscapeToStop } from '../ChatRail'
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
+import type { FileDraft } from '../review/FileView'
+import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
 import { chatState } from './manager'
-import { choiceOf } from './model'
+import { choiceOf, isPrompt, titleFrom } from './model'
 import { ThreadList } from './ThreadList'
 import type { OpenThreads } from './useThreads'
 
@@ -56,7 +63,7 @@ function ListResizer({ width, onChange }: { width: number; onChange: (width: num
   )
 }
 
-/** The rail: the thread list, the open thread, and a side chat next to it. */
+/** The rail: the thread list, the open thread, a side chat next to it, and the changes and files of one of them. */
 export function ThreadRail({
   api,
   root,
@@ -65,6 +72,8 @@ export function ThreadRail({
   savePreferences,
   view,
   onViewChange,
+  diffView,
+  onDiffViewChange,
   runs,
   busyRunIds,
   runErrors,
@@ -83,6 +92,9 @@ export function ThreadRail({
   /** How the transcript is shown and announced. */
   view: ChatViewPreferences
   onViewChange: (change: Partial<ChatViewPreferences>) => void
+  /** How changes are shown. */
+  diffView: DiffViewPreferences
+  onDiffViewChange: (change: Partial<DiffViewPreferences>) => void
   runs: AgentRunSnapshot[]
   busyRunIds: string[]
   /** Why the last action on a run failed, by run. */
@@ -129,7 +141,33 @@ export function ThreadRail({
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
 
-  const review = (run: AgentRunSnapshot): ReactElement => (
+  const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
+  /** The texts that the user did not save yet, by run and file. */
+  const drafts = useRef(new Map<string, FileDraft>())
+  useEffect(() => {
+    // On the page, because the diff of one tool call is in a dialog outside of the rail.
+    document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
+  }, [diffView.colorblind])
+  const canReview = api !== undefined && manager !== null
+  const openReview = (threadId: string, target: ReviewTarget): void =>
+    setOpened((current) => ({ threadId, target, nonce: (current?.nonce ?? 0) + 1 }))
+  /** The thread that the pane belongs to. It hides while another thread is open. */
+  const reviewed = opened ? [thread, side].find((entry) => entry?.id === opened.threadId) : undefined
+  // Without a run of its own, the pane follows the run of the thread, which can start or change later.
+  // A run that was accepted or discarded has no copy to review any more.
+  const reviewRun = runs.find((run) => run.id === (opened?.target.runId ?? reviewed?.runId) && !run.settled)
+  const finishedCalls = reviewed?.items.filter((item) => item.kind === 'tool' && item.status !== 'running').length
+  const reviewVersion = useMemo(
+    () => ({ reviewRun, finishedCalls, running: reviewed?.running }),
+    [reviewRun, finishedCalls, reviewed?.running]
+  )
+  const turns = (reviewed?.items ?? []).flatMap((item) =>
+    isPrompt(item) && item.checkpoint && item.checkpoint.runId === reviewRun?.id
+      ? [{ checkpointId: item.checkpoint.id, label: titleFrom(item.text) }]
+      : []
+  )
+
+  const review = (run: AgentRunSnapshot, threadId: string | null): ReactElement => (
     <RunReview
       key={run.id}
       run={run}
@@ -144,6 +182,7 @@ export function ThreadRail({
         }
         onRunAction(run, action, copyQuestionShown)
       }}
+      onReview={canReview && threadId ? () => openReview(threadId, { runId: run.id }) : undefined}
     />
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
@@ -155,19 +194,21 @@ export function ThreadRail({
   )
   const threadRuns = runs.filter((run) => !elsewhere.has(run.id))
   const sideRuns = side ? runs.filter((run) => run.id === side.runId) : []
-  const reviewed = new Set([...threadRuns, ...sideRuns].map((run) => run.id))
+  const shownRuns = new Set([...threadRuns, ...sideRuns].map((run) => run.id))
   /** The errors and questions of runs whose review is not on screen, also because another thread has it. */
   const hiddenRunMessages = [
     ...Object.values(runErrors).map((message) => ({ ...message, kind: 'error', hide: onHideRunError })),
     ...Object.values(copyQuestions).map((message) => ({ ...message, kind: 'question', hide: onHideCopyQuestion }))
-  ].filter(({ run }) => !reviewed.has(run.id))
+  ].filter(({ run }) => !shownRuns.has(run.id))
   const pane = {
     manager,
     state,
     display: view.toolDisplay,
     onDisplayChange: (toolDisplay: ChatViewPreferences['toolDisplay']) => onViewChange({ toolDisplay }),
     pathOf,
-    onCopy
+    onCopy,
+    runs,
+    ...(canReview ? { onReview: openReview } : {})
   }
 
   return (
@@ -203,7 +244,7 @@ export function ThreadRail({
           ) : null
         }
       >
-        {threadRuns.map(review)}
+        {threadRuns.map((run) => review(run, threadId))}
         {hiddenRunMessages.map(({ kind, run, text, hide }) => (
           <div key={`${kind}:${run.id}`} className="product-shell__run">
             <p className="product-shell__run-project">
@@ -215,8 +256,23 @@ export function ThreadRail({
       </ThreadPane>
       {side ? (
         <ThreadPane {...pane} thread={side}>
-          {sideRuns.map(review)}
+          {sideRuns.map((run) => review(run, side.id))}
         </ThreadPane>
+      ) : null}
+      {api && manager && opened && reviewed ? (
+        <ReviewPane
+          key={`${opened.threadId}:${opened.nonce}:${reviewRun?.id}`}
+          workspace={api.workspace}
+          runId={reviewRun?.id ?? null}
+          target={opened.target}
+          turns={turns}
+          version={reviewVersion}
+          view={diffView}
+          drafts={drafts.current}
+          onViewChange={onDiffViewChange}
+          onComment={(comment) => manager.comment(reviewed.id, comment)}
+          onClose={() => setOpened(null)}
+        />
       ) : null}
       <ChatAnnouncer state={state} preferences={view} />
       {/* Always there, so a screen reader announces the text when it appears. */}

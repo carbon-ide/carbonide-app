@@ -1,0 +1,72 @@
+export type FilePlace = { path: string; line: number | null }
+
+export type TextPart = string | ({ label: string } & FilePlace)
+
+const CODE_FILE =
+  /\.(?:[cm]?[jt]sx?|json|mdx?|markdown|s?css|less|html?|ya?ml|toml|csv|txt|py|rb|go|rs|java|kt|swift|sql|prisma|graphql|sh|svg|png|pdf|zip|lock)$/i
+
+/** A block of code, also one that is still being written. Group 1 is its fence. */
+const CODE_BLOCK = /^[ \t>]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n[\s\S]*?(?:^[ \t>]*\1[`~]*[ \t]*$|(?![\s\S]))|(?![\s\S]))/
+
+/** Code in a line. Group 3 is the code. */
+const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\2(?!`)/
+
+/**
+ * A Markdown link. Group 4 is the label, and group 5 or 6 the target. Next.js has folders such as `[[...slug]]` and
+ * `(marketing)`, so both can have brackets of their own.
+ */
+const LINK =
+  /\[((?:[^[\]\n]|\[(?:[^[\]\n]|\[[^[\]\n]*\])*\])+)\]\((?:<([^<>\n]+)>|((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))+))\)/
+
+/** Code comes first, so nothing in it is read as a link. */
+const CANDIDATE = new RegExp([CODE_BLOCK, INLINE_CODE, LINK].map(({ source }) => source).join('|'), 'gm')
+
+/** The folders of Next.js that have parentheses: `(group)`, and `(.)`, `(..)` and `(...)` before a name. */
+const ROUTE_GROUP = /(^|\/)(?:\((?:\.{1,3}|[\w-]+)\))+/g
+
+/** The target of a link is a file when it has a folder, a known ending, a line, or the same text as the label. */
+function namesFile(path: string, hasLine: boolean, label: string): boolean {
+  return hasLine || /[\\/]/.test(path) || /^\.\w/.test(path) || CODE_FILE.test(path) || path === label
+}
+
+/**
+ * Reads `path`, `path:12`, `path:12:3` and `path#L12`. Null for a web address and for a text that names no file. Only a
+ * link has a label.
+ */
+function placeOf(target: string, label?: string): FilePlace | null {
+  const [, named = '', line, hashLine] = /^(.*?)(?::(\d+)(?:[:-]\d+)?|#L(\d+)(?:-L?\d+)?)?$/.exec(target) ?? []
+  let path = named.replace(/^file:\/\//, '')
+  if (!path || /^[a-z][a-z0-9+.-]+:/i.test(path) || path.startsWith('#')) {
+    return null
+  }
+  const at = line ?? hashLine
+  if (label !== undefined) {
+    try {
+      path = decodeURI(path)
+    } catch {
+      // A name with a percent sign of its own.
+    }
+    if (!namesFile(path, at !== undefined, label)) {
+      return null
+    }
+  } else if (!CODE_FILE.test(path) || /[\s*{}()<>|]/.test(path.replace(ROUTE_GROUP, '$1'))) {
+    // A text in backticks is mostly code, so only a clear file name counts.
+    return null
+  }
+  return { path, line: Number(at) || null }
+}
+
+/** Finds the files that a message of the agent names. Everything else stays as it was written. */
+export function fileLinks(text: string): TextPart[] {
+  const parts: TextPart[] = []
+  let end = 0
+  for (const match of text.matchAll(CANDIDATE)) {
+    const [whole, , , code, label, bracketed, plain] = match
+    const place = placeOf(bracketed ?? plain ?? code ?? '', label)
+    if (place) {
+      parts.push(text.slice(end, match.index), { label: label ?? code ?? place.path, ...place })
+      end = match.index + whole.length
+    }
+  }
+  return [...parts, text.slice(end)].filter((part) => part !== '')
+}

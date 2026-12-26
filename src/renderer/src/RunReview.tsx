@@ -28,7 +28,8 @@ export function RunReview({
   error,
   question,
   onHideError,
-  onAction
+  onAction,
+  onReview
 }: {
   run: AgentRunSnapshot
   busy: boolean
@@ -38,6 +39,8 @@ export function RunReview({
   question: string | undefined
   onHideError: () => void
   onAction: (action: RunAction, copyQuestionShown?: boolean) => void
+  /** Opens the changes of the run. Absent when they cannot be shown. */
+  onReview?: () => void
 }): ReactElement {
   const copyQuestion = run.copyKept ? question : undefined
   const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
@@ -81,6 +84,11 @@ export function RunReview({
         </p>
       ) : null}
       <div className="product-shell__run-actions">
+        {onReview && !run.settled ? (
+          <Button kind="secondary" size="small" onClick={onReview}>
+            Open changes
+          </Button>
+        ) : null}
         {run.settled ? null : run.status === 'running' ? (
           <Button kind="secondary" size="small" disabled={busy} onClick={() => onAction('stop')}>
             Stop

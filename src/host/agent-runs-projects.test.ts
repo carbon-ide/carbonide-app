@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -16,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 import { GIT_MISSING_WARNING } from '../shared/agent-runs'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, folderBytes, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
+import { openCheckpoints } from './checkpoints.fixtures'
 
 describe('agent runs in unusual projects', () => {
   it('refuses to replace a folder that still contains node_modules', () => {
@@ -837,6 +839,20 @@ describe('agent runs in unusual projects', () => {
     const accepted = host.accept(started.run.id, project)
     expect(accepted.ok, accepted.ok ? '' : accepted.error).toBe(true)
     expect(readFileSync(logo, 'utf8')).toBe('real image\n')
+  })
+
+  it('leaves no checkpoint in a repository that was moved before the run was discarded', () => {
+    const project = initGitProject('moved-discard')
+    const { host, id, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    expect(host.stop(id).ok).toBe(true)
+    const moved = `${project}-moved`
+    renameSync(project, moved)
+    const refs = (): string => git(moved, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])
+    expect(refs()).toContain(id)
+    expect(host.discard(id, false, undefined, moved)).toEqual({ ok: true, run: null })
+    expect(refs()).toBe('')
+    expect(git(moved, ['worktree', 'list', '--porcelain'])).not.toContain(id)
   })
 
   it('keeps separate folders that differ only in case when one of them is opened', () => {

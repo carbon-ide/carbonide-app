@@ -1,0 +1,79 @@
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+
+const GIT_SAFE_ARGS = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+  // `git log` would run the project's own `gpg.program`, and print the signature before the commit.
+  '-c',
+  'log.showSignature=false',
+  // git-lfs runs commands named in the project's own .git/config.
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.required=false'
+]
+
+/** The patch of a large change can be much longer than any list of files. */
+const MAX_OUTPUT_BYTES = 256 * 1024 * 1024
+
+export type GitResult = { ok: boolean; stdout: string; stderr: string; missing: boolean; status: number | null }
+
+function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...process.env, LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none', ...env }
+}
+
+/** Runs git without the hooks and the helper commands that a project can configure. */
+export function git(
+  repoCwd: string,
+  args: string[],
+  timeout = 20_000,
+  input?: string,
+  env: NodeJS.ProcessEnv = {}
+): GitResult {
+  const result = spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args], {
+    cwd: tmpdir(),
+    env: gitEnv(env),
+    encoding: 'utf8',
+    timeout,
+    input,
+    maxBuffer: MAX_OUTPUT_BYTES,
+    windowsHide: true
+  })
+  const stdout = result.stdout ?? ''
+  const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code
+  return {
+    ok: result.status === 0,
+    status: result.status,
+    // Porcelain -z records can start with a space. Trimming would drop that status byte.
+    stdout: args.includes('-z') ? stdout : stdout.trim(),
+    stderr:
+      errorCode === 'ETIMEDOUT'
+        ? `Git took longer than ${timeout / 1000} seconds.`
+        : (result.stderr || result.error?.message || '').trim(),
+    missing: errorCode === 'ENOENT' || (result.status !== 0 && gitIsMacosStub(result.stderr ?? ''))
+  }
+}
+
+/** Like `git`, for output that is not text. Null when git failed. */
+export function gitBytes(repoCwd: string, args: string[], input: string): Buffer | null {
+  const result = spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args], {
+    cwd: tmpdir(),
+    env: gitEnv({}),
+    input,
+    maxBuffer: Infinity,
+    windowsHide: true
+  })
+  return result.status === 0 ? result.stdout : null
+}
+
+// macOS ships a /usr/bin/git that only reports that the Command Line Tools are not installed.
+function gitIsMacosStub(stderr: string): boolean {
+  return /^xcode-select: .*no developer tools were found|^xcrun: error: invalid active developer path/im.test(stderr)
+}

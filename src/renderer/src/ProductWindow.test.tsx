@@ -14,7 +14,7 @@ import {
 import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
-import { lines, memoryStore } from './threads/rail.fixture'
+import { fakeWorkspace, lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
@@ -178,12 +178,13 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     },
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
-      set: vi.fn().mockImplementation(async ({ theme, chat, chatView, permissionMode }: SettingsPatch) => {
+      set: vi.fn().mockImplementation(async ({ theme, chat, chatView, diffView, permissionMode }: SettingsPatch) => {
         settings = {
           ...settings,
           theme: theme ?? settings.theme,
           chat: chat ?? settings.chat,
           chatView: { ...settings.chatView, ...chatView },
+          diffView: { ...settings.diffView, ...diffView },
           permissionModes: permissionMode
             ? {
                 ...settings.permissionModes,
@@ -209,9 +210,11 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
       agent: vi.fn().mockResolvedValue({ ok: false, error: 'No agent is ready.' }),
+      rewind: vi.fn().mockResolvedValue({ ok: true, note: null }),
       pickFiles: vi.fn().mockResolvedValue([]),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
+    workspace: fakeWorkspace(),
     threads: memoryStore(),
     files: { pathOf: vi.fn().mockReturnValue(null) },
     app: {
@@ -382,6 +385,10 @@ describe('ProductWindow', () => {
       expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { [key]: true } })
       expect(box).toBeChecked()
     }
+    await user.click(dialog.getByRole('checkbox', { name: 'Start with the files of a diff closed' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ diffView: { collapsed: true } })
+    await user.click(dialog.getByRole('checkbox', { name: /^Show changes in blue and orange/ }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ diffView: { colorblind: true } })
     await user.click(dialog.getByRole('button', { name: 'Done' }))
     expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
 
@@ -1962,13 +1969,16 @@ describe('ProductWindow', () => {
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
-    it('offers only Discard when the saved state of an accept cannot be read', async () => {
+    it('offers Discard but no Accept when the saved state of an accept cannot be read', async () => {
       const unreadable = { ...run, acceptUnreadable: true }
       await showRuns([unreadable])
       const review = await screen.findByRole('region', { name: 'Agent run review' })
       expect(review).toHaveTextContent('This run cannot be accepted')
       expect(review).not.toHaveTextContent('then accept or discard')
-      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Discard'])
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual([
+        'Open changes',
+        'Discard'
+      ])
     })
 
     it('shows the kind of each change and drops an accept error once the run is gone', async () => {

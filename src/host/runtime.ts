@@ -12,6 +12,7 @@ import {
   type HostResponse
 } from '../shared/ipc'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
+import { isWorkspaceCall } from '../shared/workspace'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
@@ -34,11 +35,13 @@ import {
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
+import { createCheckpoints } from './checkpoints'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { folderIdentity, type FolderIdentity } from './run-files'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
+import { createWorkspaceHost } from './workspace'
 
 export type HostPort = {
   on(event: 'message', listener: (event: { data: unknown }) => void): void
@@ -150,9 +153,18 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       createCursorAdapter()
     ]
   })
+  const checkpoints = createCheckpoints()
+  const workspace = createWorkspaceHost({
+    agentRuns,
+    checkpoints,
+    projectRoot: () => canonicalCurrentRoot ?? currentRoot,
+    publishRuns
+  })
   const chat = createChatHost({
     sessions,
     agentRuns,
+    checkpoints,
+    workspace,
     project: () =>
       currentRoot
         ? {
@@ -566,6 +578,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.rewind') {
+      send({ id: request.id, type: 'chat.rewound', result: await chat.rewind(request) })
+      return
+    }
+
+    if (request.type === 'workspace') {
+      send({ id: request.id, type: 'workspace', result: workspace.handle(request.call) })
+      return
+    }
+
     if (isAdapterHostRequest(request)) {
       send(await handleAdapterRequest(sessions, request))
       return
@@ -682,6 +704,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
+        const open = workspace.conflicts(request.runId).map(({ path }) => path)
+        if (open.length > 0) {
+          const error = `You and the agent both changed ${open.join(', ')}. Open Changes and choose which text to keep, then accept again.`
+          send({ id: request.id, type: 'agent-run.rejected', error })
+          return
+        }
         const accepted = agentRuns.accept(request.runId, currentRoot)
         if (!accepted.ok) {
           publishRuns()
@@ -716,7 +744,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
-        const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.discardToken)
+        const { runId, copyQuestionShown, discardToken: shownToken } = request
+        const discarded = agentRuns.discard(runId, copyQuestionShown === true, shownToken, currentRoot)
         if (!discarded.ok) {
           publishRuns()
           const { error, asksAboutCopy, discardToken } = discarded
@@ -729,6 +758,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           })
           return
         }
+        workspace.forget(request.runId)
         publishRuns()
         send({ id: request.id, type: 'agent-run.discarded' })
       } catch (error) {
@@ -1050,6 +1080,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (isChatHostRequest(request) || isAdapterHostRequest(request)) {
       return true
     }
+    if (request.type === 'workspace') {
+      return isWorkspaceCall(request.call)
+    }
     return (
       request.type === 'project.open' &&
       typeof request.path === 'string' &&
@@ -1077,7 +1110,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'agent-run.stop' ||
         request.type === 'agent-run.list' ||
         request.type === 'agent-run.accept' ||
-        request.type === 'agent-run.discard'
+        request.type === 'agent-run.discard' ||
+        request.type === 'workspace'
       ) {
         const receivedAt = Date.now()
         enqueueProjectWork(() => handleRequest(request, receivedAt))

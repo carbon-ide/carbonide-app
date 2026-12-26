@@ -2,18 +2,22 @@ import { useEffect, useRef, useState, type ReactElement, type ReactNode } from '
 import { flushSync } from 'react-dom'
 import { PERMISSION_MODES } from '../../shared/adapters'
 import { TOO_MANY_FILES } from '../../shared/chat'
-import { TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
+import { TOOL_DISPLAYS, type AgentRunSnapshot, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
 import type { Thread } from '../../shared/threads'
 import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
 import { modeCaution, permissionModeOptions, type ChatReply } from './chat'
-import { EMPTY_CHAT, type ChatAsk, type ChatState, type ChatText } from './chatState'
+import { EMPTY_CHAT, type ChatAsk, type ChatItem, type ChatState, type ChatText } from './chatState'
 import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
 import type { ModelChoices } from './modelChoice'
+import { fileLinks } from './review/fileLinks'
+import type { ReviewTarget } from './review/ReviewPane'
 import { chatState, statusOf, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
   STATUS_LABELS,
   canResumeAtReset,
+  canSendDraft,
+  commentPlace,
   fileName,
   hasWork,
   isPrompt,
@@ -24,8 +28,8 @@ import {
 } from './threads/model'
 import { dragsFiles, droppedFiles, formatTime } from './threads/ThreadList'
 import type { LostProject } from './threads/useThreads'
-import { Button, Checkbox, Field, IconButton, SearchField, Select, dialogJustClosed } from './ui'
-import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
+import { Button, Checkbox, Dialog, Field, IconButton, SearchField, Select, dialogJustClosed } from './ui'
+import { CaretDownIcon, CopyIcon, FileIcon, XCircleIcon } from './ui/icons/Icon'
 
 function PermissionCard({
   ask,
@@ -183,12 +187,51 @@ function Chip({ children, title, onRemove }: { children: string; title?: string;
   )
 }
 
+/** Asks before the thread goes back, because the later messages are gone then. */
+function RewindDialog({
+  canRevert,
+  onRewind,
+  onClose
+}: {
+  canRevert: boolean
+  onRewind: (revertFiles: boolean) => void
+  onClose: () => void
+}): ReactElement {
+  const [revertFiles, setRevertFiles] = useState(false)
+  return (
+    <Dialog
+      open
+      title="Edit from here"
+      description="This message and everything after it leave the thread. The message goes back to the message field, so you can change it and send it again."
+      kind="form"
+      confirmLabel="Go back"
+      onConfirm={() => onRewind(revertFiles && canRevert)}
+      onOpenChange={onClose}
+    >
+      <Checkbox
+        checked={revertFiles && canRevert}
+        disabled={!canRevert}
+        onChange={(event) => setRevertFiles(event.target.checked)}
+      >
+        Also put the files back as they were before this message
+      </Checkbox>
+      <p className="chat-rail__weak">
+        {canRevert
+          ? 'This also undoes your own edits of these files since then. Only the isolated copy changes, not the open project.'
+          : 'The files from before this message are not available, so the files stay as they are.'}
+      </p>
+    </Dialog>
+  )
+}
+
 function ChatTranscript({
   thread,
   chat,
   manager,
   display,
-  onDisplayChange
+  onDisplayChange,
+  runs,
+  onReview
 }: {
   thread: Thread | null
   chat: ChatState
@@ -196,8 +239,18 @@ function ChatTranscript({
   manager: ThreadManager | null
   display: ToolDisplay
   onDisplayChange: (display: ToolDisplay) => void
+  runs: AgentRunSnapshot[]
+  onReview: ((target: ReviewTarget) => void) | undefined
 }): ReactElement {
   const { items, asks, answering, status } = chat
+  /** The index of the message that the user wants to go back to. */
+  const [rewindIndex, setRewindIndex] = useState<number | null>(null)
+  const rewindItem = rewindIndex === null ? undefined : items[rewindIndex]
+  /** The run still has the files from before the message, and nobody accepted or discarded it. */
+  const hasCheckpoint = (item: ChatItem): boolean =>
+    isPrompt(item) &&
+    item.checkpoint !== undefined &&
+    runs.some((run) => run.id === item.checkpoint?.runId && !run.settled)
   const [query, setQuery] = useState('')
   const [position, setPosition] = useState(0)
   /** The index of the call whose diff is open. */
@@ -241,7 +294,23 @@ function ChatTranscript({
           className={`chat-rail__item chat-rail__item--${item.kind}`}
           {...(isPrompt(item) ? { 'data-turn': '', tabIndex: -1 } : {})}
         >
-          {item.text}
+          {item.kind === 'agent' && onReview
+            ? fileLinks(item.text).map((part, at) =>
+                typeof part === 'string' ? (
+                  part
+                ) : (
+                  <button
+                    key={at}
+                    type="button"
+                    className="chat-rail__file-link"
+                    title={part.line === null ? part.path : `${part.path}, line ${part.line}`}
+                    onClick={() => onReview({ file: { path: part.path, line: part.line } })}
+                  >
+                    {part.label}
+                  </button>
+                )
+              )
+            : item.text}
         </p>
         {item.files?.length || item.threads?.length ? (
           <div className="chat-rail__chips">
@@ -311,6 +380,8 @@ function ChatTranscript({
             (entry.item.kind === 'agent' || entry.item.kind === 'plan') &&
             // The last reply is not complete while the turn runs.
             (status === 'idle' || entry.index < items.length - 1)
+          const prompt = entry.kind === 'item' && isPrompt(entry.item) ? entry.item : null
+          const { checkpoint } = prompt && hasCheckpoint(prompt) ? prompt : {}
           return (
             <div key={entry.index} className={isCurrent ? 'chat-rail__entry is-current' : 'chat-rail__entry'}>
               {entry.kind === 'group' ? (
@@ -332,6 +403,24 @@ function ChatTranscript({
                 >
                   Fork from here
                 </Button>
+              ) : null}
+              {prompt && manager && (status === 'idle' || (checkpoint && onReview)) ? (
+                <div className="chat-rail__actions">
+                  {checkpoint && onReview ? (
+                    <Button
+                      size="small"
+                      kind="ghost"
+                      onClick={() => onReview({ runId: checkpoint.runId, checkpointId: checkpoint.id })}
+                    >
+                      View changes
+                    </Button>
+                  ) : null}
+                  {status === 'idle' ? (
+                    <Button size="small" kind="ghost" onClick={() => setRewindIndex(entry.index)}>
+                      Edit from here
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           )
@@ -358,6 +447,13 @@ function ChatTranscript({
       </div>
       {diffCall?.kind === 'tool' && diffCall.diff ? (
         <DiffDialog tool={diffCall} onClose={() => setDiffIndex(null)} />
+      ) : null}
+      {rewindItem && rewindIndex !== null && status === 'idle' ? (
+        <RewindDialog
+          canRevert={hasCheckpoint(rewindItem)}
+          onRewind={(revertFiles) => withThread((to, id) => void to.rewind(id, rewindIndex, revertFiles))}
+          onClose={() => setRewindIndex(null)}
+        />
       ) : null}
     </>
   )
@@ -487,13 +583,14 @@ function ChatInput({
   const isSide = thread?.parentId != null
   const text = draft?.text ?? ''
   const citations = draft?.citations ?? []
+  const comments = draft?.comments ?? []
   const isSideQuestion = sideCommand(text) !== null
   const agent = enabled ? manager.agentOf(thread.id) : null
   const mode = enabled ? manager.modeOf(thread.id) : null
   const caution = agent ? modeCaution(agent, mode) : null
   const written = enabled && text.trim().length > 0
   // A side question does not wait for the turn.
-  const canSend = written && mode !== null && !models?.blocked && (status === 'idle' || isSideQuestion)
+  const canSend = enabled && canSendDraft(thread.draft) &&mode !== null && !models?.blocked && (status === 'idle' || isSideQuestion)
   /** The request that the message declines. */
   const approval =
     status === 'running' && !isSideQuestion ? asks.find((ask) => ask.type === 'permission') : undefined
@@ -551,8 +648,17 @@ function ChatInput({
           ))}
         </ul>
       ) : null}
-      {thread && draft && (draft.quote !== null || draft.files.length > 0 || draft.threads.length > 0) ? (
+      {thread && draft && (draft.quote !== null || draft.files.length + draft.threads.length + comments.length > 0) ? (
         <div className="chat-rail__chips">
+          {comments.map((comment, index) => (
+            <Chip
+              key={index}
+              title={`${comment.path}\n${comment.text}`}
+              onRemove={() => manager?.uncomment(thread.id, index)}
+            >
+              {`Comment: ${commentPlace(comment)}`}
+            </Chip>
+          ))}
           {draft.quote !== null ? (
             <Chip title={draft.quote} onRemove={() => manager?.setDraft(thread.id, { quote: null })}>
               Selected passage
@@ -750,6 +856,9 @@ export type ThreadPaneProps = {
   onDisplayChange: (display: ToolDisplay) => void
   pathOf: (file: File) => string | null
   onCopy: (text: string) => void
+  runs: AgentRunSnapshot[]
+  /** Opens changes or a file of the thread. Absent when the thread can only be read. */
+  onReview?: (threadId: string, target: ReviewTarget) => void
   /** Shown before the title, for the button that shows or hides the list. */
   lead?: ReactNode
   /** The run reviews of this thread. */
@@ -768,9 +877,12 @@ export function ThreadPane({
   onDisplayChange,
   pathOf,
   onCopy,
+  runs,
+  onReview,
   lead,
   children
 }: ThreadPaneProps): ReactElement {
+  const openReview = thread && onReview ? (target: ReviewTarget) => onReview(thread.id, target) : undefined
   const body = useRef<HTMLDivElement>(null)
   const turn = useRef<{ threadId: string | undefined; element: HTMLElement } | null>(null)
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
@@ -827,6 +939,11 @@ export function ThreadPane({
             </IconButton>
           </>
         ) : null}
+        {openReview ? (
+          <IconButton label="Open changes and files" onClick={() => openReview({})}>
+            <FileIcon size={16} />
+          </IconButton>
+        ) : null}
         {thread && manager && hasTurns && !isSide ? (
           <IconButton label="Copy thread reference" onClick={() => onCopy(manager.reference(thread.id))}>
             <CopyIcon size={16} />
@@ -847,6 +964,8 @@ export function ThreadPane({
           manager={manager}
           display={display}
           onDisplayChange={onDisplayChange}
+          runs={runs}
+          onReview={openReview}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat} manager={manager} models={models} /> : null}
         {lost ? <LostNotice lost={lost} /> : null}
