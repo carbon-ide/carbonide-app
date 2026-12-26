@@ -379,6 +379,24 @@ describe('the open thread', () => {
     expect(section('Working').getByText('Work')).toBeInTheDocument()
   })
 
+  it('says in the snooze menu that the thread still resumes at the reset, and turns that off there', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { preferences: { onLimit: 'resume' } })
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    await act(rail, 'Work', 'Snooze…')
+    const menu = within(list().getByRole('group', { name: 'Snooze' }))
+    expect(menu.getByText(/still resumes when its usage limit resets/)).toBeInTheDocument()
+
+    await rail.user.click(menu.getByRole('button', { name: 'Do not resume at reset' }))
+    expect(menu.queryByText(/still resumes/)).not.toBeInTheDocument()
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    expect(limit.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+    // The menu stays open, so the thread can be snoozed next.
+    await rail.user.click(menu.getByRole('button', { name: 'Until tomorrow' }))
+    expect(section('Snoozed').getByText('Work')).toBeInTheDocument()
+  })
+
   it('offers to resume at the reset only while the provider that hit the limit is chosen', async () => {
     const vendor = (provider: 'claude' | 'codex') => ({
       provider,
