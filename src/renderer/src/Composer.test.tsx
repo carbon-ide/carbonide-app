@@ -791,6 +791,52 @@ describe('follow-ups', () => {
     await waitFor(() => expect(sent(api)).toEqual(['Work', 'Look']))
   })
 
+  it.each([
+    ['the first one first', [0, 1]],
+    ['the last one first', [1, 0]]
+  ])('queues refused steers in the order they were sent, after a message sent now, when the agent refuses %s', async (_name, order) => {
+    const { api, user, begin, end } = setup()
+    const refuse: Array<(result: ChatResult) => void> = []
+    await begin()
+    await user.type(message(), 'Later{Enter}')
+    await user.type(message(), 'Now{Enter}')
+    api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+    await sendNow(user, 'Now')
+    await waitFor(() => expect(waiting()).toEqual(['Now', 'Later']))
+    api.steer.mockImplementation(() => new Promise((resolve) => refuse.push(resolve)))
+    await user.type(message(), 'A{Control>}{Enter}{/Control}')
+    await user.type(message(), 'B{Control>}{Enter}{/Control}')
+    await waitFor(() => expect(refuse).toHaveLength(2))
+    for (const index of order) {
+      await act(async () => refuse[index]?.({ ok: false, error: 'The agent is busy.' }))
+    }
+    expect(waiting()).toEqual(['Now', 'A', 'B', 'Later'])
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Now']))
+  })
+
+  it('holds a refused steer back while one that was sent before it can still be refused', async () => {
+    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' } })
+    const refuse: Array<(result: ChatResult) => void> = []
+    api.steer.mockImplementation(() => new Promise((resolve) => refuse.push(resolve)))
+    await begin()
+    for (const text of ['A', 'B', 'Dropped']) {
+      await user.type(message(), `${text}{Enter}`)
+    }
+    await waitFor(() => expect(refuse).toHaveLength(3))
+    for (const index of [1, 2]) {
+      await act(async () => refuse[index]?.({ ok: false, error: 'The agent is busy.' }))
+    }
+    await user.click(within(queue()).getAllByRole('button', { name: 'Remove' })[1] as HTMLElement)
+    end()
+    expect(waiting()).toEqual(['B'])
+    expect(sent(api)).toEqual(['Work'])
+    await act(async () => refuse[0]?.({ ok: false, error: 'The agent is busy.' }))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'A']))
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'A', 'B']))
+  })
+
   it('lets a compaction finish that refuses a message sent now', async () => {
     const { api, user, begin, end, nameTurn } = setup({ capabilities: { compact: true } })
     await begin()

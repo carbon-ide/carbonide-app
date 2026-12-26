@@ -24,11 +24,13 @@ import {
   EMPTY_CHAT,
   addFiles,
   applyChatEvent,
+  awaitsSteer,
   finishAsk,
   giveBack,
   isSending,
   markSending,
   markUrgent,
+  queueRefused,
   refuseTurn,
   refuseWork,
   removeFile,
@@ -36,7 +38,6 @@ import {
   startTurn,
   startWork,
   taken,
-  urgentFirst,
   wholeText,
   withItem,
   withNotesAfter,
@@ -666,7 +667,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       const unused: ChatItem | null = refused ? { kind: 'note', text: refused } : null
       const queued = queue.includes(entry)
       updateState(id, (current) => ({
-        ...(queued ? markSending(current, entry.id, item) : current),
+        ...(queued ? markSending(current, entry.id, item) : { ...current, steered: [...current.steered, entry.id] }),
         items: [...current.items, ...(unused ? [unused] : []), item],
         split: true
       }))
@@ -686,15 +687,11 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
               { kind: 'note', text: `${error} The message ${next}.` }
             )
           }
-          // The agent did not get it. The turn may have just ended, so it waits first in the queue, after the messages
-          // that were sent now.
+          // The agent did not get it, and the turn may have just ended.
           const kept = { ...current, items: current.items.filter((other) => other !== item), refusedBy }
-          return {
-            ...withItem(kept, { kind: 'note', text: `${error} The message was queued.` }),
-            queue: urgentFirst([entry, ...current.queue], current.urgent)
-          }
+          return queueRefused(withItem(kept, { kind: 'note', text: `${error} The message was queued.` }), entry)
         },
-        (current) => taken(current, item)
+        (current) => taken(current, item, entry.id)
       )
     },
     [api, deliver, request, updateState]
@@ -789,6 +786,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         ...current,
         queue: current.queue.filter((entry) => entry.id !== id),
         urgent: current.urgent.filter((other) => other !== id),
+        steered: current.steered.filter((other) => other !== id),
         editing: current.editing === id ? null : current.editing
       })),
     [activeId, updateState]
@@ -819,7 +817,8 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       if (status === 'idle') {
         const [next] = queue
         // One that is still on its way can come back to its place, so the ones after it wait.
-        if (next && editing !== next.id && sending.length === 0 && (urgent.includes(next.id) || !paused)) {
+        const isDue = next && (urgent.includes(next.id) || (!paused && !awaitsSteer(thread.state)))
+        if (next && isDue && editing !== next.id && sending.length === 0) {
           start(thread, next.draft, { queuedId: next.id })
         }
       } else if (status === 'running' && turnId !== null && !changingGoal && !sendsUrgent(thread.state)) {

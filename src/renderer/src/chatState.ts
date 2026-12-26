@@ -98,6 +98,8 @@ export type ChatState = {
   urgentTurn: boolean
   /** The turn that refused to be steered with each message, by message id. The message is not steered into it again. */
   refusedBy: Record<string, string>
+  /** The messages that the composer gave to a running turn, by id and in that order, until the agent takes them. */
+  steered: string[]
   /** The queued message that is open for editing. It is not sent until that ends. */
   editing: string | null
   /** The agent that answers, once the host named it. */
@@ -139,6 +141,7 @@ export const EMPTY_CHAT: ChatState = {
   urgent: [],
   urgentTurn: false,
   refusedBy: {},
+  steered: [],
   editing: null,
   agent: null,
   sessionId: null,
@@ -204,12 +207,23 @@ export function markSending(state: ChatState, id: string, item: ChatItem): ChatS
   }
 }
 
-/** The messages that were sent now go first, in the order of the clicks. */
-export function urgentFirst(queue: QueuedMessage[], urgent: string[]): QueuedMessage[] {
+/** The messages with these ids go first, in the order of the ids. */
+function idsFirst(queue: QueuedMessage[], ids: string[]): QueuedMessage[] {
   return [
-    ...urgent.flatMap((first) => queue.filter(({ id }) => id === first)),
-    ...queue.filter(({ id }) => !urgent.includes(id))
+    ...ids.flatMap((first) => queue.filter(({ id }) => id === first)),
+    ...queue.filter(({ id }) => !ids.includes(id))
   ]
+}
+
+/** A message from the composer can still come back, and then it goes before the rest of the queue. */
+export function awaitsSteer({ queue, steered }: ChatState): boolean {
+  return steered.some((id) => !queue.some((entry) => entry.id === id))
+}
+
+/** The running turn refused a message from the composer. It goes first, after the messages that were sent now. */
+export function queueRefused(state: ChatState, entry: QueuedMessage): ChatState {
+  const { queue, steered, urgent } = state
+  return { ...state, queue: idsFirst(idsFirst([entry, ...queue], steered), urgent) }
 }
 
 export function markUrgent(state: ChatState, id: string): ChatState {
@@ -217,7 +231,7 @@ export function markUrgent(state: ChatState, id: string): ChatState {
     return state
   }
   const urgent = [...state.urgent, id]
-  return { ...state, queue: urgentFirst(state.queue, urgent), urgent }
+  return { ...state, queue: idsFirst(state.queue, urgent), urgent }
 }
 
 /** A message sent now is on its way. The ones after it wait, because it can come back to its place. */
@@ -236,14 +250,16 @@ export function giveBack(state: ChatState, item: ChatItem): ChatState {
     : state
 }
 
-/** The host took the message, so it leaves the queue. */
-export function taken(state: ChatState, item: ChatItem): ChatState {
+/** The host took the message, so it leaves the queue. `steeredId` names one that a running turn took. */
+export function taken(state: ChatState, item: ChatItem, steeredId?: string): ChatState {
   const sent = state.sending.find((other) => other.item === item)
+  const done = sent?.id ?? steeredId
   return {
     ...state,
     starting: state.starting === item ? null : state.starting,
     queue: sent ? state.queue.filter(({ id }) => id !== sent.id) : state.queue,
     urgent: sent ? state.urgent.filter((id) => id !== sent.id) : state.urgent,
+    steered: state.steered.filter((id) => id !== done),
     sending: state.sending.filter((other) => other !== sent)
   }
 }
@@ -365,7 +381,7 @@ export function refuseTurn(current: ChatState, item: ChatItem, error: string, qu
   const kept = returned
     ? {
         ...giveBack(current, item),
-        queue: urgentFirst(current.queue, urgent),
+        queue: idsFirst(current.queue, urgent),
         urgent,
         paused: stoppedForOther ? current.paused : true
       }
