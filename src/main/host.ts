@@ -364,9 +364,10 @@ export function createHostRuntime(options: {
       }
     }
     // The new host has not sent a list yet, so this is what was known before the exit.
+    const lastRun = lastRuns.find((entry) => entry.id === runId)
+    const wasSettled = lastRun?.settled === 'accepted' || lastRun?.settled === 'discarded'
     const noAcceptStarted =
-      lastRuns.find((entry) => entry.id === runId)?.acceptStarted === false &&
-      ![...openAccepts].some((accept) => accept.runId === runId)
+      lastRun?.acceptStarted === false && ![...openAccepts].some((accept) => accept.runId === runId)
     for (let tries = 0; tries < HOST_RESTART_TRIES && !stopped; tries += 1) {
       let response: HostResponse
       try {
@@ -386,7 +387,10 @@ export function createHostRuntime(options: {
       }
       if (!run) {
         // The new host can also have finished an Accept of this run, and the edits are then in the project.
-        return action === 'accept' || noAcceptStarted ? { ok: true, run: null } : { ok: false, error: RUN_NOT_AVAILABLE }
+        // When the run was already settled, only its removal was left, so nothing is unknown.
+        return action === 'accept' || wasSettled || noAcceptStarted
+          ? { ok: true, run: null }
+          : { ok: false, error: RUN_NOT_AVAILABLE }
       }
       if (action === 'discard' && run.settled === 'accepted') {
         const next =

@@ -879,6 +879,26 @@ describe('createHostRuntime', () => {
       }
     )
 
+    it.each(['accepted', 'discarded'] as const)(
+      'calls the removal of a run done when the last list showed it as %s and it is gone after the exit',
+      async (settled) => {
+        const { runtime, children, ports } = startHost()
+        const list = runtime.listAgentRuns()
+        reply(ports[0], {
+          type: 'agent-run.state',
+          runs: [{ ...listed, settled, copyLeft: true, acceptStarted: true }],
+          unreadable: []
+        })
+        await list
+        // Discard, Dismiss and Remove copy all send this request.
+        const result = runtime.discardAgentRun('run-1', true)
+        children[0]?.emit('exit', 1)
+        await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+        reply(ports[1], { type: 'agent-run.state', runs: [], unreadable: [] })
+        await expect(result).resolves.toEqual({ ok: true, run: null })
+      }
+    )
+
     it('does not call a run discarded when an Accept of it had no answer before the exit', async () => {
       const { runtime, children, ports } = startHost()
       const list = runtime.listAgentRuns()
