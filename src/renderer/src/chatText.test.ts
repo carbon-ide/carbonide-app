@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import type { ChatItem } from './chatState'
+import { chatEntries } from './chatView'
 import { triggerAt } from './composerMenu'
 import { EMPTY_DRAFT, toMessage, toThread } from './draft'
 import { csvRows } from './FilePreview'
@@ -49,6 +51,28 @@ describe('live Markdown', () => {
     expect(markdownParts(line)).toEqual([{ kind: 'text', text: line }])
     // When each bracket reads the rest of the line, this takes minutes.
     expect(performance.now() - start).toBeLessThan(2000)
+  })
+})
+
+describe('the Zen display', () => {
+  const shown = (items: ChatItem[]): number[] => chatEntries(items, 'zen').map(({ index }) => index)
+
+  it('shows only the last message of the agent before each message of the user', () => {
+    const kinds = ['agent', 'user', 'agent', 'reasoning', 'note', 'agent', 'plan', 'user', 'agent', 'error', 'agent'] as const
+    expect(shown(kinds.map((kind) => ({ kind, text: kind })))).toEqual([0, 1, 4, 5, 6, 7, 9, 10])
+  })
+
+  it('reads a long conversation only a few times', () => {
+    let reads = 0
+    const items = Array.from({ length: 1000 }, (_, index): ChatItem => ({ kind: index % 2 ? 'agent' : 'user', text: '' }))
+    const counted = new Proxy(items, {
+      get: (target, key, receiver) => {
+        reads += 1
+        return Reflect.get(target, key, receiver) as unknown
+      }
+    })
+    expect(shown(counted)).toHaveLength(items.length)
+    expect(reads).toBeLessThan(10 * items.length)
   })
 })
 

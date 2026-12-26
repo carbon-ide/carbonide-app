@@ -19,16 +19,25 @@ export function isActivity(item: ChatItem): item is Activity {
   return item.kind === 'tool' || item.kind === 'subagent'
 }
 
-/** The agent wrote another message before the user did, so this one is only a step on the way. */
-function isIntermediate(items: ChatItem[], index: number): boolean {
-  const next = items.slice(index + 1).find((item) => item.kind === 'agent' || item.kind === 'user')
-  return next?.kind === 'agent'
+/** The agent messages that are only a step on the way, because the agent wrote another one before the user did. */
+function intermediateMessages(items: ChatItem[]): Set<ChatItem> {
+  const found = new Set<ChatItem>()
+  let next: 'agent' | 'user' | null = null
+  for (const item of items.toReversed()) {
+    const { kind } = item
+    if (kind === 'agent' || kind === 'user') {
+      if (kind === 'agent' && next === 'agent') {
+        found.add(item)
+      }
+      next = kind
+    }
+  }
+  return found
 }
 
 /** Approvals and questions are not items, so no display mode can hide them. */
-function isShown(items: ChatItem[], index: number, display: ToolDisplay): boolean {
-  const item = items[index]
-  if (!item || display === 'all') {
+function isShown(item: ChatItem, display: ToolDisplay, intermediate: Set<ChatItem>): boolean {
+  if (display === 'all') {
     return true
   }
   if (isActivity(item)) {
@@ -37,7 +46,7 @@ function isShown(items: ChatItem[], index: number, display: ToolDisplay): boolea
   if (display !== 'zen') {
     return true
   }
-  return item.kind === 'agent' ? !isIntermediate(items, index) : item.kind !== 'reasoning'
+  return item.kind !== 'reasoning' && !intermediate.has(item)
 }
 
 export function matches(item: ChatItem, query: string): boolean {
@@ -53,8 +62,9 @@ export function matches(item: ChatItem, query: string): boolean {
 /** What the transcript shows. A search also shows the hidden items it finds, for as long as it is there. */
 export function chatEntries(items: ChatItem[], display: ToolDisplay, query = ''): ChatEntry[] {
   const entries: ChatEntry[] = []
+  const intermediate = display === 'zen' ? intermediateMessages(items) : new Set<ChatItem>()
   items.forEach((item, index) => {
-    if (!isShown(items, index, display) && !matches(item, query)) {
+    if (!isShown(item, display, intermediate) && !matches(item, query)) {
       return
     }
     const last = entries.at(-1)
