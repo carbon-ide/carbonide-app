@@ -108,6 +108,29 @@ describe('the chat rail', () => {
     expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
   })
 
+  it('keeps a request until its answer is accepted, and sends one answer at a time', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    let settle: ((result: ChatResult) => void) | undefined
+    api.answer.mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve
+      })
+    )
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    const allow = screen.getByRole('button', { name: 'Allow' })
+    await user.click(allow)
+    await user.click(allow)
+    expect(api.answer).toHaveBeenCalledOnce()
+    await act(async () => settle?.({ ok: false, error: 'The agent is still starting.' }))
+    expect(lines()).toContain('The agent is still starting.')
+
+    await user.click(allow)
+    expect(api.answer).toHaveBeenCalledTimes(2)
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'allow' })
+    expect(allow).not.toBeInTheDocument()
+  })
+
   it('collects several choices before it answers, and sends a single choice at once', async () => {
     const { api, user, send, emit } = setup()
     const chatId = await send('Work')

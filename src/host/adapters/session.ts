@@ -158,6 +158,7 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
+const STILL_STARTING = 'The agent is still starting. Answer again in a moment.'
 
 /** The reason the adapter's own capabilities rule this turn out, or null when it may run. */
 function unsupported(
@@ -600,7 +601,10 @@ export function createSessionHost(
       if (!isPermissionDecision(decision)) {
         return { ok: false, error: 'Permission answers must be allow or deny.' }
       }
-      if (!live.handle || !live.pendingPermissions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingPermissions.has(requestId)) {
         return { ok: false, error: 'That permission request is not waiting for an answer.' }
       }
       live.pendingPermissions.delete(requestId)
@@ -615,7 +619,10 @@ export function createSessionHost(
       if (typeof answer !== 'string') {
         return { ok: false, error: 'Question answers must be text.' }
       }
-      if (!live.handle || !live.pendingQuestions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingQuestions.has(requestId)) {
         return { ok: false, error: 'That question is not waiting for an answer.' }
       }
       live.pendingQuestions.delete(requestId)

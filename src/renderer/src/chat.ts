@@ -70,6 +70,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const [released, setReleased] = useState(0)
   const chatId = useRef('')
   const used = useRef(false)
+  /** The requests whose answer the host has not taken or refused yet, so a second click sends nothing. */
+  const answering = useRef(new Set<string>())
 
   useEffect(() => {
     const id = crypto.randomUUID()
@@ -95,22 +97,22 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     }
   }, [api, root, released])
 
-  /** Runs one request and gives its refusal to `refused`, unless the user has left this chat by then. */
+  /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left this chat by then. */
   const request = useCallback(
-    (work: Promise<ChatResult>, refused: (state: ChatState, error: string) => ChatState) => {
+    (
+      work: Promise<ChatResult>,
+      refused: (state: ChatState, error: string) => ChatState,
+      accepted: (state: ChatState) => ChatState = (state) => state
+    ) => {
       const id = chatId.current
-      const refuse = (error: string): void => {
+      const update = (change: (state: ChatState) => ChatState): void => {
         if (id === chatId.current) {
-          setState((current) => refused(current, error))
+          setState(change)
         }
       }
       work.then(
-        (result) => {
-          if (!result.ok) {
-            refuse(result.error)
-          }
-        },
-        () => refuse('The host did not answer.')
+        (result) => update((current) => (result.ok ? accepted(current) : refused(current, result.error))),
+        () => update((current) => refused(current, 'The host did not answer.'))
       )
     },
     []
@@ -148,9 +150,19 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         return
       }
       const { requestId } = ask
-      setState((current) => ({ ...current, asks: current.asks.filter((entry) => entry.requestId !== requestId) }))
-      request(api.answer({ chatId: chatId.current, requestId, ...reply }), (current, error) =>
-        withItem(current, 'error', error)
+      if (answering.current.has(requestId)) {
+        return
+      }
+      answering.current.add(requestId)
+      const answered = api.answer({ chatId: chatId.current, requestId, ...reply }).finally(() => {
+        answering.current.delete(requestId)
+      })
+      // The agent can ask before its start is confirmed, and the host refuses an answer until then. The request stays
+      // so the user can answer again.
+      request(
+        answered,
+        (current, error) => withItem(current, 'error', error),
+        (current) => ({ ...current, asks: current.asks.filter((entry) => entry.requestId !== requestId) })
       )
     },
     [api, request]

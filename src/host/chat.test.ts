@@ -181,6 +181,30 @@ describe('a chat turn', () => {
     expect((await runs())[0]).toMatchObject({ status: 'review', changed: [] })
   })
 
+  it('takes the answer to an early request once the start is confirmed', async () => {
+    let confirm: (() => void) | undefined
+    const answerPermission = vi.fn()
+    const agent = scripted(forever)
+    const { start } = agent
+    agent.start = async (context) => {
+      const handle = await start(context)
+      context.emit({ type: 'permission', sessionId: context.sessionId, requestId: 'p1', tool: 'Bash', detail: 'ls' })
+      await new Promise<void>((resolve) => {
+        confirm = resolve
+      })
+      return { ...handle, answerPermission }
+    }
+    const { chat, send, waitFor } = await openChat([agent])
+    const sending = send('Work')
+    await waitFor('permission')
+    const allow = { type: 'chat.answer', chatId: CHAT, requestId: 'p1', decision: 'allow' } as const
+    await expect(chat(allow)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('still starting') })
+    confirm?.()
+    await sending
+    await expect(chat(allow)).resolves.toEqual({ ok: true })
+    expect(answerPermission).toHaveBeenCalledExactlyOnceWith('p1', 'allow')
+  })
+
   it('can still be answered and stopped after a Send for another project was refused', async () => {
     const { chat, send, waitFor } = await openChat([createFakeAdapter()])
     await send('Work')
