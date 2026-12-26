@@ -116,6 +116,15 @@ describe('skills IPC', () => {
     expect(declinedSkills(person, other)).toBeNull()
   })
 
+  it('names both the project and the folder of the question to the host', async () => {
+    const link = join(folder(), 'link')
+    symlinkSync(root, link)
+    await call(IPC_CHANNELS.skillsAdd, link, root, ['AGENTS.md'])
+    expect(host.addSkills).toHaveBeenCalledExactlyOnceWith(link, root, ['AGENTS.md'])
+    await call(IPC_CHANNELS.skillsRemove, link, root)
+    expect(host.removeSkills).toHaveBeenCalledExactlyOnceWith(link, root)
+  })
+
   it('does not ask again after a removal', async () => {
     await call(IPC_CHANNELS.skillsCheck, root)
     expect(await call(IPC_CHANNELS.skillsRemove, root, root)).toEqual({ ok: true, changed: ['AGENTS.md'] })

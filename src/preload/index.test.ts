@@ -57,6 +57,26 @@ describe('exposeCarbonideApi', () => {
     )
   })
 
+  it('passes the project root and the folder of the question on skills changes', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const api = createCarbonideApi()
+
+    await api.skills.add('/tmp/link', '/tmp/mini-next', ['AGENTS.md'])
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.skillsAdd,
+      '/tmp/link',
+      '/tmp/mini-next',
+      ['AGENTS.md']
+    )
+
+    await api.skills.remove('/tmp/link', '/tmp/mini-next')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsRemove, '/tmp/link', '/tmp/mini-next')
+
+    await api.skills.notNow('/tmp/mini-next', 2)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsNotNow, '/tmp/mini-next', 2)
+  })
+
   it('does not expose APIs outside an Electron preload process', async () => {
     const { contextBridge } = await import('electron')
 
