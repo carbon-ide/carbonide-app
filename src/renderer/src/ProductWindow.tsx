@@ -445,17 +445,15 @@ export function ProductWindow(): ReactElement {
   const canRemoveSkills = (skills.state?.present.length ?? 0) > 0
 
   const commands = useMemo(() => {
-    const items: CommandItem[] = [
-      { id: 'open', title: 'Open project', shortcut: '⌘O', group: 'Project' },
-      { id: 'settings', title: 'Settings', group: 'App' },
-      { id: 'about', title: 'About Carbonide', group: 'App' }
-    ]
+    // The arrow keys follow this order, so the items of a group stay together.
+    const items: CommandItem[] = [{ id: 'open', title: 'Open project', shortcut: '⌘O', group: 'Project' }]
     if (offerTitle) {
       items.push({ id: 'skills:offer', title: offerTitle, group: 'Project' })
     }
     if (canRemoveSkills) {
       items.push({ id: 'skills:remove', title: 'Remove brief skills', group: 'Project' })
     }
+    items.push({ id: 'settings', title: 'Settings', group: 'App' }, { id: 'about', title: 'About Carbonide', group: 'App' })
     for (const path of recents) {
       items.push({
         id: `recent:${path}`,

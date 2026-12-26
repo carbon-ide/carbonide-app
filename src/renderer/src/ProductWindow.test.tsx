@@ -390,7 +390,12 @@ describe('ProductWindow', () => {
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
 
     await user.keyboard('{Control>}k{/Control}')
-    await user.click(await screen.findByText('Remove brief skills'))
+    await screen.findByText('Remove brief skills')
+    for (const title of ['Open project', 'Add brief skills', 'Remove brief skills', 'Settings', 'About Carbonide']) {
+      expect(screen.getByRole('option', { selected: true })).toHaveTextContent(title)
+      await user.keyboard('{ArrowDown}')
+    }
+    await user.click(screen.getByText('Remove brief skills'))
     await user.click(await screen.findByRole('button', { name: 'Cancel' }))
     await user.keyboard('{Control>}k{/Control}')
     await user.click(await screen.findByText('Add brief skills'))
