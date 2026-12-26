@@ -34,7 +34,6 @@ import {
   type CommandItem,
   type ConsoleLine
 } from './ui'
-import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
 import { LAYOUT_VERSION } from '../../shared/graph'
 import {
   ArrowClockwiseIcon,
@@ -63,6 +62,28 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
   return `Host ${payload.count}`
 }
 
+/** `listed` is the run in the list at the moment the error arrived, if it was there. */
+type RunError = { run: AgentRunSnapshot; listed: AgentRunSnapshot | undefined; text: string }
+
+/** Compares what an error can be about: if the run is listed, if it is settled, and if its copy is left. */
+function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | undefined): boolean {
+  return a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
+}
+
+function RunErrorText({ text, onDismiss }: { text: string; onDismiss: () => void }): ReactElement {
+  return (
+    <>
+      <p className="product-shell__error">{text}</p>
+      <div className="product-shell__run-actions">
+        {/* The review of a finished run has its own Dismiss, so the label tells them apart. */}
+        <Button kind="secondary" size="small" aria-label="Dismiss error" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      </div>
+    </>
+  )
+}
+
 export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(EMPTY_SETTINGS)
@@ -81,10 +102,10 @@ export function ProductWindow(): ReactElement {
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
-  /** The runs of the last list, to notice when a run is settled or leaves. */
+  /** The runs of the last list, for the state of a run when an error arrives. */
   const listedRuns = useRef<AgentRunSnapshot[]>([])
-  /** Why the last action on a run failed, by run. The run says which project an error is from after it left the list. */
-  const [runErrors, setRunErrors] = useState<Record<string, { run: AgentRunSnapshot; text: string }>>({})
+  /** Why the last action on a run failed, by run. */
+  const [runErrors, setRunErrors] = useState<Record<string, RunError>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
   const [copyQuestions, setCopyQuestions] = useState<Record<string, string>>({})
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
@@ -351,17 +372,17 @@ export function ProductWindow(): ReactElement {
     })
     const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
-      const finished = listedRuns.current
-        .filter((before) => {
-          const now = list.runs.find((run) => run.id === before.id)
-          return !now || (!before.settled && now.settled)
-        })
-        .map((run) => run.id)
       listedRuns.current = list.runs
       setAgentRuns(list.runs)
-      // An error can say what the next click deletes, so it stays until an action on the same run, or until the run is
-      // settled or leaves, also when the host finished it after a restart. One that arrives after that stays.
-      setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !finished.includes(id))))
+      // An error can say what the next click deletes, so it stays until Dismiss, an action on the same run, or a
+      // change of that run since the error arrived, for example when the host finished it after a restart.
+      setRunErrors((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([id, { listed }]) =>
+            sameRunState(listed, list.runs.find((run) => run.id === id))
+          )
+        )
+      )
       // The next Remove copy deletes the edits, so its question stays for as long as the copy is kept.
       setCopyQuestions((current) =>
         Object.fromEntries(
@@ -484,14 +505,10 @@ export function ProductWindow(): ReactElement {
           return
         }
         if (result.ok) {
-          clearRunError(runId)
           return
         }
-        if (result.error === RUN_NOT_AVAILABLE && !listedRuns.current.some(({ id }) => id === runId)) {
-          // The run is gone, as the user wanted.
-          return
-        }
-        setRunErrors((current) => ({ ...current, [runId]: { run, text: result.error } }))
+        const listed = listedRuns.current.find(({ id }) => id === runId)
+        setRunErrors((current) => ({ ...current, [runId]: { run: listed ?? run, listed, text: result.error } }))
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
@@ -676,7 +693,7 @@ export function ProductWindow(): ReactElement {
                         ))}
                       </ul>
                     ) : null}
-                    {runError ? <p className="product-shell__error">{runError}</p> : null}
+                    {runError ? <RunErrorText text={runError} onDismiss={() => clearRunError(run.id)} /> : null}
                     {copyQuestion ? (
                       <p className="product-shell__error" role="alert">
                         {copyQuestion}
@@ -715,15 +732,13 @@ export function ProductWindow(): ReactElement {
                 )
               })}
             {Object.values(runErrors)
-              .filter(({ run }) => isRunShown(run) && !agentRuns.some(({ id }) => id === run.id))
+              .filter(({ run }) => !agentRuns.some((listed) => listed.id === run.id && isRunShown(listed)))
               .map(({ run, text }) => (
                 <div key={run.id} className="product-shell__run">
-                  <p className="product-shell__error">{text}</p>
-                  <div className="product-shell__run-actions">
-                    <Button kind="secondary" size="small" onClick={() => clearRunError(run.id)}>
-                      Dismiss
-                    </Button>
-                  </div>
+                  <p className="product-shell__run-project">
+                    Agent run {run.id} in {run.projectRoot}
+                  </p>
+                  <RunErrorText text={text} onDismiss={() => clearRunError(run.id)} />
                 </div>
               ))}
           </div>
