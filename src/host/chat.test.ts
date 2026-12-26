@@ -463,6 +463,36 @@ describe('a chat turn', () => {
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
   })
 
+  it('is refused when it is stopped while its session is still starting again', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { resume } = agent
+    let starting = false
+    agent.resume = async (context) => {
+      agent.resume = resume
+      starting = true
+      await new Promise((resolve) => context.signal?.addEventListener('abort', resolve, { once: true }))
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      return {
+        sessionId: context.sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        cancel: () => undefined
+      }
+    }
+    const { chat, send, waitFor } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    const sending = send('Second')
+    await until(() => starting)
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await expect(sending).resolves.toMatchObject({ ok: false, error: expect.stringContaining('stopped') })
+
+    await expect(send('Third')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
+  })
+
   it.skipIf(!canCreateSymlink())('is refused when the path leads to another folder, until that one is opened', async () => {
     const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
     symlinkSync(initGitProject('one'), link)

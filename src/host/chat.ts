@@ -286,7 +286,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (!turn.cancelled && chat.session?.id === started.sessionId) {
         chat.session.answered = true
       }
-      return { ok: true }
+      // An adapter that is stopped while it starts ends the turn itself, without having sent the message.
+      const endedUnsent = turn.cancelled && !turn.answered && chat.turn !== turn
+      return endedUnsent ? failed(STOPPED) : { ok: true }
     }
     const began = started.resuming || turn.answered
     if (!began && chat.session?.id === started.sessionId) {
