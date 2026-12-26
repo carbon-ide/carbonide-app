@@ -14,7 +14,7 @@ import {
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
-import { isSkillPaths, type SkillsCheck, type SkillsResult } from '../shared/skills'
+import { isSkillPaths, type SkillsCheck, type SkillsRefusal, type SkillsResult } from '../shared/skills'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
@@ -123,13 +123,16 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.skillsCheck, async (_event, root: unknown): Promise<SkillsCheck | null> => {
+  ipcMain.handle(IPC_CHANNELS.skillsCheck, async (_event, root: unknown): Promise<SkillsCheck | SkillsRefusal | null> => {
     if (typeof root !== 'string') {
       return null
     }
     try {
       const state = await context.host.checkSkills(root)
-      return state && { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, root)) }
+      if (!state || 'error' in state) {
+        return state
+      }
+      return { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, root)) }
     } catch {
       return null
     }

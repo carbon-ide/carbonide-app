@@ -32,7 +32,7 @@ import {
   isPermissionMode
 } from './adapters'
 
-import type { SkillsApi, SkillsHostRequest, SkillsResult, SkillsState } from './skills'
+import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
 import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
 
@@ -242,7 +242,7 @@ export type HostResponse =
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
-  | { id: string; type: 'skills.state'; state: SkillsState | null }
+  | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }
   | { id: string; type: 'skills.done'; result: SkillsResult }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.rejected'; error: string }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { SkillsApi, SkillsCheck, SkillsResult } from '../../shared/skills'
+import type { SkillsApi, SkillsCheck, SkillsRefusal, SkillsResult } from '../../shared/skills'
 
 export type SkillsDialogKind = 'offer' | 'remove'
 
@@ -30,22 +30,31 @@ export function useSkills(
   const [asking, setAsking] = useState<Skills['asking']>(null)
   const shownRoot = useRef<string | null>(null)
 
-  /** Null when there is no answer, or when it came after the user left the project. */
-  const check = useCallback(async (): Promise<SkillsCheck | null> => {
-    const next = api && root ? await api.check(root).catch(() => null) : null
-    if (!next || shownRoot.current !== root) {
+  /** Null when no project is showing, or when the answer came after the user left it. */
+  const check = useCallback(async (): Promise<SkillsCheck | SkillsRefusal | null> => {
+    if (!api || !root) {
       return null
     }
-    setState(next)
+    const next = (await api.check(root).catch(() => null)) ?? { error: 'The brief skills could not be checked.' }
+    if (shownRoot.current !== root) {
+      return null
+    }
+    if (!('error' in next)) {
+      setState(next)
+    }
     return next
   }, [api, root])
 
   useEffect(() => {
     shownRoot.current = root
     void check().then((next) => {
-      if (next?.ask) {
+      // The user did not ask for this check, so a refusal is not shown.
+      if (!next || 'error' in next) {
+        return
+      }
+      if (next.ask) {
         setAsking({ kind: 'offer', state: next })
-      } else if (next && next.present.length > 0) {
+      } else if (next.present.length > 0) {
         for (const notice of next.notices) {
           report(notice)
         }
@@ -63,6 +72,11 @@ export function useSkills(
   const ask = (kind: SkillsDialogKind): void => {
     void check().then((next) => {
       if (!next) {
+        return
+      }
+      if ('error' in next) {
+        fail(next.error)
+        report(next.error)
         return
       }
       const nothing = kind === 'remove' ? next.present.length === 0 : next.offer === 'none' && !next.paste

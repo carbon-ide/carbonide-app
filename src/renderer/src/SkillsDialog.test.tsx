@@ -103,6 +103,20 @@ describe('SkillsDialog', () => {
     expect(await screen.findByRole('button', { name: 'Add files' })).toBeInTheDocument()
   })
 
+  it.each([
+    ['the reason of the host', { error: 'Open the project again.' }, 'Open the project again.'],
+    ['that the check failed', null, 'The brief skills could not be checked.']
+  ])('says %s when a command cannot open its question', async (_what, answer, error) => {
+    api.check.mockResolvedValue(answer)
+    render(<Window root={ROOT} />)
+    await act(async () => undefined)
+    expect(fail).not.toHaveBeenCalled()
+    act(() => ask('remove'))
+    await waitFor(() => expect(fail).toHaveBeenCalledExactlyOnceWith(error))
+    expect(report).toHaveBeenCalledExactlyOnceWith(error)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('offers an update, and removes only after a yes', async () => {
     api.check.mockResolvedValue({ ...THERE, ask: true, offer: 'update', changes: MISSING.changes })
     render(<Window root={ROOT} />)

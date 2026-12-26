@@ -25,7 +25,7 @@ import {
   type HostResponse,
   type ProjectChangedEvent
 } from '../shared/ipc'
-import type { SkillsHostRequest, SkillsResult, SkillsState } from '../shared/skills'
+import type { SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from '../shared/skills'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -52,7 +52,7 @@ export type HostRuntime = {
   getBriefs: () => Promise<BriefSnapshot | null>
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
   /** Null when that project is not open. */
-  checkSkills: (root: string) => Promise<SkillsState | null>
+  checkSkills: (root: string) => Promise<SkillsState | SkillsRefusal | null>
   addSkills: (root: string, paths: string[]) => Promise<SkillsResult>
   removeSkills: (root: string) => Promise<SkillsResult>
   startAgentRun: () => Promise<AgentRunStartResult>

@@ -38,6 +38,9 @@ export type SkillsState = {
   notices: string[]
 }
 
+/** Why the host did not look at the files of the open project. */
+export type SkillsRefusal = { error: string }
+
 /** `ask` is false once the user said "Not now". */
 export type SkillsCheck = SkillsState & { ask: boolean }
 
@@ -45,7 +48,8 @@ export type SkillsCheck = SkillsState & { ask: boolean }
 export type SkillsResult = { ok: true; changed: string[] } | { ok: false; changed: string[]; error: string }
 
 export type SkillsApi = {
-  check: (root: string) => Promise<SkillsCheck | null>
+  /** Null when that project is not open, or when the host did not answer. */
+  check: (root: string) => Promise<SkillsCheck | SkillsRefusal | null>
   /** Writes only the changes whose paths the user saw. */
   add: (root: string, paths: string[]) => Promise<SkillsResult>
   remove: (root: string) => Promise<SkillsResult>

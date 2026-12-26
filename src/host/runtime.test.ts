@@ -283,7 +283,8 @@ describe('brief skills', () => {
     const refused = { result: { ok: false, changed: [], error: expect.stringContaining('another folder') } }
     unlinkSync(link)
     symlinkSync(without, link)
-    expect(await ask({ id: 'moved-check', type: 'skills.check', root: link })).toMatchObject({ state: null })
+    const movedCheck = await ask({ id: 'moved-check', type: 'skills.check', root: link })
+    expect(movedCheck).toMatchObject({ state: { error: expect.stringContaining('Open the project again') } })
     expect(await ask({ id: 'moved-add', type: 'skills.add', root: link, paths })).toMatchObject(refused)
     expect(existsSync(join(without, 'AGENTS.md'))).toBe(false)
     unlinkSync(link)

@@ -873,13 +873,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     const open = request.root === currentRoot
     // The path can be a link that leads to another folder by now, and the user did not open that one.
     const moved = open && canonicalRoot(request.root) !== canonicalCurrentRoot
+    const movedError = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
     if (request.type === 'skills.check') {
-      return { id, type: 'skills.state', state: open && !moved ? await checkSkills(request.root) : null }
+      const state = moved ? { error: movedError } : open ? await checkSkills(request.root) : null
+      return { id, type: 'skills.state', state }
     }
     if (!open || moved) {
-      const error = moved
-        ? 'The project path now leads to another folder, so nothing was changed. Open the project again.'
-        : 'That project is no longer open.'
+      const error = moved ? movedError : 'That project is no longer open.'
       return { id, type: 'skills.done', result: { ok: false, changed: [], error } }
     }
     const result = request.type === 'skills.add' ? addSkills(request.root, request.paths) : removeSkills(request.root)
