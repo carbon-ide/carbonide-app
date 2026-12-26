@@ -366,6 +366,24 @@ describe('the activity log', () => {
     expect(screen.getByRole('button', { name: /Done, exit code 0/ })).toBeInTheDocument()
   })
 
+  it('shows calls and subagents that still run as stopped when the turn ends', async () => {
+    const { user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'subagent', subagentId: 'a', status: 'completed', description: 'Reader' })
+    emit(chatId, { type: 'subagent', subagentId: 'b', status: 'running', description: 'Writer' })
+    emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'npm test' })
+    expect(screen.getByRole('button', { name: '2 subagents, 1 command, 2 running' })).toBeInTheDocument()
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    const summary = screen.getByRole('button', { name: '2 subagents, 1 command' })
+    expect(summary).toHaveAttribute('aria-expanded', 'false')
+    await user.click(summary)
+    expect(screen.getAllByRole('listitem').map((call) => call.textContent)).toEqual([
+      'Subagent Reader Done',
+      'Subagent Writer Stopped',
+      'Bash npm test Stopped'
+    ])
+  })
+
   it('streams reasoning open, and closes it when the agent goes on', async () => {
     const { send, emit } = setup()
     const chatId = await send('Work')

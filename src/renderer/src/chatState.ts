@@ -123,7 +123,9 @@ function endTurn(state: ChatState, outcome: ChatState['outcome'], pause: Adapter
   return {
     ...state,
     items: state.items.map((item) =>
-      item.kind === 'tool' && item.status === 'running' ? { ...item, status: 'stopped' } : item
+      (item.kind === 'tool' || item.kind === 'subagent') && item.status === 'running'
+        ? { ...item, status: 'stopped' }
+        : item
     ),
     asks: [],
     files: {},
