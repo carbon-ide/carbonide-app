@@ -139,6 +139,14 @@ function taken(state: ChatState, item: ChatItem): ChatState {
   }
 }
 
+/**
+ * Whether the queue waits for Resume after a turn that did not complete. A turn that was stopped for a message sent now
+ * changes nothing, so the rest of the queue goes on after that message.
+ */
+function pausedAfter(state: ChatState): boolean {
+  return state.urgent && state.status === 'stopping' ? state.paused : true
+}
+
 export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgentEvent | ChatTurnEvent): ChatState {
   if (event.type === 'chat.turn') {
     return { ...state, turnId: event.turnId }
@@ -219,8 +227,7 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgent
       starting: null,
       changingGoal: false,
       split: true,
-      // A message that was sent now is why the turn stopped, so the rest of the queue goes on after it.
-      paused: event.reason === 'completed' || state.urgent ? state.paused : true
+      paused: event.reason === 'completed' ? state.paused : pausedAfter(state)
     }
     if (event.reason === 'error') {
       return withItem(ended, 'error', event.error ?? 'The agent stopped with an error.')
@@ -548,7 +555,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
                 asks: [],
                 status: 'idle',
                 starting: null,
-                paused: true,
+                paused: pausedAfter(current),
                 // Nothing answered yet, so the next turn may choose another agent.
                 agent: current.cwd ? current.agent : null
               }
@@ -609,7 +616,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         unsent.current.delete(id)
         updateState(id, (current) =>
           applyChatEvent(
-            { ...giveBack(current, waiting), urgent },
+            { ...giveBack(current, waiting), status: 'stopping', urgent },
             { type: 'session.ended', sessionId: '', reason: 'cancelled' }
           )
         )

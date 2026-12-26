@@ -528,6 +528,26 @@ describe('follow-ups', () => {
     expect(api.send).toHaveBeenCalledTimes(4)
   })
 
+  it('lets the queue go on when the turn that Send now stopped is refused without an end event', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    await begin()
+    await user.type(message(), 'First{Enter}')
+    await user.type(message(), 'Second{Enter}')
+    let answer: (result: ChatResult) => void = () => undefined
+    api.send.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    end()
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' }))
+    await user.click(button('Send now'))
+    expect(api.stop).toHaveBeenCalledOnce()
+    await act(async () => answer({ ok: false, error: 'The turn was stopped before the agent started.' }))
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Second' }))
+    expect(waiting()).toEqual(['First'])
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+    end()
+    await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' })))
+    expect(api.send).toHaveBeenCalledTimes(4)
+  })
+
   it('gives a queued message back at once when it is stopped while the skills are read', async () => {
     const { api, user, begin, end } = setup()
     await begin()
