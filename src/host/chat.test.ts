@@ -1,15 +1,17 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
@@ -645,6 +647,31 @@ describe('switching the model of a thread', () => {
     await host.stop()
     expect(existsSync(path)).toBe(false)
   })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'opens another project when the saved history cannot be removed',
+    async () => {
+      const claude = reporting('claude', 1000)
+      const codex = reporting('codex', 1000)
+      const { request, send, waitFor, chatEvents } = await openChat([claude, codex])
+      await send(`Build ${'x'.repeat(30_000)}`, { provider: 'claude' })
+      await waitFor('session.ended')
+      await send('Go on', { provider: 'codex' })
+      await waitFor('session.ended', 1)
+      const path = /Read (\S+) if you need it/.exec(codex.turns[0]?.context.prompt ?? '')?.[1] ?? ''
+      expect(existsSync(path)).toBe(true)
+      chmodSync(dirname(path), 0o500)
+      try {
+        const opened = request({ type: 'project.open', path: initGitProject('other') })
+        await expect(opened).resolves.toMatchObject({ type: 'project.opened' })
+        expect(existsSync(path)).toBe(true)
+        expect(chatEvents.at(-1)?.event.type).toBe('chat.released')
+      } finally {
+        chmodSync(dirname(path), 0o700)
+        rmSync(dirname(path), { recursive: true })
+      }
+    }
+  )
 
   it('goes on in the same session when the adapter knows that the new model has room', async () => {
     const agent = Object.assign(reporting('claude', 250_000, { opus: 1_000_000 }), {

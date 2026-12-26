@@ -172,7 +172,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
 
   function forgetHistory(chat: Chat): void {
     if (chat.historyDir) {
-      rmSync(chat.historyDir, { recursive: true, force: true })
+      try {
+        rmSync(chat.historyDir, { recursive: true, force: true })
+      } catch {
+        // Another process can hold the file open on Windows. A leftover file must not stop a project change or the exit.
+      }
       chat.historyDir = null
     }
   }
