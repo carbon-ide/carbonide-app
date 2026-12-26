@@ -189,6 +189,17 @@ describe('selectMessages', () => {
     ])
   })
 
+  it('reserves at most a quarter for the threads of all requests together', () => {
+    const { names } = select([
+      user('Old', 2500),
+      user('R1'),
+      ...referred('A', 10, 700),
+      user('R2'),
+      ...referred('B', 10, 700)
+    ])
+    expect(names).toEqual(['Old', 'R1', '"A"', EARLIER, 'A9', 'R2', '"B"', EARLIER, 'B9'])
+  })
+
   it('keeps a request that fits, and gives its thread only what is left', () => {
     const { names, lines, shortened, length } = select([user('Refers', 3400), ...referred('A', 3, 700)])
     expect(names).toEqual(['Refers', '"A"', EARLIER, 'A2'])
