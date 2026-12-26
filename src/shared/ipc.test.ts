@@ -273,7 +273,10 @@ describe('isGraphSnapshot', () => {
         changed: ['app/page.tsx'],
         changes: [{ path: 'app/page.tsx', kind: 'edited' }],
         canonicalRoot: '/tmp/app',
-        settled: null
+        settled: null,
+        copyLeft: false,
+        backups: [],
+        projectMissing: false
       })
     ).toBe(true)
     expect(isAgentRunSnapshot({ id: 'run-1' })).toBe(false)

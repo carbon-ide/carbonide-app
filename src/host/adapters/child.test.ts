@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -230,6 +230,69 @@ describe('createChildAdapter', () => {
       }
     ])
   })
+
+  it('reports the end only after the process that wrote in the folder is gone', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-late-'))
+    const script = join(dir, 'late.cjs')
+    writeFileSync(
+      script,
+      `
+        const fs = require('node:fs')
+        process.on('SIGTERM', () => setTimeout(() => {
+          fs.writeFileSync('late.txt', 'written after the end was reported')
+          process.exit(0)
+        }, 100))
+        process.stdin.on('data', () => undefined)
+        process.stdout.write(JSON.stringify({
+          type: 'carbonide.harness.event',
+          event: { type: 'session.ended', sessionId: 's-late', reason: 'completed' }
+        }) + '\\n')
+      `
+    )
+    const adapter = createChildAdapter({ provider: 'fake', capabilities: FAKE_CAPABILITIES, modulePath: script })
+    const writtenAtEnd: boolean[] = []
+    await adapter.start({
+      sessionId: 's-late',
+      cwd: dir,
+      prompt: 'Go',
+      permissionMode: 'auto',
+      model: 'fake-model',
+      instructions: [],
+      emit: (event) => {
+        if (event.type === 'session.ended') {
+          writtenAtEnd.push(existsSync(join(dir, 'late.txt')))
+        }
+      }
+    })
+    const started = Date.now()
+    while (writtenAtEnd.length === 0 && Date.now() - started < 4000) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    // Windows ends a process at once, without running its signal handler.
+    expect(writtenAtEnd).toEqual([process.platform !== 'win32'])
+  })
+
+  it('ends a harness that ignores the cancel', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-stuck-'))
+    const script = join(dir, 'stuck.cjs')
+    writeFileSync(script, "process.on('SIGTERM', () => undefined)\nsetInterval(() => undefined, 1000)\n")
+    const adapter = createChildAdapter({ provider: 'fake', capabilities: FAKE_CAPABILITIES, modulePath: script })
+    const events: Array<{ type: string; reason?: string }> = []
+    const handle = await adapter.start({
+      sessionId: 's-stuck',
+      cwd: dir,
+      prompt: 'Go',
+      permissionMode: 'auto',
+      model: 'fake-model',
+      instructions: [],
+      emit: (event) => {
+        events.push(event)
+      }
+    })
+    handle.cancel()
+    await waitForEvent(events, 'session.ended', 9000)
+    expect(events).toEqual([{ type: 'session.ended', sessionId: 's-stuck', reason: 'cancelled' }])
+  }, 12_000)
 
   it('keeps a multibyte character that is split across stdout chunks', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-child-utf8-'))

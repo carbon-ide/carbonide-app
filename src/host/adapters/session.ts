@@ -66,7 +66,11 @@ export type SessionHost = {
   startedSessionCount: () => number
   /** Cancels every session and lets a rewind finish. Resolves when all are done, or after a few seconds if one is not. */
   close: () => Promise<void>
-  stopSessionsIn: (root: string) => void
+  /**
+   * Cancels every session that works in one of the folders, and waits for it and for any rewind there to end.
+   * Returns false if one is still running after `timeoutMs`. Work from `startedBefore` on is left alone.
+   */
+  stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
@@ -96,6 +100,9 @@ type LiveSession = SessionRecord & {
   pendingPermissions: Set<string>
   pendingQuestions: Set<string>
 }
+
+/** A running session, or a rewind that is restoring files. */
+type ActiveWork = Pick<LiveSession, 'runId' | 'canonicalCwd'>
 
 function directoryExists(path: string): boolean {
   try {
@@ -224,28 +231,43 @@ export function createSessionHost(
 
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
-  const rewinding = new Set<string>()
+  const rewinding = new Map<string, ActiveWork>()
   const listeners = new Set<(event: AdapterEvent) => void>()
-  const idleWaiters = new Set<() => void>()
+  /** Called after a session is added, and after a session or a rewind has ended. */
+  const watchers = new Set<() => void>()
   let started = 0
   let nextRunId = 1
 
-  function isIdle(): boolean {
-    return sessions.size === 0 && rewinding.size === 0
-  }
-
-  function notifyIdle(): void {
-    if (isIdle()) {
-      for (const resolve of idleWaiters) {
-        resolve()
-      }
-      idleWaiters.clear()
+  function sessionsChanged(): void {
+    for (const watcher of [...watchers]) {
+      watcher()
     }
   }
 
   function release(sessionId: string): void {
     sessions.delete(sessionId)
-    notifyIdle()
+    sessionsChanged()
+  }
+
+  /** Cancels the matching sessions and waits for them. A rewind cannot be cancelled, so it is only waited for. */
+  function stopAndWait(matches: (work: ActiveWork) => boolean, timeoutMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const finish = (ended: boolean): void => {
+        clearTimeout(timer)
+        watchers.delete(check)
+        resolve(ended)
+      }
+      const check = (): void => {
+        // A session that starts while this waits is cancelled too.
+        stopLiveSessions(sessions, (live) => !live.cancelRequested && matches(live))
+        if (![...sessions.values(), ...rewinding.values()].some(matches)) {
+          finish(true)
+        }
+      }
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      watchers.add(check)
+      check()
+    })
   }
 
   function publish(event: AdapterEvent): void {
@@ -338,6 +360,7 @@ export function createSessionHost(
     nextRunId += 1
     const live = liveSession({ ...record, canonicalCwd }, runId)
     sessions.set(sessionId, live)
+    sessionsChanged()
     if (adapter.prepare) {
       // The run is already registered, so closing the project while the vendor answers still stops it.
       const reason = (await prepare(adapter, false)) ?? unsupported(adapter, record, turn, resuming)
@@ -478,6 +501,7 @@ export function createSessionHost(
     const live = liveSession(record, nextRunId)
     nextRunId += 1
     sessions.set(sessionId, live)
+    sessionsChanged()
     try {
       await adapter.control(
         { sessionId, cwd: record.cwd, signal: live.controller.signal, emit: publish },
@@ -537,14 +561,15 @@ export function createSessionHost(
       if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
         return { ok: false, error: 'That session worktree changed.' }
       }
-      rewinding.add(sessionId)
+      rewinding.set(sessionId, { runId: nextRunId, canonicalCwd: record.canonicalCwd })
+      nextRunId += 1
       try {
         return { ok: true, ...(await adapter.rewind({ sessionId, cwd: record.cwd, checkpointId })) }
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The session could not be rewound.') }
       } finally {
         rewinding.delete(sessionId)
-        notifyIdle()
+        sessionsChanged()
       }
     },
     cancel: (sessionId) => {
@@ -617,23 +642,13 @@ export function createSessionHost(
     },
     startedSessionCount: () => started,
     close: async () => {
-      stopLiveSessions(sessions, () => true)
-      if (isIdle()) {
-        return
-      }
-      await new Promise<void>((resolve) => {
-        const finish = (): void => {
-          clearTimeout(timer)
-          idleWaiters.delete(finish)
-          resolve()
-        }
-        const timer = setTimeout(finish, CLOSE_TIMEOUT_MS)
-        idleWaiters.add(finish)
-      })
+      await stopAndWait(() => true, CLOSE_TIMEOUT_MS)
     },
-    stopSessionsIn: (root) => {
-      stopLiveSessions(sessions, (live) => cwdBelongsTo(root, live.canonicalCwd))
-    },
+    stopSessionsIn: (roots, { timeoutMs, startedBefore = Infinity }) =>
+      stopAndWait(
+        (work) => work.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, work.canonicalCwd)),
+        timeoutMs
+      ),
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

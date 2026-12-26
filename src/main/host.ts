@@ -60,7 +60,8 @@ type Pending = {
 
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
-const AGENT_RUN_TIMEOUT_MS = 240000
+const HOST_EXITED = 'Host process exited'
+const HOST_RESTART_TRIES = 3
 const STOP_TIMEOUT_MS = 8000
 
 export function createHostRuntime(options: {
@@ -174,7 +175,7 @@ export function createHostRuntime(options: {
       }
       child = null
       port = null
-      rejectPending(new Error('Host process exited'))
+      rejectPending(new Error(HOST_EXITED))
       if (!stopped) {
         spawn()
         const root = openRoot
@@ -187,18 +188,14 @@ export function createHostRuntime(options: {
     })
   }
 
-  function timeoutFor(type: HostRequest['type']): number {
+  function timeoutFor(type: HostRequest['type']): number | null {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (
-      type === 'agent-run.start' ||
-      type === 'agent-run.list' ||
-      type === 'agent-run.accept' ||
-      type === 'agent-run.discard' ||
-      type === 'agent-run.stop'
-    ) {
-      return AGENT_RUN_TIMEOUT_MS
+    if (type.startsWith('agent-run.')) {
+      // The host carries on with these however long they take, so a timeout would report a failure that is not one.
+      // The request still ends when the host exits.
+      return null
     }
     return REQUEST_TIMEOUT_MS
   }
@@ -209,10 +206,14 @@ export function createHostRuntime(options: {
     }
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(payload.id)
-        reject(new Error('Host request timed out'))
-      }, timeoutFor(payload.type))
+      const timeoutMs = timeoutFor(payload.type)
+      const timer =
+        timeoutMs === null
+          ? undefined
+          : setTimeout(() => {
+              pending.delete(payload.id)
+              reject(new Error('Host request timed out'))
+            }, timeoutMs)
 
       pending.set(payload.id, {
         resolve: (value) => {
@@ -232,6 +233,83 @@ export function createHostRuntime(options: {
   async function readProject(): Promise<string | null> {
     const response = await request({ id: randomUUID(), type: 'project.get' })
     return response.type === 'project.state' ? response.root : null
+  }
+
+  async function listAgentRuns(): Promise<AgentRunList> {
+    const response = await request({ id: randomUUID(), type: 'agent-run.list' })
+    return { runs: response.type === 'agent-run.state' ? response.runs : [] }
+  }
+
+  /**
+   * Accept and Discard are saved before they change anything, and a restarted host finishes them. So when the
+   * host exits before it answers, its new run list says what happened.
+   */
+  async function settleAgentRun(type: 'agent-run.accept' | 'agent-run.discard', runId: string): Promise<AgentRunActionResult> {
+    const action = type === 'agent-run.accept' ? 'accept' : 'discard'
+    try {
+      const response = await request({ id: randomUUID(), type, runId })
+      if (response.type === 'agent-run.accepted') {
+        return { ok: true, run: response.run }
+      }
+      if (response.type === 'agent-run.discarded') {
+        return { ok: true, run: null }
+      }
+      if (response.type === 'agent-run.rejected') {
+        return { ok: false, error: response.error }
+      }
+      return { ok: false, error: `The host could not ${action} the agent run.` }
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== HOST_EXITED) {
+        throw error
+      }
+    }
+    for (let tries = 0; tries < HOST_RESTART_TRIES && !stopped; tries += 1) {
+      let response: HostResponse
+      try {
+        response = await request({ id: randomUUID(), type: 'agent-run.list' })
+      } catch {
+        continue
+      }
+      if (response.type !== 'agent-run.state') {
+        break
+      }
+      const run = response.runs.find((entry) => entry.id === runId)
+      if (!run && (response.unreadable === null || response.unreadable.includes(runId))) {
+        return {
+          ok: false,
+          error: `The host restarted and could not read this run, so it is not known if the ${action} finished. Check the project, and restart Carbonide to try again.`
+        }
+      }
+      if (!run) {
+        return { ok: true, run: null }
+      }
+      if (run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
+        if (!run.copyLeft) {
+          return { ok: true, run }
+        }
+        const done = action === 'accept' ? 'The edits were applied' : 'This run was discarded'
+        const retry =
+          action === 'accept' && run.backups.length > 0
+            ? 'Choose Dismiss to try again. This keeps the backups.'
+            : 'Choose Remove copy to try again.'
+        return { ok: false, error: `${done}, but the isolated copy could not be removed. ${retry}` }
+      }
+      if (action === 'accept' && run.acceptUnreadable) {
+        return {
+          ok: false,
+          error:
+            'The host restarted before it finished this accept, and the saved state of the Accept cannot be read. The open project can have some of the edits already. The message on the run says what to do next.'
+        }
+      }
+      return {
+        ok: false,
+        error: `The host restarted before it finished this ${action}. The run is still here, so you can choose ${action === 'accept' ? 'Accept' : 'Discard'} again.`
+      }
+    }
+    return {
+      ok: false,
+      error: `The host stopped before it finished this ${action}. It continues when the host starts again. Check the run list before you try again.`
+    }
   }
 
   async function openProject(
@@ -355,33 +433,9 @@ export function createHostRuntime(options: {
       }
       return { ok: false, error: 'The host could not stop the agent run.' }
     },
-    listAgentRuns: async () => {
-      const response = await request({ id: randomUUID(), type: 'agent-run.list' })
-      if (response.type === 'agent-run.state') {
-        return { runs: response.runs }
-      }
-      return { runs: [] }
-    },
-    acceptAgentRun: async (runId) => {
-      const response = await request({ id: randomUUID(), type: 'agent-run.accept', runId })
-      if (response.type === 'agent-run.accepted') {
-        return { ok: true, run: null }
-      }
-      if (response.type === 'agent-run.rejected') {
-        return { ok: false, error: response.error }
-      }
-      return { ok: false, error: 'The host could not accept the agent run.' }
-    },
-    discardAgentRun: async (runId) => {
-      const response = await request({ id: randomUUID(), type: 'agent-run.discard', runId })
-      if (response.type === 'agent-run.discarded') {
-        return { ok: true, run: null }
-      }
-      if (response.type === 'agent-run.rejected') {
-        return { ok: false, error: response.error }
-      }
-      return { ok: false, error: 'The host could not discard the agent run.' }
-    },
+    listAgentRuns,
+    acceptAgentRun: (runId) => settleAgentRun('agent-run.accept', runId),
+    discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     }
