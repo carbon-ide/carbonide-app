@@ -675,6 +675,32 @@ describe('versions', () => {
     expect(tree(root)).toEqual(before)
   })
 
+  it.each([
+    ['before Add', false],
+    ['after Add', true]
+  ])('leaves everything alone when only the block is newer and git cannot tell about the link, %s', async (_name, added) => {
+    const root = project({ '.git': 'gitdir: /carbonide/nowhere\n' })
+    if (added) {
+      expect(await add(root)).toEqual({ ok: true, changed: ALL.slice(0, -1) })
+    }
+    // What the user saw before the newer block came.
+    const { changes, removals } = await checkSkills(root)
+    put(root, AGENTS, `${withVersion(POINTER_BLOCK, SKILLS_VERSION + 1)}\n`)
+    const before = tree(root)
+    const error = expect.stringContaining('newer Carbonide')
+    expect(await checkSkills(root)).toMatchObject({
+      offer: 'none',
+      paste: null,
+      changes: [],
+      removals: [],
+      agentsLocked: { textIn: null, linkUnknown: true },
+      notices: [error]
+    })
+    expect(skills.addSkills(root, changes, 'unknown')).toEqual({ ok: false, changed: [], error })
+    expect(skills.removeSkills(root, removals, 'unknown')).toEqual({ ok: false, changed: [], error })
+    expect(tree(root)).toEqual(before)
+  })
+
   it('leaves equal versions alone, also when someone edited them', async () => {
     const root = project()
     putVersion(root, SKILLS_VERSION)

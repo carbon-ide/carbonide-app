@@ -185,7 +185,7 @@ function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
   }
 
   const versions = owned.flatMap(({ version }) => version ?? [])
-  const newest = Math.max(0, ...versions, block.status === 'found' ? block.version : 0)
+  const newest = Math.max(0, ...versions, versionOf(linkInGit === 'unknown' ? blockInDoubt(root) : block))
   if (newest > SKILLS_VERSION) {
     notices.push(NEWER_PROJECT)
     return { ...result, refusal: NEWER_PROJECT, removals: [] }
@@ -218,6 +218,10 @@ function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
 
   const offer = changes.length === 0 ? 'none' : changes.some(({ older }) => older) ? 'update' : 'add'
   return { ...result, paste, changes, offer }
+}
+
+function versionOf(block: FoundBlock): number {
+  return block.status === 'found' ? block.version : 0
 }
 
 /** The text has every byte as one character. */
@@ -349,6 +353,12 @@ function readAgents(root: string, linkInGit: GitLinkAnswer): Agents {
     return { path, text: read.text, linked, locked: `it is a link to ${path}, which Carbonide never changes`, textIn }
   }
   return { path, text: read.text, linked, locked: null, textIn }
+}
+
+/** The block when git cannot tell about the link. Only its version counts. A file that cannot be read has no block. */
+function blockInDoubt(root: string): FoundBlock {
+  const read = readContainedFile(root, join(root, AGENTS_FILE), { maxBytes: MAX_AGENTS_BYTES, encoding: 'latin1' })
+  return findBlock(read.status === 'ok' ? read.text : '')
 }
 
 /** Git would commit any text in `AGENTS.md` as the target of the link, so the block belongs where the link leads. */
