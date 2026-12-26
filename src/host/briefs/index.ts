@@ -99,15 +99,8 @@ type Version = { id: string; hashes: SourceFileHashes | undefined }
 /** `to` is the version of the file at `path` that the brief moves to. */
 type Move = { from: LostBrief; path: string; symbol: string | null; to: Version }
 
-/** A file a brief can move to. `blocked` says that its brief file was left alone. */
-type OpenFile = Version & {
-  path: string
-  /** Places without a brief. */
-  free: ReadonlySet<string | null>
-  /** Places with a line that an agent wrote. */
-  byAgent: ReadonlySet<string | null>
-  blocked: boolean
-}
+/** A file and its places that have no brief yet. `blocked` says that its brief file was left alone. */
+type OpenFile = Version & { path: string; free: ReadonlySet<string | null>; blocked: boolean }
 
 /** Versions that briefs in changed files were written for, by `versionKey`. */
 type OldVersions = {
@@ -139,10 +132,17 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   /** Seen versions that are not hashed yet. Only a file above `HASH_TEXT_LIMIT` keeps its text here. */
   const unhashed = new Map<string, { path: string; id: string; text: string }>()
   let hashingSeen = false
-  /** When each agent's brief without code was first seen that way. */
+  /** When each brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
   /** Where HEAD was when `lostSince` was last used. */
   let lostHead = ''
+  /**
+   * Lines a person wrote whose code stayed gone for the cleanup delay, by `lostKey`. They are never
+   * deleted, but nothing looks for their code until their place returns or the project is opened again.
+   */
+  const resting = new Map<string, LostBrief>()
+  /** Where lines that a person wrote were moved to, by the `lostKey` of the old place. */
+  const movedTo = new Map<string, { path: string; symbol: string | null }>()
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
   /** Null when git could not tell. */
@@ -305,6 +305,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       stored = readAllBriefs(root)
     }
     const now = Date.now()
+    for (const [key, { target, symbol }] of resting) {
+      if (hasPlace(graph, target, symbol)) {
+        resting.delete(key)
+      }
+    }
     const lost = mayWrite ? findLost(stored, graph, readSource) : []
     if (lost.length > 0) {
       const { moves, undecided } = await findMoves(lost, stored, graph, readSource, old)
@@ -331,9 +336,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
           return false
         })
         const moved = applyMoves(ready, undecided, notices)
-        // A line that a person wrote is never deleted. It waits in its old place, however long that takes.
-        const left = stillLost.filter((item) => !moved.has(item) && !isHumanBrief(item.brief))
-        removeOld(left, undecided, notices, now, returnCheck(graph, readAgain))
+        const left = stillLost.filter((item) => !moved.has(item))
+        const isLeftOver = (item: LostBrief): boolean => standsElsewhere(item, graph, gone)
+        removeOld(left, undecided, notices, now, returnCheck(graph, readAgain), isLeftOver)
         stored = readAllBriefs(root)
       }
     } else {
@@ -537,7 +542,15 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return renamed
   }
 
-  /** Briefs whose file, symbol or group is really gone. The disk decides, because the graph can be older. */
+  function isResting(target: BriefTarget, symbol: string | null, brief: Brief): boolean {
+    const known = resting.get(lostKey({ target, symbol }))
+    return known !== undefined && sameBrief(known.brief, brief)
+  }
+
+  /**
+   * Briefs whose file, symbol or group is really gone, without those that rest. The disk decides,
+   * because the graph can be older.
+   */
   function findLost(stored: StoredBriefs, graph: GraphIndex, readSource: ReadSource): LostBrief[] {
     const lost: LostBrief[] = []
     /** Listed only when needed, and again for each call, because git can put files back in between. */
@@ -552,7 +565,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     for (const { target, doc } of stored.docs.values()) {
       if (target.kind === 'group') {
-        if (doc.brief && !groupMayExist(target.id)) {
+        if (doc.brief && !isResting(target, null, doc.brief) && !groupMayExist(target.id)) {
           lost.push({ target, symbol: null, brief: doc.brief })
         }
         continue
@@ -562,10 +575,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       if (source.status === 'unreadable' || isUnreadable(path, graph.unreadable)) {
         continue
       }
-      if (doc.brief && source.status === 'missing') {
+      if (doc.brief && source.status === 'missing' && !isResting(target, null, doc.brief)) {
         lost.push({ target, symbol: null, brief: doc.brief })
       }
       for (const [symbol, brief] of doc.symbols) {
+        if (isResting(target, symbol, brief)) {
+          continue
+        }
         if (source.status === 'ok') {
           if (graph.files.get(path)?.has(symbol)) {
             continue
@@ -632,13 +648,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    * could match, nothing moves. Same code means the source hash of the version the brief was written
    * for, which is found from the brief's own `inputHash`, in memory or as a git blob.
    *
-   * Agents describe renamed code under its new name right away. So for a line that a person wrote, places
-   * with an agent's line count too, and the line replaces the agent's. A person's line is never replaced
-   * and never deleted: without exactly one match it stays in its old place, and every pass looks again.
-   *
-   * Two limits are accepted on purpose, to keep this simple:
+   * Three limits are accepted on purpose, to keep this simple:
    * - A brief may move to an identical copy that already existed, because its text still fits.
-   * - An agent's brief whose code was moved and changed at the same time is removed after the cleanup delay.
+   * - A brief whose code was moved and changed at the same time is removed after the cleanup delay.
+   * - A line that a person wrote is not removed then, but stays hidden in its old place. That is also so
+   *   when an agent described the renamed code first.
    */
   async function findMoves(
     lost: readonly LostBrief[],
@@ -656,30 +670,21 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     if (fromFiles.length === 0) {
       return { moves: [], undecided }
     }
-    /** Files with at least one place that has no brief yet, or only an agent's. */
+    /** Files with at least one place that has no brief yet. */
     const open: OpenFile[] = []
     let turn = 0
     for (const [path, symbols] of graph.files) {
       const target: BriefTarget = { kind: 'file', path }
       const doc = storedDoc(stored, target)
-      const free = new Set<string | null>()
-      const byAgent = new Set<string | null>()
-      for (const symbol of [null, ...symbols]) {
-        const brief = getBrief(doc, symbol)
-        if (!brief) {
-          free.add(symbol)
-        } else if (!isHumanBrief(brief)) {
-          byAgent.add(symbol)
-        }
-      }
-      if (free.size === 0 && byAgent.size === 0) {
+      const free = new Set<string | null>([null, ...symbols].filter((symbol) => !getBrief(doc, symbol)))
+      if (free.size === 0) {
         continue
       }
       const source = readSource(path)
       if (source.status === 'ok') {
         const { id, text } = source
         const hashes = isCode(path) ? hashesOf(path, id, text) : undefined
-        open.push({ path, id, hashes, free, byAgent, blocked: isBlocked(stored, target) })
+        open.push({ path, id, hashes, free, blocked: isBlocked(stored, target) })
       }
       turn += 1
       if (turn % FILES_PER_TURN === 0) {
@@ -703,9 +708,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
       }
       const code = codeOf({ id, hashes }, from.symbol)
-      const isHuman = isHumanBrief(from.brief)
       const places = open.flatMap((file) =>
-        [...file.free, ...(isHuman ? file.byAgent : [])]
+        [...file.free]
           .filter((symbol) => (symbol === null) === (from.symbol === null))
           .filter((symbol) => code !== undefined && codeOf(file, symbol) === code)
           .map((symbol) => ({ file, symbol }))
@@ -719,15 +723,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         undecided.add(from)
       }
     }
-    // Two briefs that fit the same place are as unclear as one brief that fits two, but a person's line
-    // comes before an agent's.
+    // Two briefs that fit the same place are as unclear as one brief that fits two.
     const byPlace = groupBy(moves, (move) => placeKey(move.path, move.symbol))
-    const clear = [...byPlace.values()].flatMap((group) => {
-      const byPeople = group.filter(({ from }) => isHumanBrief(from.brief))
-      const first = byPeople.length > 0 ? byPeople : group
-      return first.length === 1 ? first : []
-    })
-    return { moves: clear, undecided }
+    return { moves: [...byPlace.values()].flatMap((group) => (group.length === 1 ? group : [])), undecided }
   }
 
   /** A brief that could not be written to its new place is added to `undecided`, so a later pass tries again. */
@@ -738,10 +736,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const result = updateBriefDoc(root, { kind: 'file', path }, (current) => {
         const doc = copyDoc(current)
         for (const { from, symbol, to } of group) {
-          const existing = getBrief(doc, symbol)
-          if (!existing || (isHumanBrief(from.brief) && !isHumanBrief(existing))) {
+          if (!getBrief(doc, symbol)) {
             setBrief(doc, symbol, { ...from.brief, inputHash: to.id })
             placed.push(from)
+            if (isHumanBrief(from.brief)) {
+              movedTo.set(lostKey(from), { path, symbol })
+            }
             if (to.hashes) {
               // The code can change again before the next pass sees this version.
               seen.set(versionKey(path, to.id), to.hashes)
@@ -765,13 +765,32 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return moved
   }
 
-  /** Only for briefs that an agent wrote. */
+  /**
+   * Whether a person's line already stands at the place it was moved to, because only removing its old
+   * entry failed. That place must still have its code, or both entries could go.
+   */
+  function standsElsewhere(item: LostBrief, graph: GraphIndex, gone: ReadonlySet<string>): boolean {
+    const place = movedTo.get(lostKey(item))
+    if (!place) {
+      return false
+    }
+    const target: BriefTarget = { kind: 'file', path: place.path }
+    if (!hasPlace(graph, target, place.symbol) || gone.has(lostKey({ target, symbol: place.symbol }))) {
+      return false
+    }
+    // Read again, because someone may have changed the line there since this pass began.
+    const brief = getBrief(storedDoc(readAllBriefs(root), target), place.symbol)
+    return brief?.line === item.brief.line && brief.aiTextHash === item.brief.aiTextHash
+  }
+
+  /** A line that a person wrote is not removed but rests, unless `isLeftOver` says that it stands elsewhere. */
   function removeOld(
     lost: readonly LostBrief[],
     undecided: ReadonlySet<LostBrief>,
     notices: string[],
     now: number,
-    mayBeBack: (item: LostBrief) => boolean
+    mayBeBack: (item: LostBrief) => boolean,
+    isLeftOver: (item: LostBrief) => boolean
   ): void {
     const keys = new Set(lost.map(lostKey))
     for (const key of lostSince.keys()) {
@@ -792,9 +811,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     // The others stay due, and the load of a newer graph brings the next pass.
     const gone = due.filter((item) => !mayBeBack(item))
-    removeBriefs(gone, notices)
+    const kept = new Set(gone.filter((item) => isHumanBrief(item.brief) && !isLeftOver(item)))
+    removeBriefs(gone.filter((item) => !kept.has(item)), notices)
     for (const item of gone) {
       lostSince.delete(lostKey(item))
+    }
+    for (const item of kept) {
+      resting.set(lostKey(item), item)
     }
     if (next < Infinity) {
       cleanupTimer = setTimeout(() => void refresh(), next)
@@ -906,6 +929,14 @@ function indexGraph(graph: Graph, unreadable: readonly string[]): GraphIndex {
   }
   const groups = new Map([...groupMembers(graph)].map(([id, members]) => [id, groupInputHash(members)]))
   return { files, groups, unreadable }
+}
+
+function hasPlace(graph: GraphIndex, target: BriefTarget, symbol: string | null): boolean {
+  if (target.kind === 'group') {
+    return graph.groups.has(target.id)
+  }
+  const symbols = graph.files.get(target.path)
+  return symbols !== undefined && (symbol === null || symbols.has(symbol))
 }
 
 /** Reads each source file at most once, so one pass sees one version of it. */
