@@ -26,6 +26,7 @@ function inline(line: string): ReactNode[] {
 }
 
 const LIST_ITEM = /^\s*(?:[-*+]|(\d+)[.)])\s+/
+const RULE = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/
 
 /** The common parts of Markdown, enough to read a document. Anything else is shown as it was written. */
 export function Markdown({ text }: { text: string }): ReactElement {
@@ -56,7 +57,7 @@ export function Markdown({ text }: { text: string }): ReactElement {
       const Heading = `h${heading[1]?.length ?? 1}` as 'h1'
       blocks.push(<Heading key={at}>{inline(heading[2] ?? '')}</Heading>)
       at += 1
-    } else if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+    } else if (RULE.test(line)) {
       blocks.push(<hr key={at} />)
       at += 1
     } else if (list) {
@@ -84,7 +85,7 @@ export function Markdown({ text }: { text: string }): ReactElement {
       at += 1
     } else {
       const starts = (other: string): boolean =>
-        other.trim() === '' || LIST_ITEM.test(other) || /^\s*(?:`{3,}|~{3,}|>|#{1,6}\s)/.test(other)
+        other.trim() === '' || LIST_ITEM.test(other) || RULE.test(other) || /^\s*(?:`{3,}|~{3,}|>|#{1,6}\s)/.test(other)
       const rest = take((other) => !starts(other), at + 1)
       blocks.push(<p key={at}>{inline([line, ...rest].join('\n'))}</p>)
       at += rest.length + 1

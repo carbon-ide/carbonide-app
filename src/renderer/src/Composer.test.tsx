@@ -1129,6 +1129,16 @@ describe('the thread', () => {
     expect(screen.getByText('After')).toHaveProperty('tagName', 'P')
   })
 
+  it('ends a paragraph in a Markdown preview at a rule, but not at the next line of text', () => {
+    const { container } = render(<Markdown text={'Intro\nmore\n***\nNext'} />)
+    const blocks = [...(container.firstElementChild?.children ?? [])]
+    expect(blocks.map(({ tagName, textContent }) => [tagName, textContent])).toEqual([
+      ['P', 'Intro\nmore'],
+      ['HR', ''],
+      ['P', 'Next']
+    ])
+  })
+
   it('does not read a long Markdown preview from its start again for each block', () => {
     const findIndex = vi.spyOn(Array.prototype, 'findIndex')
     const text = Array.from({ length: 300 }, (_, index) => `Line ${index}\nmore`).join('\n\n')
