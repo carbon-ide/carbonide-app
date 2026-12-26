@@ -24,8 +24,8 @@ export type ChatSendRequest = {
   prompt: string
   /** For the first turn of a chat. Without it the host takes the first vendor with a working login. */
   provider?: AdapterProvider
-  /** Without it the vendor picks its own default. */
-  model?: string
+  /** Null is the vendor's default. Without it a session keeps the model it has. */
+  model?: string | null
   attachments?: ChatAttachment[]
   /** The conversation before this prompt. The host passes it on only when it has no session to resume. */
   history?: ChatMessage[]
@@ -122,7 +122,7 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isNonEmptyString(request.root) &&
     isNonEmptyString(request.prompt) &&
     (request.provider === undefined || isAdapterProvider(request.provider)) &&
-    (request.model === undefined || isNonEmptyString(request.model)) &&
+    (request.model === undefined || request.model === null || isNonEmptyString(request.model)) &&
     (request.attachments === undefined || isChatAttachments(request.attachments)) &&
     (request.history === undefined || isChatMessages(request.history)) &&
     (request.added === undefined || isChatMessages(request.added)) &&

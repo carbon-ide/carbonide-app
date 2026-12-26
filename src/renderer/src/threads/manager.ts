@@ -238,7 +238,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         root,
         prompt,
         ...(thread.provider ? { provider: thread.provider } : {}),
-        ...(thread.model ? { model: thread.model } : {}),
+        model: thread.model,
         ...(thread.runId ? { runId: thread.runId } : {}),
         ...(files.length > 0 ? { attachments: files.map(attachmentOf) } : {}),
         ...(history.length > 0 ? { history } : {}),

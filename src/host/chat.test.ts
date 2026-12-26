@@ -315,6 +315,20 @@ describe('a chat turn', () => {
     expect(existsSync(join(root, 'turn-3.txt'))).toBe(false)
   })
 
+  it('changes the model of a session, also back to the default', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { send, waitFor } = await openChat([agent])
+    for (const [index, model] of ['fake-model', undefined, null].entries()) {
+      await expect(send('Go', { model })).resolves.toEqual({ ok: true })
+      await waitFor('session.ended', index)
+    }
+    expect(agent.turns.map(({ kind, context }) => [kind, context.model])).toEqual([
+      ['start', 'fake-model'],
+      ['resume', 'fake-model'],
+      ['resume', null]
+    ])
+  })
+
   it('says once why the agent did not start, and leaves no run behind', async () => {
     const broken: AgentAdapter = {
       ...createFakeAdapter(),

@@ -203,6 +203,7 @@ describe('a restart', () => {
       root: '/project',
       prompt: 'Go on',
       provider: 'codex',
+      model: null,
       runId: 'run-1',
       history: [{ from: 'user', text: 'Open one' }]
     })
@@ -232,7 +233,7 @@ describe('sending', () => {
     const requests = api.send.mock.calls.map(([request]) => request)
     expect(requests.map(({ provider, model }) => [provider, model])).toEqual([
       ['claude', 'opus'],
-      ['codex', undefined],
+      ['codex', null],
       ['claude', 'haiku']
     ])
     expect(new Set(requests.map(({ chatId }) => chatId)).size).toBe(3)

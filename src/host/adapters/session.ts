@@ -46,7 +46,10 @@ export type SessionHost = {
     request: AdapterStartRequest,
     sessionId?: string
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /** Without a `model` the session keeps the one it has. Null goes back to the vendor's default. */
+  resume: (
+    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null }
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
   compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
@@ -555,10 +558,11 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const model = request.model ?? record.model
+      const model = request.model === undefined ? record.model : (request.model ?? undefined)
       // A new model may not take the effort that was chosen for the earlier one.
       const effort = request.effort ?? (model === record.model ? record.effort : undefined)
-      return begin({ ...record, model, effort }, request, request.sessionId)
+      const { model: _model, ...turn } = request
+      return begin({ ...record, model, effort }, turn, request.sessionId)
     },
     control: runControl,
     compact,

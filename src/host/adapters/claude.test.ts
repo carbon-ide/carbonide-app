@@ -866,6 +866,22 @@ describe('createClaudeAdapter', () => {
     })
   })
 
+  it('names the default model when a session leaves a chosen one, because Claude would keep that', async () => {
+    const { host, calls, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }]))
+        turn.result()
+      }
+    })
+    const sessionId = await start({ model: 'small' })
+    for (const [index, model] of [undefined, null, null].entries()) {
+      await waitFor('session.ended', index + 1)
+      await host.resume({ sessionId, prompt: 'Again', model })
+    }
+    await waitFor('session.ended', 4)
+    expect(calls.slice(-4).map((options) => options.model)).toEqual(['small', 'small', 'default', undefined])
+  })
+
   it('does not resume the id that a failed start reports', async () => {
     const { host, calls, waitFor, start } = setup({ failedStarts: [0, 2], script: (turn) => turn.result() })
     const sessionId = await start()

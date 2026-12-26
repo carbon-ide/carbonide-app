@@ -244,14 +244,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const message = request.history?.length ? NEW_SESSION_WITH_HISTORY : NEW_SESSION
       publish({ chatId: chat.id, event: { type: 'warning', sessionId, message } })
     }
-    const options = {
-      prompt: fullPrompt(request, resuming),
-      model: request.model,
-      attachments: request.attachments
-    }
+    const { model, attachments } = request
+    const options = { prompt: fullPrompt(request, resuming), attachments }
     const starting = resuming
-      ? sessions.resume({ sessionId, ...options })
-      : sessions.start({ ...agent, cwd: run.cwd, ...options }, sessionId)
+      ? sessions.resume({ sessionId, model, ...options })
+      : sessions.start({ ...agent, cwd: run.cwd, model: model ?? undefined, ...options }, sessionId)
     return { ok: true, sessionId, runId: run.id, resuming, starting }
   }
 

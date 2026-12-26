@@ -227,6 +227,7 @@ const methods = {
           ],
           nextCursor: 'next'
         },
+  'config/read': () => ({ config: { model: process.env.FAKE_CODEX_MODEL ?? null } }),
   'account/rateLimits/read': () => ({
     rateLimits: { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1700000000 } }
   }),

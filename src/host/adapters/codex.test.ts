@@ -388,6 +388,25 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.params('turn/start', 1)).toMatchObject({ collaborationMode: { mode: 'default' } })
   })
 
+  it.each([
+    ['its own default', {}, 'gpt-default'],
+    ['the one in the config', { FAKE_CODEX_MODEL: 'gpt-mine' }, 'gpt-mine']
+  ])('goes back to the default model on request: %s', async (_name, env, expected) => {
+    const codex = setup(env)
+    const sessionId = await codex.start('Go', { model: 'gpt-other' })
+    for (const [index, model] of [undefined, null, null].entries()) {
+      await codex.waitFor('session.ended', index)
+      await codex.host.resume({ sessionId, prompt: 'Again', model })
+    }
+    await codex.waitFor('session.ended', 3)
+    // Codex keeps the model of the last turn, so it is named only when it changes.
+    expect([0, 1, 2].map((nth) => codex.params('thread/resume', nth)?.model)).toEqual([
+      'gpt-other',
+      expected,
+      undefined
+    ])
+  })
+
   it('refuses MCP headers over http to another computer and says why', async () => {
     const codex = setup()
     const headers = { Authorization: 'Bearer x' }

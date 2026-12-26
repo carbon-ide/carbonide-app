@@ -45,6 +45,8 @@ type Conversation = {
   resumeAt: string | null
   lastEntry: string | null
   checkpoints: Array<{ id: string; keep: string | null }>
+  /** The last answers came from a model that the user chose. Claude keeps it on resume unless another one is named. */
+  modelChosen: boolean
 }
 
 type Ask = { requestId: string; settle: (answer: string | null) => void }
@@ -453,6 +455,8 @@ export function createClaudeAdapter(
       }
     }
 
+    const model = context.model ?? (conversation.modelChosen ? 'default' : null)
+    conversation.modelChosen ||= context.model !== null
     const query = sdk.query({
       prompt: input,
       options: {
@@ -468,7 +472,7 @@ export function createClaudeAdapter(
         includePartialMessages: true,
         enableFileCheckpointing: true,
         extraArgs: { 'replay-user-messages': null },
-        ...(context.model ? { model: context.model } : {}),
+        ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
         ...(context.mcpServers ? { mcpServers: context.mcpServers } : {}),
         ...(conversation.claudeSessionId ? { resume: conversation.claudeSessionId } : {}),
@@ -561,6 +565,9 @@ export function createClaudeAdapter(
       } else if (message.parent_tool_use_id === null) {
         // Claude got past the limit, so a later failure has another reason.
         usageLimit = null
+      }
+      if (!message.error && message.parent_tool_use_id === null) {
+        conversation.modelChosen = context.model !== null
       }
       for (const block of message.message.content) {
         if (block.type === 'text' && message.parent_tool_use_id === null) {
@@ -788,7 +795,8 @@ export function createClaudeAdapter(
         claudeSessionId: null,
         resumeAt: null,
         lastEntry: null,
-        checkpoints: []
+        checkpoints: [],
+        modelChosen: false
       }
       conversations.set(context.sessionId, conversation)
       return runTurn(context, conversation)
