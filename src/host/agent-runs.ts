@@ -86,7 +86,7 @@ export type AgentRunHost = {
   folder: (runId: string) => string | null
   /** The folders of all runs that belong to a project. */
   foldersOf: (projectRoot: string) => string[]
-  /** Why no agent can work in a folder, because the Accept of its run is not finished. Null when one can. */
+  /** Why no agent can work in a folder, because its run is finished or its Accept was interrupted. Null when one can. */
   blocksAgents: (folder: string) => string | null
   /** Returns the run when it stays listed, so its backups can be shown. */
   accept: (runId: string, openRoot: string | null) => AgentRunAcceptResult
@@ -2079,18 +2079,20 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
         .map((record) => record.worktreeRoot ?? record.cwd),
     blocksAgents: (folder) => {
-      const unfinished = [...runs.values()].find(
-        (record) =>
-          record.settled === null &&
-          (record.acceptUnreadable !== null || isAccepting(record)) &&
-          isInside(runDirFor(runsDir, record), folder)
-      )
-      if (!unfinished) {
+      const record = [...runs.values()].find((run) => isInside(runDirFor(runsDir, run), folder))
+      if (!record) {
         return null
       }
-      return unfinished.acceptUnreadable
-        ? `No agent can work in this run. ${ACCEPT_UNREADABLE[unfinished.acceptUnreadable]}`
-        : 'The Accept of this run is not finished, so no agent can work in it. Finish the Accept or discard the run first.'
+      if (record.settled) {
+        // Its isolated copy can still be there, but edits in it could never be accepted.
+        return `This run was already ${record.settled}, so no agent can work in it. Start a new run instead.`
+      }
+      if (record.acceptUnreadable) {
+        return `No agent can work in this run. ${ACCEPT_UNREADABLE[record.acceptUnreadable]}`
+      }
+      return isAccepting(record)
+        ? 'The Accept of this run is not finished, so no agent can work in it. Finish the Accept or discard the run first.'
+        : null
     },
     accept: (runId, openRoot) => {
       const record = runs.get(runId)

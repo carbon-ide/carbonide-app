@@ -458,6 +458,8 @@ describe('an interrupted accept', () => {
         expect(lists.list()).toMatchObject([{ settled: 'accepted', copyLeft: true, copyKept: true }])
         expect(lists.list()[0]?.warning).toContain('holds newer edits that were not accepted. It is in ')
         expect(lists.list()[0]?.warning).toContain(run.id)
+        // Edits in a finished run could never be accepted.
+        expect(lists.blocksAgents(run.cwd)).toContain('already accepted, so no agent can work in it')
       }
       expect(readTree(run.cwd)).toEqual(copy)
       return host
@@ -732,6 +734,7 @@ describe('an interrupted accept', () => {
 
     const host = createAgentRunHost({ runsDir: run.runsDir })
     expect(host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
+    expect(host.blocksAgents(run.cwd)).toContain('already discarded, so no agent can work in it')
     const second = host.discard(run.id)
     expect(second.ok ? '' : second.error).toContain('This run was discarded, but the isolated copy could not be removed')
     disk.before = null
