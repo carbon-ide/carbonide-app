@@ -12,6 +12,8 @@ import { createCodexAdapter } from './codex'
 import { createSessionHost } from './session'
 
 const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
+/** Every wait is on a real child process, which a busy computer can hold up for seconds. Shorter than the test limit, so a hang still lists the events. */
+const WAIT_MS = 15_000
 
 type Sent = {
   id?: number
@@ -44,7 +46,10 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
 
   async function until<Match>(find: () => Match | undefined | false): Promise<Match> {
     const started = Date.now()
-    while (Date.now() - started < 4000) {
+    let expired = false
+    while (!expired) {
+      // Read the clock before looking, so a stall of the whole process still gets one last look.
+      expired = Date.now() - started >= WAIT_MS
       const match = find()
       if (match) {
         return match
@@ -534,7 +539,7 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.rollbacks()).toBe(1)
 
     codex.releaseOutput()
-    await vi.waitFor(async () => expect(await codex.rewind(1)).toEqual({ ok: true }), { timeout: 4000 })
+    await vi.waitFor(async () => expect(await codex.rewind(1)).toEqual({ ok: true }), { timeout: WAIT_MS })
     expect(codex.rollbacks()).toBe(2)
     await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: true })
   })
