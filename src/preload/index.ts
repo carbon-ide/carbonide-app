@@ -67,6 +67,8 @@ export function createCarbonideApi(): CarbonideApi {
       onUpdated: (listener) => subscribe<AgentRunList>(IPC_CHANNELS.agentRunUpdated, listener)
     },
     chat: {
+      options: () => ipcRenderer.invoke(IPC_CHANNELS.chatOptions),
+      limits: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatLimits, request),
       send: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, request),
       steer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSteer, request),
       control: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatControl, request),

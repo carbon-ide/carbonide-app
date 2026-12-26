@@ -1,6 +1,7 @@
-import { isVendorProvider } from '../../shared/adapters'
+import { isVendorProvider, type AdapterProvider, type AdapterUsageWindow } from '../../shared/adapters'
 import type { Chat, ChatState } from './chat'
 import { fileChip, modelChip, projectChip, threadChip, type ContextChip } from './draft'
+import { modelsOf, type ModelChoices } from './modelChoice'
 
 export type MenuTrigger = { kind: '/' | '$' | '@'; query: string; start: number }
 
@@ -84,7 +85,9 @@ function chipOption(chip: ContextChip, detail: string): MenuOption {
 
 export function menuOptions(
   trigger: MenuTrigger | null,
-  { state, root, threads, agents, catalog }: Pick<Chat, 'state' | 'root' | 'threads' | 'agents' | 'catalog'>
+  { state, root, earlier, agents, catalog }: Pick<Chat, 'state' | 'root' | 'earlier' | 'agents' | 'catalog'>,
+  /** The provider that the model picker shows. */
+  picked?: AdapterProvider
 ): MenuOption[] {
   if (!trigger) {
     return []
@@ -109,17 +112,18 @@ export function menuOptions(
         text: `$${name} `
       }))
   }
+  const own = state.agent ? (picked ?? state.agent.provider) : null
   const models = (agents ?? [])
     // The host also lists its test agent, which does no work.
     .filter(({ provider }) => isVendorProvider(provider))
-    // Only the first turn can choose the agent. Later turns can choose another model of the same agent.
+    // Only the first message can name a model of any agent. Later, the model picker changes the agent.
     .filter(({ provider, available, login }) =>
-      state.agent ? provider === state.agent.provider : available && (login === null || login.state === 'ready')
+      own ? provider === own : available && (login === null || login.state === 'ready')
     )
     .flatMap(({ provider, capabilities }) => capabilities.models.map(({ id, label }) => ({ provider, id, label })))
   return [
     ...matching(root ? [projectChip(root)] : [], query, (chip) => chip.label).map((chip) => chipOption(chip, 'Project')),
-    ...matching(threads, query, (thread) => thread.title).map((thread) => chipOption(threadChip(thread), 'Thread')),
+    ...matching(earlier, query, (thread) => thread.title).map((thread) => chipOption(threadChip(thread), 'Thread')),
     ...matching(models, query, (model) => model.label).map((model) => chipOption(modelChip(model), 'Model')),
     ...matching(catalog.files, query, (path) => path)
       .slice(0, MAX_OPTIONS)
@@ -135,11 +139,18 @@ export function typedCommand(message: string): TypedCommand | null {
   return match ? { name: match[1] as TypedCommand['name'], text: match[2]?.trim() ?? '' } : null
 }
 
-export function describeContext({ state, root }: Pick<Chat, 'state' | 'root'>): string {
-  const { agent, model, cwd, instructions, goal } = state
+export function describeContext(
+  { state, root, choice: chosen, agents }: Pick<Chat, 'state' | 'root' | 'choice' | 'agents'>,
+  picker?: Pick<ModelChoices, 'choice' | 'adapters' | 'preferences'>
+): string {
+  const { agent, cwd, instructions, goal } = state
+  const choice = picker?.choice ?? chosen
+  const adapter = (picker?.adapters ?? agents)?.find(({ provider }) => provider === choice?.provider)
+  const listed = adapter ? modelsOf(adapter, picker?.preferences.customModels) : []
+  const model = listed.find(({ id }) => id === choice?.model)?.label ?? choice?.model
   return [
     `Agent: ${agent ? agent.label : 'chosen with the first message'}`,
-    model ? `Model: ${model.label}` : null,
+    model ? `Model: ${model}` : null,
     `Folder: ${cwd ?? root ?? 'none'}`,
     `Instruction files: ${instructions.length > 0 ? instructions.join(', ') : 'none reported yet'}`,
     goal ? `Goal: ${goal.objective}${goal.status ? ` (${goal.status})` : ''}` : null
@@ -148,7 +159,9 @@ export function describeContext({ state, root }: Pick<Chat, 'state' | 'root'>): 
     .join('\n')
 }
 
-export function describeUsage({ usage, agent }: ChatState): string {
+/** `limits` were read for the picked model, so they are newer than what came with a turn. */
+export function describeUsage({ usage: reported, agent }: ChatState, limits: AdapterUsageWindow[] = []): string {
+  const usage = limits.length > 0 ? limits : reported
   if (!usage || usage.length === 0) {
     return agent && !agent.capabilities.usageLimits
       ? `${agent.label} does not report usage limits.`

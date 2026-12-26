@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import { DEFAULT_SETTINGS, type BriefSnapshot, type GraphSnapshot } from '../../shared/ipc'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ProductWindow } from './ProductWindow'
@@ -241,8 +242,8 @@ describe('ProductWindow', () => {
   it('saves the chat settings and uses them', async () => {
     stubApi()
     let saved = DEFAULT_SETTINGS
-    window.carbonide.settings.set = vi.fn<typeof window.carbonide.settings.set>(async ({ chat }) => {
-      saved = { ...saved, chat: { ...saved.chat, ...chat } }
+    window.carbonide.settings.set = vi.fn<typeof window.carbonide.settings.set>(async ({ composer }) => {
+      saved = { ...saved, composer: { ...saved.composer, ...composer } }
       return saved
     })
     const user = userEvent.setup()
@@ -252,13 +253,13 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('button', { name: 'Settings' }))
     const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
     await user.click(dialog.getByRole('switch', { name: 'Style Markdown while typing' }))
-    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { liveMarkdown: false } })
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { liveMarkdown: false } })
     await user.click(dialog.getByRole('combobox', { name: 'While the agent works' }))
     await user.click(dialog.getByRole('option', { name: 'Steer the running turn' }))
-    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { followUp: 'steer' } })
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { followUp: 'steer' } })
     await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
     await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
-    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { sendKey: 'mod-enter' } })
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { sendKey: 'mod-enter' } })
     await user.click(dialog.getByRole('button', { name: 'Done' }))
 
     await user.type(screen.getByLabelText('Message'), '# One{Enter}Two')
@@ -337,6 +338,39 @@ describe('ProductWindow', () => {
     await waitFor(() => expect(screen.getByText('/tmp/other')).toBeInTheDocument())
     expect(screen.getByRole('dialog', { name: 'greet.ts' })).toBeInTheDocument()
     expect(files.preview).toHaveBeenCalledOnce()
+  })
+
+  it('saves the chosen model with the other chat preferences', async () => {
+    stubApi()
+    const saved = { theme: 'graphite', lastProjectPath: null, recentProjects: [], windowBounds: null }
+    const effortKeys = { increase: 'Alt+E' }
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...saved, chat: { effortKeys } })
+    window.carbonide.chat.options = vi.fn().mockResolvedValue([
+      {
+        provider: 'claude',
+        available: true,
+        capabilities: {
+          ...EMPTY_CAPABILITIES,
+          permissionModes: ['accept-edits'],
+          models: [
+            { id: 'opus', label: 'Opus' },
+            { id: 'haiku', label: 'Haiku' }
+          ]
+        },
+        login: { provider: 'claude', state: 'ready', hint: null }
+      }
+    ])
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await user.click(await screen.findByRole('combobox', { name: 'Model' }))
+    await user.click(screen.getByRole('option', { name: 'Haiku' }))
+    const lastChoice = { provider: 'claude', model: 'haiku' }
+    await waitFor(() =>
+      expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { effortKeys, lastChoice } })
+    )
+    await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
+    expect(window.carbonide.chat.send).toHaveBeenCalledWith(expect.objectContaining(lastChoice))
   })
 
   it('keeps the chat and its turn while the host cannot say what is open', async () => {

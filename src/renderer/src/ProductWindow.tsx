@@ -3,6 +3,7 @@ import type {
   BriefSnapshot,
   AgentRunSnapshot,
   CarbonideSettings,
+  ChatPreferences,
   ChatSettings,
   GraphFailedEvent,
   GraphSnapshot,
@@ -21,6 +22,8 @@ import { Composer } from './Composer'
 import { reviewChip } from './draft'
 import { FilePreviewDialog } from './FilePreview'
 import { GraphCanvas } from './GraphCanvas'
+import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
+import { useModelChoices } from './modelChoice'
 import {
   Button,
   CommandPalette,
@@ -47,6 +50,8 @@ import {
   SidebarIcon,
   StopIcon
 } from './ui/icons/Icon'
+
+const NO_PREFERENCES: ChatPreferences = {}
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -109,6 +114,31 @@ export function ProductWindow(): ReactElement {
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
+
+  const saving = useRef(Promise.resolve())
+  const savePreferences = useCallback(
+    (change: (preferences: ChatPreferences) => ChatPreferences) => {
+      if (!api) {
+        return
+      }
+      setSettings((current) => ({ ...current, chat: change(current.chat ?? {}) }))
+      // One at a time and from the saved state, because a save replaces all chat preferences.
+      saving.current = saving.current
+        .then(async () => {
+          const saved = await api.settings.get()
+          await api.settings.set({ chat: change(saved.chat ?? {}) })
+        })
+        .catch(() => pushLine('The chat preferences could not be saved.'))
+    },
+    [api, pushLine]
+  )
+  const models = useModelChoices({
+    api: api?.chat,
+    root: projectRoot,
+    chat,
+    preferences: settings.chat ?? NO_PREFERENCES,
+    savePreferences
+  })
 
   const reportLayoutNotices = useCallback(
     (root: string | null, notices: string[]) => {
@@ -476,9 +506,11 @@ export function ProductWindow(): ReactElement {
     }
   }
 
-  const chatSettings = settings.chat ?? DEFAULT_CHAT_SETTINGS
+  const chatSettings = settings.composer ?? DEFAULT_CHAT_SETTINGS
   const changeChatSettings = (change: Partial<ChatSettings>): void => {
-    void api?.settings.set({ chat: change }).then(setSettings)
+    void api?.settings.set({ composer: change }).then((next) => {
+      setSettings((current) => ({ ...current, composer: next.composer }))
+    })
   }
 
   const statusKind = error ? 'error' : projectRoot ? 'ready' : 'idle'
@@ -567,8 +599,15 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
+          <ChatThreads chat={chat} models={models} />
           <div className="product-shell__chat-body">
-            <ChatTranscript chat={chat} files={api?.files} bases={chatBases} onPreview={openPreview} />
+            <ChatTranscript
+              key={chat.activeId}
+              chat={chat}
+              files={api?.files}
+              bases={chatBases}
+              onPreview={openPreview}
+            />
             {agentRuns
               .filter(
                 (run) =>
@@ -670,11 +709,13 @@ export function ProductWindow(): ReactElement {
               })}
             {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
+          {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
           <Composer
             chat={chat}
             enabled={projectRoot !== null}
             files={api?.files}
             settings={chatSettings}
+            models={models}
             onPreview={openPreview}
           />
         </aside>
@@ -707,7 +748,7 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Settings are saved on this machine."
+        description="Saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
@@ -724,7 +765,7 @@ export function ProductWindow(): ReactElement {
           onValueChange={(value) => {
             const theme = value === 'docs' ? 'docs' : 'graphite'
             void api?.settings.set({ theme }).then((next) => {
-              setSettings(next)
+              setSettings((current) => ({ ...current, theme: next.theme }))
               applyTheme(next.theme)
             })
           }}
@@ -753,6 +794,7 @@ export function ProductWindow(): ReactElement {
           ]}
           onValueChange={(value) => changeChatSettings({ sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' })}
         />
+        <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
       </Dialog>
       <FilePreviewDialog
         files={api?.files}

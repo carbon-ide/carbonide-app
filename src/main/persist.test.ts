@@ -10,7 +10,7 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     expect(readSettings(dir)).toEqual({
       theme: 'graphite',
-      chat: DEFAULT_CHAT_SETTINGS,
+      composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: null,
       recentProjects: [],
       windowBounds: null
@@ -21,7 +21,7 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     writeSettings(dir, {
       theme: 'docs',
-      chat: DEFAULT_CHAT_SETTINGS,
+      composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 }
@@ -29,7 +29,7 @@ describe('persist', () => {
 
     expect(readSettings(dir)).toEqual({
       theme: 'docs',
-      chat: DEFAULT_CHAT_SETTINGS,
+      composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 }
@@ -52,9 +52,29 @@ describe('persist', () => {
 
   it('updates only the patched chat setting', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
-    updateSettings(dir, { chat: { followUp: 'steer' } })
-    updateSettings(dir, { chat: { liveMarkdown: false } })
-    expect(readSettings(dir).chat).toEqual({ ...DEFAULT_CHAT_SETTINGS, followUp: 'steer', liveMarkdown: false })
+    updateSettings(dir, { composer: { followUp: 'steer' } })
+    updateSettings(dir, { composer: { liveMarkdown: false } })
+    updateSettings(dir, { chat: { lastChoice: { provider: 'codex' } } })
+    expect(readSettings(dir).composer).toEqual({ ...DEFAULT_CHAT_SETTINGS, followUp: 'steer', liveMarkdown: false })
+  })
+
+  it('keeps the chat preferences when something else is saved, and drops damaged ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
+    const lastChoice = { provider: 'codex' as const, model: 'gpt', effort: 'high' }
+    const custom = { provider: 'claude' as const, id: 'claude-next', label: 'Next' }
+    updateSettings(dir, {
+      chat: {
+        lastChoice,
+        projectChoices: { '/tmp/one': { provider: 'claude' }, '/tmp/two': { provider: 'gone' as 'claude' } },
+        customModels: [custom, { ...custom, id: '' }]
+      }
+    })
+    rememberOpenedProject(dir, '/tmp/one')
+    expect(updateSettings(dir, { theme: 'docs' }).chat).toEqual({
+      lastChoice,
+      projectChoices: { '/tmp/one': { provider: 'claude' } },
+      customModels: [custom]
+    })
   })
 
   it('updates only the patched theme', () => {

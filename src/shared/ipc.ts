@@ -18,6 +18,7 @@ import type {
   AdapterResumeRequest,
   AdapterRewindResult,
   AdapterStartRequest,
+  AdapterUsageWindow,
   PermissionDecision
 } from './adapters'
 import {
@@ -38,6 +39,8 @@ import type {
   ChatCatalog,
   ChatControlRequest,
   ChatEvent,
+  ChatLimitsRequest,
+  ChatPreferences,
   ChatResult,
   ChatSendRequest,
   ChatSteerRequest,
@@ -49,21 +52,35 @@ import {
   isChatEvent,
   isChatId,
   isChatSendRequest,
-  isChatSteerRequest
+  isChatSteerRequest,
+  isModelChoice,
+  parseChatPreferences
 } from './chat'
 
 export type {
+  AdapterUsageWindow,
   ChatAnswerRequest,
   ChatApi,
   ChatCatalog,
   ChatControlRequest,
   ChatEvent,
+  ChatLimitsRequest,
+  ChatPreferences,
   ChatResult,
   ChatSendRequest,
   ChatSteerRequest,
   FilesApi
 }
-export { isChatAnswerRequest, isChatControlRequest, isChatEvent, isChatId, isChatSendRequest, isChatSteerRequest }
+export {
+  isChatAnswerRequest,
+  isChatControlRequest,
+  isChatEvent,
+  isChatId,
+  isChatSendRequest,
+  isChatSteerRequest,
+  isModelChoice,
+  parseChatPreferences
+}
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
@@ -107,6 +124,8 @@ export const IPC_CHANNELS = {
   agentRunAccept: 'carbonide:agent-run:accept',
   agentRunDiscard: 'carbonide:agent-run:discard',
   agentRunUpdated: 'carbonide:agent-run:updated',
+  chatOptions: 'carbonide:chat:options',
+  chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
   chatSteer: 'carbonide:chat:steer',
   chatControl: 'carbonide:chat:control',
@@ -171,15 +190,20 @@ export type ChatSettings = {
 
 export type CarbonideSettings = {
   theme: ThemeName
-  chat: ChatSettings
+  /** How the composer behaves. The model choices are in `chat`. */
+  composer: ChatSettings
   lastProjectPath: string | null
   recentProjects: string[]
   windowBounds: WindowBounds | null
+  /** Absent until the user picks a model or sets a chat option. */
+  chat?: ChatPreferences
 }
 
 export type SettingsPatch = {
   theme?: ThemeName
-  chat?: Partial<ChatSettings>
+  composer?: Partial<ChatSettings>
+  /** Replaces all of the saved chat preferences. */
+  chat?: ChatPreferences
 }
 
 export type CarbonideApi = {
@@ -247,6 +271,8 @@ export type HostRequest =
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
+  | { id: string; type: 'chat.options' }
+  | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
   | ({ id: string; type: 'chat.steer' } & ChatSteerRequest)
   | ({ id: string; type: 'chat.control' } & ChatControlRequest)
@@ -292,6 +318,8 @@ export type HostResponse =
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
+  | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
+  | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -316,7 +344,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = { liveMarkdown: true, followU
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
-  chat: DEFAULT_CHAT_SETTINGS,
+  composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
   windowBounds: null
@@ -379,6 +407,8 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
   }
   const request = value as HostRequest
   return (
+    request.type === 'chat.options' ||
+    (request.type === 'chat.limits' && isModelChoice(request)) ||
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
     (request.type === 'chat.steer' && isChatSteerRequest(request)) ||
     (request.type === 'chat.control' && isChatControlRequest(request)) ||
@@ -501,10 +531,11 @@ export function parseSettings(value: unknown): CarbonideSettings {
           height: bounds.height
         }
       : null
+  const chat = parseChatPreferences(raw.chat)
 
   return {
     theme: isThemeName(raw.theme) ? raw.theme : 'graphite',
-    chat: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.chat) },
+    composer: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.composer) },
     lastProjectPath:
       typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0
         ? raw.lastProjectPath
@@ -512,6 +543,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     recentProjects: Array.isArray(raw.recentProjects)
       ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
       : [],
-    windowBounds
+    windowBounds,
+    ...(chat ? { chat } : {})
   }
 }

@@ -9,15 +9,17 @@ import {
   isGraphSnapshot,
   isHeartbeatPayload,
   isProjectChangedEvent,
+  type AdapterDescriptor,
+  type AdapterUsageWindow,
   type BriefSnapshot,
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
-  type AdapterDescriptor,
   type ChatAnswerRequest,
   type ChatCatalog,
   type ChatControlRequest,
   type ChatEvent,
+  type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
   type ChatSteerRequest,
@@ -60,6 +62,8 @@ export type HostRuntime = {
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
   discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
+  chatOptions: () => Promise<AdapterDescriptor[]>
+  chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   sendChat: (request: ChatSendRequest) => Promise<ChatResult>
   steerChat: (request: ChatSteerRequest) => Promise<ChatResult>
   controlChat: (request: ChatControlRequest) => Promise<ChatResult>
@@ -540,6 +544,14 @@ export function createHostRuntime(options: {
     discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
+    },
+    chatOptions: async () => {
+      const response = await request({ id: randomUUID(), type: 'chat.options' })
+      return response.type === 'chat.options' ? response.adapters : []
+    },
+    chatLimits: async ({ provider, model }) => {
+      const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
+      return response.type === 'chat.limits' ? response.windows : []
     },
     sendChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' }),
     steerChat: (chat) => requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }),

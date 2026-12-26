@@ -16,6 +16,8 @@ export function fileOf(path: string, size = 1): ChatFile {
 export function stubChatApi() {
   const listeners = new Set<(event: ChatEvent) => void>()
   const api = {
+    options: vi.fn<ChatApi['options']>(async () => []),
+    limits: vi.fn<ChatApi['limits']>(async () => []),
     send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
     steer: vi.fn<ChatApi['steer']>(async () => ({ ok: true })),
     control: vi.fn<ChatApi['control']>(async () => ({ ok: true })),

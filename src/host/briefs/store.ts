@@ -315,6 +315,10 @@ function writeSafely(full: string, text: string): void {
     renameSync(temp, full)
   } catch (error) {
     rmSync(temp, { force: true })
+    // Node adds `, open '<path>'`. The random name in it would make each failure look like a new one.
+    if (error instanceof Error) {
+      error.message = error.message.replace(/, \w+ '.*$/s, '')
+    }
     throw error
   }
 }

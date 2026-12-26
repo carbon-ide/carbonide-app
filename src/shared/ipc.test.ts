@@ -187,7 +187,7 @@ describe('theme and settings', () => {
   })
 
   it('keeps the valid chat settings and replaces the others', () => {
-    expect(parseSettings({ chat: { liveMarkdown: false, followUp: 'steer', sendKey: 'space' } }).chat).toEqual({
+    expect(parseSettings({ composer: { liveMarkdown: false, followUp: 'steer', sendKey: 'space' } }).composer).toEqual({
       liveMarkdown: false,
       followUp: 'steer',
       sendKey: 'enter'
@@ -204,7 +204,7 @@ describe('theme and settings', () => {
 
     expect(parsed).toEqual({
       theme: 'docs',
-      chat: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
+      composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 }

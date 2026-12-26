@@ -4,11 +4,14 @@ import {
   isAdapterEvent,
   isAdapterProvider,
   isPermissionDecision,
+  isVendorProvider,
   type AdapterCapabilities,
   type AdapterDescriptor,
   type AdapterEvent,
   type AdapterProvider,
-  type PermissionDecision
+  type AdapterUsageWindow,
+  type PermissionDecision,
+  type PermissionMode
 } from './adapters'
 
 /** The longest message a user can type, in characters. */
@@ -39,15 +42,49 @@ export type ChatMessage = {
   context?: string
 }
 
-export type ChatSendRequest = ChatMessage & {
+/**
+ * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
+ * the user, so neither it nor full access is chosen for them.
+ */
+const CHAT_MODES: PermissionMode[] = ['accept-edits', 'supervised']
+
+/** The mode that chat uses with a vendor. Undefined when the vendor allows none that chat may use. */
+export function chatPermissionMode({ permissionModes }: AdapterCapabilities): PermissionMode | undefined {
+  return CHAT_MODES.find((mode) => permissionModes.includes(mode))
+}
+
+/** What the user picked for a thread. Without a model, the vendor's own configuration decides. */
+export type ModelChoice = {
+  provider: AdapterProvider
+  model?: string
+  effort?: string
+  serviceTier?: string
+}
+
+/** A model that the user added because the vendor does not list it. */
+export type CustomModel = { provider: AdapterProvider; id: string; label: string }
+
+/** Saved with the app settings. A part is absent until the user sets it. */
+export type ChatPreferences = {
+  /** For new threads. */
+  lastChoice?: ModelChoice
+  /** For new threads of one project, by its path. These come before `lastChoice`. */
+  projectChoices?: Record<string, ModelChoice>
+  customModels?: CustomModel[]
+  /** Key combinations such as `Ctrl+Shift+ArrowUp`. */
+  effortKeys?: { increase?: string; decrease?: string }
+}
+
+export type ChatSendRequest = ChatMessage & Partial<ModelChoice> & {
   /** Made by the sender. Every event of the chat carries it, so a late event of another chat can be ignored. */
   chatId: string
   /** The project the user sees. The host refuses the turn when another one is open by then. */
   root: string
-  /** For the first turn of a chat. Without it the host takes the first vendor with a working login. */
+  /**
+   * With another provider than before, the chat goes on in a new session. Without one, the chat keeps its provider
+   * and model, or takes the first vendor with a working login.
+   */
   provider?: AdapterProvider
-  /** Used for this turn and the later ones. It must be a model of the chat's own agent. */
-  model?: string
   goal?: string
 }
 
@@ -59,6 +96,8 @@ export type ChatControl =
   | { type: 'goal'; objective: string | null; paused?: boolean }
 
 export type ChatControlRequest = { chatId: string; control: ChatControl }
+
+export type ChatLimitsRequest = Pick<ModelChoice, 'provider' | 'model'>
 
 export type ChatAnswerRequest = {
   chatId: string
@@ -94,6 +133,10 @@ export type ChatSkill = {
 export type ChatCatalog = { files: string[]; skills: ChatSkill[] }
 
 export type ChatApi = {
+  /** Every vendor with its models and login. Asks the vendors again each time, which can take some seconds. */
+  options: () => Promise<AdapterDescriptor[]>
+  /** The usage limits that apply to a model. Starts no turn. Empty when the vendor reports none. */
+  limits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   /** Resolves when the turn has started. Its output and its end arrive as events. */
   send: (request: ChatSendRequest) => Promise<ChatResult>
   /** Gives a message to the turn that runs. It is refused when the agent cannot take one now. */
@@ -196,6 +239,23 @@ function isChatMessage({ prompt, attachments, context }: ChatMessage): boolean {
   )
 }
 
+function isOptionalText(value: unknown): value is string | undefined {
+  return value === undefined || isNonEmptyString(value)
+}
+
+export function isModelChoice(value: unknown): value is ModelChoice {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const choice = value as ModelChoice
+  return (
+    isAdapterProvider(choice.provider) &&
+    isOptionalText(choice.model) &&
+    isOptionalText(choice.effort) &&
+    isOptionalText(choice.serviceTier)
+  )
+}
+
 export function isChatSendRequest(value: unknown): value is ChatSendRequest {
   if (!value || typeof value !== 'object') {
     return false
@@ -205,9 +265,11 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isChatId(request.chatId) &&
     isNonEmptyString(request.root) &&
     isChatMessage(request) &&
-    (request.provider === undefined || isAdapterProvider(request.provider)) &&
-    (request.model === undefined || isNonEmptyString(request.model)) &&
-    (request.goal === undefined || isNonEmptyString(request.goal))
+    (request.goal === undefined || isNonEmptyString(request.goal)) &&
+    // A model means nothing without its provider.
+    (request.provider === undefined
+      ? request.model === undefined && request.effort === undefined && request.serviceTier === undefined
+      : isModelChoice(request))
   )
 }
 
@@ -233,6 +295,38 @@ export function isChatControlRequest(value: unknown): value is ChatControlReques
       (control.objective === null || isNonEmptyString(control.objective)) &&
       (control.paused === undefined || typeof control.paused === 'boolean'))
   )
+}
+
+/** Keeps what is valid, so one damaged entry does not lose the rest. Undefined when nothing is left. */
+export function parseChatPreferences(value: unknown): ChatPreferences | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined
+  }
+  const raw = value as Record<keyof ChatPreferences, unknown>
+  const isSaved = (choice: unknown): choice is ModelChoice => isModelChoice(choice) && isVendorProvider(choice.provider)
+  const preferences: ChatPreferences = {}
+  if (isSaved(raw.lastChoice)) {
+    preferences.lastChoice = raw.lastChoice
+  }
+  if (raw.projectChoices && typeof raw.projectChoices === 'object') {
+    preferences.projectChoices = Object.fromEntries(
+      Object.entries(raw.projectChoices).filter((entry): entry is [string, ModelChoice] => isSaved(entry[1]))
+    )
+  }
+  if (Array.isArray(raw.customModels)) {
+    preferences.customModels = (raw.customModels as Array<Partial<CustomModel> | null>).filter(
+      (model): model is CustomModel =>
+        isVendorProvider(model?.provider) && isNonEmptyString(model.id) && isNonEmptyString(model.label)
+    )
+  }
+  if (raw.effortKeys && typeof raw.effortKeys === 'object') {
+    const { increase, decrease } = raw.effortKeys as { increase?: unknown; decrease?: unknown }
+    preferences.effortKeys = {
+      ...(isNonEmptyString(increase) ? { increase } : {}),
+      ...(isNonEmptyString(decrease) ? { decrease } : {})
+    }
+  }
+  return Object.keys(preferences).length > 0 ? preferences : undefined
 }
 
 export function isChatAnswerRequest(value: unknown): value is ChatAnswerRequest {

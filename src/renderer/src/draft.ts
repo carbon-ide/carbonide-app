@@ -22,7 +22,8 @@ export type ContextChip = {
 
 export type Draft = { text: string; files: ChatFile[]; chips: ContextChip[] }
 
-export type ChatThread = { id: string; root: string; title: string; text: string }
+/** A conversation that was cleared from the rail and can be mentioned in a message. */
+export type EarlierThread = { id: string; root: string; title: string; text: string }
 
 export const EMPTY_DRAFT: Draft = { text: '', files: [], chips: [] }
 
@@ -146,7 +147,7 @@ export function modelChip(model: ChosenModel): ContextChip {
   return { id: `model:${model.provider}:${model.id}`, kind: 'model', label: model.label, model }
 }
 
-export function threadChip(thread: ChatThread): ContextChip {
+export function threadChip(thread: EarlierThread): ContextChip {
   return {
     id: `thread:${thread.id}`,
     kind: 'thread',
@@ -156,7 +157,7 @@ export function threadChip(thread: ChatThread): ContextChip {
 }
 
 /** Keeps what was said. The end matters most, so a long conversation loses its start. */
-export function toThread(root: string, items: Array<{ kind: string; text: string }>): ChatThread | null {
+export function toThread(root: string, items: Array<{ kind: string; text: string }>): EarlierThread | null {
   const said = items.filter(({ kind }) => kind === 'user' || kind === 'agent' || kind === 'plan')
   if (said.length === 0) {
     return null

@@ -29,7 +29,6 @@ import {
   draftModel,
   draftProblem,
   isEmptyDraft,
-  modelChip,
   readStash,
   threadChip,
   toMessage,
@@ -39,6 +38,7 @@ import {
   type StashedDraft
 } from './draft'
 import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
+import type { ModelChoices } from './modelChoice'
 import { Button, IconButton } from './ui'
 import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
 
@@ -64,6 +64,7 @@ export type ComposerProps = {
   enabled: boolean
   files?: FilesApi
   settings?: ChatSettings
+  models?: ModelChoices
   onPreview?: (path: string) => void
 }
 
@@ -72,6 +73,7 @@ export function Composer({
   enabled,
   files: filesApi,
   settings = DEFAULT_CHAT_SETTINGS,
+  models,
   onPreview
 }: ComposerProps): ReactElement {
   const { state, root, incoming, takeIncoming, loadCatalog, loadAgents } = chat
@@ -128,10 +130,16 @@ export function Composer({
   const trigger = found && found.start !== dismissed ? found : null
   const kind = trigger?.kind ?? null
   const query = trigger?.query
-  const { threads, agents, catalog } = chat
+  const { earlier, agents, catalog } = chat
+  const provider = models?.choice?.provider
   const options = useMemo(
-    () => menuOptions(kind === null ? null : { kind, query: query ?? '', start: 0 }, { state, root, threads, agents, catalog }),
-    [agents, catalog, kind, query, root, state, threads]
+    () =>
+      menuOptions(
+        kind === null ? null : { kind, query: query ?? '', start: 0 },
+        { state, root, earlier, agents, catalog },
+        provider
+      ),
+    [agents, catalog, earlier, kind, provider, query, root, state]
   )
   const active = options[Math.min(activeOption, options.length - 1)]
   useEffect(() => setActiveOption(0), [kind, query])
@@ -294,9 +302,9 @@ export function Composer({
     if (name === 'compact') {
       chat.compact()
     } else if (name === 'context') {
-      chat.note(describeContext(chat))
+      chat.note(describeContext(chat, models))
     } else if (name === 'usage-limits') {
-      chat.note(describeUsage(state))
+      chat.note(describeUsage(state, models?.limits))
     } else if (name === 'goal') {
       const { goal } = state
       if (text === 'clear') {
@@ -311,10 +319,9 @@ export function Composer({
     } else if (status !== 'idle') {
       chat.note('Wait for the current turn to finish, or stop it first.')
     } else {
-      const thread = chat.clear()
+      const thread = chat.clear(name === 'fork')
       if (name === 'fork' && thread) {
         next = withChip(next, threadChip(thread))
-        next = state.model ? withChip(next, modelChip(state.model)) : next
       }
     }
     setRecalled(null)
@@ -324,13 +331,21 @@ export function Composer({
 
   const limitProblem = useMemo(() => draftProblem(draft), [draft])
   const empty = isEmptyDraft(draft)
-  const ready = enabled && !empty && reading === 0 && limitProblem === null
+  // While a turn runs, the message can wait in the queue until an agent is ready again.
+  const blocked = models?.blocked === true && status === 'idle'
+  const ready = enabled && !blocked && !empty && reading === 0 && limitProblem === null
+  const named = draftModel(draft)
+  /** The other models that get this message, without the one that the message itself names. */
+  const others = (models?.extras ?? []).filter(
+    (extra) => extra.provider !== named?.provider || extra.model !== named.id
+  )
 
   const send = (followUp: FollowUp): void => {
     if (!ready || runCommand(draft.text)) {
       return
     }
-    chat.submit(draft, followUp)
+    chat.sendToEach(draft, followUp, others)
+    models?.setExtras([])
     setRecalled(null)
     replaceDraft(EMPTY_DRAFT)
   }
@@ -455,12 +470,8 @@ export function Composer({
 
   const styled = settings.liveMarkdown && draft.text.length <= LIVE_MARKDOWN_LIMIT
   const parts = useMemo(() => (styled ? markdownParts(draft.text) : []), [draft.text, styled])
-  const steers =
-    settings.followUp === 'steer' &&
-    status === 'running' &&
-    !state.changingGoal &&
-    state.agent?.capabilities.steer === true &&
-    !draftModel(draft)
+  const followUpLabel = settings.followUp === 'steer' && chat.canSteer(draft) ? 'Steer' : 'Queue'
+  const threadCount = others.length === 1 ? '1 new thread' : `${others.length} new threads`
   const shownProblem = problem ?? limitProblem
   const placeholder = !enabled ? 'Open a project to chat' : (suggested ?? 'Ask anything')
 
@@ -654,13 +665,13 @@ export function Composer({
           <span className="chat-composer__space" />
           {status === 'idle' ? (
             <Button type="submit" size="small" disabled={!ready}>
-              Send
+              {others.length > 0 ? `Send to ${others.length + 1} threads` : 'Send'}
             </Button>
           ) : (
             <>
               {empty ? null : (
                 <Button type="submit" size="small" disabled={!ready}>
-                  {steers ? 'Steer' : 'Queue'}
+                  {others.length > 0 ? `${followUpLabel}, and send to ${threadCount}` : followUpLabel}
                 </Button>
               )}
               <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>
