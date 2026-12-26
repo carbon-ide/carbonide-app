@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import { App } from './App'
 import { Galleries, shouldShowGalleries } from './Galleries'
 
@@ -31,12 +32,7 @@ function stubApi(): void {
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
     },
     settings: {
-      get: vi.fn().mockResolvedValue({
-        theme: 'graphite',
-        lastProjectPath: null,
-        recentProjects: [],
-        windowBounds: null
-      }),
+      get: vi.fn().mockResolvedValue(DEFAULT_SETTINGS),
       set: vi.fn()
     },
     agentRun: {
@@ -53,6 +49,8 @@ function stubApi(): void {
       send: vi.fn(),
       stop: vi.fn(),
       answer: vi.fn(),
+      agent: vi.fn().mockResolvedValue({ ok: false, error: 'No agent is ready.' }),
+      pickFiles: vi.fn(),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
     app: {

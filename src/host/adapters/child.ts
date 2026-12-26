@@ -206,8 +206,8 @@ export function createChildAdapter(options: {
     return {
       sessionId: context.sessionId,
       cwd: context.cwd,
-      answerPermission: (requestId: string, decision: PermissionDecision) => {
-        child.send({ type: HARNESS_CHILD_MESSAGE.permission, requestId, decision })
+      answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => {
+        child.send({ type: HARNESS_CHILD_MESSAGE.permission, requestId, decision, feedback })
       },
       answerQuestion: (requestId: string, answer: string) => {
         child.send({ type: HARNESS_CHILD_MESSAGE.question, requestId, answer })

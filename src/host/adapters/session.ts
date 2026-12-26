@@ -64,7 +64,8 @@ export type SessionHost = {
   answerPermission: (
     sessionId: string,
     requestId: string,
-    decision: PermissionDecision
+    decision: PermissionDecision,
+    feedback?: string
   ) => { ok: true } | { ok: false; error: string }
   answerQuestion: (
     sessionId: string,
@@ -161,6 +162,28 @@ function cancelLive(live: LiveSession): void {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
+}
+
+/** A command can print, and an edit can change, more than the window can show. */
+const MAX_TOOL_TEXT = 100_000
+
+function withinLimits(event: AdapterEvent): AdapterEvent {
+  if (event.type === 'tool.output' && event.text.length > MAX_TOOL_TEXT) {
+    return { ...event, text: event.text.slice(-MAX_TOOL_TEXT) }
+  }
+  if (event.type !== 'tool.ended') {
+    return event
+  }
+  const { output = '', diff = '' } = event
+  return {
+    ...event,
+    ...(output.length > MAX_TOOL_TEXT
+      ? { output: `Only the last ${MAX_TOOL_TEXT} characters are shown.\n${output.slice(-MAX_TOOL_TEXT)}` }
+      : {}),
+    ...(diff.length > MAX_TOOL_TEXT
+      ? { diff: `Only the first ${MAX_TOOL_TEXT} characters are shown.\n${diff.slice(0, MAX_TOOL_TEXT)}` }
+      : {})
+  }
 }
 
 const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
@@ -413,7 +436,7 @@ export function createSessionHost(
       if (event.type === 'session.ended') {
         release(event.sessionId)
       }
-      publish(event)
+      publish(withinLimits(event))
     }
 
     const context: AdapterSessionContext = {
@@ -588,7 +611,8 @@ export function createSessionHost(
       const keep = !replaceModel && model === record.model
       const effort = request.effort ?? (keep ? record.effort : undefined)
       const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
-      return begin({ ...record, model, effort, serviceTier }, request, request.sessionId)
+      const permissionMode = request.permissionMode ?? record.permissionMode
+      return begin({ ...record, model, effort, serviceTier, permissionMode }, request, request.sessionId)
     },
     control: runControl,
     compact,
@@ -623,7 +647,7 @@ export function createSessionHost(
       cancelLive(live)
       return { ok: true }
     },
-    answerPermission: (sessionId, requestId, decision) => {
+    answerPermission: (sessionId, requestId, decision, feedback) => {
       const live = sessions.get(sessionId)
       if (!live) {
         return { ok: false, error: 'That session is not running.' }
@@ -638,7 +662,11 @@ export function createSessionHost(
         return { ok: false, error: 'That permission request is not waiting for an answer.' }
       }
       live.pendingPermissions.delete(requestId)
-      live.handle.answerPermission(requestId, decision)
+      if (decision === 'deny' && feedback) {
+        live.handle.answerPermission(requestId, decision, feedback)
+      } else {
+        live.handle.answerPermission(requestId, decision)
+      }
       return { ok: true }
     },
     answerQuestion: (sessionId, requestId, answer) => {

@@ -1,25 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import type {
-  BriefSnapshot,
-  AgentRunSnapshot,
-  CarbonideSettings,
-  ChatPreferences,
-  GraphFailedEvent,
-  GraphSnapshot,
-  HeartbeatPayload,
-  LayoutLoad,
-  LayoutPositions,
-  ProjectChangedEvent,
-  ThemeName
+import { PERMISSION_MODES } from '../../shared/adapters'
+import { matchesFolder, type FolderIdentity } from '../../shared/folder'
+import {
+  DEFAULT_SETTINGS,
+  type AgentRunSnapshot,
+  type BriefSnapshot,
+  type CarbonideSettings,
+  type ChatPreferences,
+  type GraphFailedEvent,
+  type GraphSnapshot,
+  type HeartbeatPayload,
+  type LayoutLoad,
+  type LayoutPositions,
+  type ProjectChangedEvent,
+  type ProjectOpenResult,
+  type SettingsPatch,
+  type ThemeName
 } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
-import { useChat } from './chat'
-import { ChatInput, ChatTranscript } from './ChatRail'
+import { effectiveMode, modeCaution, permissionModeOptions, useChat } from './chat'
+import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
 import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
 import { useModelChoices } from './modelChoice'
 import {
   Button,
+  Checkbox,
   CommandPalette,
   Console,
   Dialog,
@@ -44,16 +50,9 @@ import {
   StopIcon
 } from './ui/icons/Icon'
 
-const EMPTY_SETTINGS: CarbonideSettings = {
-  theme: 'graphite',
-  lastProjectPath: null,
-  recentProjects: [],
-  windowBounds: null
-}
-
 const NO_PREFERENCES: ChatPreferences = {}
 
-const EMPTY_LAYOUT:LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
+const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
 function formatHeartbeat(payload: HeartbeatPayload | null): string {
   if (!payload) {
@@ -64,8 +63,9 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
 
 export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
-  const [settings, setSettings] = useState<CarbonideSettings>(EMPTY_SETTINGS)
+  const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
+  const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
@@ -82,7 +82,6 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
-  const chat = useChat(api?.chat, projectRoot)
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -121,13 +120,6 @@ export function ProductWindow(): ReactElement {
     },
     [api, pushLine]
   )
-  const models = useModelChoices({
-    api: api?.chat,
-    root: projectRoot,
-    chat,
-    preferences: settings.chat ?? NO_PREFERENCES,
-    savePreferences
-  })
 
   const reportLayoutNotices = useCallback(
     (root: string | null, notices: string[]) => {
@@ -255,6 +247,7 @@ export function ProductWindow(): ReactElement {
     const snapshot = await api.project.get()
     if (!snapshot.unknown) {
       setProjectRoot(snapshot.root)
+      setProjectFolder(snapshot.folder ?? null)
     }
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
@@ -377,47 +370,58 @@ export function ProductWindow(): ReactElement {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const openProject = useCallback(async () => {
-    if (!api) {
-      return
-    }
-    const result = await api.project.open()
-    if (!result.ok && 'canceled' in result && result.canceled) {
-      return
-    }
-    if (!result.ok) {
-      setError(result.error)
-      pushLine(result.error)
-      return
-    }
-    setError(null)
-    setProjectRoot(result.root)
-    pushLine(`Opened ${result.root}`)
-    setRecents(await api.project.recents())
-    await loadGraph()
-  }, [api, loadGraph, pushLine])
-
-  const openRecent = useCallback(
-    async (path: string) => {
-      if (!api) {
-        return
-      }
-      const result = await api.project.openPath(path)
+  /** Shows the project that was opened. Returns the reason when none was. */
+  const showOpened = useCallback(
+    async (result: ProjectOpenResult): Promise<string | null> => {
       if (!result.ok) {
-        if (!result.canceled) {
-          setError(result.error)
-          pushLine(result.error)
+        if (result.canceled) {
+          return null
         }
-        return
+        setError(result.error)
+        pushLine(result.error)
+        return result.error
       }
       setError(null)
       setProjectRoot(result.root)
+      setProjectFolder(result.folder ?? null)
       pushLine(`Opened ${result.root}`)
-      setRecents(await api.project.recents())
+      setRecents((await api?.project.recents()) ?? [])
       await loadGraph()
+      return null
     },
     [api, loadGraph, pushLine]
   )
+
+  const openProject = useCallback(async () => {
+    if (api) {
+      await showOpened(await api.project.open())
+    }
+  }, [api, showOpened])
+
+  const openRecent = useCallback(
+    async (path: string) => (api ? showOpened(await api.project.openPath(path)) : null),
+    [api, showOpened]
+  )
+
+  const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
+  // Another folder can be at the path that the mode was saved for.
+  const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
+  const chat = useChat(api?.chat, projectRoot, { defaultMode, folder: projectFolder, reopen: openRecent })
+  const models = useModelChoices({
+    api: api?.chat,
+    root: projectRoot,
+    chat,
+    preferences: settings.chat ?? NO_PREFERENCES,
+    savePreferences
+  })
+
+  const defaultCaution =
+    projectRoot && chat.agent ? modeCaution(chat.agent, effectiveMode(defaultMode, chat.agent)) : null
+
+  const saveSettings = (patch: SettingsPatch): void => {
+    // A changed model choice can still wait to be saved, so the answer may not have it yet.
+    void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat ?? next.chat })))
+  }
 
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
@@ -583,7 +587,13 @@ export function ProductWindow(): ReactElement {
           <div className="product-shell__chat-tab">Start the first graph</div>
           <ChatThreads chat={chat} models={models} />
           <div className="product-shell__chat-body">
-            <ChatTranscript key={chat.activeId} chat={chat} />
+            <ChatTranscript
+              key={chat.activeId}
+              chat={chat}
+              models={models}
+              display={settings.chatView.toolDisplay}
+              onDisplayChange={(toolDisplay) => saveSettings({ chatView: { toolDisplay } })}
+            />
             {agentRuns
               .filter(
                 (run) =>
@@ -665,6 +675,7 @@ export function ProductWindow(): ReactElement {
           </div>
           {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
           <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />
+          <ChatAnnouncer chat={chat} preferences={settings.chatView} />
         </aside>
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
@@ -695,29 +706,58 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Saved on this machine. Clear a shortcut with Backspace."
+        description="Settings are saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
         onOpenChange={setSettingsOpen}
         onConfirm={() => setSettingsOpen(false)}
       >
-        <Select
-          label="Theme"
-          value={settings.theme}
-          options={[
-            { value: 'graphite', label: 'Graphite' },
-            { value: 'docs', label: 'Docs' }
-          ]}
-          onValueChange={(value) => {
-            const theme = value === 'docs' ? 'docs' : 'graphite'
-            void api?.settings.set({ theme }).then((next) => {
-              setSettings((current) => ({ ...current, theme: next.theme }))
-              applyTheme(next.theme)
-            })
-          }}
-        />
-        <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
+        <div className="product-shell__preferences">
+          <Select
+            label="Theme"
+            value={settings.theme}
+            options={[
+              { value: 'graphite', label: 'Graphite' },
+              { value: 'docs', label: 'Docs' }
+            ]}
+            onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
+          />
+          {projectRoot && projectFolder && chat.agent ? (
+            <Select
+              label="Permissions for new chats in this project"
+              value={effectiveMode(defaultMode, chat.agent) ?? ''}
+              placeholder="Choose a permission mode"
+              options={permissionModeOptions(chat.agent)}
+              onValueChange={(value) => {
+                const mode = PERMISSION_MODES.find((entry) => entry === value)
+                if (mode) {
+                  saveSettings({ permissionMode: { root: projectRoot, mode, folder: projectFolder } })
+                }
+              }}
+            />
+          ) : null}
+          {defaultCaution ? <p className="chat-rail__weak">{defaultCaution}</p> : null}
+          <Checkbox
+            checked={settings.chatView.announceMessages}
+            onChange={(event) => saveSettings({ chatView: { announceMessages: event.target.checked } })}
+          >
+            Read agent messages to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chatView.announceSteps}
+            onChange={(event) => saveSettings({ chatView: { announceSteps: event.target.checked } })}
+          >
+            Read the current step to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chatView.titleStatus}
+            onChange={(event) => saveSettings({ chatView: { titleStatus: event.target.checked } })}
+          >
+            Show the chat status in the window title
+          </Checkbox>
+          <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
+        </div>
       </Dialog>
     </div>
   )

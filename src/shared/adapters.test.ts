@@ -63,6 +63,8 @@ describe('adapter shared types', () => {
     expect(isAdapterEvent({ type: 'text', sessionId: 's1' })).toBe(false)
     expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'A file was skipped.' })).toBe(true)
     expect(isAdapterEvent({ type: 'warning', sessionId: 's1' })).toBe(false)
+    expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'Not sent.', unsent: 'Use pnpm' })).toBe(true)
+    expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'Not sent.', unsent: 1 })).toBe(false)
   })
 
   it('checks the optional parts of a start request', () => {

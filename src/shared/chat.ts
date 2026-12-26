@@ -1,7 +1,9 @@
 import {
+  isAbsoluteAttachmentPath,
   isAdapterEvent,
   isAdapterProvider,
   isPermissionDecision,
+  isPermissionMode,
   isVendorProvider,
   type AdapterCapabilities,
   type AdapterDescriptor,
@@ -11,16 +13,17 @@ import {
   type PermissionDecision,
   type PermissionMode
 } from './adapters'
+import { isFolderIdentity, type FolderIdentity } from './folder'
 
 /**
- * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
- * the user, so neither it nor full access is chosen for them.
+ * In these modes the user still approves what goes beyond an edit in the run worktree. Auto lets the vendor approve
+ * requests instead, and full access asks for nothing.
  */
 const CHAT_MODES: PermissionMode[] = ['accept-edits', 'supervised']
 
-/** The mode that chat uses with a vendor. Undefined when the vendor allows none that chat may use. */
-export function chatPermissionMode({ permissionModes }: AdapterCapabilities): PermissionMode | undefined {
-  return CHAT_MODES.find((mode) => permissionModes.includes(mode))
+/** Whether chat offers a vendor by itself. One that allows only Auto or Full access is skipped. */
+export function allowsChat({ permissionModes }: AdapterCapabilities): boolean {
+  return CHAT_MODES.some((mode) => permissionModes.includes(mode))
 }
 
 /** What the user picked for a thread. Without a model, the vendor's own configuration decides. */
@@ -50,12 +53,18 @@ export type ChatSendRequest = Partial<ModelChoice> & {
   chatId: string
   /** The project the user sees. The host refuses the turn when another one is open by then. */
   root: string
+  /** The folder the user sees at `root`. The host refuses the turn when another one is there, or when this is null. */
+  folder: FolderIdentity | null
   prompt: string
+  /** The request that `prompt` goes on with. The agent gets it too when its earlier session cannot be resumed. */
+  original?: string
   /**
    * With another provider than before, the chat goes on in a new session. Without one, the chat keeps its provider
    * and model, or takes the first vendor with a working login.
    */
   provider?: AdapterProvider
+  /** For this turn. The host refuses a mode the agent does not enforce. Without it the turn is Supervised. */
+  permissionMode?: PermissionMode
 }
 
 export type ChatLimitsRequest = Pick<ModelChoice, 'provider' | 'model'>
@@ -63,9 +72,25 @@ export type ChatLimitsRequest = Pick<ModelChoice, 'provider' | 'model'>
 export type ChatAnswerRequest = {
   chatId: string
   requestId: string
-} & ({ decision: PermissionDecision } | { answer: string })
+} & (
+  | { decision: PermissionDecision; /** What the user wrote with a denial. */ feedback?: string }
+  /** `files` are absolute paths. The agent gets them in the text of the answer. */
+  | { answer: string; files?: string[] }
+)
 
 export type ChatResult = { ok: true } | { ok: false; error: string }
+
+/** The agent of a chat, or the one its first turn would use. */
+export type ChatAgent = {
+  provider: AdapterProvider
+  label: string
+  /** Only the modes that this agent enforces itself. */
+  permissionModes: PermissionMode[]
+  /** Whether a turn that ended early can go on in the same conversation. */
+  resume: boolean
+}
+
+export type ChatAgentResult = { ok: true; agent: ChatAgent } | { ok: false; error: string }
 
 /** The host forgot the chat, because another folder was opened. It can be behind the same path. */
 export type ChatReleasedEvent = { type: 'chat.released' }
@@ -85,8 +110,16 @@ export type ChatApi = {
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
+  agent: (chatId: string) => Promise<ChatAgentResult>
+  /** Lets the user choose files for an answer. Resolves with their paths, or none when the user cancels. */
+  pickFiles: () => Promise<string[]>
   onEvent: (listener: (event: ChatEvent) => void) => () => void
 }
+
+/** Across all answers to the questions an agent asks together. */
+export const MAX_ANSWER_FILES = 100
+
+export const TOO_MANY_FILES = `One set of answers can include up to ${MAX_ANSWER_FILES} files.`
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
@@ -121,7 +154,10 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
   return (
     isChatId(request.chatId) &&
     isNonEmptyString(request.root) &&
+    (request.folder === null || isFolderIdentity(request.folder)) &&
     isNonEmptyString(request.prompt) &&
+    isOptionalText(request.original) &&
+    (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
     // A model means nothing without its provider.
     (request.provider === undefined
       ? request.model === undefined && request.effort === undefined && request.serviceTier === undefined
@@ -161,15 +197,28 @@ export function parseChatPreferences(value: unknown): ChatPreferences | undefine
   return Object.keys(preferences).length > 0 ? preferences : undefined
 }
 
+/** A line break in a path could pass for a line of the answer, so such a path is not taken. */
+function isAnswerFile(value: unknown): value is string {
+  return isAbsoluteAttachmentPath(value) && !/[\r\n]/.test(value)
+}
+
 export function isChatAnswerRequest(value: unknown): value is ChatAnswerRequest {
   if (!value || typeof value !== 'object') {
     return false
   }
-  const request = value as { chatId?: unknown; requestId?: unknown; decision?: unknown; answer?: unknown }
+  const request = value as Record<string, unknown>
+  if (!isChatId(request.chatId) || !isNonEmptyString(request.requestId)) {
+    return false
+  }
+  if ('decision' in request) {
+    return (
+      isPermissionDecision(request.decision) &&
+      (request.feedback === undefined || typeof request.feedback === 'string')
+    )
+  }
+  const { files } = request
   return (
-    isChatId(request.chatId) &&
-    isNonEmptyString(request.requestId) &&
-    ('decision' in request ? isPermissionDecision(request.decision) : typeof request.answer === 'string')
+    typeof request.answer === 'string' && (files === undefined || (Array.isArray(files) && files.every(isAnswerFile)))
   )
 }
 

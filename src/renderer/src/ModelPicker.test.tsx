@@ -11,7 +11,7 @@ import {
 } from '../../shared/adapters'
 import type { ChatApi, ChatEvent, ChatPreferences } from '../../shared/chat'
 import { useChat } from './chat'
-import { ChatInput, ChatTranscript } from './ChatRail'
+import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
 import { shortcutOf, stepEffort, useModelChoices } from './modelChoice'
 import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
 
@@ -67,9 +67,10 @@ function Rail({ api, root, initial, onSave }: {
   return (
     <>
       <ChatThreads chat={chat} models={models} />
-      <ChatTranscript key={chat.activeId} chat={chat} />
+      <ChatTranscript key={chat.activeId} chat={chat} models={models} />
       <ModelPicker chat={chat} models={models} root={root} />
       <ChatInput chat={chat} enabled models={models} />
+      <ChatAnnouncer chat={chat} />
       <EffortKeyFields preferences={preferences} savePreferences={savePreferences} />
     </>
   )
@@ -88,6 +89,8 @@ function setup(
     send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
     stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
     answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+    agent: vi.fn<ChatApi['agent']>(async () => ({ ok: false, error: 'No agent is ready.' })),
+    pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
     onEvent: (next: (event: ChatEvent) => void) => {
       listener = next
       return () => undefined
@@ -123,6 +126,9 @@ function setup(
   }
 }
 
+/** What every message has while no folder is known and no other mode is chosen. */
+const COMMON = { root: ROOT, folder: null, permissionMode: 'supervised' }
+
 const value = async (label: string) => (await screen.findByRole('combobox', { name: label })).textContent
 
 describe('the model picker', () => {
@@ -139,7 +145,7 @@ describe('the model picker', () => {
     expect(await value('Model')).toBe('Set in Codex')
     expect(screen.queryByRole('combobox', { name: 'Effort' })).not.toBeInTheDocument()
     const { chatId = '' } = (await send('First')) ?? {}
-    expect(api.send).toHaveBeenLastCalledWith({ chatId, root: ROOT, prompt: 'First', provider: 'codex' })
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'First', provider: 'codex' })
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
 
     await pick('Model', 'GPT')
@@ -148,7 +154,7 @@ describe('the model picker', () => {
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
     await pick('Model', 'Set in Codex')
     await send('Third')
-    expect(api.send).toHaveBeenLastCalledWith({ chatId, root: ROOT, prompt: 'Third', provider: 'codex' })
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Third', provider: 'codex' })
   })
 
   it('goes back to the model that the thread last used when the provider is changed back', async () => {
@@ -173,7 +179,7 @@ describe('the model picker', () => {
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
     await act(async () => answer?.(vendors({ claude: 'ready' })))
     await send('Second')
-    expect(api.send).toHaveBeenLastCalledWith({ chatId, root: ROOT, prompt: 'Second', provider: 'claude' })
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Second', provider: 'claude' })
   })
 
   it('skips a vendor that allows no permission mode for chat, and says so', async () => {
@@ -222,7 +228,7 @@ describe('the model picker', () => {
     await pick('Speed', 'Fast')
     const first = await send('Build it')
     const chatId = first?.chatId ?? ''
-    expect(first).toEqual({ chatId, root: ROOT, prompt: 'Build it', provider: 'claude', model: 'opus', effort: 'high', serviceTier: 'fast' })
+    expect(first).toEqual({ ...COMMON, chatId, prompt: 'Build it', provider: 'claude', model: 'opus', effort: 'high', serviceTier: 'fast' })
     emit(chatId, { type: 'session.started', sessionId: 'a', provider: 'claude', cwd: '/tmp' })
     emit(chatId, { type: 'text', sessionId: 'a', text: 'Built.' })
     emit(chatId, { type: 'context-usage', sessionId: 'a', usedTokens: 50_000, maxTokens: 200_000 })
@@ -231,7 +237,7 @@ describe('the model picker', () => {
 
     await pick('Provider', 'Codex')
     await pick('Model', 'GPT')
-    expect(await send('Test it')).toEqual({ chatId, root: ROOT, prompt: 'Test it', provider: 'codex', model: 'gpt', effort: 'medium' })
+    expect(await send('Test it')).toEqual({ ...COMMON, chatId, prompt: 'Test it', provider: 'codex', model: 'gpt', effort: 'medium' })
     expect(api.send).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('log')).toHaveTextContent(/Build it.*Built\..*Test it/)
     emit(chatId, { type: 'session.started', sessionId: 'b', provider: 'codex', cwd: '/tmp' })
@@ -327,6 +333,115 @@ describe('the model picker', () => {
     expect(third).toMatchObject({ prompt: 'Add tests', provider: 'codex' })
     expect(third?.chatId).not.toBe(chatId)
     expect(screen.getByRole('log')).toHaveTextContent('Build itAdd tests')
+  })
+
+  it('offers the permission modes of the picked provider, and falls back when it lacks the chosen one', async () => {
+    const listed = vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => {
+      const other = adapter.provider === 'claude' ? ('full-access' as const) : ('auto' as const)
+      return { ...adapter, capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, other] } }
+    })
+    const { user, pick, send, emit } = setup({}, {}, async () => listed)
+    await pick('Permissions for Claude', 'Full access')
+    const first = await send('First')
+    expect(first).toMatchObject({ provider: 'claude', permissionMode: 'full-access' })
+    emit(first?.chatId ?? '', { type: 'session.ended', sessionId: 'a', reason: 'completed' })
+
+    await pick('Provider', 'Codex')
+    expect(screen.queryByRole('combobox', { name: 'Permissions for Claude' })).not.toBeInTheDocument()
+    expect(await value('Permissions for Codex')).toBe('Supervised')
+    await user.click(screen.getByRole('combobox', { name: 'Permissions for Codex' }))
+    expect(screen.getByRole('option', { name: 'Auto' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Supervised' }))
+    expect(await send('Second')).toMatchObject({ provider: 'codex', permissionMode: 'supervised' })
+  })
+
+  it('keeps the mode, requests and citations of each thread apart, and announces the others', async () => {
+    const listed = vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, 'full-access' as const] }
+    }))
+    const { api, user, pick, send, emit } = setup({}, {}, async () => listed)
+    await pick('Permissions for Claude', 'Full access')
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
+    await send('Plan it', 'Send to 2 threads')
+    const [first, second] = api.send.mock.calls.map(([request]) => request)
+    expect(first).toMatchObject({ provider: 'claude', permissionMode: 'full-access' })
+    // Full access was chosen for Claude only.
+    expect(second).toMatchObject({ provider: 'codex', permissionMode: 'supervised' })
+
+    emit(first?.chatId ?? '', { type: 'plan', sessionId: 'a', explanation: 'The plan', steps: [] })
+    await user.click(screen.getByRole('button', { name: 'Cite' }))
+    emit(second?.chatId ?? '', { type: 'permission', sessionId: 'b', requestId: 'p1', tool: 'Run', detail: 'ls' })
+    expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Chat status' })).toHaveTextContent('Thread 2: Approval needed.')
+
+    await user.click(screen.getByRole('tab', { name: /^Codex GPT/ }))
+    expect(screen.queryByRole('list', { name: 'Cited in your message' })).not.toBeInTheDocument()
+    expect(await value('Permissions for Codex')).toBe('Supervised')
+    await user.type(screen.getByLabelText('Message'), 'Not this{Enter}')
+    expect(api.answer).toHaveBeenLastCalledWith({
+      chatId: second?.chatId,
+      requestId: 'p1',
+      decision: 'deny',
+      feedback: 'Not this'
+    })
+  })
+
+  it('goes on with the picked provider after a usage limit', async () => {
+    const listed = vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, resume: true }
+    }))
+    const { api, user, pick, send, emit } = setup({}, {}, async () => listed)
+    await screen.findByRole('combobox', { name: 'Provider' })
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, { type: 'text', sessionId: 'a', text: 'Half' })
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+    await pick('Provider', 'Codex')
+    await pick('Model', 'GPT')
+    await user.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(api.send).toHaveBeenLastCalledWith({
+      ...COMMON,
+      chatId,
+      prompt: 'Continue where you stopped.',
+      original: 'Work',
+      provider: 'codex',
+      model: 'gpt',
+      effort: 'medium'
+    })
+  })
+
+  it('retries with the choice that the picker shows after the failed model was removed', async () => {
+    const custom = { provider: 'claude' as const, id: 'claude-wrong', label: 'Wrong' }
+    const { api, user, pick, send, emit } = setup({ claude: 'ready' }, { customModels: [custom] })
+    await pick('Model', 'Wrong')
+    const { chatId = '', model } = (await send('Work')) ?? {}
+    expect(model).toBe('claude-wrong')
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'No such model' })
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('button', { name: 'Remove this model' }))
+    expect(await value('Model')).toBe('Set in Claude')
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Work', provider: 'claude' })
+  })
+
+  it('retries without a model that the vendor no longer lists', async () => {
+    let listed = vendors({ claude: 'ready' })
+    const { api, user, pick, send, emit } = setup({}, {}, async () => listed)
+    await pick('Model', 'Haiku')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'No such model' })
+    listed = listed.map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, models: adapter.capabilities.models.filter(({ id }) => id !== 'haiku') }
+    }))
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(async () => expect(await value('Model')).toBe('Set in Claude'))
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Work', provider: 'claude' })
   })
 
   it('shows the usage limits of the model, and asks again after a turn', async () => {

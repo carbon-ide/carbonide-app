@@ -37,6 +37,7 @@ import { createChatHost } from './chat'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
+import { folderIdentity, type FolderIdentity } from './run-files'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
@@ -106,6 +107,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let count = 0
   let currentRoot: string | null = null
   let canonicalCurrentRoot: string | null = null
+  /** The folder that was at the path when the project was opened. The path can lead to another one later. */
+  let currentFolder: FolderIdentity | null = null
   let pendingOpenRoot: string | null = null
   let deferredWatchFault: string | null = null
   let watcher: ProjectWatcher | null = null
@@ -150,7 +153,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     agentRuns,
     project: () =>
       currentRoot
-        ? { root: currentRoot, canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot) }
+        ? {
+            root: currentRoot,
+            canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot)
+          }
         : null,
     inProjectQueue: (work) =>
       new Promise((resolve, reject) => {
@@ -430,6 +436,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     watcher = null
     currentRoot = null
     canonicalCurrentRoot = null
+    currentFolder = null
     clearGraph()
     briefIndex?.close()
     briefIndex = null
@@ -541,6 +548,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.agent') {
+      send({ id: request.id, type: 'chat.agent', result: await chat.agent(request.chatId) })
+      return
+    }
+
     if (request.type === 'chat.stop') {
       send({ id: request.id, type: 'chat.done', result: chat.stop(request.chatId) })
       return
@@ -557,7 +569,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'project.get') {
-      send({ id: request.id, type: 'project.state', root: currentRoot })
+      send({ id: request.id, type: 'project.state', root: currentRoot, folder: currentFolder })
       return
     }
 
@@ -721,6 +733,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     const openMarker = sessions.nextRunId()
     const attemptedCanonical = canonicalRoot(request.path)
+    const attemptedFolder = folderIdentity(attemptedCanonical)
     let check: Awaited<ReturnType<typeof detect>>
     let detectTimer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -808,6 +821,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
       const previousRoot = currentRoot
       const previousCanonical = canonicalCurrentRoot
+      const previousFolder = currentFolder
       const releasePrevious = async (): Promise<void> => {
         if (previousCanonical && previousCanonical !== canonicalCurrentRoot) {
           // The caller stops waiting for its answer at the deadline.
@@ -817,7 +831,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
       const returnToPrevious = async (): Promise<void> => {
         if (previousRoot && previousCanonical) {
-          await restoreWatch(previousRoot, previousCanonical)
+          await restoreWatch(previousRoot, previousCanonical, previousFolder)
         }
         await releasePrevious()
       }
@@ -835,6 +849,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
       currentRoot = request.path
       canonicalCurrentRoot = attemptedCanonical
+      currentFolder = attemptedFolder
       watcher = nextWatcher
       const opened = await publishUntilOwned(request.path, nextWatcher)
       const lateCommit =
@@ -866,7 +881,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         return
       }
       chat.releaseOthers(canonicalCurrentRoot)
-      send({ id: request.id, type: 'project.opened', root: request.path })
+      send({ id: request.id, type: 'project.opened', root: request.path, folder: attemptedFolder })
     } finally {
       pendingOpenRoot = null
       deferredWatchFault = null
@@ -942,7 +957,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
    * Goes back to a project after another open failed. The path can be a link that leads to another folder by now. The
    * user did not open that folder, so then no project stays open.
    */
-  async function restoreWatch(path: string, canonical: string): Promise<void> {
+  async function restoreWatch(path: string, canonical: string, folder: FolderIdentity | null): Promise<void> {
     const moved = (): boolean => canonicalRoot(path) !== canonical
     if (moved()) {
       return
@@ -955,6 +970,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
       currentRoot = path
       canonicalCurrentRoot = canonical
+      currentFolder = folder
       watcher = restored
       const restoredOpen = await publishUntilOwned(path, restored)
       if (restoredOpen !== 'owned' || moved()) {
@@ -965,6 +981,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     } catch {
       currentRoot = null
       canonicalCurrentRoot = null
+      currentFolder = null
       watcher = null
       clearGraph()
     }

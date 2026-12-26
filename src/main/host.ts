@@ -15,6 +15,7 @@ import {
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
+  type ChatAgentResult,
   type ChatAnswerRequest,
   type ChatEvent,
   type ChatLimitsRequest,
@@ -26,7 +27,8 @@ import {
   type HostEvent,
   type HostRequest,
   type HostResponse,
-  type ProjectChangedEvent
+  type ProjectChangedEvent,
+  type ProjectSnapshot
 } from '../shared/ipc'
 
 export type HostChild = {
@@ -34,6 +36,10 @@ export type HostChild = {
   on: (event: 'exit', listener: (code: number) => void) => void
   kill: () => boolean
 }
+
+export type HostOpenResult =
+  | { ok: true; root: string; folder?: ProjectSnapshot['folder'] }
+  | { ok: false; error: string; code?: string }
 
 export type HostRuntime = {
   start: () => void
@@ -44,8 +50,8 @@ export type HostRuntime = {
   openProject: (
     path: string,
     onLateOpen?: (root: string) => void
-  ) => Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }>
-  getProject: () => Promise<string | null>
+  ) => Promise<HostOpenResult>
+  getProject: () => Promise<ProjectSnapshot>
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
@@ -66,6 +72,7 @@ export type HostRuntime = {
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
+  chatAgent: (chatId: string) => Promise<ChatAgentResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
 
@@ -301,9 +308,9 @@ export function createHostRuntime(options: {
     })
   }
 
-  async function readProject(): Promise<string | null> {
+  async function readProject(): Promise<ProjectSnapshot> {
     const response = await request({ id: randomUUID(), type: 'project.get' })
-    return response.type === 'project.state' ? response.root : null
+    return response.type === 'project.state' ? { root: response.root, folder: response.folder } : { root: null }
   }
 
   async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
@@ -395,7 +402,7 @@ export function createHostRuntime(options: {
   async function openProject(
     path: string,
     onLateOpen?: (root: string) => void
-  ): Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }> {
+  ): Promise<HostOpenResult> {
     const id = randomUUID()
     try {
       const response = await request({
@@ -406,11 +413,11 @@ export function createHostRuntime(options: {
       })
       if (response.type === 'project.opened') {
         openRoot = response.root
-        return { ok: true, root: response.root }
+        return { ok: true, root: response.root, folder: response.folder }
       }
       if (response.type === 'project.rejected') {
         try {
-          openRoot = await readProject()
+          openRoot = (await readProject()).root
         } catch {
           // Keep the remembered root if the host cannot say what is still open.
         }
@@ -425,7 +432,7 @@ export function createHostRuntime(options: {
       }
       lateOpens.set(id, (root) => onLateOpen?.(root))
       try {
-        openRoot = await readProject()
+        openRoot = (await readProject()).root
       } catch {
         // Keep the remembered root if the follow-up lookup also fails.
       }
@@ -549,6 +556,12 @@ export function createHostRuntime(options: {
       }
     },
     answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
+    chatAgent: async (chatId) => {
+      const response = await request({ id: randomUUID(), type: 'chat.agent', chatId })
+      return response.type === 'chat.agent'
+        ? response.result
+        : { ok: false, error: 'The host could not check the agents.' }
+    },
     onChatEvent: (listener) => {
       chatListeners.add(listener)
     }
