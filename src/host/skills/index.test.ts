@@ -377,6 +377,30 @@ describe('a failed write', () => {
     }
   })
 
+  // Root may write to every file.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('leaves a write-protected AGENTS.md as it is', async () => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    chmodSync(join(root, AGENTS), 0o444)
+    const before = tree(root)[AGENTS]
+    expect(await add(root)).toMatchObject({
+      ok: false,
+      changed: ALL.slice(0, -1),
+      error: expect.stringContaining(`${AGENTS} could not be written: EACCES`)
+    })
+    expect(tree(root)[AGENTS]).toBe(before)
+
+    chmodSync(join(root, AGENTS), 0o644)
+    expect(await add(root)).toMatchObject({ ok: true })
+    chmodSync(join(root, AGENTS), 0o444)
+    const withBlock = tree(root)[AGENTS]
+    expect(removeSkills(root)).toMatchObject({
+      ok: false,
+      changed: [],
+      error: expect.stringContaining(`${AGENTS} could not be removed: EACCES`)
+    })
+    expect(tree(root)[AGENTS]).toBe(withBlock)
+  })
+
   it('removes the folders it made for the file', async () => {
     const root = project()
     const before = tree(root)
