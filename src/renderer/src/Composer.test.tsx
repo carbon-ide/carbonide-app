@@ -601,6 +601,23 @@ describe('follow-ups', () => {
     expect(button('Resume')).toBeInTheDocument()
   })
 
+  it('waits with a message sent now that is open for editing, and the ones sent now after it join first', async () => {
+    const rail = setup()
+    const { api, user, nameTurn } = rail
+    await startUnnamed(rail, 'A', 'B')
+    await sendNow(user, 'A')
+    await user.click(within(queue()).getAllByRole('button', { name: 'Edit' })[0] as HTMLElement)
+    await sendNow(user, 'B')
+    nameTurn('turn-2')
+    await waitFor(() => expect(steered(api)).toEqual(['B']))
+    const editor = screen.getByLabelText('Edit queued message')
+    expect(editor).toHaveValue('A')
+    await user.type(editor, ' with tests')
+    expect(steered(api)).toEqual(['B'])
+    await user.click(button('Save'))
+    await waitFor(() => expect(steered(api)).toEqual(['B', 'A with tests']))
+  })
+
   it('stops an unnamed turn at once for a message with an attachment that the agent cannot take', async () => {
     const rail = setup({ capabilities: { steerTextOnly: true, attachments: true } })
     const { api, user, begin, end, nameTurn } = rail
