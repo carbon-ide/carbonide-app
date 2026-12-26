@@ -189,6 +189,27 @@ describe('steer', () => {
     expect(steer).toHaveBeenCalledExactlyOnceWith(`Also this\n\nAttached file: ${notes}`, [{ kind: 'image', path: image }])
   })
 
+  it('names the turn only once it can be steered', async () => {
+    const { adapter, steer } = agent()
+    const { start } = adapter
+    let confirm: () => void = () => undefined
+    adapter.start = async (context) => {
+      await new Promise<void>((resolve) => (confirm = resolve))
+      return start(context)
+    }
+    const { chat, send, of, turnIds } = await open(adapter)
+    const sending = send('wait')
+    await vi.waitFor(() => expect(of('session.started')).toHaveLength(1), { timeout: 5000 })
+    expect(turnIds()).toEqual([])
+    confirm()
+    await vi.waitFor(() => expect(turnIds()).toHaveLength(1), { timeout: 5000 })
+    await expect(
+      chat({ type: 'chat.steer', chatId: 'chat-1', turnId: turnIds()[0] ?? '', prompt: 'Also this' })
+    ).resolves.toEqual({ ok: true })
+    expect(steer).toHaveBeenCalledOnce()
+    await expect(sending).resolves.toEqual({ ok: true })
+  })
+
   it('is refused when the message was written for another turn', async () => {
     const { adapter, contexts, steer } = agent()
     const { chat, send, ended, turnIds } = await open(adapter)

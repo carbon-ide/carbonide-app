@@ -401,7 +401,6 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         note(PROJECT_SETUP_CHANGED)
       }
     }
-    publishTurn(turn)
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed.
     const starting = resuming
       ? sessions.resume({ sessionId, prompt: text, ...options, replaceModel: true, reloaded })
@@ -455,6 +454,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const result = await started.starting
     if (result.ok) {
+      if (chat.turn === turn) {
+        // Not earlier, because the session refuses a steered message until its start is confirmed.
+        publishTurn(turn)
+      }
       // A session that was cancelled while it started may have nothing to resume. The vendor may also confirm a start
       // before it saved anything, so a session that got a handoff counts only once the agent did something.
       if (!turn.cancelled && chat.session?.id === started.sessionId && !chat.session.handedOff) {

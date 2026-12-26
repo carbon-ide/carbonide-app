@@ -528,6 +528,75 @@ describe('follow-ups', () => {
     expect(api.send).toHaveBeenCalledTimes(4)
   })
 
+  /** Pauses the queue with these messages in it, and starts a turn that the host has not named yet. */
+  const startUnnamed = async ({ user, begin, end }: ReturnType<typeof setup>, ...queued: string[]) => {
+    await begin()
+    for (const text of queued) {
+      await user.type(message(), `${text}{Enter}`)
+    }
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), 'Direct{Enter}')
+  }
+  const sendSecondNow = (user: ReturnType<typeof setup>['user']) =>
+    user.click(within(queue()).getAllByRole('button', { name: 'Send now' })[1] as HTMLElement)
+
+  it('steers with a message that is sent now as soon as the starting turn has a name', async () => {
+    const rail = setup()
+    const { api, user, nameTurn } = rail
+    await startUnnamed(rail, 'Later', 'Now')
+    api.stop.mockClear()
+    await sendSecondNow(user)
+    expect(api.stop).not.toHaveBeenCalled()
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(waiting()).toEqual(['Now', 'Later'])
+    nameTurn('turn-2')
+    await waitFor(() => expect(waiting()).toEqual(['Later']))
+    expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ turnId: 'turn-2', prompt: 'Now' }))
+    expect(api.stop).not.toHaveBeenCalled()
+    expect(api.send).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['completed', 'error', 'stopped'] as const)(
+    'sends a message that was sent now next when the turn is %s before it has a name, and keeps the pause',
+    async (how) => {
+      const rail = setup()
+      const { api, user, emit, end } = rail
+      await startUnnamed(rail, 'Later', 'Now')
+      await sendSecondNow(user)
+      if (how === 'stopped') {
+        await user.click(button('Stop turn'))
+      }
+      emit({ type: 'session.ended', reason: how === 'stopped' ? 'cancelled' : how })
+      await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Now' })))
+      end()
+      expect(api.send).toHaveBeenCalledTimes(3)
+      expect(waiting()).toEqual(['Later'])
+      expect(button('Resume')).toBeInTheDocument()
+      expect(api.steer).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['steers', true],
+    ['stops the turn', false]
+  ])('%s once the first agent of a chat is known', async (_name, canSteer) => {
+    const { api, user, emit, nameTurn } = setup()
+    await user.type(message(), 'Work{Enter}')
+    await user.type(message(), 'Now{Enter}')
+    await user.click(button('Send now'))
+    expect(api.stop).not.toHaveBeenCalled()
+    emit({
+      type: 'chat.agent',
+      provider: 'claude',
+      label: 'Claude',
+      capabilities: { ...EMPTY_CAPABILITIES, steer: canSteer }
+    } as never)
+    nameTurn('turn-1')
+    await waitFor(() => expect(canSteer ? api.steer : api.stop).toHaveBeenCalledOnce())
+    expect(canSteer ? api.stop : api.steer).not.toHaveBeenCalled()
+  })
+
   it('lets the queue go on when the turn that Send now stopped is refused without an end event', async () => {
     const { api, user, begin, end } = setup({ capabilities: { steer: false } })
     await begin()
