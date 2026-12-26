@@ -166,27 +166,38 @@ export function createCheckpoints(): Checkpoints {
     prepareRepository(run)
     const objects = knownObjects(run, converted)
     const walked = run.readTree()
+    const keyOf = (path: string): string | null => {
+      const hash = hashFile(join(run.folder, path))
+      // The rules for line endings depend on the name of the file.
+      return hash !== null && converted ? `${hash}:${path}` : hash
+    }
     const files = walked.files
       .filter((path) => !isGitName(path))
       .map((path) => {
-        const absolute = join(run.folder, path)
-        const hash = hashFile(absolute)
-        if (hash === null) {
+        const key = keyOf(path)
+        if (key === null) {
           throw new Error(`${path} could not be read.`)
         }
-        // The rules for line endings depend on the name of the file.
-        return { path, key: converted ? `${hash}:${path}` : hash, access: lstatSync(absolute).mode & 0o777 }
+        return { path, key, access: lstatSync(join(run.folder, path)).mode & 0o777 }
       })
-    const missing = [...new Map(files.filter(({ key }) => !objects.has(key)).map((file) => [file.key, file])).values()]
+    const missing = files.filter(({ key }) => !objects.has(key))
+    const stored = new Map<string, string>()
     if (missing.length > 0) {
       const args = ['hash-object', '-w', '--stdin-paths', ...(converted ? [] : ['--no-filters'])]
       const names = missing.map(({ path }) => quotedPath(path) ?? path)
       const ids = check(runGit(run, args, `${names.join('\n')}\n`), 'The files could not be saved.').split('\n')
-      missing.forEach(({ key }, index) => objects.set(key, ids[index]!))
+      missing.forEach(({ path, key }, index) => {
+        stored.set(path, ids[index]!)
+        // An agent at work can write the file before git reads it, and the object is then not the one of this hash.
+        if (keyOf(path) === key) {
+          objects.set(key, ids[index]!)
+        }
+      })
     }
     const entries = new Map<string, FileEntry>()
     for (const { path, key, access } of files) {
-      entries.set(path, { mode: access & 0o111 ? '100755' : '100644', oid: objects.get(key)!, access })
+      const oid = stored.get(path) ?? objects.get(key)!
+      entries.set(path, { mode: access & 0o111 ? '100755' : '100644', oid, access })
     }
     for (const [path, target] of Object.entries(walked.links)) {
       if (isGitName(path)) {
