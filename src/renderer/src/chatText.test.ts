@@ -81,7 +81,7 @@ describe('the picker trigger', () => {
     expect(triggerAt(text, text.length)).toMatchObject({ kind, query })
   })
 
-  it.each(['say /clear', 'me@example.com', 'note: ', 'a :', 'Looks good :D', '@file done'])('stays closed for %s', (text) => {
+  it.each(['say /clear', 'me@example.com', 'note: ', 'a :', 'Looks good :D', 'Thanks :-D', '@file done'])('stays closed for %s', (text) => {
     expect(triggerAt(text, text.length)).toBeNull()
   })
 })
