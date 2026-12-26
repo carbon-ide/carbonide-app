@@ -188,9 +188,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return id === state.openId || id === state.sideId
   }
 
-  /** The thread, or the parent of a side chat, is settled or archived. */
+  /**
+   * The thread, or the parent of a side chat, was settled or archived after the current turn of the thread started. A
+   * side chat that the user goes on with later does not reopen its parent, but the user is not done with it.
+   */
   function isDone(thread: Thread): boolean {
-    return [thread, find(thread.parentId)].some((entry) => entry && (entry.settledAt !== null || entry.archivedAt !== null))
+    return [thread, find(thread.parentId)].some(
+      (entry) => entry && Math.max(entry.settledAt ?? -Infinity, entry.archivedAt ?? -Infinity) >= thread.activeAt
+    )
   }
 
   function setLive(id: string, change: Partial<Live>): void {

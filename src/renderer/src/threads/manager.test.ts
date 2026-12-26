@@ -510,6 +510,39 @@ describe('usage limits', () => {
     expect(api.send).toHaveBeenCalledTimes(sent)
   })
 
+  it.each(['settle', 'archive'] as const)('resumes a side chat that was started after %s of its parent', async (action) => {
+    const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    manager[action](id)
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    emit(side, limitAt(Date.now() + HOUR))
+    expect(get(side).limit?.resume).toBe(true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the choice to resume a side chat of a settled thread while its limit still holds', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work')
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    manager.settle(id)
+    emit(side, limitAt(reset))
+    expect(get(side).limit?.resume).toBe(false)
+    manager.setResumeAtReset(side, true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+    emit(side, limitAt(reset))
+    expect(get(side).limit?.resume).toBe(true)
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(4)
+  })
+
   it('waits between attempts when the limit still holds after its reset, and gives up in the end', async () => {
     const { api, emit, get, talk } = await setup({ onLimit: 'resume' })
     vi.setSystemTime(1_800_000_000_000)
