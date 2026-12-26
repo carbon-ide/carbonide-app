@@ -233,7 +233,11 @@ const methods = {
   'thread/resume': opened,
   'thread/read': () => ({ thread: { id: thread, turns: history().map((id) => ({ id })) } }),
   'thread/rollback': rollback,
-  'thread/goal/set': ({ objective }) => {
+  'thread/goal/set': ({ objective, status }) => {
+    if (status === 'paused') {
+      goal = null
+      return { goal: { objective, status } }
+    }
     goal = objective
     setTimeout(runGoal, 0)
     return { goal: { objective, status: 'active' } }

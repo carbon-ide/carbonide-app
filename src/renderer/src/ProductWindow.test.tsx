@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
+import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 
@@ -185,12 +186,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       discard: vi.fn().mockResolvedValue({ ok: true, run: null }),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
-    chat: {
-      send: vi.fn().mockResolvedValue({ ok: true }),
-      stop: vi.fn().mockResolvedValue({ ok: true }),
-      answer: vi.fn().mockResolvedValue({ ok: true }),
-      onEvent: vi.fn().mockReturnValue(() => undefined)
-    },
+    chat: stubChatApi().api,
+    files: stubFilesApi(),
     app: {
       about: vi.fn()
     }

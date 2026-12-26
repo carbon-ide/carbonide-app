@@ -108,6 +108,8 @@ export type AdapterStartRequest = AdapterTurnOptions & {
 export type AdapterResumeRequest = AdapterTurnOptions & {
   sessionId: string
   prompt: string
+  /** Skills, plugins, or MCP servers changed, so the agent is told about its skills again. */
+  reloaded?: boolean
 }
 
 /** What going back to a checkpoint did to the files. */
@@ -124,7 +126,8 @@ export type AdapterRewindResult = {
 export type AdapterControl =
   | { type: 'compact' }
   | { type: 'rewind'; turns: number }
-  | { type: 'goal'; objective: string | null }
+  /** Null clears the goal. A paused goal is kept, but the agent does not work on it. */
+  | { type: 'goal'; objective: string | null; paused?: boolean }
 
 export type AdapterPlanStep = {
   step: string
@@ -196,6 +199,10 @@ export type AdapterEvent =
   | { type: 'instructions'; sessionId: string; files: string[] }
   /** A plan written as text arrives in `explanation`, without steps. */
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
+  /** An image or video the agent made or looked at. The path can be relative to the session's folder. */
+  | { type: 'media'; sessionId: string; path: string }
+  /** What the user may want to ask next. */
+  | { type: 'suggestion'; sessionId: string; text: string }
   | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
   | { type: 'usage-limits'; sessionId: string; windows: AdapterUsageWindow[] }
   | { type: 'checkpoint'; sessionId: string; checkpointId: string }
@@ -279,7 +286,7 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /** Also takes a Windows network path, such as `\\server\share\shot.png`. */
-function isAbsoluteAttachmentPath(value: unknown): boolean {
+export function isAbsoluteAttachmentPath(value: unknown): value is string {
   return isAbsoluteAdapterCwd(value) || (typeof value === 'string' && /^\\\\[^\\/]+[\\/][^\\/]+/.test(value))
 }
 
@@ -367,7 +374,11 @@ export function isAdapterControl(value: unknown): value is AdapterControl {
   if (control.type === 'rewind') {
     return Number.isInteger(control.turns) && control.turns >= 1
   }
-  return control.type === 'goal' && (control.objective === null || isNonEmptyString(control.objective))
+  return (
+    control.type === 'goal' &&
+    (control.objective === null || isNonEmptyString(control.objective)) &&
+    (control.paused === undefined || typeof control.paused === 'boolean')
+  )
 }
 
 export function isAdapterCapabilities(value: unknown): value is AdapterCapabilities {
@@ -500,6 +511,12 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
           (step.status === 'pending' || step.status === 'in-progress' || step.status === 'completed')
       )
     )
+  }
+  if (event.type === 'media') {
+    return typeof event.path === 'string' && event.path.length > 0
+  }
+  if (event.type === 'suggestion') {
+    return typeof event.text === 'string' && event.text.length > 0
   }
   if (event.type === 'goal') {
     return isNullableString(event.objective) && isNullableString(event.status)

@@ -175,6 +175,7 @@ function setup(
     loadSdk: async () => fake.sdk,
     resolveBinary: () => ({ path: '/sdk/claude', source: 'sdk' }),
     cancelGraceMs: 20,
+    suggestionWaitMs: 0,
     ...adapterOptions
   })
   const host = createSessionHost({ adapters: [adapter], env: {}, run: signedIn })
@@ -274,6 +275,55 @@ describe('createClaudeAdapter', () => {
     ])
     expect(events.flatMap((event) => (event.type === 'text' ? [event.text] : []))).toEqual(['Work', 'ing'])
     expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Write', target: 'a.ts' })
+  })
+
+  it('asks for a suggested next prompt from the second turn on, and ends without one after a wait', async () => {
+    const { host, calls, events, waitFor, start } = setup(
+      {
+        script: (turn, index) => {
+          turn.result()
+          if (index === 1) {
+            turn.send({ type: 'prompt_suggestion', suggestion: 'Run the tests' })
+          }
+        }
+      },
+      { suggestionWaitMs: 40 }
+    )
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'More' })
+    await expect(waitFor('session.ended', 2)).resolves.toMatchObject({ reason: 'completed' })
+    expect(events.filter((event) => event.type === 'suggestion')).toEqual([
+      { type: 'suggestion', sessionId, text: 'Run the tests' }
+    ])
+    await host.resume({ sessionId, prompt: 'More' })
+    await expect(waitFor('session.ended', 3)).resolves.toMatchObject({ reason: 'completed' })
+    const turns = calls.filter((options) => options.enableFileCheckpointing)
+    expect(turns.map((options) => options.promptSuggestions)).toEqual([undefined, true, true])
+  })
+
+  it('answers a message that arrives while it waits for a suggestion', async () => {
+    const { host, events, waitFor, start } = setup(
+      {
+        script: async (turn, index) => {
+          await turn.nextPrompt()
+          turn.result()
+          if (index === 1) {
+            await turn.nextPrompt()
+            turn.send(delta('Second answer'))
+            turn.result()
+          }
+        }
+      },
+      { suggestionWaitMs: 60 }
+    )
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'More' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await expect(host.steer(sessionId, 'And this')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(events.some((event) => event.type === 'text' && event.text === 'Second answer')).toBe(true)
   })
 
   it('returns a denial to Claude', async () => {

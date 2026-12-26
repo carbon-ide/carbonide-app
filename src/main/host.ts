@@ -13,10 +13,14 @@ import {
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
+  type AdapterDescriptor,
   type ChatAnswerRequest,
+  type ChatCatalog,
+  type ChatControlRequest,
   type ChatEvent,
   type ChatResult,
   type ChatSendRequest,
+  type ChatSteerRequest,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -57,6 +61,10 @@ export type HostRuntime = {
   discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   sendChat: (request: ChatSendRequest) => Promise<ChatResult>
+  steerChat: (request: ChatSteerRequest) => Promise<ChatResult>
+  controlChat: (request: ChatControlRequest) => Promise<ChatResult>
+  getChatCatalog: (root: string) => Promise<ChatCatalog>
+  listAgents: () => Promise<AdapterDescriptor[]>
   stopChat: (chatId: string) => Promise<ChatResult>
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
@@ -263,7 +271,8 @@ export function createHostRuntime(options: {
       // The request still ends when the host exits.
       return null
     }
-    return REQUEST_TIMEOUT_MS
+    // Listing the agents starts each vendor's own program.
+    return type === 'adapter.list' ? GRAPH_TIMEOUT_MS : REQUEST_TIMEOUT_MS
   }
 
   function request(payload: HostRequest): Promise<HostResponse> {
@@ -304,6 +313,24 @@ export function createHostRuntime(options: {
   async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
     const response = await request(payload)
     return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
+  }
+
+  /** Until the host answers, the work has no session here that a closing window could stop. */
+  async function whileStarting(
+    chatId: string,
+    payload: Extract<HostRequest, { type: 'chat.send' | 'chat.control' }>
+  ): Promise<ChatResult> {
+    startingChats.set(chatId, (startingChats.get(chatId) ?? 0) + 1)
+    try {
+      return await requestChat(payload)
+    } finally {
+      const left = (startingChats.get(chatId) ?? 1) - 1
+      if (left > 0) {
+        startingChats.set(chatId, left)
+      } else {
+        startingChats.delete(chatId)
+      }
+    }
   }
 
   function stopChat(chatId: string): Promise<ChatResult> {
@@ -514,18 +541,16 @@ export function createHostRuntime(options: {
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     },
-    sendChat: async (chat) => {
-      startingChats.set(chat.chatId, (startingChats.get(chat.chatId) ?? 0) + 1)
-      try {
-        return await requestChat({ ...chat, id: randomUUID(), type: 'chat.send' })
-      } finally {
-        const left = (startingChats.get(chat.chatId) ?? 1) - 1
-        if (left > 0) {
-          startingChats.set(chat.chatId, left)
-        } else {
-          startingChats.delete(chat.chatId)
-        }
-      }
+    sendChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' }),
+    steerChat: (chat) => requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }),
+    controlChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.control' }),
+    getChatCatalog: async (root) => {
+      const response = await request({ id: randomUUID(), type: 'chat.catalog', root })
+      return response.type === 'chat.cataloged' ? response.catalog : { files: [], skills: [] }
+    },
+    listAgents: async () => {
+      const response = await request({ id: randomUUID(), type: 'adapter.list' })
+      return response.type === 'adapter.listed' ? response.adapters : []
     },
     stopChat,
     stopAllChats: () => {

@@ -434,6 +434,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
 
     async function setGoal(
       objective: string | null,
+      paused = false,
       onFailure: (error: unknown) => void = (error) => {
         throw error
       }
@@ -449,8 +450,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             goalActive = false
           })
         } else {
-          await connection.request('thread/goal/set', { threadId, objective, status: 'active' }, () => {
-            goalActive = true
+          await connection.request('thread/goal/set', { threadId, objective, status: paused ? 'paused' : 'active' }, () => {
+            goalActive = !paused
           })
         }
       } catch (error) {
@@ -564,8 +565,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       opened ??= await connection.request<ThreadOpened>('thread/start', overrides)
       threadId = opened.thread.id
       const skills = context.instructions.filter(isSkillPointer)
-      if (!earlier && skills.length > 0) {
-        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this for later turns.
+      if ((!earlier || context.reloaded) && skills.length > 0) {
+        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this until they change.
         const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
         input.push({ type: 'text', text, text_elements: [] })
       }
@@ -616,7 +617,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       if (context.goal && !ended) {
         // The goal follows the turn so that Codex does not begin a goal turn before the user's message.
-        void setGoal(context.goal, (error) => {
+        void setGoal(context.goal, false, (error) => {
           emit({ type: 'goal', sessionId, objective: context.goal ?? null, status: 'failed' })
           emit({
             type: 'text',
@@ -709,7 +710,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     }
     refuseWhileStopping(stored)
     const { threadId } = stored
-    if (action.type === 'goal' && action.objective !== null) {
+    if (action.type === 'goal' && action.objective !== null && !action.paused) {
       throw new Error('Send the goal with a message so Codex can start working on it.')
     }
 
@@ -742,8 +743,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         return
       }
       if (action.type === 'goal') {
-        await connection.request('thread/goal/clear', { threadId })
-        context.emit({ type: 'goal', sessionId: context.sessionId, objective: null, status: null })
+        const { objective } = action
+        await (objective === null
+          ? connection.request('thread/goal/clear', { threadId })
+          : connection.request('thread/goal/set', { threadId, objective, status: 'paused' }))
+        const status = objective === null ? null : 'paused'
+        context.emit({ type: 'goal', sessionId: context.sessionId, objective, status })
         return
       }
       let timer: ReturnType<typeof setTimeout> | undefined

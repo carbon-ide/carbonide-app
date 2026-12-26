@@ -1,0 +1,304 @@
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FAKE_CAPABILITIES, type AdapterCapabilities, type AdapterEvent } from '../shared/adapters'
+import type { ChatControl, ChatEvent, ChatResult, ChatSendRequest } from '../shared/chat'
+import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import { createCodexAdapter } from './adapters/codex'
+import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
+import { initGitProject } from './agent-runs.fixtures'
+import { createHostRuntime } from './runtime'
+
+const hosts: Array<ReturnType<typeof createHostRuntime>> = []
+
+afterEach(async () => {
+  await Promise.all(hosts.map((host) => host.stop()))
+  hosts.length = 0
+})
+
+/** Ends each turn at once, unless the prompt says to wait. */
+function agent(capabilities: Partial<AdapterCapabilities> = {}) {
+  const contexts: AdapterSessionContext[] = []
+  const steer = vi.fn(async () => ({ ok: true as const }))
+  const setGoal = vi.fn(async () => undefined)
+  const run = async (context: AdapterSessionContext) => {
+    contexts.push(context)
+    const end = (reason: 'completed' | 'cancelled'): void =>
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason })
+    context.emit({ type: 'text', sessionId: context.sessionId, text: 'Hi' })
+    if (!context.prompt.startsWith('wait')) {
+      setTimeout(() => end('completed'), 5)
+    }
+    return {
+      sessionId: context.sessionId,
+      cwd: context.cwd,
+      answerPermission: () => undefined,
+      answerQuestion: () => undefined,
+      steer,
+      setGoal,
+      cancel: () => end('cancelled')
+    }
+  }
+  const adapter: AgentAdapter = {
+    provider: 'fake',
+    capabilities: () => ({ ...FAKE_CAPABILITIES, steer: true, attachments: true, goals: true, ...capabilities }),
+    start: run,
+    resume: run
+  }
+  return { adapter, contexts, steer, setGoal }
+}
+
+async function open(adapter: AgentAdapter) {
+  const root = initGitProject('one')
+  const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-home-'))
+  const host = createHostRuntime({
+    watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
+    runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
+    adapters: [adapter],
+    home
+  })
+  hosts.push(host)
+  const responses = new Map<string, HostResponse>()
+  const events: Array<ChatEvent['event']> = []
+  let post: ((event: { data: unknown }) => void) | undefined
+  host.attachPort({
+    on: (_event, listener) => {
+      post = listener
+    },
+    start: () => undefined,
+    postMessage: (message) => {
+      const envelope = message as HostResponse | { event: HostEvent }
+      if ('id' in envelope) {
+        responses.set(envelope.id, envelope)
+      } else if (envelope.event.type === 'chat.event') {
+        events.push(envelope.event.payload.event)
+      }
+    }
+  })
+  let nextId = 0
+  type Unsent = HostRequest extends infer Request ? (Request extends { id: string } ? Omit<Request, 'id'> : never) : never
+  const request = async (payload: Unsent): Promise<HostResponse> => {
+    nextId += 1
+    const id = `request-${nextId}`
+    post?.({ data: { type: HOST_MESSAGE.request, request: { ...payload, id } } })
+    return vi.waitFor(() => responses.get(id) ?? Promise.reject(new Error('No answer yet.')), { timeout: 5000 })
+  }
+  const chat = async (payload: Unsent): Promise<ChatResult> => {
+    const response = await request(payload)
+    return response.type === 'chat.done' ? response.result : { ok: false, error: response.type }
+  }
+  const of = <Type extends AdapterEvent['type']>(type: Type) =>
+    events.filter((event): event is Extract<AdapterEvent, { type: Type }> => event.type === type)
+  const ended = (count: number) =>
+    vi.waitFor(() => expect(of('session.ended')).toHaveLength(count), { timeout: 5000 })
+  await request({ type: 'project.open', path: root })
+  return {
+    root,
+    home,
+    request,
+    chat,
+    events,
+    of,
+    ended,
+    send: (prompt: string, fields: Partial<ChatSendRequest> = {}) =>
+      chat({ type: 'chat.send', chatId: 'chat-1', root, prompt, provider: adapter.provider, ...fields }),
+    control: (control: ChatControl) => chat({ type: 'chat.control', chatId: 'chat-1', control })
+  }
+}
+
+function files() {
+  const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-files-'))
+  const write = (name: string): string => {
+    writeFileSync(join(dir, name), 'x')
+    return join(dir, name)
+  }
+  return { dir, image: write('shot.png'), drawing: write('logo.svg'), notes: write('notes.md') }
+}
+
+describe('attachments', () => {
+  it('gives the agent the image, and the paths of other files and folders', async () => {
+    const { adapter, contexts } = agent()
+    const { send, events } = await open(adapter)
+    const { dir, image, drawing, notes } = files()
+    const sent = await send('Look **here**', {
+      context: 'Mentioned files:\n- app/page.tsx',
+      attachments: [
+        { kind: 'image', path: image },
+        { kind: 'image', path: drawing },
+        { kind: 'file', path: notes },
+        { kind: 'folder', path: dir }
+      ]
+    })
+    expect(sent).toEqual({ ok: true })
+    expect(contexts[0]?.attachments).toEqual([{ kind: 'image', path: image }])
+    expect(contexts[0]?.prompt).toBe(
+      [
+        'Look **here**',
+        'Mentioned files:\n- app/page.tsx',
+        `Attached file: ${drawing}\nAttached file: ${notes}\nAttached folder: ${dir}`
+      ].join('\n\n')
+    )
+    expect(events[0]).toMatchObject({ type: 'chat.agent', provider: 'fake', capabilities: { steer: true } })
+  })
+
+  it('names an image by its path for an agent that takes none', async () => {
+    const { adapter, contexts } = agent({ attachments: false })
+    const { send } = await open(adapter)
+    const { image } = files()
+    await send('Look', { attachments: [{ kind: 'image', path: image }] })
+    expect(contexts[0]).toMatchObject({ prompt: `Look\n\nAttached file: ${image}`, attachments: [] })
+  })
+
+  it('refuses a message whose file is gone, and starts nothing', async () => {
+    const { adapter, contexts } = agent()
+    const { send } = await open(adapter)
+    const { notes } = files()
+    rmSync(notes)
+    await expect(send('Look', { attachments: [{ kind: 'file', path: notes }] })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('notes.md is no longer there')
+    })
+    expect(contexts).toEqual([])
+  })
+})
+
+describe('steer', () => {
+  it('gives a message with its files to the running turn', async () => {
+    const { adapter, steer } = agent()
+    const { chat, send } = await open(adapter)
+    const { image, notes } = files()
+    await send('wait')
+    const attachments = [
+      { kind: 'image' as const, path: image },
+      { kind: 'file' as const, path: notes }
+    ]
+    await expect(chat({ type: 'chat.steer', chatId: 'chat-1', prompt: 'Also this', attachments })).resolves.toEqual({
+      ok: true
+    })
+    expect(steer).toHaveBeenCalledExactlyOnceWith(`Also this\n\nAttached file: ${notes}`, [{ kind: 'image', path: image }])
+  })
+
+  it('is refused without a running turn or without support', async () => {
+    const { adapter } = agent({ steer: false })
+    const { chat, send } = await open(adapter)
+    const steering = { type: 'chat.steer', chatId: 'chat-1', prompt: 'Also this' } as const
+    await expect(chat(steering)).resolves.toMatchObject({ ok: false, error: 'No turn is running.' })
+    await send('wait')
+    await expect(chat(steering)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('steering') })
+  })
+})
+
+describe('goals and compacting', () => {
+  it('changes the goal of a running turn', async () => {
+    const { adapter, setGoal } = agent()
+    const { send, control } = await open(adapter)
+    await send('wait', { goal: 'Ship it' })
+    await expect(control({ type: 'goal', objective: 'Ship it', paused: true })).resolves.toEqual({ ok: true })
+    expect(setGoal).toHaveBeenLastCalledWith('Ship it', true)
+    await expect(control({ type: 'compact' })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('needs a conversation, and says when the agent does not support it', async () => {
+    const { adapter } = agent()
+    const { send, control, ended } = await open(adapter)
+    await expect(control({ type: 'compact' })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('first') })
+    await send('Hello')
+    await ended(1)
+    await expect(control({ type: 'compact' })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('support') })
+    await expect(send('Again')).resolves.toEqual({ ok: true })
+  })
+
+  it('compacts, pauses, and clears with Codex between turns, and always ends', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-codex-'))
+    const codex = createCodexAdapter({
+      command: process.execPath,
+      args: [resolve(__dirname, 'adapters/fake-codex-app-server.mjs')],
+      env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: join(home, 'messages.jsonl') }
+    })
+    const { send, control, of, ended } = await open(codex)
+    await send('Hello')
+    await ended(1)
+    await expect(control({ type: 'compact' })).resolves.toEqual({ ok: true })
+    expect(of('compacted')).toHaveLength(1)
+    expect(of('session.ended').at(-1)).toMatchObject({ reason: 'completed' })
+    expect(of('session.ended')).toHaveLength(2)
+
+    await expect(control({ type: 'goal', objective: 'Ship it', paused: true })).resolves.toEqual({ ok: true })
+    await expect(control({ type: 'goal', objective: null })).resolves.toEqual({ ok: true })
+    expect(of('goal').map(({ objective, status }) => [objective, status])).toEqual([
+      ['Ship it', 'paused'],
+      [null, null]
+    ])
+    await expect(send('More')).resolves.toEqual({ ok: true })
+    await ended(3)
+  })
+})
+
+describe('skills and MCP servers that change', () => {
+  it('restarts the agent with them and says so once', async () => {
+    const { adapter, contexts } = agent()
+    const { home, send, of, ended } = await open(adapter)
+    await send('One')
+    await ended(1)
+    await send('Two')
+    await ended(2)
+    expect(of('warning')).toEqual([])
+    expect(contexts[1]?.reloaded).toBe(false)
+
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ numStartups: 4, mcpServers: { docs: { command: 'docs' } } }))
+    await send('Three')
+    await ended(3)
+    expect(contexts[2]?.reloaded).toBe(true)
+    expect(contexts[2]?.sessionId).toBe(contexts[0]?.sessionId)
+    expect(of('warning')[0]?.message).toContain('restarted')
+
+    // A counter in the same file is not a change of the setup.
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ numStartups: 5, mcpServers: { docs: { command: 'docs' } } }))
+    await send('Four')
+    await ended(4)
+    expect(contexts[3]?.reloaded).toBe(false)
+    expect(of('warning')).toHaveLength(1)
+  })
+
+  it('says when a change in the project waits for the next run', async () => {
+    const { adapter, contexts } = agent()
+    const { root, send, of, ended } = await open(adapter)
+    await send('One')
+    await ended(1)
+    appendFileSync(join(root, '.mcp.json'), '{"mcpServers":{}}')
+    await send('Two')
+    await ended(2)
+    expect(contexts[1]?.reloaded).toBe(false)
+    expect(of('warning')[0]?.message).toContain('own copy')
+  })
+})
+
+describe('the catalog', () => {
+  it('lists project files, folders, and skills, with the skills of the user last', async () => {
+    const { adapter } = agent()
+    const { root, home, request } = await open(adapter)
+    const skill = (base: string, dir: string, name: string, description: string): void => {
+      mkdirSync(join(base, dir, name), { recursive: true })
+      writeFileSync(join(base, dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\n`)
+    }
+    skill(root, '.carbon/skills', 'initialize', 'Write briefs.')
+    skill(root, '.carbon/skills', 'update', 'Update briefs.')
+    skill(home, '.claude/skills', 'update', 'Another update.')
+    skill(home, '.claude/skills', 'review', 'Review code.')
+    mkdirSync(join(root, 'node_modules/pkg'), { recursive: true })
+
+    const response = await request({ type: 'chat.catalog', root })
+    const catalog = response.type === 'chat.cataloged' ? response.catalog : null
+    expect(catalog?.files).toEqual(expect.arrayContaining(['app/', 'app/page.tsx', 'package.json']))
+    expect(catalog?.files.some((path) => path.startsWith('node_modules'))).toBe(false)
+    expect(catalog?.skills).toEqual([
+      { name: 'initialize', description: 'Write briefs.', path: '.carbon/skills/initialize/SKILL.md' },
+      { name: 'update', description: 'Update briefs.', path: '.carbon/skills/update/SKILL.md' },
+      { name: 'review', description: 'Review code.', path: join(home, '.claude/skills/review/SKILL.md') }
+    ])
+    await expect(request({ type: 'chat.catalog', root: '/etc' })).resolves.toMatchObject({
+      catalog: { files: [], skills: [] }
+    })
+  })
+})

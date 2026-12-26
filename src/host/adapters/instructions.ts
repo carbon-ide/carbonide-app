@@ -62,16 +62,23 @@ function collectRuleFiles(root: string, relativeDir: string, budget: number): In
   return files
 }
 
-/** Says when to use a skill and where it is. The agent reads the full text only when it needs it. */
-function loadSkillPointer(root: string, path: string): InstructionFile | null {
-  const loaded = readBoundedFile(root, join(root, path))
-  const header = loaded && /^---\r?\n([\s\S]*?)\r?\n---/.exec(loaded.text)?.[1]
+/** The name and description at the top of a skill file, or null when one is missing. */
+export function skillHeader(text: string): { name: string; description: string } | null {
+  const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1]
   const name = header && /^name:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
   const description = header && /^description:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
-  if (!name || !description) {
-    return null
-  }
-  return { path, text: `Skill "${name}": ${description}\nRead ${path} before you use this skill.` }
+  return name && description ? { name, description } : null
+}
+
+/** Says when to use a skill and where it is. The agent reads the full text only when it needs it. */
+function loadSkillPointer(root: string, path: string): InstructionFile | null {
+  const header = skillHeader(readBoundedFile(root, join(root, path))?.text ?? '')
+  return (
+    header && {
+      path,
+      text: `Skill "${header.name}": ${header.description}\nRead ${path} before you use this skill.`
+    }
+  )
 }
 
 export function isSkillPointer(file: InstructionFile): boolean {

@@ -1,13 +1,24 @@
 import { randomUUID } from 'node:crypto'
 import { VENDOR_PROVIDERS, type AdapterEvent, type AdapterProvider, type PermissionMode } from '../shared/adapters'
-import type { ChatAnswerRequest, ChatEvent, ChatResult, ChatSendRequest } from '../shared/chat'
+import type {
+  ChatAnswerRequest,
+  ChatControlRequest,
+  ChatEvent,
+  ChatResult,
+  ChatSendRequest,
+  ChatSteerRequest
+} from '../shared/chat'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
+import { folderSetup, userSetup } from './agent-setup'
+import { prepareMessage, type PreparedMessage } from './chat-message'
 import { canonicalRoot } from './project-teardown'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
   send: (request: ChatSendRequest) => Promise<ChatResult>
+  steer: (request: ChatSteerRequest) => Promise<ChatResult>
+  control: (request: ChatControlRequest) => Promise<ChatResult>
   stop: (chatId: string) => ChatResult
   answer: (request: ChatAnswerRequest) => ChatResult
   /** Handles an event of a chat's session. Returns false when no chat owns that session. */
@@ -25,17 +36,23 @@ export type ChatHostOptions = {
   inProjectQueue: <T>(work: () => T) => Promise<T>
   publish: (event: ChatEvent) => void
   publishRuns: () => void
+  /** The home folder with the user's own skills and MCP servers. */
+  home?: string
 }
 
-type Agent = { provider: AdapterProvider; permissionMode: PermissionMode }
+type Agent = { provider: AdapterProvider; permissionMode: PermissionMode; takesImages: boolean }
+
+/** What the skills, plugins, and MCP servers looked like when the last turn started. */
+type Setup = { agent: string; project: string }
 
 type Chat = {
   id: string
   root: string
   canonicalRoot: string
   agent: Agent | null
+  model?: string
   /** `answered` is false until the agent started or did something. Before that a vendor may have nothing to resume. */
-  session: { id: string; runId: string; answered: boolean } | null
+  session: { id: string; runId: string; answered: boolean; setup: Setup } | null
   turn: Turn | null
   released: boolean
 }
@@ -48,6 +65,8 @@ type Turn = {
   cancelled: boolean
   /** The agent sent an event of this turn, so the turn began even if its start reports a failure. */
   answered: boolean
+  /** The session reported its start, so it also reports its end. */
+  began: boolean
 }
 
 type Started = { sessionId: string; runId: string; resuming: boolean; starting: ReturnType<SessionHost['start']> }
@@ -78,13 +97,18 @@ const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
 const NEW_SESSION =
   'The edits of the earlier turns were accepted or discarded, so the agent starts again without the earlier messages.'
+const RELOADED = 'Skills, plugins, or MCP servers changed, so the agent was restarted with them. It keeps the conversation.'
+const PROJECT_SETUP_CHANGED =
+  "The project's skills, plugins, or MCP servers changed. The agent works in its own copy of the project, so it gets them after you accept or discard its edits, or in a new chat."
+const NO_TURN = 'No turn is running.'
+const TURN_RUNNING = 'Wait for the current turn to finish, or stop it first.'
 
 function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
 }
 
 export function createChatHost(options: ChatHostOptions): ChatHost {
-  const { sessions, agentRuns, project, inProjectQueue, publish, publishRuns } = options
+  const { sessions, agentRuns, project, inProjectQueue, publish, publishRuns, home } = options
   const chats = new Map<string, Chat>()
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
@@ -134,7 +158,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       const permissionMode = DEFAULT_MODES.find((mode) => capabilities.permissionModes.includes(mode))
       if (available && permissionMode) {
-        return { ok: true, agent: { provider, permissionMode } }
+        publish({ chatId: turn.chat.id, event: { type: 'chat.agent', provider, label, capabilities } })
+        return { ok: true, agent: { provider, permissionMode, takesImages: capabilities.attachments } }
       }
       problems.push(available ? `${label} allows no permission mode that chat can use.` : `${label} is not available.`)
     }
@@ -163,7 +188,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /** Runs in the project queue. The session is registered before this returns, so leaving the project stops it. */
-  function startTurn(prompt: string, agent: Agent, turn: Turn): ({ ok: true } & Started) | { ok: false; error: string } {
+  function startTurn(
+    message: PreparedMessage & Pick<ChatSendRequest, 'model' | 'goal'>,
+    agent: Agent,
+    turn: Turn
+  ): ({ ok: true } & Started) | { ok: false; error: string } {
     const { chat } = turn
     if (turn.cancelled) {
       return failed(STOPPED)
@@ -186,13 +215,23 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     turn.sessionId = sessionId
     turn.runId = run.id
     turns.set(sessionId, turn)
-    chat.session = { id: sessionId, runId: run.id, answered: resuming }
+    const warn = (text: string): void =>
+      publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: text } })
+    const setup: Setup = { agent: `${folderSetup(run.cwd)} ${userSetup(home)}`, project: folderSetup(chat.root) }
+    const reloaded = resuming && previous.setup.agent !== setup.agent
+    chat.session = { id: sessionId, runId: run.id, answered: resuming, setup }
     if (previous?.answered && !run.reused) {
-      publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: NEW_SESSION } })
+      warn(NEW_SESSION)
+    } else if (reloaded) {
+      warn(RELOADED)
+    } else if (resuming && previous.setup.project !== setup.project) {
+      warn(PROJECT_SETUP_CHANGED)
     }
+    const { provider, permissionMode } = agent
+    // Every turn starts the vendor's own process, so a resumed turn already loads what changed.
     const starting = resuming
-      ? sessions.resume({ sessionId, prompt })
-      : sessions.start({ ...agent, cwd: run.cwd, prompt }, sessionId)
+      ? sessions.resume({ ...message, sessionId, reloaded })
+      : sessions.start({ ...message, provider, permissionMode, cwd: run.cwd }, sessionId)
     return { ok: true, sessionId, runId: run.id, resuming, starting }
   }
 
@@ -219,7 +258,18 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       chat.agent = chosen.agent
     }
     const agent = chat.agent
-    const started = await inProjectQueue(() => startTurn(request.prompt, agent, turn))
+    const prepared = prepareMessage(request, agent.takesImages)
+    if (!prepared.ok) {
+      return prepared
+    }
+    const { prompt, attachments } = prepared
+    const { goal } = request
+    // A later turn can start a new session, which has to use the model that was chosen before.
+    chat.model = request.model ?? chat.model
+    const { model } = chat
+    const started = await inProjectQueue(() =>
+      startTurn({ prompt, attachments, model, goal }, agent, turn)
+    )
     if (!started.ok) {
       return started
     }
@@ -243,17 +293,74 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return reported ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
   }
 
+  function newTurn(chat: Chat, sessionId: string | null = null): Turn {
+    const turn: Turn = { chat, sessionId, runId: null, cancelled: false, answered: false, began: false }
+    chat.turn = turn
+    return turn
+  }
+
+  /** Holds the chat while the vendor works without a prompt, so no message starts next to it and Stop can end it. */
+  async function controlIdle(chat: Chat, sessionId: string, control: ChatControlRequest['control']): Promise<ChatResult> {
+    const turn = newTurn(chat, sessionId)
+    turns.set(sessionId, turn)
+    let result: ChatResult
+    try {
+      result = await sessions.control(sessionId, control)
+    } catch (error) {
+      result = failed(error instanceof Error ? error.message : 'The session could not be changed.')
+    }
+    if (turns.get(sessionId) !== turn) {
+      // The session ended with an event, which already told the user how it went.
+      return { ok: true }
+    }
+    if (result.ok && turn.began) {
+      return result
+    }
+    turns.delete(sessionId)
+    if (chat.turn === turn) {
+      chat.turn = null
+    }
+    if (control.type !== 'compact' || (!result.ok && !turn.cancelled)) {
+      return result
+    }
+    if (!chat.released) {
+      // Some vendors compact without a session of their own, so nothing else reports the end.
+      const reason = turn.cancelled ? 'cancelled' : 'completed'
+      publish({ chatId: chat.id, event: { type: 'session.ended', sessionId, reason } })
+    }
+    return { ok: true }
+  }
+
   return {
+    steer: async (request) => {
+      const chat = chats.get(request.chatId)
+      const sessionId = chat?.turn?.sessionId
+      if (!chat?.agent || !sessionId) {
+        return failed(NO_TURN)
+      }
+      const prepared = prepareMessage(request, chat.agent.takesImages)
+      return prepared.ok ? sessions.steer(sessionId, prepared.prompt, prepared.attachments) : prepared
+    },
+    control: async ({ chatId, control }) => {
+      const chat = chats.get(chatId)
+      if (chat?.turn) {
+        return control.type === 'goal' && chat.turn.sessionId
+          ? sessions.control(chat.turn.sessionId, control)
+          : failed(TURN_RUNNING)
+      }
+      return chat?.session?.answered
+        ? controlIdle(chat, chat.session.id, control)
+        : failed('Send a message first. The agent has no conversation yet.')
+    },
     send: async (request) => {
       const chat = chatFor(request)
       if (!chat) {
         return failed(OTHER_PROJECT)
       }
       if (chat.turn) {
-        return failed('Wait for the current turn to finish, or stop it first.')
+        return failed(TURN_RUNNING)
       }
-      const turn: Turn = { chat, sessionId: null, runId: null, cancelled: false, answered: false }
-      chat.turn = turn
+      const turn = newTurn(chat)
       let result: ChatResult
       try {
         result = await runTurn(request, turn)
@@ -268,7 +375,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     stop: (chatId) => {
       const turn = chats.get(chatId)?.turn
       if (!turn) {
-        return failed('No turn is running.')
+        return failed(NO_TURN)
       }
       turn.cancelled = true
       if (turn.sessionId) {
@@ -279,7 +386,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     answer: (request) => {
       const sessionId = chats.get(request.chatId)?.turn?.sessionId
       if (!sessionId) {
-        return failed('No turn is running.')
+        return failed(NO_TURN)
       }
       return 'decision' in request
         ? sessions.answerPermission(sessionId, request.requestId, request.decision)
@@ -291,6 +398,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return false
       }
       const { chat } = turn
+      turn.began ||= event.type === 'session.started'
       if (!SILENT_EVENTS.has(event.type)) {
         turn.answered = true
         if (chat.session?.id === event.sessionId) {

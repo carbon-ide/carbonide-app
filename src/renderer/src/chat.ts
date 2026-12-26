@@ -86,7 +86,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       }
       if (event.type === 'chat.released') {
         setReleased((count) => count + 1)
-      } else {
+      } else if (event.type !== 'chat.agent') {
         setState((current) => applyChatEvent(current, event))
       }
     })

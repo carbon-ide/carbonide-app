@@ -24,6 +24,8 @@ export type AdapterSessionContext = {
   attachments?: AdapterAttachment[]
   plan?: boolean
   goal?: string
+  /** Set on a resumed turn after skills, plugins, or MCP servers changed. */
+  reloaded?: boolean
   mcpServers?: AdapterMcpServers
   trustProject?: boolean
   /** Aborts when the session is cancelled, including while it is still starting. */
@@ -46,7 +48,7 @@ export type AdapterSessionHandle = {
   answerPermission: (requestId: string, decision: PermissionDecision) => void
   answerQuestion: (requestId: string, answer: string) => void
   steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
-  setGoal?: (objective: string | null) => Promise<void>
+  setGoal?: (objective: string | null, paused?: boolean) => Promise<void>
   cancel: () => void
 }
 

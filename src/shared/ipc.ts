@@ -32,11 +32,38 @@ import {
   isPermissionMode
 } from './adapters'
 
-import type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
-import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
+import type {
+  ChatAnswerRequest,
+  ChatApi,
+  ChatCatalog,
+  ChatControlRequest,
+  ChatEvent,
+  ChatResult,
+  ChatSendRequest,
+  ChatSteerRequest,
+  FilesApi
+} from './chat'
+import {
+  isChatAnswerRequest,
+  isChatControlRequest,
+  isChatEvent,
+  isChatId,
+  isChatSendRequest,
+  isChatSteerRequest
+} from './chat'
 
-export type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest }
-export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest }
+export type {
+  ChatAnswerRequest,
+  ChatApi,
+  ChatCatalog,
+  ChatControlRequest,
+  ChatEvent,
+  ChatResult,
+  ChatSendRequest,
+  ChatSteerRequest,
+  FilesApi
+}
+export { isChatAnswerRequest, isChatControlRequest, isChatEvent, isChatId, isChatSendRequest, isChatSteerRequest }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
@@ -81,9 +108,17 @@ export const IPC_CHANNELS = {
   agentRunDiscard: 'carbonide:agent-run:discard',
   agentRunUpdated: 'carbonide:agent-run:updated',
   chatSend: 'carbonide:chat:send',
+  chatSteer: 'carbonide:chat:steer',
+  chatControl: 'carbonide:chat:control',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
-  chatEvent: 'carbonide:chat:event'
+  chatCatalog: 'carbonide:chat:catalog',
+  chatAgents: 'carbonide:chat:agents',
+  chatEvent: 'carbonide:chat:event',
+  filesDescribe: 'carbonide:files:describe',
+  filesSave: 'carbonide:files:save',
+  filesPick: 'carbonide:files:pick',
+  filesPreview: 'carbonide:files:preview'
 } as const
 
 export type ThemeName = 'graphite' | 'docs'
@@ -126,8 +161,17 @@ export type WindowBounds = {
   height: number
 }
 
+export type ChatSettings = {
+  /** Styles Markdown while it is typed. The agent gets the typed text either way. */
+  liveMarkdown: boolean
+  /** What Send does while a turn runs. */
+  followUp: 'queue' | 'steer'
+  sendKey: 'enter' | 'mod-enter'
+}
+
 export type CarbonideSettings = {
   theme: ThemeName
+  chat: ChatSettings
   lastProjectPath: string | null
   recentProjects: string[]
   windowBounds: WindowBounds | null
@@ -135,6 +179,7 @@ export type CarbonideSettings = {
 
 export type SettingsPatch = {
   theme?: ThemeName
+  chat?: Partial<ChatSettings>
 }
 
 export type CarbonideApi = {
@@ -176,6 +221,7 @@ export type CarbonideApi = {
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
   chat: ChatApi
+  files: FilesApi
   app: {
     about: () => Promise<void>
   }
@@ -202,6 +248,9 @@ export type HostRequest =
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
+  | ({ id: string; type: 'chat.steer' } & ChatSteerRequest)
+  | ({ id: string; type: 'chat.control' } & ChatControlRequest)
+  | { id: string; type: 'chat.catalog'; root: string }
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | { id: string; type: 'adapter.list' }
@@ -242,6 +291,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatResult }
+  | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -262,8 +312,11 @@ export type HostEvent =
   /** An event of a session that no chat owns. */
   | { type: 'adapter.event'; payload: AdapterEvent }
 
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' }
+
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
+  chat: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
   windowBounds: null
@@ -327,6 +380,9 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
   const request = value as HostRequest
   return (
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
+    (request.type === 'chat.steer' && isChatSteerRequest(request)) ||
+    (request.type === 'chat.control' && isChatControlRequest(request)) ||
+    (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
     (request.type === 'chat.stop' && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request))
   )
@@ -414,6 +470,16 @@ export function rememberRecentProject(recents: string[], path: string): string[]
   return next.slice(0, MAX_RECENT_PROJECTS)
 }
 
+/** Keeps only valid values, so neither a patch nor an edited file can store anything else. */
+export function parseChatSettings(value: unknown): Partial<ChatSettings> {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<ChatSettings>
+  return {
+    ...(typeof raw.liveMarkdown === 'boolean' ? { liveMarkdown: raw.liveMarkdown } : {}),
+    ...(raw.followUp === 'queue' || raw.followUp === 'steer' ? { followUp: raw.followUp } : {}),
+    ...(raw.sendKey === 'enter' || raw.sendKey === 'mod-enter' ? { sendKey: raw.sendKey } : {})
+  }
+}
+
 export function parseSettings(value: unknown): CarbonideSettings {
   if (!value || typeof value !== 'object') {
     return { ...DEFAULT_SETTINGS, recentProjects: [] }
@@ -438,6 +504,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
 
   return {
     theme: isThemeName(raw.theme) ? raw.theme : 'graphite',
+    chat: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.chat) },
     lastProjectPath:
       typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0
         ? raw.lastProjectPath

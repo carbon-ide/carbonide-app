@@ -1,0 +1,97 @@
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { FilePreview } from '../shared/chat'
+import { readPreview } from './preview'
+
+/** An archive with empty files. Only its table of contents matters here. */
+function zip(names: string[]): Buffer {
+  const directory = Buffer.concat(
+    names.map((name) => {
+      const header = Buffer.alloc(46)
+      header.writeUInt32LE(0x02014b50, 0)
+      header.writeUInt32LE(7, 24)
+      header.writeUInt16LE(Buffer.byteLength(name), 28)
+      return Buffer.concat([header, Buffer.from(name)])
+    })
+  )
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(names.length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  return Buffer.concat([directory, end])
+}
+
+function setup() {
+  const project = mkdtempSync(join(tmpdir(), 'carbonide-preview-'))
+  const run = mkdtempSync(join(tmpdir(), 'carbonide-preview-run-'))
+  const preview = async (path: string): Promise<FilePreview> => {
+    const result = await readPreview({ path, bases: [run, project] })
+    if (!result.ok) {
+      throw new Error(result.error)
+    }
+    return result.preview
+  }
+  return { project, run, preview }
+}
+
+describe('readPreview', () => {
+  it.each([
+    ['shot.png', 'image'],
+    ['clip.webm', 'video'],
+    ['paper.pdf', 'pdf'],
+    ['notes.md', 'markdown'],
+    ['page.html', 'html'],
+    ['table.csv', 'csv'],
+    ['main.ts', 'text']
+  ])('reads %s as %s', async (name, kind) => {
+    const { project, preview } = setup()
+    writeFileSync(join(project, name), 'content')
+    const shown = await preview(name)
+    expect(shown).toMatchObject({ kind, name, outside: false })
+    const text = 'data' in shown ? Buffer.from(shown.data).toString() : 'text' in shown ? shown.text : ''
+    expect(text).toBe('content')
+  })
+
+  it('lists the files of a ZIP and says when it cannot', async () => {
+    const { project, preview } = setup()
+    writeFileSync(join(project, 'all.zip'), zip(['a.ts', 'lib/b.ts']))
+    writeFileSync(join(project, 'broken.zip'), 'no archive, but long enough to look for its end')
+    await expect(preview('all.zip')).resolves.toMatchObject({
+      kind: 'zip',
+      truncated: false,
+      entries: [
+        { name: 'a.ts', size: 7 },
+        { name: 'lib/b.ts', size: 7 }
+      ]
+    })
+    await expect(preview('broken.zip')).resolves.toMatchObject({ kind: 'unsupported' })
+  })
+
+  it('takes the file of the run before the same file of the project', async () => {
+    const { project, run, preview } = setup()
+    writeFileSync(join(project, 'a.md'), 'before')
+    writeFileSync(join(run, 'a.md'), 'after')
+    await expect(preview('a.md')).resolves.toMatchObject({ text: 'after' })
+  })
+
+  it('marks a file outside the project, also behind a link', async () => {
+    const { project, preview } = setup()
+    const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'notes.md')
+    writeFileSync(outside, 'text')
+    symlinkSync(outside, join(project, 'link.md'))
+    await expect(preview(outside)).resolves.toMatchObject({ outside: true, text: 'text' })
+    await expect(preview('link.md')).resolves.toMatchObject({ outside: true })
+  })
+
+  it('shows no folder, missing file, network path, or unknown binary file', async () => {
+    const { project, preview } = setup()
+    mkdirSync(join(project, 'src'))
+    writeFileSync(join(project, 'data.bin'), Buffer.from([1, 0, 2]))
+    await expect(preview('src')).rejects.toThrow('could not be opened')
+    await expect(preview('gone.md')).rejects.toThrow('could not be opened')
+    await expect(preview('//server/share/data.bin')).rejects.toThrow('could not be opened')
+    await expect(preview('data.bin')).resolves.toMatchObject({ kind: 'unsupported' })
+  })
+})

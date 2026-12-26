@@ -95,6 +95,7 @@ type SessionRecord = {
 type Turn = Pick<AdapterTurnOptions, 'attachments' | 'plan' | 'goal'> & {
   prompt: string
   compact?: boolean
+  reloaded?: boolean
 }
 
 type LiveSession = SessionRecord & {
@@ -411,6 +412,7 @@ export function createSessionHost(
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
+      reloaded: turn.reloaded,
       mcpServers: record.mcpServers,
       trustProject: record.trustProject,
       signal: live.controller.signal,
@@ -487,7 +489,7 @@ export function createSessionHost(
         return { ok: false, error: 'Wait for the current turn to finish first.' }
       }
       try {
-        await running.handle.setGoal(control.objective)
+        await running.handle.setGoal(control.objective, control.paused)
         return { ok: true }
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The goal could not be changed.') }

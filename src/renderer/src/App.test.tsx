@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App'
+import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { Galleries, shouldShowGalleries } from './Galleries'
 
 function stubApi(): void {
@@ -47,12 +48,8 @@ function stubApi(): void {
       discard: vi.fn(),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
-    chat: {
-      send: vi.fn(),
-      stop: vi.fn(),
-      answer: vi.fn(),
-      onEvent: vi.fn().mockReturnValue(() => undefined)
-    },
+    chat: stubChatApi().api,
+    files: stubFilesApi(),
     app: {
       about: vi.fn()
     }

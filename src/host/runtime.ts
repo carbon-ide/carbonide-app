@@ -34,6 +34,7 @@ import {
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
+import { readChatCatalog } from './chat-catalog'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
@@ -66,6 +67,8 @@ export type HostRuntimeOptions = {
   gitPollMs?: number
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
+  /** The home folder with the user's own skills and MCP servers. */
+  home?: string
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -165,7 +168,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     publish: (payload) => {
       send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
     },
-    publishRuns
+    publishRuns,
+    home: options.home
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {
@@ -523,8 +527,24 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'chat.send') {
-      const { chatId, root, prompt, provider } = request
-      send({ id: request.id, type: 'chat.done', result: await chat.send({ chatId, root, prompt, provider }) })
+      send({ id: request.id, type: 'chat.done', result: await chat.send(request) })
+      return
+    }
+
+    if (request.type === 'chat.steer') {
+      send({ id: request.id, type: 'chat.done', result: await chat.steer(request) })
+      return
+    }
+
+    if (request.type === 'chat.control') {
+      send({ id: request.id, type: 'chat.done', result: await chat.control(request) })
+      return
+    }
+
+    if (request.type === 'chat.catalog') {
+      const catalog =
+        request.root === currentRoot ? await readChatCatalog(currentRoot, options.home) : { files: [], skills: [] }
+      send({ id: request.id, type: 'chat.cataloged', catalog })
       return
     }
 

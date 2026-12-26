@@ -1,9 +1,10 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { AdapterEvent } from '../../shared/adapters'
-import type { ChatApi, ChatEvent, ChatResult } from '../../shared/chat'
+import type { ChatApi, ChatResult } from '../../shared/chat'
 import { useChat } from './chat'
+import { stubChatApi } from './chat.fixtures'
 import { ChatInput, ChatTranscript } from './ChatRail'
 
 type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
@@ -19,16 +20,7 @@ function Rail({ api, root }: { api: ChatApi; root: string | null }) {
 }
 
 function setup(root: string | null = '/tmp/one') {
-  const listeners = new Set<(event: ChatEvent) => void>()
-  const api = {
-    send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
-    stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
-    answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
-    onEvent: (listener: (event: ChatEvent) => void) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    }
-  }
+  const { api, listeners } = stubChatApi()
   const view = render(<Rail api={api} root={root} />)
   const user = userEvent.setup()
   return {

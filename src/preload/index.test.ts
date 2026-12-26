@@ -10,7 +10,8 @@ vi.mock('electron', () => ({
     invoke: vi.fn(),
     on: vi.fn(),
     removeListener: vi.fn()
-  }
+  },
+  webUtils: { getPathForFile: vi.fn(() => '/tmp/shot.png') }
 }))
 
 describe('exposeCarbonideApi', () => {

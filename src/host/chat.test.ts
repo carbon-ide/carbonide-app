@@ -90,6 +90,7 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
     adapters,
+    home: mkdtempSync(join(tmpdir(), 'carbonide-chat-home-')),
     ...options
   })
   hosts.push(host)

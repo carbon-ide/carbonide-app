@@ -3,21 +3,28 @@ import { isAbsolute } from 'node:path'
 import {
   IPC_CHANNELS,
   isChatAnswerRequest,
+  isChatControlRequest,
   isChatId,
   isChatSendRequest,
+  isChatSteerRequest,
   isLayoutPositions,
   isThemeName,
+  parseChatSettings,
   type CarbonideSettings,
+  type ChatCatalog,
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
+import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
 import { APP_NAME } from '../shared/shell'
+import { describeFiles, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { readPreview } from './preview'
 
 export type IpcContext = {
   userDataDir: string
@@ -160,6 +167,9 @@ export function registerIpc(context: IpcContext): void {
     if (patch && typeof patch === 'object' && isThemeName((patch as SettingsPatch).theme)) {
       nextPatch.theme = (patch as SettingsPatch).theme
     }
+    if (patch && typeof patch === 'object') {
+      nextPatch.chat = parseChatSettings((patch as SettingsPatch).chat)
+    }
     return updateSettings(context.userDataDir, nextPatch)
   })
 
@@ -249,6 +259,53 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  ipcMain.handle(IPC_CHANNELS.chatSteer, (_event, request: unknown) =>
+    isChatSteerRequest(request)
+      ? chatRequest(() => context.host.steerChat(request))
+      : ({ ok: false, error: 'Write a message first.' } satisfies ChatResult)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatControl, (_event, request: unknown) =>
+    isChatControlRequest(request)
+      ? chatRequest(() => context.host.controlChat(request))
+      : ({ ok: false, error: 'That action is not valid.' } satisfies ChatResult)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> => {
+    const empty: ChatCatalog = { files: [], skills: [] }
+    return typeof root === 'string' && root ? context.host.getChatCatalog(root).catch(() => empty) : empty
+  })
+
+  ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents().catch(() => []))
+
+  ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
+    const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
+    return describeFiles(valid)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
+    if (typeof name !== 'string' || !(data instanceof Uint8Array)) {
+      return { files: [], errors: ['That file could not be attached.'] }
+    }
+    return saveAttachment(context.userDataDir, name, data)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesPick, async (_event, what: unknown): Promise<FilesResult> => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions =
+      what === 'folder'
+        ? { title: 'Attach a folder', properties: ['openDirectory'] }
+        : { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    return describeFiles(result.canceled ? [] : result.filePaths)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {
+    return isPreviewRequest(request) ? readPreview(request) : { ok: false, error: 'That file could not be opened.' }
+  })
+
+  void removeOldAttachments(context.userDataDir)
 
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()
