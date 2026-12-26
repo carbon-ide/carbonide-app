@@ -1557,7 +1557,7 @@ describe('ProductWindow', () => {
       publish([])
       expect(screen.getByText(error)).toBeInTheDocument()
 
-      await userEvent.click(screen.getByRole('button', { name: 'Dismiss error' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Hide error' }))
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
@@ -1649,7 +1649,7 @@ describe('ProductWindow', () => {
       expect(within(review()).getByText(error)).toBeInTheDocument()
       expect(screen.getAllByText(error)).toHaveLength(1)
       expect(screen.queryByText(name)).not.toBeInTheDocument()
-      await userEvent.click(within(review()).getByRole('button', { name: 'Dismiss error' }))
+      await userEvent.click(within(review()).getByRole('button', { name: 'Hide error' }))
       expect(screen.queryByText(error)).not.toBeInTheDocument()
       expect(review()).toBeInTheDocument()
     })
@@ -1670,6 +1670,8 @@ describe('ProductWindow', () => {
       await act(async () => finish?.({ ok: false, error }))
       publish([left])
       expect(within(review).getByText(error)).toBeInTheDocument()
+      // Only the action on the run reads Dismiss.
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Hide error', 'Dismiss'])
 
       // The host removes the copy when it starts again. The run stays listed for its backups.
       publish([{ ...left, copyLeft: false }])

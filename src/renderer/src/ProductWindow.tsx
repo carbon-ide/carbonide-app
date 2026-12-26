@@ -70,14 +70,14 @@ function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | und
   return a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
 }
 
-function RunErrorText({ text, onDismiss }: { text: string; onDismiss: () => void }): ReactElement {
+function RunErrorText({ text, onHide }: { text: string; onHide: () => void }): ReactElement {
   return (
     <>
       <p className="product-shell__error">{text}</p>
       <div className="product-shell__run-actions">
-        {/* The review of a finished run has its own Dismiss, so the label tells them apart. */}
-        <Button kind="secondary" size="small" aria-label="Dismiss error" onClick={onDismiss}>
-          Dismiss
+        {/* Dismiss is the action that removes an accepted run, so this button must not read the same. */}
+        <Button kind="secondary" size="small" onClick={onHide}>
+          Hide error
         </Button>
       </div>
     </>
@@ -374,7 +374,7 @@ export function ProductWindow(): ReactElement {
     const stopRuns = api.agentRun.onUpdated((list) => {
       listedRuns.current = list.runs
       setAgentRuns(list.runs)
-      // An error can say what the next click deletes, so it stays until Dismiss, an action on the same run, or a
+      // An error can say what the next click deletes, so it stays until Hide error, an action on the same run, or a
       // change of that run since the error arrived, for example when the host finished it after a restart.
       setRunErrors((current) =>
         Object.fromEntries(
@@ -693,7 +693,7 @@ export function ProductWindow(): ReactElement {
                         ))}
                       </ul>
                     ) : null}
-                    {runError ? <RunErrorText text={runError} onDismiss={() => clearRunError(run.id)} /> : null}
+                    {runError ? <RunErrorText text={runError} onHide={() => clearRunError(run.id)} /> : null}
                     {copyQuestion ? (
                       <p className="product-shell__error" role="alert">
                         {copyQuestion}
@@ -738,7 +738,7 @@ export function ProductWindow(): ReactElement {
                   <p className="product-shell__run-project">
                     Agent run {run.id} in {run.projectRoot}
                   </p>
-                  <RunErrorText text={text} onDismiss={() => clearRunError(run.id)} />
+                  <RunErrorText text={text} onHide={() => clearRunError(run.id)} />
                 </div>
               ))}
           </div>
