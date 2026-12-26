@@ -102,6 +102,8 @@ type Chat = {
   history: HistoryMessage[]
   /** A private folder outside the project, once a session needed the whole history. */
   historyDir: string | null
+  /** The subagents that events have named. One can go on in a later turn. */
+  subagents: Set<string>
   turn: Turn | null
   released: boolean
 }
@@ -327,6 +329,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       session: null,
       history: [],
       historyDir: null,
+      subagents: new Set(),
       turn: null,
       released: false
     }
@@ -780,10 +783,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (event.type === 'tool' && event.subagentId && event.callId) {
         turn.subagentCalls.add(event.callId)
       }
+      const subagentId = 'subagentId' in event ? event.subagentId : undefined
       const fromSubagent =
         event.type === 'tool.output' || event.type === 'tool.ended'
           ? turn.subagentCalls.has(event.callId)
-          : event.type !== 'subagent' && 'subagentId' in event && Boolean(event.subagentId)
+          : event.type === 'subagent'
+            ? // Only a new subagent takes a place of its own in the conversation.
+              chat.subagents.has(event.subagentId)
+            : Boolean(subagentId)
+      if (subagentId) {
+        chat.subagents.add(subagentId)
+      }
       if (fromSubagent) {
         // The work of a subagent is not part of the conversation, and the agent can be writing next to it.
       } else if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {

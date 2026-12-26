@@ -1385,6 +1385,9 @@ describe('switching the model of a thread', () => {
     const claude = vendor('claude', 'ready', (context) => {
       const { sessionId } = context
       const call = { sessionId, callId: 'c' }
+      const subagent = { type: 'subagent' as const, sessionId, subagentId: 'a', description: null }
+      say(context, 'Before.')
+      context.emit({ ...subagent, status: 'running' })
       context.emit({ type: 'tool', ...call, name: 'Run', target: 'ls', subagentId: 'a' })
       say(context, 'I ')
       context.emit({ type: 'text', sessionId, text: 'Subagent notes.', subagentId: 'a' })
@@ -1392,7 +1395,9 @@ describe('switching the model of a thread', () => {
       context.emit({ type: 'tool.output', ...call, text: 'a.ts' })
       say(context, 'aro')
       context.emit({ type: 'tool.ended', ...call, status: 'completed' })
-      say(context, 'und.')
+      say(context, 'und')
+      context.emit({ ...subagent, status: 'completed' })
+      say(context, '.')
     })
     const codex = reporting('codex', 1000)
     const { send, waitFor, events } = await openChat([claude, codex])
@@ -1402,6 +1407,8 @@ describe('switching the model of a thread', () => {
     await send('Go on', { provider: 'codex' })
     await waitFor('session.ended', 1)
     expect(codex.turns[0]?.context.prompt).toContain('I look around.')
+    // A new subagent still ends the message before it.
+    expect(codex.turns[0]?.context.prompt).not.toContain('Before.I')
     expect(codex.turns[0]?.context.prompt).not.toContain('Subagent notes.')
   })
 
