@@ -2105,6 +2105,26 @@ describe('a delegated child thread', () => {
     })
     expect(agent.turns[0]?.context.mcpServers).toBeUndefined()
   })
+
+  it('can start from a session that began before its agent could delegate', async () => {
+    let mcpServers = false
+    const agent = scripted((context) => say(context, 'Hi'))
+    agent.capabilities = () => ({ ...FAKE_CAPABILITIES, mcpServers })
+    const { send, waitFor } = await openChat([agent])
+    await send('First', { delegates: true })
+    await waitFor('session.ended')
+    mcpServers = true
+    await send('Second', { delegates: true })
+    await waitFor('session.ended', 1)
+    // A turn that brings no servers keeps those of the session.
+    await send('Third')
+    await waitFor('session.ended', 2)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume', 'resume'])
+    const [first, second, third] = agent.turns.map(({ context }) => context.mcpServers)
+    expect(first).toBeUndefined()
+    expect(second).toHaveProperty('carbonide')
+    expect(third).toEqual(second)
+  })
 })
 
 describe('the model options', () => {

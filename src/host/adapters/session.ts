@@ -53,9 +53,12 @@ export type SessionHost = {
     request: AdapterStartRequest,
     sessionId?: string
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  /** Without a `model` the session keeps the one it has. Null goes back to the vendor's default. */
+  /**
+   * Without a `model` the session keeps the one it has. Null goes back to the vendor's default. Without `mcpServers` it
+   * keeps its servers.
+   */
   resume: (
-    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null }
+    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null; mcpServers?: AdapterMcpServers }
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
@@ -613,7 +616,7 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const { model: requested, ...turn } = request
+      const { model: requested, mcpServers = record.mcpServers, ...turn } = request
       const { replaceModel } = request
       const model = requested === null ? undefined : (requested ?? (replaceModel ? undefined : record.model))
       // A new model may not take the effort and tier that were chosen for the earlier one.
@@ -621,7 +624,7 @@ export function createSessionHost(
       const effort = request.effort ?? (keep ? record.effort : undefined)
       const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
       const permissionMode = request.permissionMode ?? record.permissionMode
-      return begin({ ...record, model, effort, serviceTier, permissionMode }, turn, request.sessionId)
+      return begin({ ...record, model, effort, serviceTier, permissionMode, mcpServers }, turn, request.sessionId)
     },
     control: runControl,
     compact,

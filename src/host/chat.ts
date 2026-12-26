@@ -537,7 +537,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       note(`${PROVIDER_LABELS[provider]} cannot start child threads here, so it cannot delegate to the model you named.`)
     }
     const starting = resuming
-      ? sessions.resume({ sessionId, prompt: text, permissionMode, ...options, replaceModel: true })
+      ? // The agent can support the delegate tool only since the session started, for example after an update.
+        sessions.resume({ sessionId, prompt: text, permissionMode, ...options, mcpServers, replaceModel: true })
       : sessions.start({ provider, permissionMode, ...options, mcpServers, cwd: run.cwd, prompt: text }, sessionId)
     return {
       ok: true,
