@@ -480,11 +480,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     }
     const { undelivered } = thread
-    /** What did not fit before and goes with this message. */
-    const rest = thread.leftOut?.send ? thread.leftOut.items : []
     const linkedThreads = links.flatMap((link) => find(link.id) ?? [])
     /** These go with the message as a whole, so what was left out of them before is covered. */
     const isCovered = ({ threadId }: LeftOutContext): boolean => linkedThreads.some((entry) => entry.id === threadId)
+    /** What did not fit before and goes with this message. */
+    const rest = thread.leftOut?.send ? thread.leftOut.items.filter((entry) => !isCovered(entry)) : []
     const linked = linkedThreads.flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
     const history = historyOf(

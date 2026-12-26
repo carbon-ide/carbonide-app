@@ -628,6 +628,20 @@ describe('sending', () => {
       await sendText(rail, id, 'And this one')
       expect(rail.get(id).leftOut?.items).toEqual([result])
     })
+
+    it('does not go along with the whole of its thread', async () => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [{ ...lost, threadId: other }, result] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, true)
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      await sendText(rail, id, 'Look again')
+      const added = rail.api.send.mock.lastCall?.[0].added ?? []
+      expect(added.filter(({ rest }) => rest)).toEqual(result.messages)
+      expect(added.filter(({ linked }) => linked)).toHaveLength(3)
+      expect(rail.get(id).leftOut).toBeUndefined()
+    })
   })
 
   it('still has the messages of a referred thread after a restart, as they were sent', async () => {
