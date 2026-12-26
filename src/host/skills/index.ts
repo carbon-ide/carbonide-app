@@ -87,6 +87,20 @@ type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & {
 const NEWER_PROJECT =
   'This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.'
 
+const runningLinks = new Map<string, Promise<GitLinkAnswer>>()
+const runningIgnored = new Map<string, Promise<string[]>>()
+
+/** Joins the same question to git while that still runs, so checks do not pile up processes when git hangs. */
+function joinRunning<T>(running: Map<string, Promise<T>>, key: string, ask: () => Promise<T>): Promise<T> {
+  const found = running.get(key)
+  if (found) {
+    return found
+  }
+  const asked = ask().finally(() => running.delete(key))
+  running.set(key, asked)
+  return asked
+}
+
 /**
  * Tells when git records `AGENTS.md` as a link but has no links on disk here. The functions below need the answer.
  * They do not ask git themselves, so nothing can change between the caller's checks of the folder and their own work.
@@ -95,20 +109,36 @@ export function agentsLinkInGit(folder: string): Promise<GitLinkAnswer> {
   return gitLinkAsFile(folder, AGENTS_FILE)
 }
 
-export async function checkSkills(root: string, linkInGit: GitLinkAnswer): Promise<SkillsState> {
-  // Read before git runs, because the link can be changed in the meantime.
+/** The same for a check, which writes nothing and so can take the answer that another check is waiting for. */
+export function agentsLinkForCheck(folder: string): Promise<GitLinkAnswer> {
+  return joinRunning(runningLinks, folder, () => agentsLinkInGit(folder))
+}
+
+/** Does not run git. `addIgnoredNotice` completes the answer. */
+export function checkSkills(root: string, linkInGit: GitLinkAnswer): SkillsState {
   const folder = canonicalRoot(root)
   if (linkInGit === 'unknown') {
     const nothing = { offer: 'none' as const, changes: [], paste: null, agentsLocked: null, removals: [] }
     return { root, folder, version: SKILLS_VERSION, ...nothing, notices: [GIT_UNREADABLE], gitError: GIT_UNREADABLE }
   }
   const { agents, refusal, addRefusal, notices, ...state } = inspect(root, linkInGit)
-  const paths = [...new Set([...state.removals, ...state.changes].map(({ path }) => path))]
-  const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
-  if (ignored.length > 0) {
-    notices.push(`Git ignores ${ignored.join(', ')}, so teammates and isolated agent runs will not get this text.`)
-  }
   return { root, folder, version: SKILLS_VERSION, ...state, notices }
+}
+
+/** Asks git in the folder that was checked, also when the project path leads to another one by now. */
+export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState> {
+  const { folder, removals, changes, notices } = state
+  const paths = [...new Set([...removals, ...changes].map(({ path }) => path))]
+  if (paths.length === 0) {
+    return state
+  }
+  const key = JSON.stringify([folder, ...paths])
+  const ignored = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
+  if (ignored.length === 0) {
+    return state
+  }
+  const notice = `Git ignores ${ignored.join(', ')}, so teammates and isolated agent runs will not get this text.`
+  return { ...state, notices: [...notices, notice] }
 }
 
 /** Whether the user saw exactly these changes, for files that are still what they were then. */

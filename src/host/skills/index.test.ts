@@ -75,8 +75,8 @@ function tree(root: string): Record<string, string> {
   )
 }
 
-async function checkSkills(root: string): ReturnType<typeof skills.checkSkills> {
-  return skills.checkSkills(root, await skills.agentsLinkInGit(root))
+async function checkSkills(root: string): ReturnType<typeof skills.addIgnoredNotice> {
+  return skills.addIgnoredNotice(skills.checkSkills(root, await skills.agentsLinkForCheck(root)))
 }
 
 /** Approves what the check shows. */

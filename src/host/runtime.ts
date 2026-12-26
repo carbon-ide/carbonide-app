@@ -11,7 +11,13 @@ import {
   type HostRequest,
   type HostResponse
 } from '../shared/ipc'
-import { isSkillsHostRequest, type SkillsHostRequest } from '../shared/skills'
+import {
+  isSkillsHostRequest,
+  type SkillsHostRequest,
+  type SkillsRefusal,
+  type SkillsResult,
+  type SkillsState
+} from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -38,7 +44,14 @@ import { createChatHost } from './chat'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
-import { addSkills, agentsLinkInGit, checkSkills, removeSkills } from './skills'
+import {
+  addIgnoredNotice,
+  addSkills,
+  agentsLinkForCheck,
+  agentsLinkInGit,
+  checkSkills,
+  removeSkills
+} from './skills'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
@@ -77,6 +90,7 @@ const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
 const SESSION_END_TIMEOUT_MS = 10000
+const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 
@@ -154,16 +168,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       currentRoot
         ? { root: currentRoot, canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot) }
         : null,
-    inProjectQueue: (work) =>
-      new Promise((resolve, reject) => {
-        enqueueProjectWork(async () => {
-          try {
-            resolve(work())
-          } catch (error) {
-            reject(error)
-          }
-        })
-      }),
+    inProjectQueue,
     publish: (payload) => {
       send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
     },
@@ -881,32 +886,60 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     publishRuns()
   }
 
-  /** The window can show another project by now, and only the open one may be read or changed. */
+  /**
+   * The window can show another project by now, and only the open one may be read or changed. Git can take long, so it
+   * runs outside the project queue, where it would hold up Stop, Close and Open. The queue is entered for the rest, and
+   * each time the project is checked again. So this must not be called from the queue itself.
+   */
   async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
-    // Git answers first, so nothing comes between the checks below and the work.
-    const linkInGit =
-      request.root === currentRoot && canonicalCurrentRoot ? await agentsLinkInGit(canonicalCurrentRoot) : null
-    const open = request.root === currentRoot
-    // The path can be a link that leads to another folder by now, and the user did not open that one.
-    const moved = open && canonicalRoot(request.root) !== canonicalCurrentRoot
-    const movedError = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
+    const { root } = request
+    // An open that was asked for before this request has to finish first.
+    const folder = await inProjectQueue(() => (root === currentRoot ? canonicalCurrentRoot : null))
     if (request.type === 'skills.check') {
-      const state = moved ? { error: movedError } : open ? await checkSkills(request.root, linkInGit) : null
-      return { id, type: 'skills.state', state }
+      return { id, type: 'skills.state', state: folder === null ? null : await checkOpenSkills(root, folder) }
     }
-    const refuse = (error: string): HostResponse => ({ id, type: 'skills.done', result: { ok: false, changed: [], error } })
-    if (!open || moved) {
-      return refuse(moved ? movedError : 'That project is no longer open.')
-    }
-    if (request.folder !== canonicalCurrentRoot) {
-      // The link was changed and the project was opened again while the question was on screen.
-      return refuse('The question was about another folder, so nothing was changed. Choose the command again.')
-    }
-    const result =
-      request.type === 'skills.add'
-        ? addSkills(request.root, request.changes, linkInGit)
-        : removeSkills(request.root, request.changes, linkInGit)
+    const linkInGit = folder === null ? null : await agentsLinkInGit(folder)
+    const result = await inProjectQueue((): SkillsResult => {
+      const refuse = (error: string): SkillsResult => ({ ok: false, changed: [], error })
+      const place = folder === null ? 'closed' : skillsPlace(root, folder)
+      if (place !== 'open') {
+        return refuse(place === 'moved' ? SKILLS_MOVED : 'That project is no longer open.')
+      }
+      if (request.folder !== folder) {
+        // The link was changed and the project was opened again while the question was on screen.
+        return refuse('The question was about another folder, so nothing was changed. Choose the command again.')
+      }
+      return request.type === 'skills.add'
+        ? addSkills(root, request.changes, linkInGit)
+        : removeSkills(root, request.changes, linkInGit)
+    })
     return { id, type: 'skills.done', result }
+  }
+
+  async function checkOpenSkills(root: string, folder: string): Promise<SkillsState | SkillsRefusal | null> {
+    const whileOpen = <T>(work: () => T): Promise<T | SkillsRefusal | null> =>
+      inProjectQueue(() => {
+        const place = skillsPlace(root, folder)
+        return place === 'open' ? work() : place === 'moved' ? { error: SKILLS_MOVED } : null
+      })
+    const linkInGit = await agentsLinkForCheck(folder)
+    const seen = await whileOpen(() => checkSkills(root, linkInGit))
+    if (!seen || 'error' in seen) {
+      return seen
+    }
+    const state = await addIgnoredNotice(seen)
+    return whileOpen(() => state)
+  }
+
+  /**
+   * Whether `root` is still open and leads to the `folder` that git was asked about. It can be a link that leads to
+   * another folder by now, and the user can also have opened it again since then.
+   */
+  function skillsPlace(root: string, folder: string): 'open' | 'moved' | 'closed' {
+    if (root !== currentRoot) {
+      return 'closed'
+    }
+    return canonicalCurrentRoot === folder && canonicalRoot(root) === folder ? 'open' : 'moved'
   }
 
   async function startWatch(path: string): Promise<ProjectWatcher> {
@@ -1028,6 +1061,19 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     projectQueue = projectQueue.then(work, work)
   }
 
+  /** Runs `work` when the project work that came before it is done, and passes on what it returns or throws. */
+  function inProjectQueue<T>(work: () => T): Promise<T> {
+    return new Promise((resolve, reject) => {
+      enqueueProjectWork(async () => {
+        try {
+          resolve(work())
+        } catch (error) {
+          reject(error)
+        }
+      })
+    })
+  }
+
   function isHostRequest(value: unknown): value is HostRequest {
     if (!value || typeof value !== 'object') {
       return false
@@ -1080,7 +1126,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'project.get' ||
         request.type === 'graph.get' ||
         request.type === 'briefs.get' ||
-        isSkillsHostRequest(request) ||
         request.type === 'agent-run.start' ||
         request.type === 'agent-run.stop' ||
         request.type === 'agent-run.list' ||

@@ -406,6 +406,116 @@ exec '${real}' "$@"
       expect(left).toEqual(type === 'skills.remove' ? paths : [])
     }
   )
+
+  /** Puts a git first in PATH that hangs at the commands matching the shell `pattern`, until `release` is called. */
+  function hangGit(pattern: string): { hanging: () => number; release: () => void } {
+    const path = process.env.PATH ?? ''
+    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-host-git-'))
+    const [log, go] = [join(tools, 'log'), join(tools, 'go')]
+    writeFileSync(log, '')
+    writeFileSync(
+      join(tools, 'git'),
+      `#!/bin/sh
+case "$*" in ${pattern}) echo hangs >> '${log}'; while [ ! -e '${go}' ]; do sleep 0.05; done;; esac
+exec '${real}' "$@"
+`
+    )
+    chmodSync(join(tools, 'git'), 0o755)
+    vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
+    return {
+      hanging: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).length,
+      release: () => writeFileSync(go, '')
+    }
+  }
+
+  const LINK_LOOKUP = '*ls-files*AGENTS.md*'
+  const IGNORED_LOOKUP = '*check-ignore*--stdin*'
+
+  function startHost(): { recorder: ReturnType<typeof createRecorder>; ask: ReturnType<typeof askThroughPort> } {
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: () => silentWatch(), runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    return { recorder, ask: askThroughPort(recorder) }
+  }
+
+  it.skipIf(process.platform === 'win32').each([
+    ['looks for a link', LINK_LOOKUP],
+    ['looks for ignored files', IGNORED_LOOKUP]
+  ])('hold up neither Stop, Close nor Open while git hangs when it %s, and share one git', async (_name, pattern) => {
+    const [root, other] = [writeNextApp('one'), writeNextApp('two')]
+    const { recorder, ask } = startHost()
+    await ask({ id: 'open', type: 'project.open', path: root })
+    const started = await ask({ id: 'start', type: 'agent-run.start' })
+    if (started?.type !== 'agent-run.started') {
+      throw new Error('The run did not start.')
+    }
+    const { id: runId, cwd } = started.run
+    await ask({ id: 'work', type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
+
+    const git = hangGit(pattern)
+    const checks = ['check-1', 'check-2', 'check-3']
+    recorder.post({ id: 'check-1', type: 'skills.check', root })
+    await waitFor(() => git.hanging() > 0, 15_000)
+    recorder.post({ id: 'check-2', type: 'skills.check', root })
+    recorder.post({ id: 'check-3', type: 'skills.check', root })
+    expect(await ask({ id: 'stop', type: 'agent-run.stop', runId })).toMatchObject({ type: 'agent-run.updated' })
+    expect(await ask({ id: 'close', type: 'project.close' })).toMatchObject({ type: 'project.closed' })
+    expect(await ask({ id: 'open-other', type: 'project.open', path: other })).toMatchObject({ type: 'project.opened' })
+    expect(recorder.responses.filter(({ id }) => checks.includes(id))).toEqual([])
+    expect(git.hanging()).toBe(1)
+
+    git.release()
+    await waitFor(() => recorder.responses.filter(({ id }) => checks.includes(id)).length === checks.length, 15_000)
+    // The project was closed before git answered.
+    for (const id of checks) {
+      expect(recorder.responses).toContainEqual({ id, type: 'skills.state', state: null })
+    }
+    // A check after that asks git again.
+    expect(await ask({ id: 'later', type: 'skills.check', root: other })).toMatchObject({ state: { offer: 'add' } })
+    expect(git.hanging()).toBe(2)
+  })
+
+  it.skipIf(process.platform === 'win32')('are not added to a project that was closed, or that moved, while git hangs', async () => {
+    const [first, second] = [writeNextApp('one'), writeNextApp('two')]
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')
+    symlinkSync(first, link)
+    const { recorder, ask } = startHost()
+    await ask({ id: 'open', type: 'project.open', path: link })
+    const changes = await seen(ask, link, 'changes')
+    const add = { type: 'skills.add' as const, root: link, folder: realpathSync(first), changes }
+
+    const closing = hangGit(LINK_LOOKUP)
+    recorder.post({ id: 'add-closed', ...add })
+    await waitFor(() => closing.hanging() === 1, 15_000)
+    await ask({ id: 'close', type: 'project.close' })
+    closing.release()
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'add-closed'), 15_000)
+    expect(recorder.responses.find(({ id }) => id === 'add-closed')).toMatchObject({
+      result: { ok: false, changed: [], error: expect.stringContaining('no longer open') }
+    })
+
+    await ask({ id: 'open-again', type: 'project.open', path: link })
+    const moving = hangGit(LINK_LOOKUP)
+    recorder.post({ id: 'check-moved', type: 'skills.check', root: link })
+    recorder.post({ id: 'add-moved', ...add })
+    await waitFor(() => moving.hanging() === 2, 15_000)
+    unlinkSync(link)
+    symlinkSync(second, link)
+    // The same path is open again, but it is another project now.
+    expect(await ask({ id: 'open-moved', type: 'project.open', path: link })).toMatchObject({ type: 'project.opened' })
+    moving.release()
+    const error = expect.stringContaining('leads to another folder')
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'add-moved'), 15_000)
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'check-moved'), 15_000)
+    expect(recorder.responses).toContainEqual(expect.objectContaining({ id: 'add-moved', result: { ok: false, changed: [], error } }))
+    expect(recorder.responses).toContainEqual({ id: 'check-moved', type: 'skills.state', state: { error } })
+    for (const root of [first, second]) {
+      expect(paths.filter((path) => existsSync(join(root, path)))).toEqual([])
+    }
+  })
 })
 
 describe('host graph loads', () => {
