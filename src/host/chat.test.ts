@@ -181,6 +181,35 @@ describe('a chat turn', () => {
     expect((await runs())[0]).toMatchObject({ status: 'review', changed: [] })
   })
 
+  it('can still be answered and stopped after a Send for another project was refused', async () => {
+    const { chat, send, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    const { requestId } = await waitFor('permission')
+    await expect(send('Other', { root: initGitProject('other') })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Another project')
+    })
+    await expect(chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })).resolves.toEqual({ ok: true })
+    await waitFor('question')
+    await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
+  it.skipIf(!canCreateSymlink())('keeps its running turn when the same folder is opened by another path', async () => {
+    const { root, request, chat, send, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    await waitFor('permission')
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(root, link)
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    await expect(send('Other', { root: link })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('current turn')
+    })
+    await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
   it('can be stopped while the login is still being checked, before any run exists', async () => {
     let answerLogin: (() => void) | undefined
     const claude: AgentAdapter = {

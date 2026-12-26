@@ -75,6 +75,7 @@ const PROVIDER_LABELS: Record<AdapterProvider, string> = {
 }
 
 const STOPPED = 'The turn was stopped before the agent started.'
+const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
 const NEW_SESSION =
   'The edits of the earlier turns were accepted or discarded, so the agent starts again without the earlier messages.'
 
@@ -88,12 +89,20 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
 
-  function chatFor(request: ChatSendRequest): Chat {
+  /** Null when the request would replace a chat for a project that is not open. The chat stays, so it can be stopped. */
+  function chatFor(request: ChatSendRequest): Chat | null {
     const known = chats.get(request.chatId)
     if (known?.root === request.root) {
       return known
     }
     const open = project()
+    if (known && open?.root !== request.root) {
+      return null
+    }
+    if (known?.turn) {
+      // The same folder was opened by another path, so the turn still runs.
+      return known
+    }
     const chat: Chat = {
       id: request.chatId,
       root: request.root,
@@ -161,7 +170,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const open = project()
     if (chat.released || open?.root !== chat.root) {
-      return failed('Another project was opened before the turn started, so it was not sent.')
+      return failed(OTHER_PROJECT)
     }
     if (canonicalRoot(chat.root) !== open.canonicalRoot) {
       return failed('The project path now leads to another folder, so the turn was not sent. Open the project again.')
@@ -237,6 +246,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   return {
     send: async (request) => {
       const chat = chatFor(request)
+      if (!chat) {
+        return failed(OTHER_PROJECT)
+      }
       if (chat.turn) {
         return failed('Wait for the current turn to finish, or stop it first.')
       }
