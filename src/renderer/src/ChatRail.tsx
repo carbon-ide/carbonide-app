@@ -278,15 +278,17 @@ function ChatInput({
             const input = event.currentTarget
             const start = input.selectionStart ?? text.length
             const end = input.selectionEnd ?? start
+            // The field has a single line and would drop line breaks, so they become spaces, as in a normal paste.
+            const line = pasted.text.replace(/\r\n|\r|\n/g, ' ')
             const known = new Set(draft.threads.map((link) => link.id))
             // The new text must be in the field before the cursor is placed, or the cursor would go to its end.
             flushSync(() =>
               manager.setDraft(thread.id, {
-                text: text.slice(0, start) + pasted.text + text.slice(end),
+                text: text.slice(0, start) + line + text.slice(end),
                 threads: [...draft.threads, ...pasted.threads.filter((link) => !known.has(link.id))]
               })
             )
-            const cursor = start + pasted.text.length
+            const cursor = start + line.length
             input.setSelectionRange(cursor, cursor)
           }}
         />

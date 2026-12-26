@@ -248,6 +248,21 @@ describe('the open thread', () => {
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
   })
 
+  it('pastes line breaks next to a thread reference as spaces, so the next paste lands at the cursor', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    const message = screen.getByLabelText<HTMLInputElement>('Message')
+    await rail.user.type(message, 'Compare with B')
+    message.setSelectionRange(8, 8)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id}) one\ntwo\r\nthree`)
+    expect(message).toHaveValue('Compare one two threewith B')
+    expect([message.selectionStart, message.selectionEnd]).toEqual([21, 21])
+    message.setSelectionRange(27, 27)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id}) end`)
+    expect(message).toHaveValue('Compare one two threewith Bend')
+  })
+
   it('cuts a long chip label, so its remove button stays in view', async () => {
     const styles = join(dirname(fileURLToPath(import.meta.url)), '../styles.css')
     const style = document.createElement('style')
