@@ -174,7 +174,7 @@ describe('SkillsDialog', () => {
     await act(async () => undefined)
     expect(fail).not.toHaveBeenCalled()
     act(() => ask('remove'))
-    await waitFor(() => expect(fail).toHaveBeenCalledExactlyOnceWith(error))
+    await waitFor(() => expect(fail.mock.calls).toEqual([[null], [error]]))
     expect(report).toHaveBeenCalledExactlyOnceWith(error)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
@@ -195,7 +195,7 @@ describe('SkillsDialog', () => {
     render(<Window root={ROOT} />)
     await act(async () => ask('remove'))
     expect(api.check).toHaveBeenCalledTimes(2)
-    expect(fail).not.toHaveBeenCalled()
+    expect(fail).toHaveBeenCalledExactlyOnceWith(null)
     expect(report).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
@@ -316,8 +316,37 @@ describe('SkillsDialog', () => {
     await waitFor(() => expect(report).toHaveBeenCalledExactlyOnceWith(gitError))
     expect(fail).not.toHaveBeenCalled()
     await act(async () => ask(kind))
-    expect(fail).toHaveBeenCalledExactlyOnceWith(gitError, true)
+    expect(fail.mock.calls).toEqual([[null], [gitError, true]])
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('opens no second question when an open one was answered with yes in the meantime', async () => {
+    const state: SkillsCheck = { ...THERE, ask: true, offer: 'update', changes: MISSING.changes }
+    api.check.mockResolvedValue(state)
+    api.add.mockReturnValue(new Promise(() => undefined))
+    render(<Window root={ROOT} />)
+    const confirm = await screen.findByRole('button', { name: 'Update files' })
+    let answer = (): void => undefined
+    api.check.mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve(state))))
+    act(() => ask('remove'))
+    await userEvent.click(confirm)
+    await act(async () => answer())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      'The brief skills are being changed. Choose the command again when that is done.'
+    )
+  })
+
+  it('clears an earlier error only when a command is chosen', async () => {
+    api.check.mockResolvedValue({ ...MISSING, ask: false })
+    render(<Window root={ROOT} />)
+    await act(async () => undefined)
+    act(() => ask('offer'))
+    expect(fail).toHaveBeenCalledExactlyOnceWith(null)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
+    await waitFor(() => expect(report).toHaveBeenCalledWith('Added AGENTS.md'))
+    // Neither the answered check nor the finished command clears an error that arrived since.
+    expect(fail).toHaveBeenCalledOnce()
   })
 
   it('closes when the project changes, and ignores a late answer about the old one', async () => {

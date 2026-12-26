@@ -14,6 +14,8 @@ export type Skills = {
   state: SkillsCheck | null
   /** The question on screen, with the files as they were when it was asked. */
   asking: { kind: SkillsDialogKind; state: SkillsCheck } | null
+  /** The Add or Remove that the host has not answered yet, and the project it is for. */
+  running: { kind: SkillsDialogKind; root: string } | null
   /** Looks at the files again, because git or an agent can have changed them. */
   refresh: () => void
   ask: (kind: SkillsDialogKind) => void
@@ -37,6 +39,9 @@ export function useSkills(
 ): Skills {
   const [state, setState] = useState<SkillsCheck | null>(null)
   const [asking, setAsking] = useState<Skills['asking']>(null)
+  const [running, setRunning] = useState<Skills['running']>(null)
+  /** The same as `running`, for answers that come after a later render. */
+  const currentRun = useRef<Skills['running']>(null)
   const shownRoot = useRef<string | null>(null)
 
   /**
@@ -90,6 +95,8 @@ export function useSkills(
   const refresh = useCallback(() => void check(), [check])
 
   const ask = (kind: SkillsDialogKind): void => {
+    // Cleared now and not when the check is answered, because another error can arrive until then.
+    fail(null)
     void check().then((next) => {
       if (!next) {
         return
@@ -104,8 +111,11 @@ export function useSkills(
         report(next.gitError)
         return
       }
-      // The reason of an earlier command that could not check is no longer true.
-      fail(null)
+      if (currentRun.current?.root === root) {
+        // The user said yes to a question that was still open while this check ran.
+        report('The brief skills are being changed. Choose the command again when that is done.')
+        return
+      }
       const nothing = kind === 'remove' ? next.removals.length === 0 : next.offer === 'none' && !next.paste
       if (nothing) {
         report('The brief skills changed in the meantime, so there is nothing to do.')
@@ -117,10 +127,13 @@ export function useSkills(
 
   const confirm = (): void => {
     setAsking(null)
-    if (!api || !asking || (asking.kind === 'offer' && asking.state.changes.length === 0)) {
+    if (!api || !root || !asking || (asking.kind === 'offer' && asking.state.changes.length === 0)) {
       return
     }
     const { kind, state: seen } = asking
+    const run = { kind, root }
+    currentRun.current = run
+    setRunning(run)
     const work: Promise<SkillsResult> =
       kind === 'remove'
         ? api.remove(seen.root, seen.folder, approvalsOf(seen.removals))
@@ -128,8 +141,12 @@ export function useSkills(
     void work
       .catch((): SkillsResult => ({ ok: false, changed: [], error: 'The host did not answer.' }))
       .then((result) => {
+        // A late answer about the project that was open before must not end the run of this one.
+        if (currentRun.current === run) {
+          currentRun.current = null
+          setRunning(null)
+        }
         if (result.ok) {
-          fail(null)
           report(`${kind === 'remove' ? 'Removed' : 'Added'} ${result.changed.join(', ') || 'nothing'}`)
         } else {
           fail(result.error)
@@ -151,5 +168,5 @@ export function useSkills(
     }
   }
 
-  return { state, asking, refresh, ask, confirm, cancel }
+  return { state, asking, running, refresh, ask, confirm, cancel }
 }

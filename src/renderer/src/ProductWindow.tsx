@@ -476,6 +476,8 @@ export function ProductWindow(): ReactElement {
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
+  const skillsRun = skills.running?.root === projectRoot ? skills.running : null
+  const skillsRunning = skillsRun !== null
   // When git could not be read, both commands are there to say so.
   const gitFailed = Boolean(skills.state?.gitError)
   const offerTitle =
@@ -489,10 +491,10 @@ export function ProductWindow(): ReactElement {
   const commands = useMemo(() => {
     // The arrow keys follow this order, so the items of a group stay together.
     const items: CommandItem[] = [{ id: 'open', title: 'Open project', shortcut: '⌘O', group: 'Project' }]
-    if (offerTitle) {
+    if (offerTitle && !skillsRunning) {
       items.push({ id: 'skills:offer', title: offerTitle, group: 'Project' })
     }
-    if (canRemoveSkills) {
+    if (canRemoveSkills && !skillsRunning) {
       items.push({ id: 'skills:remove', title: 'Remove brief skills', group: 'Project' })
     }
     items.push({ id: 'settings', title: 'Settings', group: 'App' }, { id: 'about', title: 'About Carbonide', group: 'App' })
@@ -508,7 +510,7 @@ export function ProductWindow(): ReactElement {
       items.push({ id: 'galleries', title: 'Open component galleries', group: 'Dev' })
     }
     return items
-  }, [canRemoveSkills, offerTitle, recents])
+  }, [canRemoveSkills, offerTitle, recents, skillsRunning])
 
   const onCommand = (id: string): void => {
     if (id === 'open') {
@@ -536,8 +538,14 @@ export function ProductWindow(): ReactElement {
     }
   }
 
-  const statusKind = error ? 'error' : projectRoot ? 'ready' : 'idle'
-  const statusLabel = error ? 'Needs attention' : projectRoot ? 'Ready' : 'Idle'
+  const statusKind = skillsRun ? 'running' : error ? 'error' : projectRoot ? 'ready' : 'idle'
+  const statusLabel = skillsRun
+    ? `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills`
+    : error
+      ? 'Needs attention'
+      : projectRoot
+        ? 'Ready'
+        : 'Idle'
 
   return (
     <div className="product-shell">

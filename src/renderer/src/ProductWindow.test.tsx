@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
-import { GIT_UNREADABLE } from '../../shared/skills'
+import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 
@@ -621,6 +621,69 @@ describe('ProductWindow', () => {
     await user.click(await screen.findByText(title))
     await waitFor(() => expect(shownError()).toBeNull())
     expect(screen.queryByText('Needs attention')).not.toBeInTheDocument()
+  })
+
+  describe.each([
+    ['add', 'Add brief skills', 'Add files', 'Adding brief skills'],
+    ['remove', 'Remove brief skills', 'Remove files', 'Removing brief skills']
+  ] as const)('while %s of the brief skills runs', (method, title, button, status) => {
+    it.each([
+      ['it succeeds', null],
+      ['it is refused', GIT_UNREADABLE],
+      ['the host exits', 'It is not known which files were changed: Host process exited'],
+      ['another project is opened', null]
+    ])('offers neither command until %s', async (end, error) => {
+      stubApi()
+      const check = vi.fn().mockImplementation(async (root: string) => ({
+        root,
+        folder: root,
+        version: 1,
+        offer: 'add',
+        ask: false,
+        changes: [{ path: 'AGENTS.md', action: 'create', hash: null, older: false, text: 'Text' }],
+        paste: null,
+        agentsLocked: null,
+        removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'a1', differs: false }],
+        notices: []
+      }))
+      window.carbonide.skills.check = check
+      let answer: (result: SkillsResult) => void = () => undefined
+      window.carbonide.skills[method] = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(screen.getByRole('button', { name: 'Open project' }))
+      await waitFor(() => expect(check).toHaveBeenCalled())
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByText(title))
+      await user.click(await screen.findByRole('button', { name: button }))
+
+      expect(screen.getByText(status)).toBeInTheDocument()
+      await user.keyboard('{Control>}k{/Control}')
+      await act(async () => undefined)
+      expect(screen.getByRole('option', { name: /Settings/ })).toBeInTheDocument()
+      expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument()
+      expect(screen.queryByText('Remove brief skills')).not.toBeInTheDocument()
+
+      if (end === 'another project is opened') {
+        await user.keyboard('{Escape}')
+        const other = { root: '/tmp/other' }
+        window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, ...other })
+        window.carbonide.project.get = vi.fn().mockResolvedValue(other)
+        window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, ...other })
+        await user.click(screen.getByRole('button', { name: 'Open folder' }))
+        await waitFor(() => expect(check).toHaveBeenCalledWith('/tmp/other'))
+        await user.keyboard('{Control>}k{/Control}')
+      } else {
+        // When the host exits, the main process answers with an error.
+        await act(async () => answer(error ? { ok: false, changed: [], error } : { ok: true, changed: ['AGENTS.md'] }))
+      }
+
+      expect(await screen.findByText('Add brief skills')).toBeInTheDocument()
+      expect(screen.getByText('Remove brief skills')).toBeInTheDocument()
+      expect(screen.queryByText(status)).not.toBeInTheDocument()
+      expect(screen.getByText(error ? 'Needs attention' : 'Ready')).toBeInTheDocument()
+      expect(document.querySelector('.product-shell__error')?.textContent ?? null).toBe(error)
+    })
   })
 
   it('closes the command palette after it was opened from Find a node', async () => {
