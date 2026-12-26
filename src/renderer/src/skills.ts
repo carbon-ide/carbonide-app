@@ -63,7 +63,10 @@ export function useSkills(
       }
       if (next.ask) {
         setAsking({ kind: 'offer', state: next })
-      } else if (next.present.length > 0) {
+        return
+      }
+      // With nothing to offer or paste, no command shows the reasons.
+      if (next.present.length > 0 || (next.offer === 'none' && !next.paste)) {
         for (const notice of next.notices) {
           report(notice)
         }

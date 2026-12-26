@@ -116,6 +116,26 @@ describe('SkillsDialog', () => {
     expect(await screen.findByRole('button', { name: 'Add files' })).toBeInTheDocument()
   })
 
+  it('says why there is nothing to add when no file is there', async () => {
+    const notice = 'Carbonide leaves .carbon/skills/update/SKILL.md alone: .carbon/skills is a symlink.'
+    api.check.mockResolvedValue({ ...THERE, present: [], notices: [notice] })
+    render(<Window root={ROOT} />)
+    await waitFor(() => expect(report).toHaveBeenCalledExactlyOnceWith(notice))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['files to add', { ...MISSING, ask: false }],
+    ['text to paste', { ...THERE, present: [], paste: { path: 'AGENTS.md', reason: 'it is too large', text: TEXT } }]
+  ])('leaves the notices to the dialog when there are %s', async (_what, state) => {
+    api.check.mockResolvedValue(state)
+    render(<Window root={ROOT} />)
+    await act(async () => undefined)
+    expect(report).not.toHaveBeenCalled()
+    act(() => ask('offer'))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Codex reads AGENTS.override.md instead.')
+  })
+
   it.each([
     ['the reason of the host', () => Promise.resolve({ error: 'Open the project again.' }), 'Open the project again.'],
     ['that the check failed', () => Promise.reject(new Error('No answer')), 'The brief skills could not be checked.']
