@@ -398,11 +398,29 @@ describe('selectMessages', () => {
       for (const messages of [[side(old)], [...referred('A', 0, 0), { ...side(old), linked: true as const }]]) {
         const both = select([...messages.map((message) => ({ ...message, rest: true as const })), ...fresh])
         expect(lengthOf(both.addedLines, 'x')).toBeGreaterThanOrEqual(lengthOf(alone.addedLines, 'x'))
-        // The history makes room for the rest instead.
-        expect(lengthOf(both.addedLines, 'o')).toBeGreaterThan(LIMIT / 6)
+        // The history makes room for the rest instead, at most half of its own.
+        expect(lengthOf(both.addedLines, 'o')).toBeGreaterThan(LIMIT / 8)
         expect(both.lines.join('').length).toBeLessThan(alone.lines.join('').length)
         expect([...both.lines, ...both.addedLines].join('').length).toBeLessThanOrEqual(LIMIT)
       }
+    })
+
+    it.each([
+      ['short messages', [user('H0', 250), user('H1', 250), user('H2', 250)], []],
+      ['one message', [user('H2', 800)], []],
+      ['one message, next to a new side result', [user('H2', 800)], [side('New')]]
+    ])('keeps the end of a short history of %s', (_, history, results) => {
+      const old = { ...side('o'.repeat(1500)), rest: true as const }
+      const { lines, addedLines } = selectMessages(history, {
+        limit: LIMIT,
+        unit: 'characters',
+        // The new thread takes everything that the history leaves.
+        added: [old, ...results, ...referred('B', 4, 900)],
+        leftOut: () => ''
+      })
+      expect(lines.join('').split('x').length - 1).toBeGreaterThan(200)
+      expect(addedLines.join('')).toContain('ooo')
+      expect([...lines, ...addedLines].join('').length).toBeLessThanOrEqual(LIMIT)
     })
 
     it('shares what is left between the side chat results and the threads of an earlier prompt', () => {

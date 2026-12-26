@@ -47,6 +47,8 @@ const START_SENT = '(The start of this message was sent before.)\n'
 const LINKED_SHARE = 1 / 4
 /** The part of the room that the history leaves to what did not fit in an earlier prompt. */
 const REST_SHARE = 1 / 4
+/** The most of its own room that the history gives up for that, so a short conversation is not dropped for it. */
+const HISTORY_GIVES = 1 / 2
 const LINKED_CUT = '(Earlier messages of that referred thread were left out.)'
 const LINKED_LEFT_OUT = '(All messages of that referred thread were left out.)'
 const DATA_URL = /data:[\w.+-]+\/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*;base64,[A-Za-z0-9+/=]+/g
@@ -333,7 +335,8 @@ function leftOutContext(
  * for all threads together. Only older messages have to leave that room free. What the own messages leave goes to the
  * referred threads as well. A referred thread is left out together with the message that refers to it. What did not fit
  * in an earlier prompt gets only the room that is left after all of that, and is shared out in the same way. The history
- * leaves up to a quarter free for it. The new messages and their threads get as much room as without it.
+ * leaves up to a quarter free for it, but at most half of its own room. The new messages and their threads get as much
+ * room as without it.
  */
 export function selectMessages(
   history: HistoryMessage[],
@@ -379,7 +382,11 @@ export function selectMessages(
   const newThreadRoom = newRoom?.threads ?? 0
   /** The history leaves this to what did not fit in an earlier prompt. */
   const restRoom = newRoom
-    ? Math.min(restSize, Math.floor(limit * REST_SHARE), limit - newRoom.own - newRoom.threads)
+    ? Math.min(
+        restSize,
+        Math.floor(limit * REST_SHARE),
+        Math.floor((limit - newRoom.own - newRoom.threads) * HISTORY_GIVES)
+      )
     : 0
 
   /** The kept requests whose threads have room. Null is the prompt itself. */
@@ -446,7 +453,9 @@ export function selectMessages(
   for (const [index, message] of own.filter(([place]) => place > firstIndex).reverse()) {
     const fits = take(index, message)
     if (!fits) {
-      if (blocks.size > 0) {
+      // The newest message of the history is cut, not dropped, when the history leaves room to an earlier prompt.
+      const isNewestOfHistory = index < history.length && [...blocks.keys()].every((place) => place >= history.length)
+      if (blocks.size > 0 && !(restRoom > 0 && isNewestOfHistory)) {
         break
       }
       // Its threads get their room too, because a message that is cut would take all of it.
