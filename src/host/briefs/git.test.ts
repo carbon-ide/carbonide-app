@@ -45,7 +45,7 @@ describe('a link in git without links on disk', () => {
     vi.unstubAllEnvs()
   })
 
-  /** Puts a git first in PATH that notes the arguments of each command, and fails the ones that match `failing`. */
+  /** Puts a git first in PATH that notes the arguments of each command, and fails the ones with `failing` in them. */
   function noteCommands(failing = 'nothing'): () => string[] {
     const path = process.env.PATH ?? ''
     const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
@@ -55,7 +55,11 @@ describe('a link in git without links on disk', () => {
     put(
       tools,
       'git',
-      `#!/bin/sh\necho "$*" >> '${log}'\ncase "$*" in *${failing}*) exit 128;; esac\nexec '${real}' "$@"\n`
+      `#!/bin/sh
+case "$*" in *'${failing}'*) echo "$* (failed)" >> '${log}'; exit 128;; esac
+echo "$*" >> '${log}'
+exec '${real}' "$@"
+`
     )
     chmodSync(join(tools, 'git'), 0o755)
     vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
@@ -110,8 +114,13 @@ describe('a link in git without links on disk', () => {
       const id = git(root, 'hash-object', '-w', 'AGENTS.md').trim()
       git(root, 'update-index', '--add', '--cacheinfo', `120000,${id},AGENTS.md`)
       expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: 'CLAUDE.md' })
-      noteCommands(failing)
+      const commands = noteCommands(failing)
       expect(await gitLinkAsFile(root, 'AGENTS.md')).toBe('unknown')
+      const noted = commands()
+      expect(noted[0]).toContain('ls-files')
+      expect(noted.filter((command) => command.endsWith('(failed)'))).toEqual([expect.stringContaining(failing)])
+      // Nothing runs after the failure, so it is what made the answer unknown.
+      expect(noted.at(-1)).toContain(failing)
       expect(await gitLinkAsFile(makeProject(), 'AGENTS.md')).toBeNull()
     }
   )
