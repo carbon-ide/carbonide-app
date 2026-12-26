@@ -4,7 +4,7 @@ import type { Thread } from '../../shared/threads'
 import { EMPTY_CHAT, type ChatAnswer, type ChatAsk, type ChatState } from './chat'
 import type { ModelChoices } from './modelChoice'
 import { chatState, statusOf, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
-import { STATUS_LABELS, fileName, sideCommand, takeReferences, threadTitle } from './threads/model'
+import { STATUS_LABELS, canResumeAtReset, fileName, sideCommand, takeReferences, threadTitle } from './threads/model'
 import { dragsFiles, droppedFiles, formatTime } from './threads/ThreadList'
 import { Button, Checkbox, Field, IconButton } from './ui'
 import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
@@ -342,9 +342,12 @@ function LimitBar({ thread, manager }: { thread: Thread; manager: ThreadManager 
         </Button>
         {waits ? (
           <>
-            <Button size="small" kind="secondary" onClick={() => manager.setResumeAtReset(id, !resume)}>
-              {resume ? 'Do not resume at reset' : 'Resume at reset'}
-            </Button>
+            {/* Another provider has limits of its own, so this reset says nothing about it. */}
+            {canResumeAtReset(thread) ? (
+              <Button size="small" kind="secondary" onClick={() => manager.setResumeAtReset(id, !resume)}>
+                {resume ? 'Do not resume at reset' : 'Resume at reset'}
+              </Button>
+            ) : null}
             <Button size="small" kind="secondary" onClick={() => manager.snooze(id, resetsAt)}>
               Snooze until reset
             </Button>

@@ -1,4 +1,4 @@
-import type { AdapterEvent } from '../../../shared/adapters'
+import type { AdapterEvent, AdapterProvider } from '../../../shared/adapters'
 import {
   answerText,
   type ChatApi,
@@ -24,6 +24,7 @@ import { applyChatEvent, withItem, type ChatAnswer, type ChatAsk, type ChatState
 import {
   SECTIONS,
   attachmentOf,
+  canResumeAtReset,
   choiceOf,
   compareThreads,
   draftPrompt,
@@ -146,8 +147,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const listeners = new Set<() => void>()
   /** The threads whose current turn is a resume at the reset. */
   const resumedAtReset = new Set<string>()
-  /** The last turn of each thread. An answer of the host about an earlier one must not change it. */
-  const turns = new Map<string, symbol>()
+  /**
+   * The last turn of each thread, with the provider that runs it. An answer of the host about an earlier one must not
+   * change it.
+   */
+  const turns = new Map<string, { provider: AdapterProvider | null }>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
@@ -253,7 +257,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return false
     }
     resumedAtReset.delete(id)
-    const turn = Symbol(id)
+    const turn = { provider: thread.provider }
     turns.set(id, turn)
     const { undelivered } = thread
     const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
@@ -359,6 +363,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     } else if (event.type === 'chat.started') {
       const { provider, runId, branch }: ChatStartedEvent = event
+      const turn = turns.get(chatId)
+      if (turn) {
+        turn.provider = provider
+      }
       // The user can pick another provider for the next message while the turn starts.
       update(chatId, (current) => ({ ...current, provider: current.provider ?? provider, runId, branch }))
     } else if (thread.running || event.type === 'warning') {
@@ -389,12 +397,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const waits = reported !== null && now() - reported <= LIMIT_GIVE_UP_MS && !isDone(thread)
     // A limit that still holds after its reset is the one that the thread already waited for, so that choice stays.
     const stillHolds = resumedAtReset.has(thread.id) && reported !== null && reported <= now()
-    const action = !waits ? 'ask' : stillHolds ? 'resume' : options.onLimit()
+    const wanted = !waits ? 'ask' : stillHolds ? 'resume' : options.onLimit()
+    const provider = turns.get(thread.id)?.provider ?? null
+    // The user can pick another provider for the next message while the turn runs. That one has not reached a limit.
+    const action = wanted === 'resume' && provider !== thread.provider ? 'ask' : wanted
     const resetsAt =
       action !== 'ask' && reported !== null && reported <= now() ? now() + LIMIT_RETRY_MS : reported
     return {
       ...ended,
-      limit: { resetsAt, resume: action === 'resume' },
+      limit: { resetsAt, resume: action === 'resume', ...(provider ? { provider } : {}) },
       snoozedUntil: action === 'snooze' ? resetsAt : null
     }
   }
@@ -458,18 +469,28 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const { pinned, settledAt, snoozedUntil, archivedAt } = thread
     // The user is done with a thread that is settled or archived, so it and its side chats must not go on by themselves.
     const done = Boolean(change.settledAt ?? change.archivedAt)
-    const resuming = done
-      ? state.threads.filter((entry) => (entry.id === id || entry.parentId === id) && entry.limit?.resume).map((entry) => entry.id)
-      : []
-    const apply = (fields: typeof change, resume: boolean): void =>
+    /** The limits without their resume, and as they were. A limit that changed since then is not in here. */
+    const stopped = new Map<Thread['limit'], Thread['limit']>()
+    const limitOf = (entry: Thread): Thread['limit'] => {
+      if (!done || !entry.limit?.resume || (entry.id !== id && entry.parentId !== id)) {
+        return entry.limit
+      }
+      const limit = { ...entry.limit, resume: false }
+      stopped.set(limit, entry.limit)
+      return limit
+    }
+    const apply = (fields: typeof change, nextLimit: (entry: Thread) => Thread['limit']): void =>
       set({
         threads: state.threads.map((entry) => {
+          const limit = nextLimit(entry)
           const placed = entry.id === id ? { ...entry, ...fields } : entry
-          return placed.limit && resuming.includes(entry.id) ? { ...placed, limit: { ...placed.limit, resume } } : placed
+          return limit === entry.limit ? placed : { ...placed, limit }
         })
       })
-    apply(change, false)
-    undoable(label, () => apply({ pinned, settledAt, snoozedUntil, archivedAt }, true))
+    apply(change, limitOf)
+    undoable(label, () =>
+      apply({ pinned, settledAt, snoozedUntil, archivedAt }, (entry) => stopped.get(entry.limit) ?? entry.limit)
+    )
   }
 
   /**
@@ -515,7 +536,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     for (const thread of swept) {
       if (thread.limit?.resume && thread.limit.resetsAt !== null && thread.limit.resetsAt <= time) {
-        if (post(thread.id, RESUME_PROMPT)) {
+        if (canResumeAtReset(thread) && post(thread.id, RESUME_PROMPT)) {
           resumedAtReset.add(thread.id)
         }
       }
@@ -582,8 +603,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
       open(id)
     },
 
-    /** Picks the model for the next message of a thread. */
-    choose: (id: string, choice: ModelChoice) => update(id, (thread) => withChoice(thread, choice)),
+    /** Picks the model for the next message of a thread. Another provider ends a resume at the reset. */
+    choose: (id: string, choice: ModelChoice) =>
+      update(id, (thread) => ({
+        ...withChoice(thread, choice),
+        limit: thread.limit && thread.provider !== choice.provider ? { ...thread.limit, resume: false } : thread.limit
+      })),
 
     /**
      * Sends the draft of a thread to the first target, or without one to the model that the thread has. Each other
@@ -825,7 +850,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
     resume: (id: string) => post(id, RESUME_PROMPT),
     setResumeAtReset: (id: string, resume: boolean) =>
-      update(id, (thread) => (thread.limit ? { ...thread, limit: { ...thread.limit, resume } } : thread)),
+      update(id, (thread) =>
+        thread.limit && (!resume || canResumeAtReset(thread))
+          ? { ...thread, limit: { ...thread.limit, resume } }
+          : thread
+      ),
 
     find,
     reference: (id: string) => {

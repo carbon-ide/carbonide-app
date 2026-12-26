@@ -708,6 +708,54 @@ describe('usage limits', () => {
     expect(api.send).toHaveBeenCalledTimes(4)
   })
 
+  it.each(['after the limit', 'while the turn runs'])(
+    'does not resume by itself when the user picks another provider %s, until that is chosen again',
+    async (time) => {
+      const { manager, api, emit, get, publish, talk } = await setup({ onLimit: 'resume' })
+      vi.setSystemTime(1_800_000_000_000)
+      const id = await talk('Work', null)
+      publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
+      const reset = Date.now() + HOUR
+      if (time === 'after the limit') {
+        emit(id, limitAt(reset))
+        manager.choose(id, { provider: 'claude', model: 'opus' })
+        expect(get(id).limit).toEqual({ resetsAt: reset, resume: true, provider: 'claude' })
+        manager.settle(id)
+        manager.choose(id, { provider: 'codex' })
+        manager.undo()
+      } else {
+        manager.choose(id, { provider: 'codex' })
+        emit(id, limitAt(reset))
+      }
+      expect(get(id).limit).toEqual({ resetsAt: reset, resume: false, provider: 'claude' })
+      manager.setResumeAtReset(id, true)
+      expect(get(id).limit?.resume).toBe(false)
+      manager.choose(id, { provider: 'claude' })
+      expect(get(id).limit?.resume).toBe(false)
+      await vi.advanceTimersByTimeAsync(HOUR / 2)
+      expect(api.send).toHaveBeenCalledOnce()
+
+      manager.setResumeAtReset(id, true)
+      await vi.advanceTimersByTimeAsync(HOUR / 2 + 20_000)
+      expect(api.send).toHaveBeenCalledTimes(2)
+      expect(api.send.mock.lastCall?.[0].provider).toBe('claude')
+    }
+  )
+
+  it('does not resume a saved thread with another provider than the one that reached the limit', async () => {
+    const before = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await before.talk('Work', null)
+    before.publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
+    before.emit(id, limitAt(Date.now() + HOUR))
+    before.manager.flush()
+    const saved = before.store.saved['/project']!
+    saved.threads = saved.threads.map((thread) => ({ ...thread, provider: 'codex' }))
+    const after = await setup({ store: memoryStore({ '/project': saved }) })
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(after.api.send).not.toHaveBeenCalled()
+  })
+
   it('does not settle a thread in the sweep that resumes its side chat', async () => {
     const { manager, api, emit, get, section, status, talk } = await setup({ onLimit: 'resume' })
     vi.setSystemTime(1_800_000_000_000)

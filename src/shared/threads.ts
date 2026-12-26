@@ -71,8 +71,11 @@ export type Thread = {
   neverSettle: boolean
   snoozedUntil: number | null
   archivedAt: number | null
-  /** The account reached its usage limit. With `resume` the thread goes on by itself when the limit resets. */
-  limit: { resetsAt: number | null; resume: boolean } | null
+  /**
+   * The last turn reached the usage limit of `provider`. With `resume` the thread goes on by itself when the limit
+   * resets, but only with that provider.
+   */
+  limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
   /** Set on a side chat. */
   parentId: string | null
 }
@@ -189,7 +192,13 @@ function isThreadDraft(value: unknown): value is ThreadDraft {
 }
 
 function isThreadLimit(value: unknown): value is Thread['limit'] {
-  return value === null || (isRecord(value) && isTimeOrNull(value.resetsAt) && typeof value.resume === 'boolean')
+  return (
+    value === null ||
+    (isRecord(value) &&
+      isTimeOrNull(value.resetsAt) &&
+      typeof value.resume === 'boolean' &&
+      (value.provider === undefined || isAdapterProvider(value.provider)))
+  )
 }
 
 export function isThread(value: unknown): value is Thread {

@@ -66,6 +66,11 @@ export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
   return { ...thread, provider, model, effort, serviceTier }
 }
 
+/** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
+export function canResumeAtReset({ limit, provider }: Thread): boolean {
+  return limit !== null && (limit.provider ?? null) === provider
+}
+
 /** Nothing was sent yet. */
 export function isDraft(thread: Thread): boolean {
   return thread.items.length === 0
