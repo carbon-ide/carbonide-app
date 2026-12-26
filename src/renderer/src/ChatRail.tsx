@@ -376,7 +376,7 @@ export function ChatTranscript({
   const renderText = (item: ChatText | ChatMedia, index: number): ReactElement => {
     if (item.kind === 'reasoning') {
       const streams = status !== 'idle' && index === items.length - 1
-      return <ChatReasoning text={item.text} index={index} active={streams || matches(item, query)} />
+      return <ChatReasoning text={item.text} index={index} active={streams} found={matches(item, query) ? query : null} />
     }
     return (
       <TranscriptItem

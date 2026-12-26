@@ -6,21 +6,31 @@ import { CaretDownIcon, CaretRightIcon } from './ui/icons/Icon'
 
 type Group = Extract<ChatEntry, { kind: 'group' }>
 
-/** Opens by itself while `active`, until the user opens or closes it. */
+/**
+ * Opens by itself while `active`, until the user opens or closes it. Each search that matches inside opens it too, and
+ * what the user chose before counts again after the search.
+ */
 function Disclosure({
   title,
   active,
+  found,
   className = '',
   children
 }: {
   title: ReactNode
   active: boolean
+  /** The search that matches something inside, or null. */
+  found: string | null
   className?: string
   children: ReactNode
 }): ReactElement {
   const id = useId()
   const [chosen, setChosen] = useState<boolean | null>(null)
-  const open = chosen ?? active
+  const [chosenInSearch, setChosenInSearch] = useState<{ found: string; open: boolean } | null>(null)
+  if (chosenInSearch && chosenInSearch.found !== found) {
+    setChosenInSearch(null)
+  }
+  const open = found === null ? (chosen ?? active) : (chosenInSearch?.open ?? true)
   return (
     <div className={`chat-rail__disclosure ${className}`.trim()}>
       <button
@@ -28,7 +38,7 @@ function Disclosure({
         className="chat-rail__toggle"
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setChosen(!open)}
+        onClick={() => (found === null ? setChosen(!open) : setChosenInSearch({ found, open: !open }))}
       >
         {open ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
         <span className="chat-rail__toggle-text">{title}</span>
@@ -87,7 +97,7 @@ function Call({
 }: {
   call: ChatTool | ChatSubagent
   subagent: string | null
-  found: boolean
+  found: string | null
   onOpenDiff: () => void
 }): ReactElement {
   const title = <CallTitle call={call} subagent={subagent} />
@@ -95,7 +105,7 @@ function Call({
     return <div className="chat-rail__call">{title}</div>
   }
   return (
-    <Disclosure title={title} active={call.status === 'running' || found} className="chat-rail__call">
+    <Disclosure title={title} active={call.status === 'running'} found={found} className="chat-rail__call">
       {call.output ? <pre className="chat-rail__detail">{call.output}</pre> : null}
       {call.diff ? (
         <Button size="small" kind="secondary" onClick={onOpenDiff}>
@@ -121,7 +131,7 @@ export function ChatToolGroup({
   const calls = group.calls.map(({ index, item }) => ({
     index,
     item,
-    found: matches(item, query),
+    found: matches(item, query) ? query : null,
     subagent: item.kind === 'tool' && item.subagentId ? subagentName(item.subagentId) : null
   }))
   const [only] = calls
@@ -138,9 +148,10 @@ export function ChatToolGroup({
     )
   }
   const items = calls.map(({ item }) => item)
-  const active = calls.some(({ item, found }) => found || item.status === 'running')
+  const active = items.some(({ status }) => status === 'running')
+  const found = calls.some((call) => call.found !== null) ? query : null
   return (
-    <Disclosure title={groupSummary(items)} active={active} className="chat-rail__group">
+    <Disclosure title={groupSummary(items)} active={active} found={found} className="chat-rail__group">
       <ul className="chat-rail__calls" aria-label="Tool calls">
         {calls.map(({ index, item, subagent, found }) => (
           <li key={index} data-item={index}>
@@ -155,14 +166,16 @@ export function ChatToolGroup({
 export function ChatReasoning({
   text,
   index,
-  active
+  active,
+  found
 }: {
   text: string
   index: number
   active: boolean
+  found: string | null
 }): ReactElement {
   return (
-    <Disclosure title="Reasoning" active={active}>
+    <Disclosure title="Reasoning" active={active} found={found}>
       <div data-item={index} className="chat-rail__reasoning">
         {text}
       </div>

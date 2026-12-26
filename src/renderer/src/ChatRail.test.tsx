@@ -476,6 +476,45 @@ describe('the activity log', () => {
     }
   )
 
+  it('opens closed parts while Find matches inside them, and then goes back to what the user chose', async () => {
+    const rig = setup()
+    const { user, send, emit } = rig
+    const chatId = await send('Work')
+    emit(chatId, { type: 'reasoning', text: 'I need the matches.' })
+    emitCalls(rig, chatId)
+    emit(chatId, { type: 'text', text: 'All done.' })
+    const reasoning = screen.getByRole('button', { name: 'Reasoning' })
+    const group = screen.getByRole('button', { name: /1 command/ })
+    const open = () => [reasoning, group].map((part) => part.getAttribute('aria-expanded') === 'true')
+    // The user opens and closes each part, so that it is closed is a choice by now.
+    for (const part of [reasoning, group]) {
+      await user.click(part)
+      await user.click(part)
+    }
+    expect(open()).toEqual([false, false])
+
+    const find = screen.getByLabelText('Find in chat')
+    await user.type(find, 'matches')
+    expect(open()).toEqual([true, true])
+    expect(log()).toHaveTextContent('I need the matches.')
+    expect(log()).toHaveTextContent('two matches')
+
+    // The user can still close a part, and the next search opens it again.
+    await user.click(reasoning)
+    expect(open()).toEqual([false, true])
+    await user.type(find, '.')
+    expect(open()).toEqual([true, false])
+
+    await user.clear(find)
+    expect(open()).toEqual([false, false])
+    await user.click(group)
+    await user.type(find, 'two')
+    await user.click(group)
+    expect(open()).toEqual([false, false])
+    await user.clear(find)
+    expect(open()).toEqual([false, true])
+  })
+
   it('reveals hidden messages and calls only while Find matches them', async () => {
     const rig = setup('/tmp/one', { preferences: { toolDisplay: 'zen' } })
     const { user, send, emit } = rig
