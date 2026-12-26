@@ -44,6 +44,8 @@ export type SessionHost = {
   describe: (provider: AdapterProvider, options?: { refresh?: boolean }) => Promise<AdapterDescriptor>
   /** The usage limits that apply to a model. Empty when the vendor reports none. Starts no turn. */
   usageLimits: (provider: AdapterProvider, model: string | null) => Promise<AdapterUsageWindow[]>
+  /** The context window of a model that has not run yet. Undefined when the adapter cannot tell. */
+  contextWindow: (provider: AdapterProvider, model: string | null) => number | undefined
   /** With a new `sessionId` of its own, the caller can cancel the session while it still starts. */
   start: (
     request: AdapterStartRequest,
@@ -554,6 +556,7 @@ export function createSessionHost(
         return []
       }
     },
+    contextWindow: (provider, model) => adapters.get(provider)?.contextWindow?.(model),
     start: (request, sessionId) =>
       begin(
         {

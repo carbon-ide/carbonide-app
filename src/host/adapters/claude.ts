@@ -91,6 +91,31 @@ function nameKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
 }
 
+const SMALL_WINDOW = 200_000
+const LARGE_WINDOW = 1_000_000
+/** The first version of each family that Claude Code runs with the large window. */
+const LARGE_WINDOW_SINCE: Record<string, readonly [number, number]> = {
+  fable: [0, 0],
+  opus: [4, 7],
+  sonnet: [5, 0],
+  haiku: [5, 5]
+}
+
+/** The window that Claude Code gives a model by its full name. The small one when the name is not known. */
+function windowByName(name: string): number {
+  if (name.endsWith('[1m]')) {
+    return LARGE_WINDOW
+  }
+  // The minor version is short. A longer number is the date of the model.
+  const [, family = '', major, minor = '0'] = /(fable|opus|sonnet|haiku)-(\d{1,2})(?!\d)(?:-(\d{1,2})(?!\d))?/.exec(name) ?? []
+  const since = LARGE_WINDOW_SINCE[family]
+  if (!since) {
+    return SMALL_WINDOW
+  }
+  const isLarge = Number(major) > since[0] || (Number(major) === since[0] && Number(minor) >= since[1])
+  return isLarge ? LARGE_WINDOW : SMALL_WINDOW
+}
+
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
 const CANCEL_GRACE_MS = 3000
@@ -261,6 +286,14 @@ export function createClaudeAdapter(
   /** Records what Claude says it supports. */
   async function probe(): Promise<void> {
     capabilities = await withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.')
+  }
+
+  function contextWindow(model: string | null): number {
+    // The user can hold every model at the small window.
+    if (!['', '0', 'false'].includes((env.CLAUDE_CODE_DISABLE_1M_CONTEXT ?? '').toLowerCase())) {
+      return SMALL_WINDOW
+    }
+    return windowByName((resolvedModels.get(model ?? 'default') ?? model ?? '').toLowerCase())
   }
 
   async function usageLimits(model: string | null): Promise<AdapterUsageWindow[]> {
@@ -868,6 +901,7 @@ export function createClaudeAdapter(
     prepare,
     login,
     usageLimits,
+    contextWindow,
     start: (context) => {
       const conversation: Conversation = {
         claudeSessionId: null,

@@ -112,9 +112,6 @@ const PROVIDER_LABELS: Record<AdapterProvider, string> = {
   fake: 'The test agent'
 }
 
-/** The smallest window of the current Claude models. */
-const CLAUDE_WINDOW = 200_000
-
 const STOPPED ='The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
 const NEW_SESSION =
@@ -138,7 +135,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
 
   /** Undefined when it is not known, so the handoff assumes a small one. */
   function windowOf(agent: Agent): number | undefined {
-    return windows.get(modelKey(agent)) ?? (agent.provider === 'claude' ? CLAUDE_WINDOW : undefined)
+    return windows.get(modelKey(agent)) ?? sessions.contextWindow(agent.provider, agent.model ?? null)
   }
 
   /** Null when the request would replace a chat for a project that is not open. The chat stays, so it can be stopped. */

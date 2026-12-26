@@ -90,6 +90,8 @@ export type AgentAdapter = {
   rewind?: (request: AdapterRewindRequest) => Promise<AdapterRewindResult>
   /** Asks for the account's limits that apply to a model, without a turn. Empty when none apply. */
   usageLimits?: (model: string | null) => Promise<AdapterUsageWindow[]>
+  /** The context window of a model that has not run yet, when the adapter can tell. */
+  contextWindow?: (model: string | null) => number
   /** Works on a session that has no turn running. */
   control?: (context: AdapterControlContext, control: AdapterControl) => Promise<void>
 }

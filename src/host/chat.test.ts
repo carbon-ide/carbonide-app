@@ -646,6 +646,24 @@ describe('switching the model of a thread', () => {
     expect(existsSync(path)).toBe(false)
   })
 
+  it('goes on in the same session when the adapter knows that the new model has room', async () => {
+    const agent = Object.assign(reporting('claude', 250_000, { opus: 1_000_000 }), {
+      contextWindow: (model: string | null) => (model === 'sonnet' ? 1_000_000 : 200_000)
+    })
+    const { send, waitFor, events } = await openChat([agent])
+    await send('First', { provider: 'claude', model: 'opus' })
+    await waitFor('session.ended')
+    await send('Second', { provider: 'claude', model: 'sonnet' })
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]).toMatchObject({ kind: 'resume', context: { model: 'sonnet', prompt: 'Second' } })
+    expect(events('warning')).toEqual([])
+
+    await send('Third', { provider: 'claude', model: 'old' })
+    await waitFor('session.ended', 2)
+    expect(agent.turns[2]?.kind).toBe('start')
+    expect(events('warning')).toEqual([expect.objectContaining({ message: expect.stringContaining('may not fit') })])
+  })
+
   it('keeps the earlier session when the other provider is signed out or does not start', async () => {
     const claude = reporting('claude', 1000)
     const codex = vendor('codex', 'missing')

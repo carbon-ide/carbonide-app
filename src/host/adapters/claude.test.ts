@@ -321,6 +321,21 @@ describe('createClaudeAdapter', () => {
     expect(turns).toEqual([])
   })
 
+  it('knows the context window of a model before it runs', async () => {
+    const { host } = setup()
+    await host.describe('claude')
+    // The list says that this one is Sonnet 5.6.
+    expect(host.contextWindow('claude', 'small')).toBe(1_000_000)
+    for (const large of ['claude-fable-5-2', 'claude-opus-4-7', 'claude-haiku-5-5', 'claude-sonnet-4-6[1m]']) {
+      expect([large, host.contextWindow('claude', large)]).toEqual([large, 1_000_000])
+    }
+    for (const small of ['claude-opus-4-6', 'claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001', 'my-gateway']) {
+      expect([small, host.contextWindow('claude', small)]).toEqual([small, 200_000])
+    }
+    const held = setup({}, { env: { PATH: '/bin', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' } })
+    expect(held.host.contextWindow('claude', 'claude-opus-5-6')).toBe(200_000)
+  })
+
   it('sets the speed, and reports how full the context window of the main agent is', async () => {
     const usage = { input_tokens: 10, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 40 }
     const answer = (model: string, fields: Record<string, unknown> = {}) => ({
