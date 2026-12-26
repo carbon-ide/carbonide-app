@@ -772,6 +772,31 @@ describe('createCodexAdapter capabilities', () => {
     ])
   })
 
+  it('puts a blank line before a whole message of a subagent that goes on in a later turn', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('subagent')
+    await codex.waitFor('session.ended')
+    await codex.host.resume({ sessionId, prompt: 'child goes on' })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.events.filter((event) => event.type === 'text' && event.subagentId)).toEqual([
+      { type: 'text', sessionId, subagentId: 'thread-child', text: 'child text' },
+      { type: 'text', sessionId, subagentId: 'thread-child', text: '\n\nTwo are tests.' }
+    ])
+    expect(codex.text()).not.toContain('Two are tests.')
+  })
+
+  it('puts a blank line between two reasoning items of the same agent', async () => {
+    const codex = setup()
+    await codex.start('think twice')
+    await codex.waitFor('session.ended')
+    const reasoning = (subagentId?: string): string[] =>
+      codex.events.flatMap((event) =>
+        event.type === 'reasoning' && event.subagentId === subagentId ? [event.text] : []
+      )
+    expect(reasoning()).toEqual(['Wait for ', 'the agent.', '\n\nCheck the result.'])
+    expect(reasoning('thread-child')).toEqual(['Read a.ts.', '\n\nCheck the result.'])
+  })
+
   it('reports usage limits', async () => {
     const codex = setup()
     await codex.start('Go')

@@ -482,6 +482,29 @@ describe('a native subagent', () => {
     expect(lines()).toEqual(['Work', 'I will ', 'Waiting.'])
   })
 
+  it('joins the parts of its text, and drops the blank line only at the start of an entry', async () => {
+    const { user, emit, chatId } = await withSubagent()
+    for (const text of ['\n\nTwo ', 'callers.', '\n\nOne is a test.']) {
+      emit(chatId, { type: 'text', text, subagentId: 'a' })
+    }
+    await user.click(screen.getByRole('button', { name: 'Subagent Find callers Running' }))
+    const timeline = within(log()).getByRole('group', { name: 'Timeline of Find callers' })
+    expect([...timeline.querySelectorAll('p')].map((line) => line.textContent)).toEqual([
+      'Reading b.ts.',
+      'Two callers.\n\nOne is a test.'
+    ])
+  })
+
+  it('keeps two reasoning items around a call to it apart', async () => {
+    const { user, emit, chatId } = await withSubagent()
+    emit(chatId, { type: 'reasoning', text: '\n\nWait for the agent.' })
+    emit(chatId, { type: 'subagent', subagentId: 'a', status: 'running', description: null })
+    emit(chatId, { type: 'reasoning', text: '\n\nCheck the result.' })
+    emit(chatId, { type: 'text', text: 'Done.' })
+    await user.click(screen.getByRole('button', { name: 'Reasoning' }))
+    expect(screen.getByText(/Wait for the agent/).textContent).toBe('Wait for the agent.\n\nCheck the result.')
+  })
+
   it('opens beside the thread or in the main view, and takes no messages', async () => {
     const { user, emit, chatId } = await withSubagent()
     await user.click(screen.getByRole('button', { name: /Subagent Find callers/ }))
