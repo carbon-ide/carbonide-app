@@ -65,9 +65,9 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
 /** `listed` is the run in the list at the moment the error arrived, if it was there. */
 type RunError = { run: AgentRunSnapshot; listed: AgentRunSnapshot | undefined; text: string }
 
-/** Compares what an error can be about: if the run is listed, if it is settled, and if its copy is left. */
+/** Compares what an error can be about: if the run is listed, its status, if it is settled, and if its copy is left. */
 function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | undefined): boolean {
-  return a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
+  return a?.status === b?.status && a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
 }
 
 function RunErrorText({ text, onHide }: { text: string; onHide: () => void }): ReactElement {

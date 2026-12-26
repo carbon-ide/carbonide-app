@@ -1406,7 +1406,7 @@ describe('ProductWindow', () => {
       cwd: '/tmp/carbonide-runs/run-1/tree',
       isolation: 'worktree' as const,
       warning: null as string | null,
-      status: 'review' as const,
+      status: 'review' as 'running' | 'review',
       changed: ['a.txt', 'b.txt', 'c.txt'],
       changes: [
         { path: 'a.txt', kind: 'added' as const },
@@ -1652,6 +1652,22 @@ describe('ProductWindow', () => {
       await userEvent.click(within(review()).getByRole('button', { name: 'Hide error' }))
       expect(screen.queryByText(error)).not.toBeInTheDocument()
       expect(review()).toBeInTheDocument()
+    })
+
+    it('drops an error about Stop once the run stopped by itself', async () => {
+      const running = { ...run, status: 'running' as const, changed: [], changes: [] }
+      const publish = await showRuns([running])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+      window.carbonide.agentRun.stop = vi.fn().mockResolvedValue({ ok: false, error })
+      await userEvent.click(within(review).getByRole('button', { name: 'Stop' }))
+      expect(await within(review).findByText(error)).toBeInTheDocument()
+      publish([running])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+
+      publish([run])
+      expect(within(review).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
     it('drops an error about a copy once the host removed that copy', async () => {
