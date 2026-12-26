@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AdapterEvent } from '../../shared/adapters'
+import type { AdapterEvent, AdapterProvider } from '../../shared/adapters'
 import type { ChatApi, ChatResult, ModelChoice } from '../../shared/chat'
 
 export type ChatItem = { kind: 'user' | 'agent' | 'note' | 'error'; text: string }
@@ -79,6 +79,8 @@ export type ChatThread = {
   state: ChatState
   /** The model that the user or the host picked for this thread. */
   choice: ModelChoice | null
+  /** The choice that was last sent to each provider. */
+  sent: Partial<Record<AdapterProvider, ModelChoice>>
 }
 
 export type Chat = {
@@ -88,6 +90,7 @@ export type Chat = {
   select: (id: string) => void
   state: ChatState
   choice: ModelChoice | null
+  sent: ChatThread['sent']
   choose: (choice: ModelChoice) => void
   /** Without a choice, the host keeps the model of the thread or picks one. */
   send: (prompt: string, choice?: ModelChoice) => void
@@ -100,7 +103,7 @@ export type Chat = {
 type Rail = { threads: ChatThread[]; active: ChatThread }
 
 function newThread(): ChatThread {
-  return { id: crypto.randomUUID(), state: EMPTY_CHAT, choice: null }
+  return { id: crypto.randomUUID(), state: EMPTY_CHAT, choice: null, sent: {} }
 }
 
 function railOf(threads: ChatThread[], activeId?: string): Rail {
@@ -183,7 +186,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       used.current.add(id)
       updateThread(id, (thread) => ({
         state: { ...withItem(thread.state, 'user', prompt), status: 'running' },
-        choice: choice ?? thread.choice
+        choice: choice ?? thread.choice,
+        sent: choice ? { ...thread.sent, [choice.provider]: choice } : thread.sent
       }))
       request(id, api.send({ chatId: id, root, prompt, ...choice }), (current, error) =>
         // The end of the turn can arrive as an event first. It already said why.
@@ -262,5 +266,6 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     [activeId, api, request, updateState]
   )
 
-  return { threads, activeId, select, state, choice: active.choice, choose, send, sendToEach, stop, answer }
+  const { choice, sent } = active
+  return { threads, activeId, select, state, choice, sent, choose, send, sendToEach, stop, answer }
 }

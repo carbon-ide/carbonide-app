@@ -268,10 +268,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       previous?.answered === true &&
       modelKey(before) !== modelKey(agent) &&
       !fitsWindow(previous.usedTokens ?? estimateTokens(renderHistory(chat.history)), prompt, windowOf(agent))
-    const resuming = run.reused && previous?.answered === true && !switched && !tooSmall
+    // A resumed session can keep the model it was saved with when none is sent. Cursor gets one with every turn.
+    const dropsModel =
+      previous?.answered === true &&
+      !switched &&
+      before?.model !== undefined &&
+      agent.model === undefined &&
+      agent.provider !== 'cursor'
+    const resuming = run.reused && previous?.answered === true && !switched && !tooSmall && !dropsModel
     const handingOff =
       chat.history.length > 0 &&
-      (switched || (tooSmall && run.reused) || (previous?.handedOff === true && !previous.answered))
+      (switched || ((tooSmall || dropsModel) && run.reused) || (previous?.handedOff === true && !previous.answered))
     const sessionId = resuming ? previous.id : randomUUID()
     const { provider, model, effort, serviceTier, permissionMode } = agent
     const options = { model, effort, serviceTier }
@@ -306,7 +313,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
           ? `${label} goes on from here in a new session. It gets the first request and the last messages, without tool output and attached files.`
           : tooSmall
             ? `${label} goes on in a new session, because the conversation may not fit the chosen model. It gets the first request and the last messages.`
-            : `${label} starts again in a new session, because the last one ended before the agent answered. It gets the first request and the last messages.`
+            : dropsModel
+              ? `${label} goes on in a new session, because the last one could keep the model that was chosen for it. It gets the first request and the last messages.`
+              : `${label} starts again in a new session, because the last one ended before the agent answered. It gets the first request and the last messages.`
       )
     } else if (previous?.answered && !run.reused) {
       note(NEW_SESSION)

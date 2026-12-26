@@ -582,6 +582,28 @@ describe('switching the model of a thread', () => {
     expect(events('warning')).toEqual([])
   })
 
+  it.each(['claude', 'codex', 'cursor'] as const)('leaves the chosen model of %s when none is sent any more', async (provider) => {
+    const agent = reporting(provider, 1000)
+    const { send, waitFor, events, runs } = await openChat([agent])
+    await send('First', { provider, model: 'large' })
+    await waitFor('session.ended')
+    await send('Second', { provider })
+    await waitFor('session.ended', 1)
+    await send('Third', { provider })
+    await waitFor('session.ended', 2)
+    // Cursor gets a model with every turn, so its session never keeps the earlier one.
+    const resumes = provider === 'cursor'
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', resumes ? 'resume' : 'start', 'resume'])
+    const context = agent.turns[1]?.context
+    expect(context?.model).toBeNull()
+    expect(context?.cwd).toBe(agent.turns[0]?.context.cwd)
+    expect(context?.prompt).toMatch(resumes ? /^Second$/ : /First[\s\S]*answers[\s\S]*Second$/)
+    expect(events('warning').map(({ message }) => message)).toEqual(
+      resumes ? [] : [expect.stringContaining('could keep the model')]
+    )
+    expect(await runs()).toHaveLength(1)
+  })
+
   it('hands the visible messages to another provider, which goes on in the same folder', async () => {
     const claude = reporting('claude', 1000)
     const codex = reporting('codex', 1000)

@@ -166,9 +166,7 @@ export function ModelPicker({
       .map(({ id }) => fitChoice({ provider: entry.provider, model: id }, entry, customModels))
   )
   const projectChoice = preferences.projectChoices?.[root]
-  const { context, items } = chat.state
-  // A session that already used a chosen model can keep it when none is sent, so this is not offered there.
-  const offersOwnSetting = items.length === 0 || !choice?.model
+  const { context } = chat.state
 
   const onStep = useRef<(step: 1 | -1) => void>(() => undefined)
   onStep.current = (step) => {
@@ -233,7 +231,8 @@ export function ModelPicker({
             onValueChange={(value) => {
               const next = ready.find(({ provider }) => provider === value)
               if (next && next !== adapter) {
-                choose({ provider: next.provider })
+                // Back at a provider of this thread, its session can go on with the model it had.
+                choose(fitChoice(chat.sent[next.provider] ?? { provider: next.provider }, next, customModels))
               }
             }}
           />
@@ -242,7 +241,7 @@ export function ModelPicker({
               label="Model"
               value={choice.model ?? VENDOR_DEFAULT}
               options={[
-                ...(offersOwnSetting ? [{ value: VENDOR_DEFAULT, label: ownSettingLabel(adapter.provider) }] : []),
+                { value: VENDOR_DEFAULT, label: ownSettingLabel(adapter.provider) },
                 ...listed.map(({ id, label }) => ({ value: id, label }))
               ]}
               onValueChange={(value) =>

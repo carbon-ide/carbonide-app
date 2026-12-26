@@ -135,7 +135,7 @@ describe('the model picker', () => {
   })
 
   it("leaves the model and effort to the vendor's own configuration until the user picks a model", async () => {
-    const { api, user, pick, send, emit } = setup({ codex: 'ready' })
+    const { api, pick, send, emit } = setup({ codex: 'ready' })
     expect(await value('Model')).toBe('Set in Codex')
     expect(screen.queryByRole('combobox', { name: 'Effort' })).not.toBeInTheDocument()
     const { chatId = '' } = (await send('First')) ?? {}
@@ -146,9 +146,23 @@ describe('the model picker', () => {
     expect(await value('Effort')).toBe('medium')
     expect(await send('Second')).toMatchObject({ model: 'gpt', effort: 'medium' })
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
-    // The session can keep GPT when no model is sent.
-    await user.click(screen.getByRole('combobox', { name: 'Model' }))
-    expect(screen.queryByRole('option', { name: 'Set in Codex' })).not.toBeInTheDocument()
+    await pick('Model', 'Set in Codex')
+    await send('Third')
+    expect(api.send).toHaveBeenLastCalledWith({ chatId, root: ROOT, prompt: 'Third', provider: 'codex' })
+  })
+
+  it('goes back to the model that the thread last used when the provider is changed back', async () => {
+    const { pick, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    await pick('Model', 'Opus')
+    await pick('Effort', 'high')
+    const { chatId = '' } = (await send('First')) ?? {}
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
+    await pick('Model', 'Haiku')
+    await pick('Provider', 'Codex')
+    expect(await value('Model')).toBe('Set in Codex')
+    await pick('Provider', 'Claude')
+    expect(await value('Model')).toBe('Opus')
+    expect(await send('Second')).toMatchObject({ provider: 'claude', model: 'opus', effort: 'high' })
   })
 
   it('keeps the model of a thread that started before the vendors answered', async () => {
