@@ -146,6 +146,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const listeners = new Set<() => void>()
   /** The threads whose current turn is a resume at the reset. */
   const resumedAtReset = new Set<string>()
+  /** The last turn of each thread. An answer of the host about an earlier one must not change it. */
+  const turns = new Map<string, symbol>()
   let state = EMPTY_STATE
   let key: string | null = null
   let disposed = false
@@ -247,6 +249,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return false
     }
     resumedAtReset.delete(id)
+    const turn = Symbol(id)
+    turns.set(id, turn)
     const { undelivered } = thread
     const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
@@ -295,8 +299,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...(added.length > 0 ? { added } : {})
       }),
       (error) => {
-        // The end of the turn can arrive as an event first. It already said why.
-        if (find(id)?.running) {
+        // The end of the turn can arrive as an event first. It already said why, and the user can have gone on since.
+        if (find(id)?.running && turns.get(id) === turn) {
           const stopped = state.live[id]?.stopping === true
           updateChat(id, (current) => ({ ...withItem(current, 'error', error), asks: [], status: 'idle' }), {
             unread: !stopped && !isSeen(id),
@@ -612,9 +616,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       setLive(id, { stopping: true })
+      const turn = turns.get(id)
       request(chat.stop(id), (error) => {
         // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
-        if (find(id)?.running && state.live[id]?.stopping) {
+        if (find(id)?.running && state.live[id]?.stopping && turns.get(id) === turn) {
           updateChat(id, (current) => ({ ...withItem(current, 'error', error), status: 'running' }))
         }
       })

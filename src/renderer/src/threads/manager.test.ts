@@ -337,6 +337,33 @@ describe('sending', () => {
     expect(section(id)).toBe(place)
   })
 
+  it('does not let a late refusal of an earlier send or stop change the next turn', async () => {
+    const { manager, api, emit, get, openId } = await setup()
+    const late: Array<() => void> = []
+    const refusal = () =>
+      new Promise<{ ok: false; error: string }>((resolve) => {
+        late.push(() => resolve({ ok: false, error: 'Too late.' }))
+      })
+    api.send.mockImplementationOnce(refusal)
+    api.stop.mockImplementationOnce(refusal)
+    const id = openId()
+    manager.setDraft(id, { text: 'First' })
+    manager.send(id)
+    manager.stop(id)
+    emit(id, { type: 'session.ended', reason: 'cancelled' })
+    manager.setDraft(id, { text: 'Second' })
+    manager.send(id)
+    manager.stop(id)
+
+    late.forEach((refuse) => refuse())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).running).toBe(true)
+    expect(manager.getState().live[id]?.stopping).toBe(true)
+    expect(get(id).items.some((item) => item.kind === 'error')).toBe(false)
+    emit(id, { type: 'text', text: 'Still here.' })
+    expect(get(id).items.at(-1)?.text).toBe('Still here.')
+  })
+
   it('shows the note of a restarted host in a thread whose turn is over', async () => {
     const { emit, get, talk } = await setup()
     const id = await talk('Work')
