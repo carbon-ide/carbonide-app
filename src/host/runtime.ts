@@ -803,12 +803,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
       }
       const returnToPrevious = async (): Promise<void> => {
-        await restoreWatch(previousRoot)
-        await releasePrevious()
-        if (canonicalCurrentRoot) {
-          // The path of the previous project can be a link that leads to another folder by now.
-          chat.releaseOthers(canonicalCurrentRoot)
+        if (previousRoot && previousCanonical) {
+          await restoreWatch(previousRoot, previousCanonical)
         }
+        await releasePrevious()
       }
       await closeWatcher()
       if (nextWatcher.failed()) {
@@ -927,21 +925,26 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
   }
 
-  async function restoreWatch(path: string | null): Promise<void> {
-    if (!path) {
+  /**
+   * Goes back to a project after another open failed. The path can be a link that leads to another folder by now. The
+   * user did not open that folder, so then no project stays open.
+   */
+  async function restoreWatch(path: string, canonical: string): Promise<void> {
+    const moved = (): boolean => canonicalRoot(path) !== canonical
+    if (moved()) {
       return
     }
     try {
       const restored = await startWatch(path)
-      if (restored.failed()) {
+      if (restored.failed() || moved()) {
         await restored.close()
         return
       }
       currentRoot = path
-      canonicalCurrentRoot = canonicalRoot(path)
+      canonicalCurrentRoot = canonical
       watcher = restored
       const restoredOpen = await publishUntilOwned(path, restored)
-      if (restoredOpen !== 'owned') {
+      if (restoredOpen !== 'owned' || moved()) {
         if (watcher === restored) {
           await closeWatcher()
         }

@@ -371,7 +371,7 @@ describe('a chat turn', () => {
     expect(readFileSync(join(agent.turns[1]?.context.cwd ?? '', PAGE), 'utf8')).toContain('two')
   })
 
-  it.skipIf(!canCreateSymlink())('is forgotten when a failed open goes back to a path that leads elsewhere', async () => {
+  it.skipIf(!canCreateSymlink())('finds no project open when a failed open goes back to a path that leads elsewhere', async () => {
     const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
     symlinkSync(initGitProject('one'), link)
     const agent = scripted((context) => say(context, 'Hi'))
@@ -387,8 +387,12 @@ describe('a chat turn', () => {
     unlinkSync(link)
     symlinkSync(initGitProject('two'), link)
     await expect(openTooLate()).resolves.toMatchObject({ type: 'project.rejected' })
-    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: link })
-    expect(released()).toEqual([{ chatId: CHAT, event: { type: 'chat.released' } }])
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: null })
+    await expect(send('Work', { chatId: 'chat-2' })).resolves.toMatchObject({ ok: false })
+    expect(agent.turns).toHaveLength(1)
+
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(released()).toContainEqual({ chatId: CHAT, event: { type: 'chat.released' } })
   })
 })
 
