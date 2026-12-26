@@ -118,11 +118,11 @@ export function chatStatus(state: ChatState): string | null {
   return ask.type === 'permission' ? 'Needs approval' : 'Has a question'
 }
 
-/** The agent messages that can no longer grow. */
+/** The agent messages that can no longer grow, and the plans it wrote for the user to read. */
 function finishedMessages(state: ChatState): string[] {
   const last = state.items.length - 1
   return state.items.flatMap((item, index) =>
-    item.kind === 'agent' && (index < last || state.split) ? [item.text] : []
+    (item.kind === 'agent' || item.kind === 'plan') && (index < last || state.split) ? [item.text] : []
   )
 }
 
