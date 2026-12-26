@@ -723,9 +723,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         undecided.add(from)
       }
     }
-    // Two briefs that fit the same place are as unclear as one brief that fits two.
+    // Two briefs that fit the same place are as unclear as one brief that fits two. Only a single agent's
+    // line among lines that people wrote still moves, because their lines are never deleted.
     const byPlace = groupBy(moves, (move) => placeKey(move.path, move.symbol))
-    return { moves: [...byPlace.values()].flatMap((group) => (group.length === 1 ? group : [])), undecided }
+    const clear = [...byPlace.values()].flatMap((group) => {
+      const agents = group.filter(({ from }) => !isHumanBrief(from.brief))
+      return group.length === 1 ? group : agents.length === 1 ? agents : []
+    })
+    return { moves: clear, undecided }
   }
 
   /** A brief that could not be written to its new place is added to `undecided`, so a later pass tries again. */

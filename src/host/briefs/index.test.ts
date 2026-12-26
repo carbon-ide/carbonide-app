@@ -903,6 +903,22 @@ describe('moving briefs', () => {
     expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words' })
   })
 
+  it("moves an agent's line with a second rename while closed, and leaves a person's hidden line in its old file", async () => {
+    const root = makePersonProject()
+    const index = await open(root, 0)
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    writeBriefs(root, 'lib/hello.ts', { symbols: { greet: { line: 'Returns hi' } } })
+    await index.reload()
+    await index.refresh()
+    index.close()
+
+    renameSync(join(root, 'lib/hello.ts'), join(root, 'lib/welcome.ts'))
+    const again = await open(root, 0)
+    await again.refresh()
+    expect(again.snapshot()?.briefs['fn:lib/welcome.ts::greet:0']).toEqual({ status: 'current', line: 'Returns hi' })
+    expect(read(root, briefFile(GREET_PATH))).toContain('My own words')
+  })
+
   it("stops looking for the code of a person's line after the delay, until the project is opened again", async () => {
     const root = makePersonProject()
     const index = await open(root, 0)
