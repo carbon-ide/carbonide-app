@@ -1,7 +1,7 @@
 import { statSync, type Stats } from 'node:fs'
 import { basename } from 'node:path'
 import type { AdapterAttachment } from '../shared/adapters'
-import { attachmentsProblem, isSentAsImage, type ChatFile, type ChatMessage } from '../shared/chat'
+import { attachmentsProblem, isSentAsImage, pathProblem, type ChatFile, type ChatMessage } from '../shared/chat'
 
 export type PreparedMessage = { prompt: string; attachments: AdapterAttachment[] }
 
@@ -15,6 +15,10 @@ export function prepareMessage(
 ): ({ ok: true } & PreparedMessage) | { ok: false; error: string } {
   const files: ChatFile[] = []
   for (const { kind, path } of message.attachments ?? []) {
+    const refused = pathProblem(path)
+    if (refused) {
+      return { ok: false, error: refused }
+    }
     const name = basename(path) || path
     let stat: Stats | undefined
     try {

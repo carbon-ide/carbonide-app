@@ -227,6 +227,22 @@ export function maxBytes(kind: AttachmentKind): number {
   return kind === 'image' ? MAX_IMAGE_BYTES : kind === 'folder' ? Infinity : MAX_FILE_BYTES
 }
 
+/** Line breaks, also the two that only Unicode knows, and every other control character. */
+const CONTROL_CHARACTER = /[\p{Cc}\u2028\u2029]/u
+
+/**
+ * Why the agent cannot be given this path, or null. The agent reads each path as a part of a line, so what comes after a
+ * line break could pass for words of the user.
+ */
+export function pathProblem(path: string): string | null {
+  if (!CONTROL_CHARACTER.test(path)) {
+    return null
+  }
+  const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+  const shown = name.replace(new RegExp(CONTROL_CHARACTER, 'gu'), '\uFFFD')
+  return `${shown} has a line break or another control character in its path. Rename the file or folder to use it.`
+}
+
 /** Why one file cannot be attached, or null. */
 export function fileProblem(file: Pick<ChatFile, 'kind' | 'name' | 'size'>): string | null {
   const limit = maxBytes(file.kind)
@@ -236,11 +252,11 @@ export function fileProblem(file: Pick<ChatFile, 'kind' | 'name' | 'size'>): str
 }
 
 /** Why a message cannot carry these files, or null. */
-export function attachmentsProblem(files: Array<Pick<ChatFile, 'kind' | 'name' | 'size'>>): string | null {
+export function attachmentsProblem(files: ChatFile[]): string | null {
   if (files.length > MAX_ATTACHMENTS) {
     return `A message can have up to ${MAX_ATTACHMENTS} attachments.`
   }
-  const single = files.map(fileProblem).find((problem) => problem !== null)
+  const single = files.map((file) => pathProblem(file.path) ?? fileProblem(file)).find((problem) => problem !== null)
   if (single) {
     return single
   }
@@ -387,9 +403,8 @@ export function parseChatPreferences(value: unknown): ChatPreferences | undefine
   return Object.keys(preferences).length > 0 ? preferences : undefined
 }
 
-/** A line break in a path could pass for a line of the answer, so such a path is not taken. */
 function isAnswerFile(value: unknown): value is string {
-  return isAbsoluteAttachmentPath(value) && !/[\r\n]/.test(value)
+  return isAbsoluteAttachmentPath(value) && pathProblem(value) === null
 }
 
 export function isChatAnswerRequest(value: unknown): value is ChatAnswerRequest {

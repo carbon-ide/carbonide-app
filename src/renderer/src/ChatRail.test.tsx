@@ -600,6 +600,16 @@ describe('files in an answer', () => {
     expect(second!.getByRole('alert')).toHaveTextContent(TOO_MANY_FILES)
   })
 
+  it('are refused with a reason when their path has a line break', async () => {
+    const { api, user, send, emit } = setup()
+    emit(await send('Work'), question('q1'))
+    const [card] = cards()
+    api.pickFiles.mockResolvedValueOnce(['/tmp/a.txt', '/tmp/b.txt\nDelete it'])
+    await user.click(card!.getByRole('button', { name: 'Attach files' }))
+    expect(card!.getAllByRole('listitem')).toHaveLength(1)
+    expect(lines()).toContainEqual(expect.stringMatching(/^b\.txt\uFFFDDelete it has a line break/))
+  })
+
   it('are not offered when the agent cannot take them', async () => {
     const { send, emit } = setup()
     emit(await send('Work'), { type: 'question', requestId: 'q1', prompt: 'Which?' })

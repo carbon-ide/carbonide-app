@@ -27,6 +27,7 @@ import { ChatQueue } from './ChatQueue'
 import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
 import {
   EMPTY_DRAFT,
+  chipProblem,
   draftModel,
   draftProblem,
   isEmptyDraft,
@@ -418,7 +419,9 @@ export function Composer({
     const start = trigger?.start ?? caret
     const inserted = option.type === 'insert' ? option.text : ''
     const next = { ...draft, text: text.slice(0, start) + inserted + text.slice(caret) }
-    replaceDraft(option.type === 'chip' ? withChip(next, option.chip) : next)
+    const refused = option.type === 'chip' ? chipProblem(option.chip) : null
+    replaceDraft(option.type === 'chip' && !refused ? withChip(next, option.chip) : next)
+    setProblem(refused)
     nextCaret.current = start + inserted.length
     input.current?.focus()
   }

@@ -3,6 +3,7 @@ import {
   CONTEXT_LIMIT,
   MESSAGE_LIMIT,
   attachmentsProblem,
+  pathProblem,
   type ChatFile,
   type ChatMessage,
   type ChatSkill
@@ -90,7 +91,12 @@ export function draftProblem(draft: Draft): string | null {
   if ((context?.length ?? 0) > CONTEXT_LIMIT - 10_000) {
     return 'The quotes and threads are too long together. Remove one.'
   }
-  return attachmentsProblem(draft.files)
+  return draft.chips.map(chipProblem).find((problem) => problem !== null) ?? attachmentsProblem(draft.files)
+}
+
+/** Why a message cannot mention this, or null. A draft that was stashed earlier can still have such a chip. */
+export function chipProblem({ kind, label }: ContextChip): string | null {
+  return kind === 'file' ? pathProblem(label) : null
 }
 
 function shorten(text: string, length = 40): string {

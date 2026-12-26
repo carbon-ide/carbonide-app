@@ -9,6 +9,7 @@ import {
 } from '../../shared/adapters'
 import {
   isSentAsImage,
+  pathProblem,
   type ChatAgent,
   type ChatApi,
   type ChatCatalog,
@@ -881,7 +882,15 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   const attach = useCallback<Chat['attach']>(
     ({ requestId }) => {
       api?.pickFiles().then(
-        (paths) => updateState(activeId, (current) => addFiles(current, requestId, paths)),
+        (paths) => {
+          const problems = [...new Set(paths.flatMap((path) => pathProblem(path) ?? []))]
+          updateState(activeId, (current) =>
+            problems.reduce(
+              (state, text) => withItem(state, { kind: 'error', text }),
+              addFiles(current, requestId, paths.filter((path) => pathProblem(path) === null))
+            )
+          )
+        },
         () =>
           updateState(activeId, (current) =>
             withItem(current, { kind: 'error', text: 'The files could not be chosen.' })

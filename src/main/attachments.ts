@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
-import { MAX_ATTACHMENTS, fileProblem, mediaKind, type ChatFile, type FilesResult } from '../shared/chat'
+import { MAX_ATTACHMENTS, fileProblem, mediaKind, pathProblem, type ChatFile, type FilesResult } from '../shared/chat'
 
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_NAME = 120
@@ -25,6 +25,10 @@ async function describeFile(path: string): Promise<ChatFile | string> {
   const full = path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path
   if (!isAbsolute(full)) {
     return `${path} is not a full path.`
+  }
+  const refused = pathProblem(full)
+  if (refused) {
+    return refused
   }
   const name = basename(full) || full
   try {
