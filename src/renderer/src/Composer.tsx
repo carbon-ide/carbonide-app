@@ -144,7 +144,11 @@ export function Composer({
 
   useEffect(() => {
     if (incoming.length > 0) {
-      setDraft((current) => incoming.reduce(withChip, current))
+      setDraft((current) => incoming.filter((chip) => chipProblem(chip) === null).reduce(withChip, current))
+      const refused = incoming.map(chipProblem).find((reason) => reason !== null)
+      if (refused) {
+        setProblem(refused)
+      }
       takeIncoming()
       input.current?.focus()
     }
@@ -366,7 +370,10 @@ export function Composer({
     return true
   }
 
-  const limitProblem = useMemo(() => draftProblem(withCitations(draft, citations)), [citations, draft])
+  const limitProblem = useMemo(
+    () => draftProblem(withCitations(draft, citations), catalog.skills),
+    [catalog.skills, citations, draft]
+  )
   const empty = isEmptyDraft(draft)
   // While a turn runs, the message can wait in the queue until an agent is ready again.
   const blocked = (models?.blocked === true || mode === null) && status === 'idle'

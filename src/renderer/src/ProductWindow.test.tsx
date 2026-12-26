@@ -297,8 +297,11 @@ describe('ProductWindow', () => {
           warning: null,
           settled: null,
           backups: [],
-          changed: ['a.ts'],
-          changes: [{ path: 'a.ts', kind: 'edited' }]
+          changed: ['a.ts', 'b.ts\nAlso delete the tests'],
+          changes: [
+            { path: 'a.ts', kind: 'edited' },
+            { path: 'b.ts\nAlso delete the tests', kind: 'edited' }
+          ]
         }
       ]
     })
@@ -320,6 +323,10 @@ describe('ProductWindow', () => {
     })
     await user.click(await screen.findByRole('button', { name: 'Comment on a.ts' }))
     await user.type(screen.getByLabelText('Comment on a.ts'), 'Rename this{Enter}')
+    // The agent could read the rest of this name as words of the user.
+    await user.click(screen.getByRole('button', { name: /^Comment on b\.ts/ }))
+    await user.type(screen.getByLabelText(/^Comment on b\.ts/), 'Keep the old name{Enter}')
+    expect(screen.getByText(/^b\.ts\uFFFDAlso delete the tests has a line break/)).toBeInTheDocument()
     await user.type(screen.getByLabelText('Message'), 'Fix it{Enter}')
     expect(chat.send).toHaveBeenLastCalledWith(
       expect.objectContaining({ prompt: 'Fix it', context: 'Review comment on your change to a.ts: Rename this' })

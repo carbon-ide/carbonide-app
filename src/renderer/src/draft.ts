@@ -18,6 +18,8 @@ export type ContextChip = {
   label: string
   /** What the agent reads. A model chip has none, because it only chooses who answers. */
   text?: string
+  /** The path in the text, if it has one. */
+  path?: string
   model?: ChosenModel
 }
 
@@ -63,15 +65,25 @@ export function namesUnknownSkill(text: string, skills: ChatSkill[]): boolean {
   return [...text.matchAll(/(?:^|\s)\$(?=\S)/g)].length > skillNames(text, skills).length
 }
 
-function skillsIn(text: string, skills: ChatSkill[]): string[] {
+function skillsIn(text: string, skills: ChatSkill[]): ChatSkill[] {
   const named = new Set(skillNames(text, skills))
-  return skills
-    .filter((skill) => named.has(skill.name))
-    .map((skill) => `Use the skill "${skill.name}". Read ${skill.path} and follow it.`)
+  return skills.filter((skill) => named.has(skill.name))
+}
+
+/** Why the message cannot use a skill that it names, or null. */
+export function skillProblem(text: string, skills: ChatSkill[]): string | null {
+  return firstProblem(skillsIn(text, skills).map((skill) => pathProblem(skill.path)))
+}
+
+function firstProblem(problems: Array<string | null>): string | null {
+  return problems.find((problem) => problem !== null) ?? null
 }
 
 export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = []): ChatMessage {
-  const context = [...skillsIn(text, skills), ...chips.flatMap((chip) => (chip.text ? [chip.text] : []))]
+  const context = [
+    ...skillsIn(text, skills).map((skill) => `Use the skill "${skill.name}". Read ${skill.path} and follow it.`),
+    ...chips.flatMap((chip) => (chip.text ? [chip.text] : []))
+  ]
   return {
     // Spaces at the start of a line can be Markdown, so only empty lines go.
     prompt: text.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() || ONLY_CONTEXT,
@@ -81,7 +93,7 @@ export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = [
 }
 
 /** Why the message cannot be sent, or null. */
-export function draftProblem(draft: Draft): string | null {
+export function draftProblem(draft: Draft, skills: ChatSkill[]): string | null {
   const { prompt, context } = toMessage(draft)
   if (prompt.length > MESSAGE_LIMIT) {
     const limit = MESSAGE_LIMIT.toLocaleString('en-US')
@@ -91,12 +103,16 @@ export function draftProblem(draft: Draft): string | null {
   if ((context?.length ?? 0) > CONTEXT_LIMIT - 10_000) {
     return 'The quotes and threads are too long together. Remove one.'
   }
-  return draft.chips.map(chipProblem).find((problem) => problem !== null) ?? attachmentsProblem(draft.files)
+  return (
+    firstProblem(draft.chips.map(chipProblem)) ?? skillProblem(draft.text, skills) ?? attachmentsProblem(draft.files)
+  )
 }
 
 /** Why a message cannot mention this, or null. A draft that was stashed earlier can still have such a chip. */
-export function chipProblem({ kind, label }: ContextChip): string | null {
-  return kind === 'file' ? pathProblem(label) : null
+export function chipProblem({ kind, label, path }: ContextChip): string | null {
+  // An older stash has chips without `path`. Their label starts with it.
+  const hasPath = kind === 'file' || kind === 'project' || kind === 'review'
+  return hasPath ? pathProblem(path ?? label) : null
 }
 
 function shorten(text: string, length = 40): string {
@@ -139,6 +155,7 @@ export function reviewChip(path: string, comment: string): ContextChip {
     id: crypto.randomUUID(),
     kind: 'review',
     label: `${path}: ${shorten(comment)}`,
+    path,
     text: `Review comment on your change to ${path}: ${comment.trim()}`
   }
 }
@@ -148,6 +165,7 @@ export function fileChip(path: string): ContextChip {
     id: `file:${path}`,
     kind: 'file',
     label: path,
+    path,
     text: `Mentioned ${path.endsWith('/') ? 'folder' : 'file'}: ${path}`
   }
 }
@@ -157,6 +175,7 @@ export function projectChip(root: string): ContextChip {
     id: `project:${root}`,
     kind: 'project',
     label: root,
+    path: root,
     text: `Mentioned project folder: ${root}. You may be working in an isolated copy of it.`
   }
 }

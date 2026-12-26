@@ -16,6 +16,7 @@ import {
   type ChatControl,
   type ChatMessage,
   type ChatResult,
+  type ChatSkill,
   type ModelChoice
 } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
@@ -47,6 +48,7 @@ import {
   EMPTY_DRAFT,
   draftModel,
   namesUnknownSkill,
+  skillProblem,
   toMessage,
   toThread,
   withCitations,
@@ -531,9 +533,13 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   /** Skills are only loaded with the picker, so a draft that names another one waits until they are read. */
   const deliver = useCallback(
     async (id: string, draft: Draft, send: (message: ChatMessage) => Promise<ChatResult>): Promise<ChatResult> => {
+      const sendWith = async (skills: ChatSkill[]): Promise<ChatResult> => {
+        const refused = skillProblem(draft.text, skills)
+        return refused ? { ok: false, error: refused } : send(toMessage(draft, skills))
+      }
       const known = latest.current.skills
       if (!api || !root || !namesUnknownSkill(draft.text, known)) {
-        return send(toMessage(draft, known))
+        return sendWith(known)
       }
       // No skills is an answer too. Only a read that failed leaves the ones from before.
       const found = await api.catalog(root).then(
@@ -541,9 +547,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         () => known
       )
       // The user left this chat in the meantime, and nobody could stop a turn that starts now.
-      return used.current.has(id)
-        ? send(toMessage(draft, found))
-        : { ok: false, error: 'The chat was closed.' }
+      return used.current.has(id) ? sendWith(found) : { ok: false, error: 'The chat was closed.' }
     },
     [api, root]
   )
