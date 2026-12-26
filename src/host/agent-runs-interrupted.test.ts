@@ -552,6 +552,22 @@ describe('an interrupted accept', () => {
       expect(readFileSync(join(run.cwd, 'logs/notes.md'), 'utf8')).toBe('later\n')
     })
 
+    it.each([
+      { cloned: false, reason: 'holds newer edits that were not accepted' },
+      { cloned: true, reason: 'could not be compared with the review' }
+    ])('keeps the copy when a file replaced an ignored folder (new clone: $cloned)', ({ cloned, reason }) => {
+      const run = prepareIgnoredFolder('coverage/index.html')
+      rmSync(join(run.cwd, 'coverage'), { recursive: true })
+      writeFiles(run.cwd, { coverage: 'later\n' })
+      if (cloned) {
+        cloneAgain(run)
+      }
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain(reason)
+      expect(run.host.list()[0]?.warning).toContain(`It is in ${run.cwd}.`)
+      expect(readFileSync(join(run.cwd, 'coverage'), 'utf8')).toBe('later\n')
+    })
+
     it('says that the copy could not be compared after a new clone, when it has an ignored folder', () => {
       // Git names only the folder here, so the review does not know the files in it.
       const run = prepareIgnoredFolder('coverage/index.html')

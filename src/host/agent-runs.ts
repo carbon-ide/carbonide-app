@@ -110,6 +110,7 @@ type RunRecord = {
   worktreeStartLinks: Record<string, string> | null
   reviewSnapshot: Record<string, string> | null
   outsideChanges: string[] | null
+  /** Folders end with a slash, except in a list that an older version saved. */
   ignoredFiles: string[] | null
   /** Files in tool folders, which are never reviewed or accepted: at the start, and the new ones at the review. */
   startSkippedFiles: string[]
@@ -208,26 +209,34 @@ function insideNestedGit(repoRoot: string, relativePath: string): boolean {
   return false
 }
 
-function gitPathList(repoCwd: string, args: string[]): string[] {
+function withoutSlash(path: string): string {
+  return path.replace(/\/+$/, '')
+}
+
+/** The paths as git prints them, so a folder ends with a slash. */
+function gitEntryList(repoCwd: string, args: string[]): string[] {
   const listed = git(repoCwd, args, GIT_STATUS_TIMEOUT_MS)
   if (!listed.ok) {
     throw new Error(listed.stderr || 'Ignored files could not be listed.')
   }
-  return listed.stdout
-    .split('\0')
-    .filter(Boolean)
-    .map((path) => path.replace(/\/+$/, ''))
+  return listed.stdout.split('\0').filter(Boolean)
 }
 
+function gitPathList(repoCwd: string, args: string[]): string[] {
+  return gitEntryList(repoCwd, args).map(withoutSlash)
+}
+
+/** Folders keep their slash, so that the list saved at the review still tells what each entry was. */
 function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnoredAtStart: string[]): string[] {
   const kept = new Set(trackedIgnoredAtStart)
   const listed = [
-    ...gitPathList(worktreeRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']),
+    ...gitEntryList(worktreeRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']),
     ...gitPathList(worktreeRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard'])
   ]
   const expanded: string[] = []
-  for (const path of listed) {
-    const coversKept = [...kept].some((entry) => entry === path || entry.startsWith(`${path}/`))
+  for (const entry of listed) {
+    const path = withoutSlash(entry)
+    const coversKept = [...kept].some((keptPath) => keptPath === path || keptPath.startsWith(`${path}/`))
     // A staged file can sit inside an ignored folder. The folder name alone would hide that file.
     if (coversKept && !kept.has(path)) {
       expanded.push(
@@ -236,9 +245,11 @@ function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnor
       )
       continue
     }
-    expanded.push(path)
+    expanded.push(entry)
   }
-  return [...new Set(expanded.filter((path) => path && !kept.has(path) && !insideNestedGit(nestedRoot, path)))].sort()
+  return [
+    ...new Set(expanded.filter((path) => path && !kept.has(withoutSlash(path)) && !insideNestedGit(nestedRoot, path)))
+  ].sort()
 }
 
 function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = ''): string[] {
@@ -320,7 +331,10 @@ function trackedIgnoredPaths(gitRoot: string): string[] {
 }
 
 function pathIsIgnored(relativePath: string, ignored: string[]): boolean {
-  return ignored.some((entry) => relativePath === entry || relativePath.startsWith(`${entry}/`))
+  return ignored.some((entry) => {
+    const path = withoutSlash(entry)
+    return relativePath === path || relativePath.startsWith(`${path}/`)
+  })
 }
 
 function localGitFilters(gitRoot: string): string[] {
@@ -1165,12 +1179,12 @@ function snapshotRecordTree(record: RunRecord, rootPath: string, root: 'cwd' | '
 
 function ignoredFilesInCopy(record: RunRecord): string[] {
   if (record.ignoredFiles) {
-    return record.ignoredFiles
+    return record.ignoredFiles.map(withoutSlash)
   }
   if (record.isolation !== 'worktree' || !existsSync(record.cwd)) {
     return []
   }
-  return ignoredEntriesFor(record, 'cwd')
+  return ignoredEntriesFor(record, 'cwd').map(withoutSlash)
 }
 
 function extraWorktreeChanges(record: RunRecord): string[] {
@@ -1223,12 +1237,14 @@ function isStaleCopy(record: RunRecord): boolean {
  * Submodule ignore rules come from the project, so an Accept that changes them also changes what is ignored in the copy.
  * Files that were reviewed still count then, and files that were ignored at the review still do not. The folders in the
  * saved list are left out, because git also names a folder that only happened to hold ignored files. A file added there
- * later can be a newer edit.
+ * later can be a newer edit, and so can a file that replaced the folder.
  */
 function skipUnreviewedIgnored(record: RunRecord, reviewed: Record<string, string>): (path: string) => boolean {
   const listed = ignoredEntriesFor(record, 'cwd')
   const savedFiles = (record.ignoredFiles ?? []).filter(
-    (path) => !lstatSync(join(record.cwd, path), { throwIfNoEntry: false })?.isDirectory()
+    // What is a folder only now is left out too: an older version saved no slash, and a folder that replaced a file can
+    // hold newer edits.
+    (path) => !path.endsWith('/') && !lstatSync(join(record.cwd, path), { throwIfNoEntry: false })?.isDirectory()
   )
   // Without its repository, the list above is the saved one too.
   const ignored = isStaleCopy(record) ? savedFiles : [...listed, ...savedFiles]
