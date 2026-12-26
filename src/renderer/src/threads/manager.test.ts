@@ -582,6 +582,25 @@ describe('usage limits', () => {
     expect(api.send).toHaveBeenCalledTimes(3)
   })
 
+  it('follows the setting again after the user sends a message, even while the same limit holds', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work', null)
+    emit(id, limitAt(reset))
+    manager.setResumeAtReset(id, true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    emit(id, { type: 'session.ended', reason: 'completed' })
+
+    manager.setDraft(id, { text: 'And then this' })
+    manager.send(id)
+    emit(id, limitAt(reset))
+    expect(get(id).limit).toEqual({ resetsAt: reset, resume: false })
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps the message that the user is writing when it resumes', async () => {
     const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
     const id = await talk('Work', null)
