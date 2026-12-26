@@ -766,6 +766,26 @@ describe('an interrupted accept', () => {
     expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': CODE, 'last.txt': 'start\n' })
   })
 
+  it.each([true, false])("asks about a file with another person's edit only while the agent's is in it (put back: %s)", (putBack) => {
+    const project = newProject({ 'a.txt': text(), 'b.txt': 'b\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': text({ 1: 'agent' }), 'b.txt': 'agent\n' })
+    writeFileSync(join(project, 'a.txt'), text({ 4: 'other' }))
+    stopRun(run)
+    failAt(run, 'b.txt')
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text({ 1: 'agent', 4: 'other' }))
+    if (putBack) {
+      writeFileSync(join(project, 'a.txt'), text({ 4: 'other' }))
+    }
+    const host = createHostThatFailsAt(run, putBack ? 'a.txt' : 'b.txt', 'renameSync')
+    if (!putBack) {
+      const asked = host.discard(run.id)
+      expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt.`)
+    }
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text(putBack ? { 4: 'other' } : { 1: 'agent', 4: 'other' }))
+  })
+
   it('discards at once when a message already said that every backup would be deleted', () => {
     const run = prepare()
     const error = failAt(run, 'app/same.txt')

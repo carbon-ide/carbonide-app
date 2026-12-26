@@ -412,7 +412,7 @@ export function finishAccept(
   }
 }
 
-/** The project files that an unfinished Accept changed, apart from those that are back at their starting version. */
+/** The project files that an unfinished Accept changed, apart from those put back to how they started or were before it. */
 export function changedInProject(run: AcceptRun, state: AcceptState): string[] {
   const isChanged = (file: PlannedFile): boolean => {
     const written = file.applied ?? (findTemp(run, file, file.path) === null ? file.writing : null)
@@ -420,7 +420,10 @@ export function changedInProject(run: AcceptRun, state: AcceptState): string[] {
       return false
     }
     try {
-      return !rootIsSame(run) || readProjectFile(run, file).signature !== (run.started[file.path] ?? null)
+      return (
+        !rootIsSame(run) ||
+        ![run.started[file.path] ?? null, written.before].includes(readProjectFile(run, file).signature)
+      )
     } catch {
       return true
     }
