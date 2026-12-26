@@ -11,6 +11,7 @@ import {
   isThemeName,
   parseChatPreferences,
   readChatView,
+  readDiffView,
   type CarbonideSettings,
   type ChatAgentResult,
   type ChatResult,
@@ -170,7 +171,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
-    const { theme, chat, chatView, permissionMode } = raw
+    const { theme, chat, chatView, diffView, permissionMode } = raw
     if (isThemeName(theme)) {
       nextPatch.theme = theme
     }
@@ -180,6 +181,9 @@ export function registerIpc(context: IpcContext): void {
     }
     if (chatView) {
       nextPatch.chatView = readChatView(chatView)
+    }
+    if (diffView) {
+      nextPatch.diffView = readDiffView(diffView)
     }
     if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
       nextPatch.permissionMode = permissionMode

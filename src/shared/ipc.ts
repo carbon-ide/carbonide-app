@@ -186,6 +186,16 @@ export type ChatViewPreferences = {
   titleStatus: boolean
 }
 
+/** How the changes of a run are shown. */
+export type DiffViewPreferences = {
+  layout: 'unified' | 'split'
+  hideWhitespace: boolean
+  /** Blue and orange in place of green and red. */
+  colorblind: boolean
+  /** Files start closed. */
+  collapsed: boolean
+}
+
 export type CarbonideSettings = {
   theme: ThemeName
   lastProjectPath: string | null
@@ -193,6 +203,7 @@ export type CarbonideSettings = {
   windowBounds: WindowBounds | null
   chat: ChatPreferences
   chatView: ChatViewPreferences
+  diffView: DiffViewPreferences
   /**
    * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
    * repository cannot give an agent more access.
@@ -212,6 +223,8 @@ export type SettingsPatch = {
   chat?: ChatPreferences
   /** Changes only the fields it has. */
   chatView?: Partial<ChatViewPreferences>
+  /** Changes only the fields it has. */
+  diffView?: Partial<DiffViewPreferences>
   permissionMode?: { root: string } & SavedPermissionMode
 }
 
@@ -384,6 +397,13 @@ export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
   titleStatus: false
 }
 
+export const DEFAULT_DIFF_VIEW: DiffViewPreferences = {
+  layout: 'unified',
+  hideWhitespace: false,
+  colorblind: false,
+  collapsed: false
+}
+
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
   lastProjectPath: null,
@@ -391,6 +411,7 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   windowBounds: null,
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
+  diffView: DEFAULT_DIFF_VIEW,
   permissionModes: {}
 }
 
@@ -404,6 +425,21 @@ export function readChatView(value: unknown): Partial<ChatViewPreferences> {
     read.toolDisplay = raw.toolDisplay
   }
   for (const key of ['announceMessages', 'announceSteps', 'titleStatus'] as const) {
+    if (typeof raw[key] === 'boolean') {
+      read[key] = raw[key]
+    }
+  }
+  return read
+}
+
+/** Keeps the fields that are valid. */
+export function readDiffView(value: unknown): Partial<DiffViewPreferences> {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<DiffViewPreferences>
+  const read: Partial<DiffViewPreferences> = {}
+  if (raw.layout === 'unified' || raw.layout === 'split') {
+    read.layout = raw.layout
+  }
+  for (const key of ['hideWhitespace', 'colorblind', 'collapsed'] as const) {
     if (typeof raw[key] === 'boolean') {
       read[key] = raw[key]
     }
@@ -604,6 +640,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     windowBounds,
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
+    diffView: { ...DEFAULT_DIFF_VIEW, ...readDiffView(raw.diffView) },
     permissionModes: readPermissionModes(raw.permissionModes)
   }
 }

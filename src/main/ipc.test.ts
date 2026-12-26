@@ -409,6 +409,8 @@ describe('settings IPC', () => {
     set({ chat })
     set({ chatView: { toolDisplay: 'zen', titleStatus: true } })
     set({ chatView: { toolDisplay: 'loud', announceSteps: 'yes' } })
+    set({ diffView: { layout: 'split' } })
+    set({ diffView: { colorblind: true, collapsed: 'yes' } })
     // The folders do not exist, because the main process must not wait for a disk that is offline.
     const folder = { ino: '1', birthtime: '2' }
     set({ permissionMode: { root: '/tmp/one', mode: 'auto', folder } })
@@ -418,7 +420,8 @@ describe('settings IPC', () => {
     set({ permissionMode: { root: 'relative', mode: 'auto', folder } })
     const permissionModes = { '/tmp/one': { mode: 'auto', folder }, '/tmp/two': { mode: 'accept-edits', folder } }
     expect(readSettings(dir)).toMatchObject({
-      chatView: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false }
+      chatView: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false },
+      diffView: { layout: 'split', colorblind: true, collapsed: false }
     })
     expect(readSettings(dir).chat).toEqual(chat)
     expect(readSettings(dir).permissionModes).toEqual(permissionModes)
