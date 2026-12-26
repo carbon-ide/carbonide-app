@@ -116,6 +116,10 @@ const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
 
 /** The newest messages up to this length are passed on. A longer history would not fit next to the work itself. */
 const MAX_HISTORY_LENGTH = 200_000
+/** The part of it that all referred threads together can take. */
+const MAX_LINKED_LENGTH = MAX_HISTORY_LENGTH / 4
+const LINKED_LEFT_OUT = '(Earlier messages of the referred threads were left out.)'
+const REST_LEFT_OUT = '\n(The rest of this message was left out.)'
 
 const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
@@ -133,26 +137,60 @@ function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
 }
 
+/**
+ * The newest messages that fit, in their order. Referred threads get only room that the other messages leave, so they
+ * cannot push out the conversation that refers to them.
+ */
 function transcript(messages: ChatMessage[]): string {
-  const blocks: string[] = []
-  let length = 0
-  for (const { from, text } of [...messages].reverse()) {
+  const newestFirst = [...messages.entries()].reverse()
+  const blocks = new Map<number, string>()
+  let room = MAX_HISTORY_LENGTH
+  /** Everything before this message is left out. */
+  let start = 0
+  let oldestKept = messages.length
+  for (const [index, { from, text, linked }] of newestFirst) {
+    if (linked) {
+      continue
+    }
     const block = renderMessage(from, text)
-    length += block.length
-    if (length > MAX_HISTORY_LENGTH) {
-      const cut = blocks.length === 0
-      if (cut) {
+    if (block.length > room) {
+      start = oldestKept
+      if (blocks.size === 0) {
         // The text is cut before it is wrapped, so the block stays whole.
-        blocks.push(renderMessage(from, `(The start of this message was left out.)\n${text.slice(-MAX_HISTORY_LENGTH)}`))
-      }
-      if (!cut || messages.length > 1) {
-        blocks.push('(Earlier messages were left out.)')
+        blocks.set(
+          index,
+          renderMessage(from, `(The start of this message was left out.)\n${text.slice(-MAX_HISTORY_LENGTH)}`)
+        )
+        start = index
+        room = 0
       }
       break
     }
-    blocks.push(block)
+    blocks.set(index, block)
+    room -= block.length
+    oldestKept = index
   }
-  return blocks.reverse().join('\n\n')
+
+  const linkedRoom = Math.min(MAX_LINKED_LENGTH, room)
+  let left = linkedRoom
+  for (const [index, { from, text, linked }] of newestFirst) {
+    if (!linked || index < start) {
+      continue
+    }
+    const block = renderMessage(from, text)
+    if (block.length > left) {
+      // Its end is cut, because its start says who wrote it.
+      const kept = text.length - (block.length - left) - REST_LEFT_OUT.length
+      const cut = left === linkedRoom && kept > 0 ? [renderMessage(from, text.slice(0, kept) + REST_LEFT_OUT)] : []
+      blocks.set(index, [LINKED_LEFT_OUT, ...cut].join('\n\n'))
+      break
+    }
+    blocks.set(index, block)
+    left -= block.length
+  }
+
+  const kept = [...blocks].sort(([a], [b]) => a - b).map(([, block]) => block)
+  return [...(start > 0 ? ['(Earlier messages were left out.)'] : []), ...kept].join('\n\n')
 }
 
 /** The prompt with what its agent has not seen. */

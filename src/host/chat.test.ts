@@ -21,6 +21,7 @@ import {
   type AdapterProvider,
   type VendorProvider
 } from '../shared/adapters'
+import type { ChatMessage } from '../shared/chat'
 import {
   HOST_MESSAGE,
   type ChatEvent,
@@ -732,6 +733,76 @@ describe('several threads', () => {
     const second = agent.turns[1]?.context.prompt ?? ''
     expect(second.includes(`(Earlier messages were left out.)\n\n${cut}`)).toBe(true)
     expect(second.includes('Oldest')).toBe(false)
+  })
+
+  describe('with referred threads in the history', () => {
+    const user = (text: string) => ({ from: 'user' as const, text })
+    const linked = (text: string) => ({ from: 'context' as const, text, linked: true as const })
+    const filler = (name: string, length: number) => linked(`${name} ${'x'.repeat(length)}`)
+    const NOTE = '(Earlier messages of the referred threads were left out.)'
+
+    async function passed(history: ChatMessage[]): Promise<{ prompt: string; names: string[]; linkedLength: number }> {
+      const agent = scripted((context) => say(context, 'Hi'))
+      const { send, waitFor } = await openChat([agent])
+      await send('Go on', { history })
+      await waitFor('session.ended')
+      const prompt = agent.turns[0]?.context.prompt ?? ''
+      const blocks = [...prompt.matchAll(/<message from="(\w+)">\n(\S+)[\s\S]*?\n<\/message>/g)]
+      return {
+        prompt,
+        names: blocks.map(([, , name]) => name ?? ''),
+        linkedLength: blocks.filter(([, from]) => from === 'context').reduce((sum, [block]) => sum + block.length, 0)
+      }
+    }
+
+    it('keeps the own messages next to one long thread, and the newest part of that thread', async () => {
+      const messages = Array.from({ length: 10 }, (_, index) => filler(`B${index}`, 24_000))
+      const { prompt, names, linkedLength } = await passed([user('First'), user('Refers'), ...messages, user('Last')])
+      expect(names).toEqual(['First', 'Refers', 'B8', 'B9', 'Last'])
+      expect(linkedLength).toBeLessThanOrEqual(50_000)
+      expect(prompt.includes(`Refers\n</message>\n\n${NOTE}\n\n<message from="context">\nB8`)).toBe(true)
+      expect(prompt.includes('(Earlier messages were left out.)')).toBe(false)
+    })
+
+    it('shares the same part between several short threads', async () => {
+      const threads = Array.from({ length: 6 }, (_, index) => [user(`Refers${index}`), filler(`T${index}`, 15_000)])
+      const { prompt, names, linkedLength } = await passed([user('First'), ...threads.flat()])
+      expect(names).toEqual([
+        'First',
+        'Refers0',
+        'Refers1',
+        'Refers2',
+        'Refers3',
+        'T3',
+        'Refers4',
+        'T4',
+        'Refers5',
+        'T5'
+      ])
+      expect(linkedLength).toBeLessThanOrEqual(50_000)
+      expect(prompt.split(NOTE)).toHaveLength(2)
+    })
+
+    it('passes all of a short thread without a note', async () => {
+      const { prompt, names } = await passed([user('Refers'), linked('Intro'), linked('Reply')])
+      expect(names).toEqual(['Refers', 'Intro', 'Reply'])
+      expect(prompt.includes('left out')).toBe(false)
+    })
+
+    it('cuts the end of a single referred message that is too long', async () => {
+      const { prompt, names, linkedLength } = await passed([user('Refers'), linked('Intro'), filler('Long', 210_000)])
+      expect(names).toEqual(['Refers', 'Long'])
+      expect(linkedLength).toBeLessThanOrEqual(50_000)
+      expect(prompt.includes(`${NOTE}\n\n<message from="context">\nLong xxx`)).toBe(true)
+      expect(prompt.includes('xxx\n(The rest of this message was left out.)\n</message>')).toBe(true)
+    })
+
+    it('gives them only the room that the own messages leave', async () => {
+      const own = user(`Own ${'y'.repeat(190_000)}`)
+      const { prompt, names } = await passed([user('Refers'), filler('Old', 5000), filler('New', 6000), own])
+      expect(names).toEqual(['Refers', 'New', 'Own'])
+      expect(prompt.includes(NOTE)).toBe(true)
+    })
   })
 
   it('lets no earlier or added message close its block or pass as a message of the user', async () => {

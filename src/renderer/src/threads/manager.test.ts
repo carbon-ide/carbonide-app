@@ -437,10 +437,14 @@ describe('sending', () => {
     const after = await setup({ store: memoryStore(before.store.saved) })
     after.manager.setDraft(id, { text: 'Go on' })
     after.manager.send(id)
-    expect(after.api.send.mock.lastCall?.[0].history).toEqual([
+    const history = [
       { from: 'user', text: 'Use it\nReferred to the thread "Pick a color"' },
-      ...added
-    ])
+      // Marked, so the host can keep them from pushing out the thread's own messages.
+      ...added.map((message) => ({ ...message, linked: true }))
+    ]
+    expect(after.api.send.mock.lastCall?.[0].history).toEqual(history)
+    after.manager.startSide(id, { text: 'Why?' })
+    expect(after.api.send.mock.lastCall?.[0].history).toEqual([...history, { from: 'user', text: 'Go on' }])
     // A reference to this thread does not take the messages of its own references along.
     after.manager.newThread()
     after.manager.setDraft(after.openId(), { text: 'And this', threads: [{ id, title: 'Use it' }] })

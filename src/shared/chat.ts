@@ -17,8 +17,11 @@ import {
 /** A file on this computer, named by its absolute path. */
 export type ChatAttachment = { kind: 'image' | 'file'; path: string }
 
-/** One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. */
-export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string }
+/**
+ * One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. `linked`
+ * marks a message of another thread that the user referred to, which gets only a part of the room for the history.
+ */
+export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string; linked?: true }
 
 /**
  * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
@@ -146,7 +149,8 @@ export function isChatMessages(value: unknown): value is ChatMessage[] {
       (message: ChatMessage | null) =>
         !!message &&
         (message.from === 'user' || message.from === 'agent' || message.from === 'context') &&
-        typeof message.text === 'string'
+        typeof message.text === 'string' &&
+        (message.linked === undefined || message.linked === true)
     )
   )
 }
