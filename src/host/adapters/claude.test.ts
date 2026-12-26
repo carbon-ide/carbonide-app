@@ -820,6 +820,30 @@ describe('createClaudeAdapter', () => {
     expect(host.takesMcpServers('claude')).toBe(expected)
   })
 
+  it('keeps taking MCP servers when a later version check gives no answer, until an old version is read', async () => {
+    let version: string | null = '2.1.326 (Claude Code)'
+    const { host } = setup(
+      {},
+      {
+        resolveBinary: () => ({ path: '/usr/bin/claude', source: 'path' }),
+        run: async (command, args, options) => ({
+          ...(await signedIn(command, args, options)),
+          ...(args.includes('--version')
+            ? { code: version === null ? null : 0, stdout: version ?? '', timedOut: version === null }
+            : {})
+        })
+      }
+    )
+    await host.describe('claude')
+    expect(host.takesMcpServers('claude')).toBe(true)
+    version = null
+    await expect(host.describe('claude', { refresh: true })).resolves.toMatchObject({ available: true })
+    expect(host.takesMcpServers('claude')).toBe(true)
+    version = '2.1.325 (Claude Code)'
+    await host.describe('claude', { refresh: true })
+    expect(host.takesMcpServers('claude')).toBe(false)
+  })
+
   it('offers only what the SDK declares', async () => {
     const full = setup()
     const listed = (await full.host.list()).find((entry) => entry.provider === 'claude')

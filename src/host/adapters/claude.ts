@@ -322,8 +322,8 @@ export function createClaudeAdapter(
     }
   }
 
-  /** The SDK's own binary is new enough. The one that the user installed can be older, or not say its version. */
-  async function takesMcpServers(): Promise<boolean> {
+  /** The SDK's own binary is new enough. The one that the user installed can be older. Null when it says no version. */
+  async function takesMcpServers(): Promise<boolean | null> {
     const binary = resolveBinary(env)
     if (binary?.source !== 'path') {
       return true
@@ -333,8 +333,11 @@ export function createClaudeAdapter(
       env: envForVendor('claude', env)
     })
     const version = /(\d+)\.(\d+)\.(\d+)/.exec(stdout)?.slice(1).map(Number)
-    const at = MCP_SERVERS_SINCE.findIndex((part, index) => part !== version?.[index])
-    return version !== undefined && (at === -1 || version[at]! > MCP_SERVERS_SINCE[at]!)
+    if (!version) {
+      return null
+    }
+    const at = MCP_SERVERS_SINCE.findIndex((part, index) => part !== version[index])
+    return at === -1 || version[at]! > MCP_SERVERS_SINCE[at]!
   }
 
   /** Records what Claude says it supports. */
@@ -343,7 +346,8 @@ export function createClaudeAdapter(
       withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.'),
       takesMcpServers()
     ])
-    capabilities = { ...declared, mcpServers: declared.mcpServers && mcpServers }
+    // Without a version the last answer stays, because a session that has servers cannot go on without the support.
+    capabilities = { ...declared, mcpServers: declared.mcpServers && (mcpServers ?? capabilities.mcpServers) }
   }
 
   function contextWindow(model: string | null): number {
