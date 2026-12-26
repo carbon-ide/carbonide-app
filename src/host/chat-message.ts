@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import { statSync, type Stats } from 'node:fs'
 import { basename } from 'node:path'
 import type { AdapterAttachment } from '../shared/adapters'
 import { attachmentsProblem, type ChatFile, type ChatMessage } from '../shared/chat'
@@ -19,7 +19,13 @@ export function prepareMessage(
   const files: ChatFile[] = []
   for (const { kind, path } of message.attachments ?? []) {
     const name = basename(path) || path
-    const stat = statSync(path, { throwIfNoEntry: false })
+    let stat: Stats | undefined
+    try {
+      stat = statSync(path, { throwIfNoEntry: false })
+    } catch {
+      // For example a folder without permission, or a network drive that is gone.
+      return { ok: false, error: `${name} could not be read. Remove it from the message or attach it again.` }
+    }
     if (!stat || (kind === 'folder' ? !stat.isDirectory() : !stat.isFile())) {
       return { ok: false, error: `${name} is no longer there. Remove it from the message or attach it again.` }
     }

@@ -179,6 +179,19 @@ describe('steer', () => {
     expect(steer).toHaveBeenCalledExactlyOnceWith(`Also this\n\nAttached file: ${notes}`, [{ kind: 'image', path: image }])
   })
 
+  it('is refused with a reason when a file cannot be looked at', async () => {
+    const { adapter, steer } = agent()
+    const { chat, send } = await open(adapter)
+    await send('wait')
+    // A name this long is an error of its own, not a missing file.
+    const attachments = [{ kind: 'file' as const, path: join(tmpdir(), 'x'.repeat(5000)) }]
+    await expect(chat({ type: 'chat.steer', chatId: 'chat-1', prompt: 'Also this', attachments })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Remove it from the message')
+    })
+    expect(steer).not.toHaveBeenCalled()
+  })
+
   it('is refused without a running turn or without support', async () => {
     const { adapter } = agent({ steer: false })
     const { chat, send } = await open(adapter)
