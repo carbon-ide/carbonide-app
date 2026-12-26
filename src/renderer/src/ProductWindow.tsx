@@ -223,12 +223,15 @@ export function ProductWindow(): ReactElement {
       return
     }
     const snapshot = await api.project.get()
+    if (!snapshot.unknown) {
+      setProjectRoot(snapshot.root)
+    }
+    // These do not come from the host, so the user can pick another project while it is slow to answer.
+    setRecents(await api.project.recents())
     if (snapshot.unknown) {
       // The project can still be open, and clearing it would stop its chat turn. The next heartbeat asks again.
       return
     }
-    setProjectRoot(snapshot.root)
-    setRecents(await api.project.recents())
     if (!snapshot.root) {
       loadSeq.current += 1
       setGraph(null)

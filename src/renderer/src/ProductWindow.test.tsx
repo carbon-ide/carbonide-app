@@ -263,6 +263,17 @@ describe('ProductWindow', () => {
     expect(screen.getByText('No graph yet')).toBeInTheDocument()
   })
 
+  it('lists the recent projects while the host cannot say what is open', async () => {
+    stubApi({
+      get: vi.fn().mockResolvedValue({ root: null, unknown: true }),
+      recents: vi.fn().mockResolvedValue(['/tmp/other-next'])
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByText('Recent project')).toBeInTheDocument()
+  })
+
   it('names each brief notice once and leaves the map alone', async () => {
     stubApi()
     const ignored = 'Git ignores .carbon/ in this project, so teammates will not get its briefs.'
