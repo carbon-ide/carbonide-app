@@ -72,6 +72,8 @@ type Pending = {
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
+const CHAT_FORGOTTEN =
+  'The host restarted, so the agent starts again without the earlier messages and edits. Edits that were not accepted or discarded are still in the run list.'
 const HOST_RESTART_TRIES = 3
 const STOP_TIMEOUT_MS = 8000
 
@@ -96,6 +98,8 @@ export function createHostRuntime(options: {
   const chatListeners = new Set<(event: ChatEvent) => void>()
   /** The session of each chat turn that is running, by chat id. */
   const chatTurns = new Map<string, string>()
+  /** The last session of each chat that the running host knows, by chat id. */
+  const knownChats = new Map<string, string>()
   /** Chats whose turn is still starting, for example while the login is checked. */
   const startingChats = new Set<string>()
 
@@ -118,6 +122,9 @@ export function createHostRuntime(options: {
     const { chatId, event } = payload
     if (event.type === 'session.started') {
       chatTurns.set(chatId, event.sessionId)
+      knownChats.set(chatId, event.sessionId)
+    } else if (event.type === 'chat.released') {
+      knownChats.delete(chatId)
     } else if (event.type === 'session.ended') {
       chatTurns.delete(chatId)
     }
@@ -139,6 +146,14 @@ export function createHostRuntime(options: {
         }
       })
     }
+  }
+
+  /** The next host knows none of these chats, but the window still shows their messages. */
+  function noteForgottenChats(): void {
+    for (const [chatId, sessionId] of knownChats) {
+      publishChat({ chatId, event: { type: 'warning', sessionId, message: CHAT_FORGOTTEN } })
+    }
+    knownChats.clear()
   }
 
   function handleHostMessage(message: unknown): void {
@@ -223,6 +238,7 @@ export function createHostRuntime(options: {
       port = null
       rejectPending(new Error(HOST_EXITED))
       endChatTurns()
+      noteForgottenChats()
       if (!stopped) {
         spawn()
         const root = openRoot

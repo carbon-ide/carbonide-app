@@ -101,8 +101,45 @@ describe('createHostRuntime', () => {
 
     child.emit('exit', 1)
     expect(events.slice(4)).toEqual([
-      { chatId: 'chat-1', event: expect.objectContaining({ type: 'session.ended', reason: 'error' }) }
+      { chatId: 'chat-1', event: expect.objectContaining({ type: 'session.ended', reason: 'error' }) },
+      { chatId: 'chat-1', event: expect.objectContaining({ type: 'warning' }) }
     ])
+  })
+
+  it('notes once in a finished chat that a restarted host forgot it', () => {
+    const children: FakeChild[] = []
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => {
+        const child = new FakeChild()
+        children.push(child)
+        return child
+      },
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    const events: ChatEvent[] = []
+    runtime.onChatEvent((event) => events.push(event))
+    runtime.start()
+    for (const event of [
+      { type: 'session.started', sessionId: 's', provider: 'fake', cwd: '/tmp/run' },
+      { type: 'session.ended', sessionId: 's', reason: 'completed' }
+    ]) {
+      port2.emit('message', {
+        data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId: 'chat-1', event } } }
+      })
+    }
+
+    children[0]?.emit('exit', 1)
+    expect(events.slice(2)).toEqual([
+      {
+        chatId: 'chat-1',
+        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('without the earlier messages') }
+      }
+    ])
+    // The new host never knew this chat, so its exit has nothing to add.
+    children[1]?.emit('exit', 1)
+    expect(children).toHaveLength(3)
+    expect(events).toHaveLength(3)
   })
 
   it('stops the starting and running turns when their window is gone, and no ended one', async () => {
