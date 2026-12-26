@@ -1941,6 +1941,98 @@ describe('a delegated child thread', () => {
     expect(rig.results).toEqual([{ text: 'Child done', isError: false }])
   })
 
+  /** Claude answers the check before the approval, and then `second` answers the one of the child's own turn. */
+  function secondLogin(second: () => Promise<AdapterLoginState>) {
+    const claude = vendor('claude', 'ready')
+    let checks = 0
+    claude.login = async () => {
+      checks += 1
+      const state = checks === 1 ? 'ready' : await second()
+      return { provider: 'claude', state, hint: state === 'ready' ? null : 'Sign in to claude.' }
+    }
+    return claude
+  }
+
+  it('that cannot start after its approval ends with the error', async () => {
+    const claude = secondLogin(async () => 'missing')
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    const error = expect.stringContaining('Sign in to claude.')
+    await expect(rig.ended(chatId)).resolves.toMatchObject({ reason: 'error', error })
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: expect.stringContaining('The task did not start.'), isError: true }])
+    expect(claude.turns).toEqual([])
+  })
+
+  it('that is stopped while it starts counts as stopped', async () => {
+    let answerLogin: (() => void) | undefined
+    const claude = secondLogin(
+      () =>
+        new Promise((resolve) => {
+          answerLogin = () => resolve('ready')
+        })
+    )
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await until(() => answerLogin)
+    await expect(rig.chat({ type: 'chat.stop', chatId })).resolves.toEqual({ ok: true })
+    answerLogin?.()
+    const ended = await rig.ended(chatId)
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+    expect(ended).not.toHaveProperty('error')
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'The task was stopped.', isError: true }])
+    expect(claude.turns).toEqual([])
+  })
+
+  it('is refused while 8 others run', async () => {
+    const more: ToolResult[] = []
+    const rig = await delegating({
+      work: forever,
+      options: { delegateWaitMs: 20 },
+      onParent: async (context) => {
+        for (let index = 0; index < 8; index += 1) {
+          more.push(await callTool(context, 'delegate_task', { prompt: 'Child task' }))
+        }
+      }
+    })
+    await rig.start({ permissionMode: 'full-access' })
+    await rig.ended(CHAT)
+    expect(more.map(({ isError }) => isError)).toEqual([...Array<boolean>(7).fill(false), true])
+    expect(more.at(-1)?.text).toContain('8 tasks already run')
+    const children = rig.chatEvents.filter(({ event }) => event.type === 'chat.delegated')
+    expect(children).toHaveLength(8)
+  })
+
+  it('is stopped when the project is closed', async () => {
+    const rig = await delegating({ work: forever })
+    await rig.start()
+    await rig.allow()
+    await until(() => rig.agent.turns.length === 2)
+    await rig.request({ type: 'project.open', path: initGitProject('other') })
+    await until(() => rig.agent.turns[1]?.context.signal?.aborted)
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.isError).toBe(true)
+  })
+
+  it('does not start when the project is closed before the approval', async () => {
+    const rig = await delegating()
+    await rig.start()
+    const { requestId } = await rig.waitFor('permission')
+    await rig.request({ type: 'project.open', path: initGitProject('other') })
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.isError).toBe(true)
+    await expect(
+      rig.chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })
+    ).resolves.toMatchObject({ ok: false })
+    expect(rig.agent.turns).toHaveLength(1)
+    expect(rig.chatEvents.some(({ event }) => event.type === 'chat.delegated')).toBe(false)
+  })
+
   it('does not start for a stopped turn after the next one resumed its session', async () => {
     let answerLogin: (() => void) | undefined
     const claude = vendor('claude', 'ready')

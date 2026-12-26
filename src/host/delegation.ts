@@ -58,7 +58,8 @@ export type DelegationOptions = {
   turnOf: (chatId: string) => DelegatingTurn | null
   describe: SessionHost['describe']
   publish: (event: ChatEvent) => void
-  start: (request: ChatSendRequest) => Promise<ChatResult>
+  /** `stopped` is whether the turn was stopped before or while it started. */
+  start: (request: ChatSendRequest) => Promise<{ result: ChatResult; stopped: boolean }>
   /** Stops the turn of a chat. Returns false when none runs. */
   stop: (chatId: string) => boolean
   /** The last thing that the agent of a chat wrote. */
@@ -197,14 +198,19 @@ export function createDelegation(options: DelegationOptions) {
     }
     const child = { chatId: task.id, title: title ?? null, prompt, permissionMode, ...choice }
     publish({ chatId: task.parentId, event: { type: 'chat.delegated', child } })
-    const started = await start({ chatId: task.id, root, folder, prompt, permissionMode, ...choice })
-    if (!started.ok) {
+    const { result, stopped } = await start({ chatId: task.id, root, folder, prompt, permissionMode, ...choice })
+    if (!result.ok) {
+      const { error } = result
       // The window shows the child as running until its session ends, and this one may never have had a session.
       publish({
         chatId: task.id,
-        event: { type: 'session.ended', sessionId: task.id, reason: 'error', error: started.error }
+        event: {
+          type: 'session.ended',
+          sessionId: task.id,
+          ...(stopped ? { reason: 'cancelled' } : { reason: 'error', error })
+        }
       })
-      task.finish(refused(`The task did not start. ${started.error}`))
+      task.finish(refused(stopped ? 'The task was stopped.' : `The task did not start. ${error}`))
     }
   }
 

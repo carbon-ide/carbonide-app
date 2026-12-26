@@ -270,7 +270,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     },
     describe: (provider) => sessions.describe(provider),
     publish,
-    start: (request) => send(request),
+    start: async (request) => {
+      const starting = send(request)
+      // A turn that does not start is gone from its chat when `send` resolves.
+      const turn = chats.get(request.chatId)?.turn
+      return { result: await starting, stopped: turn?.cancelled === true }
+    },
     stop: (chatId) => stopTurn(chatId),
     lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null
   })
