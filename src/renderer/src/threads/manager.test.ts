@@ -982,6 +982,30 @@ describe('usage limits', () => {
     expect(get(id).limit).toBeNull()
   })
 
+  it('stays snoozed when it resumes at the reset, until the user writes', async () => {
+    const { manager, api, emit, section, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work', null)
+    emit(id, limitAt(reset))
+    manager.snooze(id, Date.now() + 7 * 24 * HOUR)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(section(id)).toBe('Snoozed')
+
+    // The same limit still holds, so the thread only waits longer.
+    emit(id, limitAt(reset))
+    expect(section(id)).toBe('Snoozed')
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    expect(section(id)).toBe('Snoozed')
+
+    manager.setDraft(id, { text: 'And then this' })
+    manager.send(id)
+    expect(section(id)).toBe('Working')
+  })
+
   it('waits between attempts when the limit still holds after its reset, and gives up in the end', async () => {
     const { api, emit, get, talk } = await setup({ onLimit: 'resume' })
     vi.setSystemTime(1_800_000_000_000)

@@ -458,7 +458,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         activeAt: now(),
         unread: false,
         settledAt: null,
-        snoozedUntil: null,
+        // Only a message from the user brings a snoozed thread back.
+        snoozedUntil: atReset ? thread.snoozedUntil : null,
         archivedAt: null,
         // A later change of the project's default is for new threads. While no agent is known, Supervised is only for
         // this message, so the thread keeps the mode that the user wants.
@@ -620,7 +621,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return {
       ...ended,
       limit: { resetsAt, resume: action === 'resume', ...(provider ? { provider } : {}) },
-      snoozedUntil: action === 'snooze' ? resetsAt : null
+      // While the thread only waits longer for the same limit, nothing needs the user.
+      snoozedUntil:
+        action === 'snooze' ? resetsAt : action === 'resume' && stillHolds ? thread.snoozedUntil : null
     }
   }
 
