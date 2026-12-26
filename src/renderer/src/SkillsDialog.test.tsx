@@ -50,10 +50,14 @@ const report = vi.fn<(line: string) => void>()
 const fail = vi.fn<(error: string | null, fromGitCheck?: boolean) => void>()
 const clearGitCheckError = vi.fn<() => void>()
 let ask: (kind: SkillsDialogKind) => void
+let refresh: () => void
+let shown: () => SkillsCheck | null
 
 function Window({ root }: { root: string | null }): React.ReactElement {
   const skills = useSkills(api, root, report, fail, clearGitCheckError)
   ask = skills.ask
+  refresh = skills.refresh
+  shown = () => skills.state
   return <SkillsDialog skills={skills} hidden={false} />
 }
 
@@ -335,6 +339,37 @@ describe('SkillsDialog', () => {
     expect(report).toHaveBeenCalledExactlyOnceWith(
       'The brief skills are being changed. Choose the command again when that is done.'
     )
+  })
+
+  it.each([
+    ['succeeded', { ok: true as const, changed: ['AGENTS.md'] }],
+    ['was refused', { ok: false as const, changed: [], error: 'Refused.' }]
+  ])('drops the checks that were sent before an Add that %s, and sends one new check', async (_end, result) => {
+    api.add.mockResolvedValue(result)
+    render(<Window root={ROOT} />)
+    const confirm = await screen.findByRole('button', { name: 'Add files' })
+    const answers: Array<() => void> = []
+    const waiting = (): Promise<SkillsCheck> => new Promise((resolve) => answers.push(() => resolve(MISSING)))
+    api.check.mockImplementationOnce(waiting).mockImplementationOnce(waiting).mockResolvedValue(THERE)
+    act(() => ask('offer'))
+    act(() => refresh())
+    const sent = api.check.mock.calls.length
+    await userEvent.click(confirm)
+    await waitFor(() => expect(shown()).toEqual(THERE))
+    expect(api.check).toHaveBeenCalledTimes(sent + 1)
+
+    expect(answers).toHaveLength(2)
+    await act(async () => answers.forEach((answer) => answer()))
+    expect(shown()).toEqual(THERE)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(api.check).toHaveBeenCalledTimes(sent + 1)
+    expect(report).toHaveBeenLastCalledWith(
+      'Another change to the brief skills ended in the meantime. Choose the command again.'
+    )
+
+    // A command that is chosen after that works again.
+    act(() => ask('remove'))
+    expect(await screen.findByRole('dialog', { name: 'Remove the brief skills?' })).toBeInTheDocument()
   })
 
   it('clears an earlier error only when a command is chosen', async () => {

@@ -43,17 +43,21 @@ export function useSkills(
   /** The same as `running`, for answers that come after a later render. */
   const currentRun = useRef<Skills['running']>(null)
   const shownRoot = useRef<string | null>(null)
+  /** How many Adds and Removes were answered for each project. A check that was sent before the last one is too old. */
+  const answeredRuns = useRef(new Map<string, number>())
 
   /**
    * Null when no project is showing, or when the answer came after the user left it. The host can close the project
-   * before the window shows the next one, and that is no error either.
+   * before the window shows the next one, and that is no error either. Also null when an Add or Remove was answered
+   * since the check was sent, because the check can have read the files before that. A new one is sent then.
    */
   const check = useCallback(async (): Promise<SkillsCheck | SkillsRefusal | null> => {
     if (!api || !root) {
       return null
     }
+    const runsBefore = answeredRuns.current.get(root)
     const next = await api.check(root).catch((): SkillsRefusal => ({ error: SKILLS_CHECK_FAILED }))
-    if (!next || shownRoot.current !== root) {
+    if (!next || shownRoot.current !== root || answeredRuns.current.get(root) !== runsBefore) {
       return null
     }
     if (!('error' in next)) {
@@ -97,8 +101,12 @@ export function useSkills(
   const ask = (kind: SkillsDialogKind): void => {
     // Cleared now and not when the check is answered, because another error can arrive until then.
     fail(null)
+    const runsBefore = root ? answeredRuns.current.get(root) : undefined
     void check().then((next) => {
       if (!next) {
+        if (root && shownRoot.current === root && answeredRuns.current.get(root) !== runsBefore) {
+          report('Another change to the brief skills ended in the meantime. Choose the command again.')
+        }
         return
       }
       if ('error' in next) {
@@ -141,6 +149,7 @@ export function useSkills(
     void work
       .catch((): SkillsResult => ({ ok: false, changed: [], error: 'The host did not answer.' }))
       .then((result) => {
+        answeredRuns.current.set(root, (answeredRuns.current.get(root) ?? 0) + 1)
         // A late answer about the project that was open before must not end the run of this one.
         if (currentRun.current === run) {
           currentRun.current = null
