@@ -341,38 +341,6 @@ function missing(state: ChatState, capability: 'compact' | 'goals', what: string
   return state.agent && !state.agent.capabilities[capability] ? `${state.agent.label} does not support ${what}.` : null
 }
 
-/** A model takes effect with a new turn, so a message for another model cannot join the running turn. */
-function takesSteer({ state, choice, turn }: ChatThread, draft: Draft): boolean {
-  return (
-    state.status === 'running' &&
-    !state.changingGoal &&
-    !draftModel(draft) &&
-    (choice === turn || sameChoice(choice, turn)) &&
-    state.turnId !== null &&
-    state.agent?.capabilities.steer === true
-  )
-}
-
-/**
- * It is known that the running turn cannot take this message. The host says which agent answers just before it names the
- * turn, so until then the agent of a first turn, or of one for another provider, is not known.
- */
-function cannotJoin({ state, choice, turn }: ChatThread, draft: Draft): boolean {
-  const { turnId, agent } = state
-  const named = draftModel(draft)
-  const sameModel = named
-    ? named.provider === turn?.provider && named.id === turn.model
-    : choice === turn || sameChoice(choice, turn)
-  if (!sameModel) {
-    return true
-  }
-  if (!agent || (turnId === null && turn && turn.provider !== agent.provider)) {
-    return false
-  }
-  const { steer, steerTextOnly, attachments } = agent.capabilities
-  return !steer || (steerTextOnly === true && attachments && draft.files.some(isSentAsImage))
-}
-
 /** The model for a message. `refused` says why the one that the message names is not used. */
 function choiceOf(
   thread: ChatThread,
@@ -399,6 +367,54 @@ function choiceOf(
   }
   const fitted = pick(thread, wanted)
   return { choice: isNamed(fitted) ? fitted : wanted, refused: null }
+}
+
+/**
+ * The message would run with the same choice as the running turn. A model takes effect with a new turn, so a message with
+ * another choice cannot join.
+ */
+function fitsTurn(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
+  const { choice, turn } = thread
+  const next = choiceOf(thread, draft, pick)
+  if (!turn && !choice && (!draftModel(draft) || next.refused)) {
+    // Nobody chose a model for the turn or for the message, and the host has not said yet which one it picked.
+    return true
+  }
+  const wanted = next.choice ?? choice
+  return wanted === turn || sameChoice(wanted, turn)
+}
+
+function takesSteer(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
+  const { status, changingGoal, turnId, agent } = thread.state
+  return (
+    status === 'running' &&
+    !changingGoal &&
+    turnId !== null &&
+    agent?.capabilities.steer === true &&
+    fitsTurn(thread, draft, pick)
+  )
+}
+
+/**
+ * It is known that the running turn cannot take this message. The host says which agent answers just before it names the
+ * turn, so until then the agent of a first turn, or of one for another provider, is not known.
+ */
+function cannotJoin(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
+  const { state, turn } = thread
+  const { turnId, agent } = state
+  if (!fitsTurn(thread, draft, pick)) {
+    return true
+  }
+  if (!agent || (turnId === null && turn && turn.provider !== agent.provider)) {
+    return false
+  }
+  const { steer, steerTextOnly, attachments } = agent.capabilities
+  return !steer || (steerTextOnly === true && attachments && draft.files.some(isSentAsImage))
+}
+
+/** The chips that are sent. A model that is not used is left out. */
+function sentChips(draft: Draft, refused: string | null): ContextChip[] {
+  return refused ? draft.chips.filter((chip) => !chip.model) : draft.chips
 }
 
 type Rail = { threads: ChatThread[]; active: ChatThread }
@@ -563,7 +579,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       const { id } = thread
       used.current.add(id)
       const { choice, refused } = exact ? { choice: exact, refused: null } : choiceOf(thread, draft, pick.current)
-      const chips = refused ? draft.chips.filter((chip) => !chip.model) : draft.chips
+      const chips = sentChips(draft, refused)
       const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips }
       updateThread(id, (current) => {
         const state = refused ? withItem(current.state, 'note', refused) : current.state
@@ -638,16 +654,21 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   )
 
   const steer = useCallback(
-    ({ id, state: { turnId, queue } }: ChatThread, entry: QueuedMessage) => {
+    (thread: ChatThread, entry: QueuedMessage) => {
+      const { id } = thread
+      const { turnId, queue } = thread.state
       if (!api || turnId === null) {
         return
       }
       const { draft } = entry
-      const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips: draft.chips }
+      const { refused } = choiceOf(thread, draft, pick.current)
+      const chips = sentChips(draft, refused)
+      const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips }
+      const unused: ChatItem | null = refused ? { kind: 'note', text: refused } : null
       const queued = queue.includes(entry)
       updateState(id, (current) => ({
         ...(queued ? markSending(current, entry.id, item) : current),
-        items: [...current.items, item],
+        items: [...current.items, ...(unused ? [unused] : []), item],
         split: true
       }))
       // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
@@ -655,7 +676,9 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       request(
         id,
         sending,
-        (current, error) => {
+        (latest, error) => {
+          // The message did not join, so the note about its model comes with its next try.
+          const current = { ...latest, items: latest.items.filter((other) => other !== unused) }
           const refusedBy = { ...current.refusedBy, [entry.id]: turnId }
           if (queued) {
             const next = current.urgent.includes(entry.id) ? 'is sent next' : 'stays in the queue'
@@ -726,7 +749,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       const entry = { id: crypto.randomUUID(), draft }
       if (thread.state.status === 'idle') {
         start(thread, draft)
-      } else if (followUp === 'steer' && takesSteer(thread, draft)) {
+      } else if (followUp === 'steer' && takesSteer(thread, draft, pick.current)) {
         steer(thread, entry)
       } else {
         updateState(thread.id, (current) => ({ ...current, queue: [...current.queue, entry] }))
@@ -771,7 +794,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       updateState(thread.id, (current) => markUrgent(current, id))
       // Only this click can stop a turn. A goal change ends by itself in a moment, and stopping it would undo what the
       // user asked for.
-      if (status === 'running' && !changingGoal && !urgentTurn && cannotJoin(thread, entry.draft)) {
+      if (status === 'running' && !changingGoal && !urgentTurn && cannotJoin(thread, entry.draft, pick.current)) {
         stopTurn(thread, 'urgent')
       }
     },
@@ -792,7 +815,10 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         // A message that this turn cannot take waits for its end, and the ones after it can still join.
         const next = queue.find(
           ({ id, draft }) =>
-            urgent.includes(id) && editing !== id && refusedBy[id] !== turnId && !cannotJoin(thread, draft)
+            urgent.includes(id) &&
+            editing !== id &&
+            refusedBy[id] !== turnId &&
+            !cannotJoin(thread, draft, pick.current)
         )
         if (next) {
           steer(thread, next)
@@ -995,7 +1021,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     root,
     submit,
     sendToEach,
-    canSteer: (draft) => takesSteer(active, draft),
+    canSteer: (draft) => takesSteer(active, draft, pick.current),
     sendNow,
     editQueued,
     saveQueued,

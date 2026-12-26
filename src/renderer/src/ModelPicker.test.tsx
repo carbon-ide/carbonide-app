@@ -424,6 +424,66 @@ describe('the model picker', () => {
     expect(api.stop).not.toHaveBeenCalled()
   })
 
+  it('stops the turn for a message sent now that names the same model after another effort was picked', async () => {
+    const { api, pick, user, send, emit } = setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    await pick('Model', 'Opus')
+    await pick('Effort', 'low')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await pick('Effort', 'high')
+    await user.type(screen.getByLabelText('Message'), '@opus')
+    await user.click(await screen.findByRole('option', { name: /Opus/ }))
+    await send('Think hard', 'Queue')
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, { ...ended, reason: 'cancelled' })
+    await waitFor(() =>
+      expect(api.send).toHaveBeenLastCalledWith(
+        expect.objectContaining({ prompt: 'Think hard', model: 'opus', effort: 'high' })
+      )
+    )
+    expect(api.steer).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['joins the turn', false],
+    ['starts after the turn refused it', true]
+  ])('does not stop the turn for a recalled model of another vendor, and says so once when the message %s', async (_name, refuse) => {
+    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready', codex: 'ready' }))
+    await screen.findByRole('combobox', { name: 'Provider' })
+    await user.type(screen.getByLabelText('Message'), '@gpt')
+    await user.click(await screen.findByRole('option', { name: /GPT/ }))
+    const first = await send('First')
+    expect(first).toMatchObject({ provider: 'codex', model: 'gpt' })
+    emit(first?.chatId ?? '', ended)
+    await user.type(screen.getByLabelText('Message'), '/clear{Enter}')
+
+    const second = await send('Work')
+    const chatId = second?.chatId ?? ''
+    expect(second).toMatchObject({ provider: 'claude' })
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await user.type(screen.getByLabelText('Message'), '{ArrowUp}{ArrowUp}')
+    expect(screen.getByLabelText('Message')).toHaveValue('First')
+    await user.click(screen.getByRole('button', { name: 'Queue' }))
+    if (refuse) {
+      api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+    }
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    await waitFor(() => expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'First' })))
+    if (refuse) {
+      await screen.findByText('The agent is busy. The message is sent next.')
+      emit(chatId, ended)
+      await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' })))
+    }
+    expect(screen.getAllByText('GPT was not used, because this chat works with Claude.')).toHaveLength(1)
+    // Only /clear stopped a chat, the one before.
+    expect(api.stop).not.toHaveBeenCalledWith(chatId)
+  })
+
   it('keeps the model in a fork, and goes back to the default after /clear', async () => {
     const { pick, send, emit, user } = setup({ claude: 'ready' }, { projectChoices: { [ROOT]: { provider: 'claude' } } })
     await pick('Model', 'Haiku')
