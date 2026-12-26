@@ -23,7 +23,7 @@ import {
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
-import { claudeProcess } from './claude-process'
+import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor } from './login'
 import type {
@@ -129,6 +129,12 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): P
     timer = setTimeout(() => reject(new Error(message)), timeoutMs)
   })
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
+
+/** The SDK leaves out why Claude stopped when it did not start the process itself, so its error output is added. */
+function withErrorOutput(error: unknown, claude: ClaudeProcess): string {
+  const message = error instanceof Error ? error.message : 'Claude stopped with an error.'
+  return [message, claude.errorOutput()].filter(Boolean).join('\n')
 }
 
 function toolTarget(input: unknown): string | null {
@@ -804,8 +810,7 @@ export function createClaudeAdapter(
         }
         finish(failure ?? 'Claude stopped before the turn finished.')
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Claude stopped with an error.'
-        finish(failure ?? [message, claude.errorOutput()].filter(Boolean).join('\n'))
+        finish(failure ?? withErrorOutput(error, claude))
       }
     }
 
@@ -884,9 +889,12 @@ export function createClaudeAdapter(
       }
     })
     try {
+      const explain = (error: unknown): never => {
+        throw new Error(withErrorOutput(error, claude))
+      }
       const restore = async (): Promise<{ changed: string[]; skipped: number }> => {
-        const preview = await query.rewindFiles(checkpointId, { dryRun: true })
-        const result = preview.canRewind ? await query.rewindFiles(checkpointId) : preview
+        const preview = await query.rewindFiles(checkpointId, { dryRun: true }).catch(explain)
+        const result = preview.canRewind ? await query.rewindFiles(checkpointId).catch(explain) : preview
         if (!result.canRewind) {
           throw new Error(result.error ?? 'Claude could not restore the files.')
         }

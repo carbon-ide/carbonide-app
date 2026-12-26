@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,8 +28,8 @@ type FakeSdkOptions = {
   initMode?: string
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
-  /** Code of a real process that stands in for Claude. The adapter starts it, as it does for the real SDK. */
-  process?: string
+  /** Code of a real process that stands in for Claude, or one for each start. The adapter starts it, as it does for the real SDK. */
+  process?: string | string[]
   script?: (turn: Turn, index: number) => Promise<void> | void
 }
 
@@ -64,26 +65,39 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
 
   const query = ({ prompt, options = {} }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): Query => {
     calls.push(options)
+    const code = Array.isArray(settings.process) ? settings.process[children.length] : settings.process
     const child =
-      settings.process === undefined
+      code === undefined
         ? undefined
         : options.spawnClaudeCodeProcess?.({
             command: process.execPath,
-            args: ['-e', settings.process],
+            args: ['-e', code],
             env: { PATH: process.env.PATH },
             signal: new AbortController().signal
           })
-    if (child) {
-      children.push(child)
-    }
     const outbox: SDKMessage[] = []
     const prompts: SDKUserMessage[] = []
     let closed = false
+    let exitError: Error | null = null
     let wake: (() => void) | null = null
     const notify = (): void => {
       wake?.()
       wake = null
     }
+    // Like the SDK, an exit with an error ends the messages and every request that is still open.
+    const failedExit = new Promise<never>((_, reject) => {
+      if (child) {
+        children.push(child)
+        ;(child as ChildProcess).once('close', (exitCode) => {
+          if (exitCode) {
+            exitError = new Error(`Claude Code process exited with code ${exitCode}`)
+            reject(exitError)
+            notify()
+          }
+        })
+      }
+    })
+    failedExit.catch(() => undefined)
     const send = (message: Record<string, unknown>): void => {
       outbox.push({ session_id: 'claude-session', parent_tool_use_id: null, ...message } as unknown as SDKMessage)
       notify()
@@ -140,6 +154,8 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         const next = outbox.shift()
         if (next) {
           yield next
+        } else if (exitError) {
+          throw exitError
         } else {
           await new Promise<void>((resolve) => {
             wake = resolve
@@ -181,7 +197,9 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         notify()
       },
       ...(methods.streamInput ? { streamInput: async () => undefined } : {}),
-      ...(methods.rewindFiles ? { rewindFiles } : {}),
+      ...(methods.rewindFiles
+        ? { rewindFiles: (...args: Parameters<typeof rewindFiles>) => Promise.race([rewindFiles(...args), failedExit]) }
+        : {}),
       ...(methods.setMcpServers ? { setMcpServers: async () => undefined } : {})
     }) as unknown as Query
   }
@@ -572,6 +590,25 @@ describe('createClaudeAdapter', () => {
     expect(await host.rewind(sessionId, checkpointId)).toMatchObject({ ok: true })
     expect(children).toHaveLength(2)
     expect(children[1]?.exitCode).toBe(0)
+  })
+
+  it('says why Claude stopped when a turn and a rewind fail', async () => {
+    const fails = `console.error('No saved conversation was found.'); process.exitCode = 1`
+    const error = 'Claude Code process exited with code 1\nNo saved conversation was found.'
+    const turn = setup({ process: fails })
+    await turn.start()
+    expect(await turn.waitFor('session.ended')).toMatchObject({ reason: 'error', error })
+
+    const { host, rewindFiles, waitFor, start } = setup({
+      process: [EXITS_SLOWLY, fails],
+      script: (current) => current.result()
+    })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    const { checkpointId } = await waitFor('checkpoint')
+    // Claude never answers this request, because it exits first.
+    rewindFiles.mockImplementationOnce(() => new Promise(() => undefined))
+    expect(await host.rewind(sessionId, checkpointId)).toEqual({ ok: false, error })
   })
 
   it('refuses a late answer to a question that a cancel dropped', async () => {
