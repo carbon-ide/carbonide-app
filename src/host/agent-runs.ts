@@ -1905,6 +1905,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   /** Names the project files that keep the agent's edits after a Discard, once, because it deletes their originals. */
   function tellChanges(record: RunRecord): string {
+    const originals = startCopyRoot(runDirFor(runsDir, record))
+    if (record.acceptUnreadable) {
+      if (toldChanges.has(record.id)) {
+        return ''
+      }
+      toldChanges.add(record.id)
+      return ` The saved state of the Accept cannot be read, so it is unknown which files in the open project already have the agent's edits. Discard does not undo them, and deletes the original files in ${originals}.`
+    }
     const key = (path: string): string => `${record.id}/${path}`
     const changed = record.accept ? changedInProject(acceptRun(record), record.accept) : []
     const untold = changed.filter((path) => !toldChanges.has(key(path))).sort()
@@ -1914,7 +1922,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     for (const path of untold) {
       toldChanges.add(key(path))
     }
-    return ` The open project already has the agent's edits in ${untold.join(', ')}. Discard does not undo them, and deletes the original files in ${startCopyRoot(runDirFor(runsDir, record))}.`
+    return ` The open project already has the agent's edits in ${untold.join(', ')}. Discard does not undo them, and deletes the original files in ${originals}.`
   }
 
   function tellDiscard(record: RunRecord): string {

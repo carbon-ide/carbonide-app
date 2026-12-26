@@ -1233,12 +1233,21 @@ describe('an interrupted accept', () => {
     expect(host.list()).toMatchObject([{ settled: 'accepted', backups: ['data'] }])
   })
 
-  it('discards a run at once when its saved Accept cannot be read and there are no backups', () => {
-    const run = prepare()
+  it('says once that the changed files are unknown when the saved Accept cannot be read, also without backups', () => {
+    const run = prepareHalfApplied()
+    const originals = join(run.runsDir, run.id, 'start')
     writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
     const host = createAgentRunHost({ runsDir: run.runsDir })
     expect(host.list()).toMatchObject([{ acceptUnreadable: true, backups: [] }])
+    const asked = host.discard(run.id)
+    const error = asked.ok ? '' : asked.error
+    expect(error).toContain('This run was not discarded yet')
+    expect(error).toContain(`it is unknown which files in the open project already have the agent's edits`)
+    expect(error).toContain(originals)
+    expect(readFileSync(join(originals, 'code.ts'), 'utf8')).toBe(CODE)
     expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(existsSync(originals)).toBe(false)
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
   })
 
   it('does not offer a run whose backups cannot be listed, and keeps them', () => {
