@@ -25,7 +25,18 @@ import { heapUsed } from './briefs/testkit'
 import { loadCompiledProject } from './compilers'
 import { sourceHash } from './graph/sourceHash'
 import { createHostRuntime, type HostPort } from './runtime'
+import { addIgnoredNotice, agentsLinkForCheck } from './skills'
 import { watchProject } from './watch'
+
+// They work as always. The mocks only count how many checks have come to each lookup.
+vi.mock('./skills', async (importActual) => {
+  const actual = await importActual<typeof import('./skills')>()
+  return {
+    ...actual,
+    addIgnoredNotice: vi.fn(actual.addIgnoredNotice),
+    agentsLinkForCheck: vi.fn(actual.agentsLinkForCheck)
+  }
+})
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
 
@@ -442,9 +453,9 @@ exec '${real}' "$@"
   }
 
   it.skipIf(process.platform === 'win32').each([
-    ['looks for a link', LINK_LOOKUP],
-    ['looks for ignored files', IGNORED_LOOKUP]
-  ])('hold up neither Stop, Close nor Open while git hangs when it %s, and share one git', async (_name, pattern) => {
+    ['looks for a link', LINK_LOOKUP, agentsLinkForCheck],
+    ['looks for ignored files', IGNORED_LOOKUP, addIgnoredNotice]
+  ])('hold up neither Stop, Close nor Open while git hangs when it %s, and share one git', async (_name, pattern, lookup) => {
     const [root, other] = [writeNextApp('one'), writeNextApp('two')]
     const { recorder, ask } = startHost()
     await ask({ id: 'open', type: 'project.open', path: root })
@@ -457,10 +468,13 @@ exec '${real}' "$@"
 
     const git = hangGit(pattern)
     const checks = ['check-1', 'check-2', 'check-3']
+    vi.mocked(lookup).mockClear()
     recorder.post({ id: 'check-1', type: 'skills.check', root })
     await waitFor(() => git.hanging() > 0, 15_000)
     recorder.post({ id: 'check-2', type: 'skills.check', root })
     recorder.post({ id: 'check-3', type: 'skills.check', root })
+    // A check that has not come to the lookup that hangs would be answered right after Close.
+    await waitFor(() => vi.mocked(lookup).mock.calls.length === checks.length, 15_000)
     expect(await ask({ id: 'stop', type: 'agent-run.stop', runId })).toMatchObject({ type: 'agent-run.updated' })
     expect(await ask({ id: 'close', type: 'project.close' })).toMatchObject({ type: 'project.closed' })
     expect(await ask({ id: 'open-other', type: 'project.open', path: other })).toMatchObject({ type: 'project.opened' })
