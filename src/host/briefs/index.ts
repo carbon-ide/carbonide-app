@@ -648,11 +648,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    * could match, nothing moves. Same code means the source hash of the version the brief was written
    * for, which is found from the brief's own `inputHash`, in memory or as a git blob.
    *
-   * Three limits are accepted on purpose, to keep this simple:
+   * Four limits are accepted on purpose, to keep this simple:
    * - A brief may move to an identical copy that already existed, because its text still fits.
    * - A brief whose code was moved and changed at the same time is removed after the cleanup delay.
    * - A line that a person wrote is not removed then, but stays hidden in its old place. That is also so
    *   when an agent described the renamed code first.
+   * - When an agent's line and a line that a person wrote are both lost and fit the same new place, the
+   *   agent's line moves, whichever lost its code first. The person's line stays in its old file.
    */
   async function findMoves(
     lost: readonly LostBrief[],
