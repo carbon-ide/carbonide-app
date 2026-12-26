@@ -663,10 +663,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
       update(id, (thread) => ({ ...thread, titleFixed: false }))
       if (!(await writeTitle(id, prompts.join('\n\n')))) {
         // The first prompt gives the same title again, so then the latest one is used.
-        update(id, (thread) => ({
-          ...thread,
-          title: thread.title === titleFrom(first) ? titleFrom(last) : titleFrom(first)
-        }))
+        update(id, (thread) =>
+          // The user can rename the thread while the title model works.
+          thread.titleFixed
+            ? thread
+            : { ...thread, title: thread.title === titleFrom(first) ? titleFrom(last) : titleFrom(first) }
+        )
       }
     },
 

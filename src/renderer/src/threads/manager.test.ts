@@ -754,6 +754,25 @@ describe('titles', () => {
     expect(get(id).title).toBe('Fix the login')
   })
 
+  it.each([
+    { ok: false, error: 'The title model did not answer.' },
+    { ok: true, title: 'Too late' }
+  ] as const)('stay as the user renames them while the title model works (it succeeds: $ok)', async (result) => {
+    const { manager, store, get, talk } = await setup({ titleModel: true })
+    const id = await talk('fix the login')
+    let finish: ((value: typeof result) => void) | undefined
+    store.title.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const request = manager.regenerateTitle(id)
+    manager.rename(id, 'My title')
+    finish?.(result)
+    await request
+    expect(get(id)).toMatchObject({ title: 'My title', titleFixed: true })
+  })
+
   it('do not come from an answer to a question of the agent', async () => {
     const { manager, emit, get, talk } = await setup()
     const id = await talk('fix the login', null)
