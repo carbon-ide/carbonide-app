@@ -396,7 +396,9 @@ describe('accept', () => {
   ])('brings a $label back whose new spelling was undone after a failed Accept', ({ from, to }) => {
     const project = newProject({ [from]: START, 'z-last.txt': 'start\n' })
     const run = startRun(project)
-    rmSync(join(run.cwd, from))
+    // An empty folder would keep its old spelling on a disk that ignores case, so the whole folder goes first.
+    const removeAll = (path: string): void => rmSync(join(run.cwd, path.split('/')[0]!), { recursive: true })
+    removeAll(from)
     writeFiles(run.cwd, { [to]: START, 'z-last.txt': 'agent\n' })
     stopRun(run)
     ignoreCaseIn(project)
@@ -409,7 +411,7 @@ describe('accept', () => {
     disk.before = null
     expect(readTree(project)).toEqual({ 'package.json': '{}\n', [to]: START, 'z-last.txt': 'start\n' })
 
-    rmSync(join(run.cwd, to))
+    removeAll(to)
     writeFiles(run.cwd, { [from]: START })
     expect(refused(run, project)).toContain('Check the updated list')
     accept(run, project)
