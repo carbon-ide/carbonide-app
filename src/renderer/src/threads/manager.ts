@@ -152,7 +152,7 @@ type Turn = {
   provider: AdapterProvider | null
   /** It reached a usage limit itself. */
   limited: boolean
-  /** The user pressed Stop, so its message must not be sent again by itself. */
+  /** The user stopped it, so its message must not be sent again by itself. */
   stopped: boolean
 }
 
@@ -391,6 +391,19 @@ export function createThreadManager(options: ThreadManagerOptions) {
       ),
       live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
     })
+  }
+
+  /** The user stopped the turn of the thread, so its message must not be sent again by itself. */
+  function markStopped(id: string): void {
+    const turn = turns.get(id)
+    if (turn) {
+      turn.stopped = true
+    }
+    if (find(id)?.limit) {
+      // The limit from before the turn stays until the host accepts it. A new object also keeps an earlier undo from
+      // turning the resume on again.
+      update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume: false } }))
+    }
   }
 
   /** Asks the host which agent the thread has, or which one its first turn would use. */
@@ -974,14 +987,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       setLive(id, { stopping: true })
       const turn = turns.get(id)
-      if (turn) {
-        turn.stopped = true
-      }
-      if (thread.limit) {
-        // The limit from before the turn stays until the host accepts it. A new object also keeps an earlier undo from
-        // turning the resume on again.
-        update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume: false } }))
-      }
+      markStopped(id)
       request(chat.stop(id), (error) => {
         // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
         if (find(id)?.running && state.live[id]?.stopping && turns.get(id) === turn) {
@@ -989,6 +995,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
       })
     },
+
+    /** The user ends a run on its card, and the host then cancels the turn that works in it. */
+    markRunStopped: (runId: string): void =>
+      state.threads.filter((thread) => thread.running && thread.runId === runId).forEach(({ id }) => markStopped(id)),
 
     findAgent,
     agentOf,

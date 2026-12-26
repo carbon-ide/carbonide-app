@@ -147,6 +147,24 @@ describe('the runs to review', () => {
     await rail.open(null)
     expect(shown()).toEqual(['a', 'b', 'none', 'side'])
   })
+
+  it.each(['Stop', 'Discard'])('turn off the resume at the reset when %s ends a turn that still starts', async (action) => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { runs: [{ ...run('a'), status: 'running' }] })
+    const id = await rail.send('Work')
+    rail.publish({ chatId: id, event: { type: 'chat.started', runId: 'a', provider: 'claude', branch: null } })
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    await rail.user.click(screen.getByRole('button', { name: 'Resume at reset' }))
+    expect(screen.getByRole('button', { name: 'Do not resume at reset' })).toBeInTheDocument()
+
+    // The host has not accepted this message yet.
+    rail.api.send.mockImplementationOnce(() => new Promise(() => undefined))
+    await rail.send('A mistake')
+    const review = within(screen.getByRole('region', { name: 'Agent run review' }))
+    await rail.user.click(review.getByRole('button', { name: action }))
+    rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+    expect(screen.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+  })
 })
 
 describe('the open thread', () => {

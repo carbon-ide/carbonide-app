@@ -126,7 +126,13 @@ export function ThreadRail({
       key={run.id}
       run={run}
       busy={busyRunIds.includes(run.id)}
-      onAction={(action) => onRunAction(run.id, action)}
+      onAction={(action) => {
+        // Stop and Discard both end the turn of a run that is still at work.
+        if (run.status === 'running') {
+          manager?.markRunStopped(run.id)
+        }
+        onRunAction(run.id, action)
+      }}
     />
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.

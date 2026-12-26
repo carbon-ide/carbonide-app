@@ -1140,6 +1140,29 @@ describe('usage limits', () => {
       }
     )
 
+    it.each(['no event', 'the event first', 'the refusal first', 'the limit'])(
+      'is not sent at the reset when the user stops its run instead, with %s',
+      async (order) => {
+        const { manager, api, publish, emit, id, reset, send, answer, staysStopped } = await sending()
+        send()
+        publish({ chatId: id, event: { type: 'chat.started', runId: 'run', provider: 'claude', branch: null } })
+        manager.markRunStopped('another run')
+        expect(manager.find(id)?.limit?.resume).toBe(true)
+        manager.markRunStopped('run')
+        if (order === 'the event first') {
+          emit(id, cancelled)
+        } else if (order === 'the limit') {
+          emit(id, limitAt(reset))
+        }
+        await answer({ ok: false, error: 'The session was cancelled before it started.' })
+        if (order === 'the refusal first') {
+          emit(id, cancelled)
+        }
+        await staysStopped()
+        expect(api.stop).not.toHaveBeenCalled()
+      }
+    )
+
     it.each(['before', 'after'])('is not sent at the reset when Stop comes %s the host accepted the turn', async (time) => {
       const { manager, emit, id, send, answer, staysStopped } = await sending()
       send()
