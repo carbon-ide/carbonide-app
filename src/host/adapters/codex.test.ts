@@ -190,6 +190,62 @@ describe('createCodexAdapter sessions', () => {
     expect(codex.text()).toContain('edit:decline')
   })
 
+  it('streams reasoning and command output, then the exit code', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('activity')
+    await codex.waitFor('session.ended')
+    const reasoning = codex.events.flatMap((event) => (event.type === 'reasoning' ? [event.text] : []))
+    expect(reasoning.join('')).toBe('Look first\n\nThen test')
+    const call = { sessionId, callId: 'run-1' }
+    expect(codex.events.filter((event) => event.type.startsWith('tool'))).toEqual([
+      { type: 'tool', ...call, name: 'Run', target: 'npm test' },
+      { type: 'tool.output', ...call, text: '1 failed\n' },
+      { type: 'tool.ended', ...call, status: 'error', output: '1 failed\n', exitCode: 1 }
+    ])
+  })
+
+  it('steers the turn that asked with what the user wrote, then declines', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'Edit the test')
+    await codex.waitFor('session.ended')
+    expect(codex.text()).toContain('steered:Edit the test:true')
+    expect(codex.text()).toContain('edit:decline')
+    expect(codex.events.some((event) => event.type === 'warning')).toBe(false)
+  })
+
+  it('reports a refused reply before the end of the turn that arrives with the refusal', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'too late')
+    await codex.waitFor('session.ended')
+    expect(codex.events.slice(-2)).toEqual([
+      expect.objectContaining({ type: 'warning', unsent: 'too late' }),
+      expect.objectContaining({ type: 'session.ended', reason: 'completed' })
+    ])
+    expect(codex.events.filter((event) => event.type === 'warning')).toHaveLength(1)
+  })
+
+  it('names the subagent whose thread asks', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('child asks')
+    const permission = await codex.waitFor('permission')
+    expect(permission.subagent).toBe('Scout')
+    codex.host.answerPermission(sessionId, permission.requestId, 'allow')
+    await codex.waitFor('session.ended')
+  })
+
+  it('says when a usage limit ended the turn', async () => {
+    const codex = setup()
+    await codex.start('limit')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      usagePause: { resetsAt: 1_800_000_000 }
+    })
+  })
+
   it('asks each question in a group and returns the answers together', async () => {
     const codex = setup()
     const sessionId = await codex.start('question')

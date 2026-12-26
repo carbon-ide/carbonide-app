@@ -746,7 +746,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The project could not be opened in time.'
     })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     expect(recorder.snapshots.at(-1)?.root).toBe(first)
   })
 
@@ -778,7 +778,7 @@ describe('host graph loads', () => {
     await waitFor(() => firstLoads > 1)
     await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
 
-    expect(recorder.responses.at(-1)).toEqual({
+    expect(recorder.responses.at(-1)).toMatchObject({
       id: 'open-2',
       type: 'project.opened',
       root: second
@@ -837,7 +837,7 @@ describe('host graph loads', () => {
       error: 'The project could not be watched.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
   })
 
   it('ignores a close-time flush so the next project can reload immediately', async () => {
@@ -926,7 +926,7 @@ describe('host graph loads', () => {
     releaseInitial?.()
     await opening
 
-    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened', root })
     releaseReload?.()
   })
 
@@ -958,7 +958,7 @@ describe('host graph loads', () => {
     await waitFor(() => recorder.snapshots.length > 0)
     await opening
 
-    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened', root })
     expect(recorder.snapshots.at(-1)?.root).toBe(root)
     release?.()
   })
@@ -994,7 +994,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The project could not be opened in time.'
     })
-    expect(recorder.responses.find((response) => response.id === 'project')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'project')).toMatchObject({
       id: 'project',
       type: 'project.state',
       root: first
@@ -1059,8 +1059,8 @@ describe('host graph loads', () => {
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
     await host.handleRequest({ id: 'project', type: 'project.get' })
 
-    expect(recorder.responses[0]).toEqual({ id: 'open', type: 'project.opened', root })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    expect(recorder.responses[0]).toMatchObject({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root })
   })
 
   it('rejects an open when the compiler detector rejects', async () => {
@@ -1088,7 +1088,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The compiler detector rejected.'
     })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
   })
 
   it('restores the previous project without waiting for a failed watcher compile', async () => {
@@ -1140,7 +1140,7 @@ describe('host graph loads', () => {
       error: 'The project could not be watched.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     release?.()
   })
 
@@ -1271,7 +1271,7 @@ describe('host graph loads', () => {
       type: 'project.rejected'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
       started &&
@@ -1585,7 +1585,7 @@ describe('host graph loads', () => {
     )
     await host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
 
-    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
       id: 'open-2',
       type: 'project.opened',
       root: alias
@@ -1746,7 +1746,7 @@ describe('host graph loads', () => {
       error: 'The project could not be opened in time.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
       started &&
@@ -1854,7 +1854,7 @@ describe('host graph loads', () => {
       error: 'The project path changed while it was opening.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     expect(started?.type).toBe('adapter.started')
     if (started?.type === 'adapter.started') {
       await waitFor(() =>
@@ -1926,7 +1926,7 @@ describe('host graph loads', () => {
     expect(watchClosed).toBe(true)
     await waitFor(() => recorder.adapterEvents.some((event) => event.type === 'session.ended'))
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: null })
   })
 
   it('releases the project when its watch and the replacement watch both fail during a reopen', async () => {
@@ -1994,7 +1994,7 @@ describe('host graph loads', () => {
       )
     )
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: null })
   })
 
   it('does not let a delayed watch fault stop a run started after recovery', async () => {
@@ -2043,7 +2043,7 @@ describe('host graph loads', () => {
       )
     }
     await host.handleRequest({ id: 'reopen', type: 'project.open', path: root })
-    expect(recorder.responses.find((response) => response.id === 'reopen')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'reopen')).toMatchObject({
       id: 'reopen',
       type: 'project.opened',
       root

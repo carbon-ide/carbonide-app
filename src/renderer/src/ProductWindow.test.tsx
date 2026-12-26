@@ -4,7 +4,13 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
-import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
+import {
+  DEFAULT_SETTINGS,
+  type BriefSnapshot,
+  type CarbonideSettings,
+  type GraphSnapshot,
+  type SettingsPatch
+} from '../../shared/ipc'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 
@@ -127,11 +133,14 @@ function briefsOf(root: string, fields: Partial<BriefSnapshot> = {}): BriefSnaps
   return { root, hostId: 'host-a', settled: true, briefs: {}, marks: [], revision: 1, notices: [], ...fields }
 }
 
+const FOLDER = { ino: '1', birthtime: '1' }
+
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
   emitHeartbeat: (count: number) => void
 } {
   let heartbeatListener: ((payload: { at: number; count: number }) => void) | undefined
   let openRoot: string | null = null
+  let settings: CarbonideSettings = DEFAULT_SETTINGS
   window.carbonide = {
     appName: 'Carbonide',
     host: {
@@ -144,10 +153,10 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     project: {
       open: vi.fn().mockImplementation(async () => {
         openRoot = '/tmp/mini-next'
-        return { ok: true, root: openRoot }
+        return { ok: true, root: openRoot, folder: FOLDER }
       }),
       openPath: vi.fn(),
-      get: vi.fn().mockImplementation(async () => ({ root: openRoot })),
+      get: vi.fn().mockImplementation(async () => ({ root: openRoot, folder: openRoot ? FOLDER : null })),
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined),
       ...overrides
@@ -166,18 +175,22 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
     },
     settings: {
-      get: vi.fn().mockResolvedValue({
-        theme: 'graphite',
-        lastProjectPath: null,
-        recentProjects: [],
-        windowBounds: null
-      }),
-      set: vi.fn().mockImplementation(async (patch) => ({
-        theme: patch.theme ?? 'graphite',
-        lastProjectPath: null,
-        recentProjects: [],
-        windowBounds: null
-      }))
+      get: vi.fn().mockImplementation(async () => settings),
+      set: vi.fn().mockImplementation(async ({ theme, chat, chatView, permissionMode }: SettingsPatch) => {
+        settings = {
+          ...settings,
+          theme: theme ?? settings.theme,
+          chat: chat ?? settings.chat,
+          chatView: { ...settings.chatView, ...chatView },
+          permissionModes: permissionMode
+            ? {
+                ...settings.permissionModes,
+                [permissionMode.root]: { mode: permissionMode.mode, folder: permissionMode.folder }
+              }
+            : settings.permissionModes
+        }
+        return settings
+      })
     },
     agentRun: {
       start: vi.fn(),
@@ -193,6 +206,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       send: vi.fn().mockResolvedValue({ ok: true }),
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
+      agent: vi.fn().mockResolvedValue({ ok: false, error: 'No agent is ready.' }),
+      pickFiles: vi.fn().mockResolvedValue([]),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
     app: {
@@ -241,15 +256,14 @@ describe('ProductWindow', () => {
     await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
     await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
     expect(window.carbonide.chat.send).toHaveBeenCalledWith(
-      expect.objectContaining({ root: '/tmp/mini-next', prompt: 'Explain the Pages node' })
+      expect.objectContaining({ root: '/tmp/mini-next', folder: FOLDER, prompt: 'Explain the Pages node' })
     )
   })
 
   it('saves the chosen model with the other chat preferences', async () => {
     stubApi()
-    const saved = { theme: 'graphite', lastProjectPath: null, recentProjects: [], windowBounds: null }
     const effortKeys = { increase: 'Alt+E' }
-    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...saved, chat: { effortKeys } })
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...DEFAULT_SETTINGS, chat: { effortKeys } })
     window.carbonide.chat.options = vi.fn().mockResolvedValue([
       {
         provider: 'claude',
@@ -274,8 +288,21 @@ describe('ProductWindow', () => {
     await waitFor(() =>
       expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { effortKeys, lastChoice } })
     )
-    await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
-    expect(window.carbonide.chat.send).toHaveBeenCalledWith(expect.objectContaining(lastChoice))
+    // The agent does not offer Supervised, so the user has to choose a mode before the first message.
+    await user.type(screen.getByLabelText('Message'), 'Hello')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await user.click(screen.getByRole('combobox', { name: 'Permissions for Claude' }))
+    await user.click(screen.getByRole('option', { name: 'Auto-accept edits' }))
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(window.carbonide.chat.send).toHaveBeenCalledWith(
+      expect.objectContaining({ ...lastChoice, permissionMode: 'accept-edits' })
+    )
+
+    // Saving another setting keeps the model that was just chosen.
+    await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
+    await user.click(screen.getByRole('option', { name: 'Zen' }))
+    expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Haiku')
   })
 
   it('keeps the chat and its turn while the host cannot say what is open', async () => {
@@ -298,6 +325,137 @@ describe('ProductWindow', () => {
     await act(async () => emitHeartbeat(4))
     expect(window.carbonide.chat.stop).toHaveBeenCalledOnce()
     expect(screen.getByText('No graph yet')).toBeInTheDocument()
+  })
+
+  it('saves the chat settings and the default mode of the project', async () => {
+    stubApi()
+    window.carbonide.chat.agent = vi.fn().mockResolvedValue({
+      ok: true,
+      agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'full-access'], resume: true }
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    expect(await screen.findByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Supervised')
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
+    await user.click(dialog.getByRole('combobox', { name: 'Permissions for new chats in this project' }))
+    expect(dialog.getAllByRole('option').map((option) => option.textContent)).toEqual(['Supervised', 'Full access'])
+    await user.click(dialog.getByRole('option', { name: 'Full access' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
+      permissionMode: { root: '/tmp/mini-next', mode: 'full-access', folder: FOLDER }
+    })
+    for (const [name, key] of [
+      ['Read agent messages to a screen reader', 'announceMessages'],
+      ['Read the current step to a screen reader', 'announceSteps'],
+      ['Show the chat status in the window title', 'titleStatus']
+    ] as const) {
+      const box = dialog.getByRole('checkbox', { name })
+      await user.click(box)
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { [key]: true } })
+      expect(box).toBeChecked()
+    }
+    await user.click(dialog.getByRole('button', { name: 'Done' }))
+    expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
+
+    await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
+    await user.click(screen.getByRole('option', { name: 'Zen' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { toolDisplay: 'zen' } })
+    expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
+  })
+
+  it.each(['default', 'chosen'])('forgets the %s mode when another folder is opened at the path', async (kind) => {
+    stubApi()
+    window.carbonide.chat.agent = vi.fn().mockResolvedValue({
+      ok: true,
+      agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'full-access'], resume: true }
+    })
+    const saved = { mode: 'full-access', folder: FOLDER }
+    window.carbonide.settings.get = vi
+      .fn()
+      .mockResolvedValue({ ...DEFAULT_SETTINGS, permissionModes: kind === 'default' ? { '/tmp/mini-next': saved } : {} })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    const picker = await screen.findByRole('combobox', { name: 'Permissions for Codex' })
+    if (kind === 'chosen') {
+      await user.click(picker)
+      await user.click(screen.getByRole('option', { name: 'Full access' }))
+    }
+    expect(picker).toHaveTextContent('Full access')
+
+    const opened = { root: '/tmp/mini-next', folder: { ino: '2', birthtime: '2' } }
+    window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, ...opened })
+    window.carbonide.project.get = vi.fn().mockResolvedValue(opened)
+    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Supervised')
+    )
+  })
+
+  it('takes the folder of a project that it hears about in a heartbeat', async () => {
+    const { emitHeartbeat } = stubApi()
+    window.carbonide.chat.agent = vi.fn().mockResolvedValue({
+      ok: true,
+      agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'full-access'], resume: true }
+    })
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({
+      ...DEFAULT_SETTINGS,
+      permissionModes: { '/tmp/mini-next': { mode: 'full-access', folder: FOLDER } }
+    })
+    render(<ProductWindow />)
+    const hear = async (folder: typeof FOLDER, count: number): Promise<void> => {
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder })
+      await act(async () => emitHeartbeat(count))
+    }
+    await hear(FOLDER, 3)
+    const picker = () => screen.findByRole('combobox', { name: 'Permissions for Codex' })
+    expect(await picker()).toHaveTextContent('Full access')
+    await hear({ ino: '2', birthtime: '2' }, 4)
+    expect(await picker()).toHaveTextContent('Supervised')
+  })
+
+  it('keeps a setting that is changed while a heartbeat waits for the host', async () => {
+    const { emitHeartbeat } = stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    let answer: ((snapshot: { root: null }) => void) | undefined
+    window.carbonide.project.get = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        })
+    )
+    await act(async () => emitHeartbeat(3))
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const box = screen.getByRole('checkbox', { name: 'Show the chat status in the window title' })
+    await user.click(box)
+    expect(box).toBeChecked()
+    await act(async () => answer?.({ root: null }))
+    expect(box).toBeChecked()
+  })
+
+  it('opens the project of a chat again once its folder is back', async () => {
+    const openPath = vi.fn().mockResolvedValue({ ok: false, canceled: false, error: 'The folder is missing.' })
+    const { emitHeartbeat } = stubApi({ openPath })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+    const get = window.carbonide.project.get
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+    await act(async () => emitHeartbeat(3))
+    const chat = within(screen.getByRole('complementary', { name: 'Chat' }))
+    await user.click(chat.getByRole('button', { name: 'Retry' }))
+    expect(await chat.findByText(/The folder is missing\./)).toBeInTheDocument()
+
+    window.carbonide.project.get = get
+    openPath.mockResolvedValue({ ok: true, root: '/tmp/mini-next' })
+    await user.click(chat.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    expect(openPath).toHaveBeenLastCalledWith('/tmp/mini-next')
+    expect(chat.getByText('Explain the Pages node')).toBeInTheDocument()
   })
 
   it('lists the recent projects while the host cannot say what is open', async () => {

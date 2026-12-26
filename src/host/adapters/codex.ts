@@ -8,6 +8,7 @@ import {
   type AdapterEvent,
   type AdapterMcpServers,
   type AdapterModel,
+  type AdapterUsagePause,
   type AdapterUsageWindow,
   type PermissionMode
 } from '../../shared/adapters'
@@ -21,7 +22,14 @@ import {
   type RpcId
 } from './codex-connection'
 import { createCodexPrompts } from './codex-prompts'
-import { itemEvents, planSteps, usageWindows, type CodexItem, type CodexRateLimits } from './codex-events'
+import {
+  itemEvents,
+  planSteps,
+  usagePause,
+  usageWindows,
+  type CodexItem,
+  type CodexRateLimits
+} from './codex-events'
 import { isSkillPointer } from './instructions'
 import type {
   AdapterControlContext,
@@ -110,6 +118,7 @@ type NotificationParams = {
   requestId?: RpcId
   item?: CodexItem
   turn?: TurnRef
+  thread?: { id?: string; agentNickname?: string | null; agentRole?: string | null }
   explanation?: string | null
   plan?: unknown
   goal?: { objective?: string; status?: string }
@@ -308,7 +317,12 @@ export function createCodexAdapter(
     const { sessionId, cwd } = context
     const settings = MODE_SETTINGS[context.permissionMode]
     const streamed = new Set<string>()
+    /** Which text of a reasoning item is shown. Codex can stream a summary and the raw text of the same one. */
+    const reasoning = new Map<string, string>()
+    const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
+    /** Replies to an approval that Codex has not accepted yet. */
+    const replies = new Set<{ text: string }>()
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
@@ -327,23 +341,57 @@ export function createCodexAdapter(
       }
     }
 
-    async function finish(reason: 'completed' | 'cancelled' | 'error', error?: string): Promise<void> {
+    function reportUnsent(reply: { text: string }): void {
+      if (replies.delete(reply)) {
+        emit({
+          type: 'warning',
+          sessionId,
+          message: 'Codex did not take your reply. Send it as a new message.',
+          unsent: reply.text
+        })
+      }
+    }
+
+    async function finish(
+      reason: 'completed' | 'cancelled' | 'error',
+      error?: string,
+      pause?: AdapterUsagePause
+    ): Promise<void> {
       if (ended) {
         return
       }
+      // A refused reply can arrive together with the end of the turn, and nothing is reported after the end.
+      replies.forEach(reportUnsent)
       prompts.clear()
       ended = true
       clearTimeout(waitTimer)
       // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
       await connection?.closeAndWait()
-      context.emit({ type: 'session.ended', sessionId, reason, ...(error ? { error } : {}) })
+      context.emit({
+        type: 'session.ended',
+        sessionId,
+        reason,
+        ...(error ? { error } : {}),
+        ...(pause ? { usagePause: pause } : {})
+      })
     }
 
     const prompts = createCodexPrompts({
       sessionId,
       emit,
       respond: (id, result) => connection?.respond(id, result),
-      refuse: (id, message) => connection?.refuse(id, message)
+      refuse: (id, message) => connection?.refuse(id, message),
+      tell: (askingThread, turnId, text) => {
+        const reply = { text }
+        replies.add(reply)
+        connection
+          ?.request('turn/steer', { threadId: askingThread, input: userInput(text), expectedTurnId: turnId }, () => {
+            replies.delete(reply)
+          })
+          .catch(() => reportUnsent(reply))
+      },
+      subagentName: (askingThread) =>
+        threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null
     })
 
     function finishWhenIdle(): void {
@@ -383,11 +431,27 @@ export function createCodexAdapter(
           'error',
           turn.error?.codexErrorInfo === 'unauthorized'
             ? VENDOR_LOGIN_HINTS.codex
-            : (turn.error?.message ?? 'Codex could not finish the turn.')
+            : (turn.error?.message ?? 'Codex could not finish the turn.'),
+          turn.error?.codexErrorInfo === 'usageLimitExceeded' ? usagePause(limits) : undefined
         )
         return
       }
       finishWhenIdle()
+    }
+
+    function onReasoning(method: string, { itemId = '', delta }: NotificationParams): void {
+      const kind = method === 'item/reasoning/textDelta' ? 'raw' : 'summary'
+      if (method === 'item/reasoning/summaryPartAdded') {
+        if (reasoning.get(itemId) === kind) {
+          emit({ type: 'reasoning', sessionId, text: '\n\n' })
+        }
+        return
+      }
+      if (delta && (reasoning.get(itemId) ?? kind) === kind) {
+        reasoning.set(itemId, kind)
+        streamed.add(itemId)
+        emit({ type: 'reasoning', sessionId, text: delta })
+      }
     }
 
     function onNotification(method: string, raw: unknown): void {
@@ -405,6 +469,13 @@ export function createCodexAdapter(
       if ((method === 'item/started' || method === 'item/completed') && params.item) {
         prompts.noteItem(params.item)
       }
+      if (method === 'thread/started' && params.thread?.id) {
+        const name = params.thread.agentNickname || params.thread.agentRole
+        if (name) {
+          agentNames.set(params.thread.id, name)
+        }
+        return
+      }
       // Subagents run in threads of their own. Their turns must not end this session or mix into its text.
       if (!threadId || params.threadId !== threadId) {
         return
@@ -421,6 +492,10 @@ export function createCodexAdapter(
       } else if (method === 'item/agentMessage/delta' && params.delta) {
         streamed.add(params.itemId ?? '')
         emit({ type: 'text', sessionId, text: params.delta })
+      } else if (method.startsWith('item/reasoning/')) {
+        onReasoning(method, params)
+      } else if (method === 'item/commandExecution/outputDelta' && params.itemId && params.delta) {
+        emit({ type: 'tool.output', sessionId, callId: params.itemId, text: params.delta })
       } else if (method === 'item/started' && params.item) {
         itemEvents(sessionId, params.item, 'started').forEach(emit)
       } else if (method === 'item/completed' && params.item) {
@@ -542,7 +617,7 @@ export function createCodexAdapter(
       // These throw for anything Codex cannot take, so they run before the process starts.
       const input = userInput(context.prompt, context.attachments)
       const config = sessionConfig(context.mcpServers)
-      connection =await connectCodex(
+      connection = await connectCodex(
         launch,
         {
           onNotification,

@@ -82,9 +82,9 @@ describe('createHostRuntime', () => {
     runtime.onChatEvent((event) => events.push(event))
     runtime.start()
 
-    const sending = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' })
+    const sending = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
     const { request } = port2.sent[0] as { request: { id: string; type: string } }
-    expect(request).toMatchObject({ type: 'chat.send', chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' })
+    expect(request).toMatchObject({ type: 'chat.send', chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
     const emit = (chatId: string, event: object): void => {
       port2.emit('message', {
         data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId, event } } }
@@ -151,7 +151,7 @@ describe('createHostRuntime', () => {
     })
     runtime.start()
     for (const chatId of ['starting', 'running', 'ended']) {
-      void runtime.sendChat({ chatId, root: '/tmp/mini-next', prompt: 'Go' }).catch(() => undefined)
+      void runtime.sendChat({ chatId, root: '/tmp/mini-next', folder: null, prompt: 'Go' }).catch(() => undefined)
     }
     const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
     const emit = (chatId: string, event: object): void => {
@@ -180,7 +180,7 @@ describe('createHostRuntime', () => {
       createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
     })
     runtime.start()
-    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' }
+    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' }
     const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
     const reply = (index: number): void => {
       port2.emit('message', { data: { id: requests()[index]?.id, type: 'chat.done', result: { ok: true } } })
@@ -232,6 +232,26 @@ describe('createHostRuntime', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('passes on the folder of the project', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const project = { root: '/tmp/mini-next', folder: { ino: '1', birthtime: '1' } }
+    const reply = (type: 'project.opened' | 'project.state'): void => {
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      port2.emit('message', { data: { id: request.id, type, ...project } })
+    }
+    const opened = runtime.openProject(project.root)
+    reply('project.opened')
+    await expect(opened).resolves.toEqual({ ok: true, ...project })
+    const current = runtime.getProject()
+    reply('project.state')
+    await expect(current).resolves.toEqual(project)
   })
 
   it('reopens the active project after the host restarts', async () => {

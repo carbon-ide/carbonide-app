@@ -19,14 +19,12 @@ import {
   writeFileSync
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isFolderIdentity, type FolderIdentity } from '../shared/folder'
+
+export { isFolderIdentity, type FolderIdentity }
 
 /** Folders that belong to tools. Runs never review them, and Accept never writes into them. */
 export const RUN_SKIP_DIRS = new Set(['node_modules', '.git', '.next', '.carbonide', '.turbo', '.vercel'])
-
-export type FolderIdentity = {
-  ino: string
-  birthtime: string | null
-}
 
 export function canonicalPath(path: string): string {
   try {
@@ -87,14 +85,6 @@ export function sameDirectoryEntry(left: string, right: string): boolean {
   } catch {
     return false
   }
-}
-
-export function isFolderIdentity(value: unknown): value is FolderIdentity {
-  if (!value || typeof value !== 'object') {
-    return false
-  }
-  const identity = value as Partial<FolderIdentity>
-  return typeof identity.ino === 'string' && (identity.birthtime === null || typeof identity.birthtime === 'string')
 }
 
 export function hashContent(content: Buffer, mode: number): string {

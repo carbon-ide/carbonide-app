@@ -17,6 +17,7 @@ import {
   isAdapterEffort,
   type AdapterCapabilities,
   type AdapterQuestionOption,
+  type AdapterUsagePause,
   type AdapterUsageWindow,
   type PermissionMode,
   type SubagentStatus
@@ -24,6 +25,7 @@ import {
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
 import { claudeProcess, type ClaudeProcess } from './claude-process'
+import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor } from './login'
 import type {
@@ -463,6 +465,8 @@ export function createClaudeAdapter(
     const input = createPromptInput()
     const unanswered = new Set<string>()
     const subagents = new Map<string, string>()
+    /** The names of the tool calls that still run, by call id. */
+    const runningTools = new Map<string, string>()
     const opensConversation = conversation.claudeSessionId === null
     const keep = conversation.resumeAt ?? conversation.lastEntry
     let pending: Ask | null = null
@@ -474,7 +478,10 @@ export function createClaudeAdapter(
     let modeChecked = false
     let checkpointed = false
     let streamedText = false
+    let streamedReasoning = false
     let failure: string | null = null
+    let usagePause: AdapterUsagePause | null = null
+    let feedback: string | undefined
     /** The last answer of the main agent. Its tokens are what the context window holds. */
     let answered: { model: string; usedTokens: number } | null = null
 
@@ -517,6 +524,7 @@ export function createClaudeAdapter(
       signal: AbortSignal
     ): Promise<PermissionResult> {
       const answers: Record<string, string> = {}
+      const setId = randomUUID()
       for (const entry of readQuestions(toolInput)) {
         const answer = await ask(signal, (requestId) =>
           emit({
@@ -525,7 +533,9 @@ export function createClaudeAdapter(
             requestId,
             prompt: entry.question,
             options: entry.options,
-            multiSelect: entry.multiSelect
+            multiSelect: entry.multiSelect,
+            files: true,
+            setId
           })
         )
         if (answer === null) {
@@ -550,7 +560,8 @@ export function createClaudeAdapter(
           sessionId,
           requestId,
           tool,
-          detail: plan ?? permissionDetail(toolInput, request)
+          detail: plan ?? permissionDetail(toolInput, request),
+          ...(request.agentID ? { subagent: subagents.get(request.agentID) ?? 'Subagent' } : {})
         })
       })
       if (decision === null) {
@@ -559,7 +570,7 @@ export function createClaudeAdapter(
       if (decision !== 'allow') {
         return {
           behavior: 'deny',
-          message: 'The user denied this request.',
+          message: feedback ? `The user denied this request and wrote: ${feedback}` : 'The user denied this request.',
           decisionClassification: 'user_reject'
         }
       }
@@ -624,7 +635,7 @@ export function createClaudeAdapter(
         if (cancelled) {
           emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
         } else if (error !== null) {
-          emit({ type: 'session.ended', sessionId, reason: 'error', error })
+          emit({ type: 'session.ended', sessionId, reason: 'error', error, ...(usagePause ? { usagePause } : {}) })
         } else {
           emit({ type: 'session.ended', sessionId, reason: 'completed' })
         }
@@ -691,6 +702,9 @@ export function createClaudeAdapter(
       if (message.error === 'authentication_failed' || message.error === 'oauth_org_not_allowed') {
         failure = VENDOR_LOGIN_HINTS.claude
       }
+      if (message.error === 'rate_limit') {
+        usagePause ??= { resetsAt: null }
+      }
       const { model, usage } = message.message
       if (message.parent_tool_use_id === null && usage) {
         const cached = (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0)
@@ -703,18 +717,36 @@ export function createClaudeAdapter(
             emit({ type: 'text', sessionId, text: block.text })
           }
           streamedText = false
+        } else if (block.type === 'thinking' && message.parent_tool_use_id === null) {
+          if (!streamedReasoning && block.thinking) {
+            emit({ type: 'reasoning', sessionId, text: block.thinking })
+          }
+          streamedReasoning = false
         } else if (
           block.type === 'tool_use' &&
           block.name !== 'AskUserQuestion' &&
           block.name !== 'ExitPlanMode'
         ) {
+          if (block.id) {
+            runningTools.set(block.id, block.name)
+          }
           emit({
             type: 'tool',
             sessionId,
+            ...(block.id ? { callId: block.id } : {}),
             name: block.name,
             target: toolTarget(block.input),
             ...(message.agent_id ? { subagentId: message.agent_id } : {})
           })
+        }
+      }
+    }
+
+    function onUserMessage(message: Extract<SDKMessage, { type: 'user' }>): void {
+      for (const result of toolResults(message.message.content, message.tool_use_result, runningTools)) {
+        // Questions and plans are shown on their own, so their calls were never reported.
+        if (runningTools.delete(result.callId)) {
+          emit({ type: 'tool.ended', sessionId, ...result })
         }
       }
     }
@@ -786,10 +818,22 @@ export function createClaudeAdapter(
         ) {
           streamedText = true
           emit({ type: 'text', sessionId, text: event.delta.text })
+        } else if (
+          message.parent_tool_use_id === null &&
+          event.type === 'content_block_delta' &&
+          event.delta.type === 'thinking_delta' &&
+          event.delta.thinking
+        ) {
+          streamedReasoning = true
+          emit({ type: 'reasoning', sessionId, text: event.delta.thinking })
         }
+      } else if (message.type === 'rate_limit_event') {
+        const { status, resetsAt } = message.rate_limit_info
+        usagePause = status === 'rejected' ? { resetsAt: resetsAt ?? null } : null
       } else if (message.type === 'assistant') {
         onAssistantMessage(message)
       } else if (message.type === 'user') {
+        onUserMessage(message)
         if (!checkpointed && !compacting && message.uuid === checkpointId && (opensConversation || keep)) {
           checkpointed = true
           conversation.checkpoints.push({ id: checkpointId, keep: opensConversation ? null : keep })
@@ -820,8 +864,9 @@ export function createClaudeAdapter(
     return {
       sessionId,
       cwd: context.cwd,
-      answerPermission: (requestId, decision) => {
+      answerPermission: (requestId, decision, written) => {
         if (pending?.requestId === requestId) {
+          feedback = written
           pending.settle(decision)
         }
       },
