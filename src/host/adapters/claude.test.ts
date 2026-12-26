@@ -153,7 +153,11 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
           five_hour: limit(40, '2026-12-25T12:00:00Z'),
           seven_day: { utilization: null, resets_at: null },
           seven_day_opus: limit(70),
-          seven_day_sonnet: limit(5)
+          seven_day_sonnet: limit(5),
+          model_scoped: [
+            { display_name: 'Fable', ...limit(100) },
+            { display_name: 'Opus', ...limit(70) }
+          ]
         }
       }),
       close: () => {
@@ -309,6 +313,10 @@ describe('createClaudeAdapter', () => {
     await expect(host.usageLimits('claude', 'claude-opus-5-6')).resolves.toEqual([
       fiveHours,
       expect.objectContaining({ label: '7 days, Opus', usedPercent: 70 })
+    ])
+    await expect(host.usageLimits('claude', 'claude-fable-5-2')).resolves.toEqual([
+      fiveHours,
+      { label: '7 days, Fable', usedPercent: 100, windowMinutes: 10_080, resetsAt: null }
     ])
     expect(turns).toEqual([])
   })

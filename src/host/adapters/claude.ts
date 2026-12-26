@@ -73,13 +73,23 @@ const SERVICE_TIERS = [
   { id: 'fast', label: 'Fast' }
 ]
 
-/** The plan limits that Claude reports. One with a `model` counts only for models of that name. */
+const WEEK_MINUTES = 10_080
+
+/**
+ * The plan limits that Claude reports in fields of their own. One with a `model` counts only for models of that name.
+ * Claude lists the weekly limits of other models in `model_scoped`.
+ */
 const LIMIT_WINDOWS = [
   { key: 'five_hour', label: '5 hours', minutes: 300, model: '' },
-  { key: 'seven_day', label: '7 days', minutes: 10_080, model: '' },
-  { key: 'seven_day_opus', label: '7 days, Opus', minutes: 10_080, model: 'opus' },
-  { key: 'seven_day_sonnet', label: '7 days, Sonnet', minutes: 10_080, model: 'sonnet' }
+  { key: 'seven_day', label: '7 days', minutes: WEEK_MINUTES, model: '' },
+  { key: 'seven_day_opus', label: '7 days, Opus', minutes: WEEK_MINUTES, model: 'opus' },
+  { key: 'seven_day_sonnet', label: '7 days, Sonnet', minutes: WEEK_MINUTES, model: 'sonnet' }
 ] as const
+
+/** Makes a display name such as `Fable 5.2` comparable with a model id such as `claude-fable-5-2`. */
+function nameKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+}
 
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
@@ -261,22 +271,31 @@ export function createClaudeAdapter(
       (_sdk, query) => query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
       'Claude did not report its usage limits in time.'
     )
-    const name = (resolvedModels.get(model ?? 'default') ?? model ?? '').toLowerCase()
-    return LIMIT_WINDOWS.flatMap((window) => {
-      const limit = limits?.[window.key]
-      if (typeof limit?.utilization !== 'number' || !name.includes(window.model)) {
-        return []
+    const name = nameKey(resolvedModels.get(model ?? 'default') ?? model ?? '')
+    const reported = [
+      ...LIMIT_WINDOWS.map((window) => ({ ...window, limit: limits?.[window.key] })),
+      ...(limits?.model_scoped ?? []).map((limit) => ({
+        label: `7 days, ${limit.display_name}`,
+        minutes: WEEK_MINUTES,
+        model: nameKey(limit.display_name),
+        limit
+      }))
+    ]
+    const windows = new Map<string, AdapterUsageWindow>()
+    for (const { label, minutes, model: only, limit } of reported) {
+      // Claude can report the same limit in a field of its own and in the list.
+      if (typeof limit?.utilization !== 'number' || !name.includes(only) || windows.has(label)) {
+        continue
       }
       const resetsAt = Date.parse(limit.resets_at ?? '') / 1000
-      return [
-        {
-          label: window.label,
-          usedPercent: limit.utilization,
-          windowMinutes: window.minutes,
-          resetsAt: Number.isFinite(resetsAt) ? resetsAt : null
-        }
-      ]
-    })
+      windows.set(label, {
+        label,
+        usedPercent: limit.utilization,
+        windowMinutes: minutes,
+        resetsAt: Number.isFinite(resetsAt) ? resetsAt : null
+      })
+    }
+    return [...windows.values()]
   }
 
   async function accepts(query: Query, mode: ClaudePermissionMode): Promise<boolean> {
