@@ -88,6 +88,8 @@ export function useSkills(
         report(next.error)
         return
       }
+      // The reason of an earlier command that could not check is no longer true.
+      fail(null)
       const nothing = kind === 'remove' ? next.present.length === 0 : next.offer === 'none' && !next.paste
       if (nothing) {
         report('The brief skills changed in the meantime, so there is nothing to do.')

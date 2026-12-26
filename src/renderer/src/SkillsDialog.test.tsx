@@ -120,6 +120,17 @@ describe('SkillsDialog', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('clears the error when the same command works later', async () => {
+    api.check.mockResolvedValue({ error: 'Open the project again.' })
+    render(<Window root={ROOT} />)
+    await act(async () => ask('remove'))
+    expect(fail).toHaveBeenLastCalledWith('Open the project again.')
+    api.check.mockResolvedValue(THERE)
+    await act(async () => ask('remove'))
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(fail).toHaveBeenLastCalledWith(null)
+  })
+
   it('shows no error when the host closed the project before the window left it', async () => {
     api.check.mockResolvedValue(null)
     render(<Window root={ROOT} />)
