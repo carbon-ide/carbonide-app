@@ -199,7 +199,8 @@ function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
 
   const upToDate = block.status === 'found' && block.version === SKILLS_VERSION
   let paste: SkillPaste | null = null
-  if (!upToDate && agentsLocked?.textIn) {
+  // When git cannot tell about the link, pasting could do the same harm as writing.
+  if (!upToDate && agentsLocked?.textIn && linkInGit !== 'unknown') {
     paste = { path: agentsLocked.textIn, reason: agentsLocked.reason, text: POINTER_BLOCK }
   } else if (!upToDate && agentsLocked) {
     notices.push(`Carbonide leaves ${AGENTS_FILE} alone, because ${agentsLocked.reason}.`)
@@ -310,9 +311,7 @@ function readOwned(root: string, file: OwnedFile): Owned {
 function readAgents(root: string, linkInGit: GitLinkAnswer): Agents {
   const full = join(root, AGENTS_FILE)
   if (linkInGit === 'unknown') {
-    // Pasting could do the same harm as writing, so no file is named for it.
-    const locked = 'git could not tell whether it records it as a link'
-    return { path: AGENTS_FILE, text: null, linked: false, locked, textIn: null }
+    return lockedByDoubt(root)
   }
   if (linkInGit && !lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) {
     return lockedByGit(root, linkInGit)
@@ -349,6 +348,15 @@ function readAgents(root: string, linkInGit: GitLinkAnswer): Agents {
     return { path, text: read.text, linked, locked: `it is a link to ${path}, which Carbonide never changes`, textIn }
   }
   return { path, text: read.text, linked, locked: null, textIn }
+}
+
+/** Git may record `AGENTS.md` as a link. The file is named only if it has the block, or if it could not be searched. */
+function lockedByDoubt(root: string): Agents {
+  const read = readContainedFile(root, join(root, AGENTS_FILE), { maxBytes: MAX_AGENTS_BYTES, encoding: 'latin1' })
+  const text = read.status === 'ok' && findBlock(read.text).status !== 'none' ? read.text : null
+  const textIn = text !== null || read.status === 'too-large' || read.status === 'unreadable' ? AGENTS_FILE : null
+  const locked = 'git could not tell whether it records it as a link'
+  return { path: AGENTS_FILE, text, linked: false, locked, textIn }
 }
 
 /** Git would commit any text in `AGENTS.md` as the target of the link, so the block belongs where the link leads. */
