@@ -6,6 +6,7 @@ import {
   type PermissionMode
 } from '../../shared/adapters'
 import type { ChatAgent, ChatApi, ChatResult } from '../../shared/chat'
+import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   EMPTY_CHAT,
   addFiles,
@@ -51,6 +52,8 @@ export type Chat = {
 export type ChatOptions = {
   /** The mode a new chat of the project starts in. */
   defaultMode?: PermissionMode
+  /** The folder that was opened. Another one at the same path gets a new chat, so it does not get the chosen mode. */
+  folder?: FolderIdentity | null
   /** Opens a project again. Resolves with the reason when it cannot. */
   reopen?: (root: string) => Promise<string | null>
 }
@@ -97,10 +100,11 @@ function quoted(citations: string[], text: string): string {
  * that is no longer open keeps its chat, because its folder can come back.
  */
 export function useChat(api: ChatApi | undefined, root: string | null, options: ChatOptions = {}): Chat {
-  const { defaultMode = 'supervised', reopen } = options
+  const { defaultMode = 'supervised', folder = null, reopen } = options
   const [state, setState] = useState<ChatState>(EMPTY_CHAT)
   const [chatRoot, setChatRoot] = useState(root)
-  /** Counts the chats that the host forgot. The same path can lead to another folder, so the root does not show it. */
+  const [chatFolder, setChatFolder] = useState(folder)
+  /** Counts the chats that ended with the root unchanged: the host forgot it, or another folder is at the path. */
   const [released, setReleased] = useState(0)
   const [agent, setAgent] = useState<ChatAgent | null>(null)
   const [chosenMode, setMode] = useState<PermissionMode | null>(null)
@@ -113,6 +117,13 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   const answering = useRef(new Set<string>())
   if (root !== null && root !== chatRoot) {
     setChatRoot(root)
+  }
+  if (folder && !matchesFolder(folder, chatFolder)) {
+    setChatFolder(folder)
+    if (chatFolder && root === chatRoot) {
+      // The host does not know a chat without a message, so it cannot say that this one ended.
+      setReleased((count) => count + 1)
+    }
   }
   const isLost = root === null && chatRoot !== null
   const wantedMode = chosenMode ?? defaultMode

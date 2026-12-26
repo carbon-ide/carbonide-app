@@ -383,7 +383,7 @@ export function ProductWindow(): ReactElement {
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
-  const chat = useChat(api?.chat, projectRoot, { defaultMode, reopen: openRecent })
+  const chat = useChat(api?.chat, projectRoot, { defaultMode, folder: projectFolder, reopen: openRecent })
 
   const defaultCaution =
     projectRoot && chat.agent ? modeCaution(chat.agent, effectiveMode(defaultMode, chat.agent)) : null

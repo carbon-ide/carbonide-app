@@ -314,7 +314,7 @@ describe('ProductWindow', () => {
     expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
   })
 
-  it('forgets the default mode when the path is opened again with another folder there', async () => {
+  it.each(['default', 'chosen'])('forgets the %s mode when another folder is opened at the path', async (kind) => {
     stubApi()
     window.carbonide.chat.agent = vi.fn().mockResolvedValue({
       ok: true,
@@ -323,11 +323,16 @@ describe('ProductWindow', () => {
     const saved = { mode: 'full-access', folder: FOLDER }
     window.carbonide.settings.get = vi
       .fn()
-      .mockResolvedValue({ ...DEFAULT_SETTINGS, permissionModes: { '/tmp/mini-next': saved } })
+      .mockResolvedValue({ ...DEFAULT_SETTINGS, permissionModes: kind === 'default' ? { '/tmp/mini-next': saved } : {} })
     const user = userEvent.setup()
     render(<ProductWindow />)
     await user.click(screen.getByRole('button', { name: 'Open project' }))
-    expect(await screen.findByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
+    const picker = await screen.findByRole('combobox', { name: 'Permissions for Codex' })
+    if (kind === 'chosen') {
+      await user.click(picker)
+      await user.click(screen.getByRole('option', { name: 'Full access' }))
+    }
+    expect(picker).toHaveTextContent('Full access')
 
     const opened = { root: '/tmp/mini-next', folder: { ino: '2', birthtime: '2' } }
     window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, ...opened })

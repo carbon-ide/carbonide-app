@@ -153,7 +153,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     agentRuns,
     project: () =>
       currentRoot
-        ? { root: currentRoot, canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot) }
+        ? {
+            root: currentRoot,
+            canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot),
+            folder: currentFolder
+          }
         : null,
     inProjectQueue: (work) =>
       new Promise((resolve, reject) => {

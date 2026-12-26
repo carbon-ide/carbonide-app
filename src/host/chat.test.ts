@@ -674,6 +674,28 @@ describe('another folder at the project path', () => {
     expect(chatEvents).toContainEqual({ chatId: CHAT, event: { type: 'chat.released' } })
   })
 
+  it('gets no first message either, until the path is opened again', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, request, send, chatEvents } = await openChat([agent])
+    renameSync(root, `${root}-old`)
+    const missing = { ok: false, error: expect.stringContaining('is missing') }
+    await expect(send('Work', { permissionMode: 'full-access' })).resolves.toMatchObject(missing)
+    renameSync(initGitProject('two'), root)
+    const refused = { ok: false, error: expect.stringContaining('another folder') }
+    await expect(send('Work', { permissionMode: 'full-access' })).resolves.toMatchObject(refused)
+    await expect(send('Work', { chatId: 'chat-2', permissionMode: 'full-access' })).resolves.toMatchObject(refused)
+    expect(agent.turns).toEqual([])
+    const before = await request({ type: 'project.get' })
+    const opened = await request({ type: 'project.open', path: root })
+    expect(opened).toMatchObject({ type: 'project.opened', folder: { ino: expect.any(String) } })
+    expect(opened).not.toMatchObject({ folder: 'folder' in before ? before.folder : null })
+    expect(chatEvents.map(({ chatId, event }) => [chatId, event.type])).toEqual([
+      [CHAT, 'chat.released'],
+      ['chat-2', 'chat.released']
+    ])
+    await expect(send('Work', { chatId: 'chat-3' })).resolves.toEqual({ ok: true })
+  })
+
   it('stops a turn that still runs when the path is opened again', async () => {
     const stopped = vi.fn()
     const { root, request, send } = await openChat([scripted(forever, stopped)])

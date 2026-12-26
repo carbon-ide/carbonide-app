@@ -38,8 +38,8 @@ export type ChatHost = {
 export type ChatHostOptions = {
   sessions: SessionHost
   agentRuns: AgentRunHost
-  /** The open project, or null. */
-  project: () => { root: string; canonicalRoot: string } | null
+  /** The open project with the folder that was at its path when it was opened, or null. */
+  project: () => { root: string; canonicalRoot: string; folder: FolderIdentity | null } | null
   /** Runs work in turn with project and run requests, so none of them changes a run halfway. */
   inProjectQueue: <T>(work: () => T) => Promise<T>
   publish: (event: ChatEvent) => void
@@ -50,7 +50,7 @@ type Chat = {
   id: string
   root: string
   canonicalRoot: string
-  /** Null when the folder was missing. */
+  /** The folder that the user opened. Null when it was missing, and then no folder at the path is taken for it. */
   folder: FolderIdentity | null
   agent: ChatAgent | null
   /** `answered` is false until the agent started or did something. Before that a vendor may have nothing to resume. */
@@ -111,7 +111,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
 
   /** Another folder was put at the path, so the chat and its permission mode do not belong to it. */
   function isReplaced({ canonicalRoot: path, folder }: Chat): boolean {
-    return folder !== null && existsSync(path) && !isSameFolder(path, folder)
+    return existsSync(path) && !isSameFolder(path, folder)
   }
 
   /** Null when the request would replace a chat for a project that is not open. The chat stays, so it can be stopped. */
@@ -128,12 +128,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       // The same folder was opened by another path, so the turn still runs.
       return known
     }
-    const canonical = open?.root === request.root ? open.canonicalRoot : canonicalRoot(request.root)
+    const isOpen = open?.root === request.root
+    const canonical = isOpen ? open.canonicalRoot : canonicalRoot(request.root)
     const chat: Chat = {
       id: request.chatId,
       root: request.root,
       canonicalRoot: canonical,
-      folder: folderIdentity(canonical),
+      // The path can lead to another folder since the user opened the project and chose the mode.
+      folder: isOpen ? open.folder : folderIdentity(canonical),
       agent: null,
       session: null,
       turn: null,
