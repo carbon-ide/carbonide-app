@@ -452,6 +452,12 @@ describe('the catalog', () => {
       join(home, '.claude/skills/review/SKILL.md'),
       `---\nname: "Code Review"\ndescription: 'Review code.'\n---\n`
     )
+    // Neither a value over several lines nor a missing name or header hides a skill.
+    skill(home, '.claude/skills', 'test', '>-\n  Write tests\n  for the change.')
+    for (const [name, text] of [['unnamed', '---\ndescription: No name.\n---\n'], ['plain', '# Only text\n']] as const) {
+      mkdirSync(join(home, '.claude/skills', name))
+      writeFileSync(join(home, '.claude/skills', name, 'SKILL.md'), text)
+    }
     mkdirSync(join(root, 'node_modules/pkg'), { recursive: true })
 
     const response = await request({ type: 'chat.catalog', root })
@@ -461,7 +467,10 @@ describe('the catalog', () => {
     expect(catalog?.skills).toEqual([
       { name: 'initialize', description: 'Write briefs.', path: '.carbon/skills/initialize/SKILL.md' },
       { name: 'update', description: 'Update briefs.', path: '.carbon/skills/update/SKILL.md' },
-      { name: 'Code Review', description: 'Review code.', path: join(home, '.claude/skills/review/SKILL.md') }
+      { name: 'plain', description: '', path: join(home, '.claude/skills/plain/SKILL.md') },
+      { name: 'Code Review', description: 'Review code.', path: join(home, '.claude/skills/review/SKILL.md') },
+      { name: 'test', description: 'Write tests for the change.', path: join(home, '.claude/skills/test/SKILL.md') },
+      { name: 'unnamed', description: 'No name.', path: join(home, '.claude/skills/unnamed/SKILL.md') }
     ])
   })
 

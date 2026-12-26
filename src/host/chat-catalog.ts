@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ChatCatalog, ChatSkill } from '../shared/chat'
 import { PROJECT_SKILL_DIRS, USER_SKILL_DIRS } from './agent-setup'
-import { readBoundedFile, skillHeader } from './adapters/instructions'
+import { readSkillHeader } from './adapters/instructions'
 import { RUN_SKIP_DIRS } from './run-files'
 
 const MAX_FILES = 10_000
@@ -49,7 +49,7 @@ function skillsIn(root: string, dirs: string[], absolute: boolean): ChatSkill[] 
     }
     return names.flatMap((folder) => {
       const path = `${dir}/${folder}/SKILL.md`
-      const header = skillHeader(readBoundedFile(root, join(root, path))?.text ?? '')
+      const header = readSkillHeader(root, path)
       return header ? [{ ...header, path: absolute ? join(root, path) : path }] : []
     })
   })

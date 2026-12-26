@@ -1,7 +1,8 @@
 import { readdirSync, type Dirent } from 'node:fs'
-import { join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import type { InstructionFile } from '../../shared/adapters'
 import { containedPath, readContainedFile } from '../contained-file'
+import { skillHeader, type SkillHeader } from './skill-header'
 
 const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md', 'AGENT.md'] as const
 const RULE_DIRS = ['.claude/rules', '.cursor/rules'] as const
@@ -62,26 +63,20 @@ function collectRuleFiles(root: string, relativeDir: string, budget: number): In
   return files
 }
 
-/** The name and description at the top of a skill file, or null when one is missing. */
-export function skillHeader(text: string): { name: string; description: string } | null {
-  const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? ''
-  // YAML allows quotes around a value, and they are not part of it.
-  const value = (line: RegExp): string | undefined =>
-    line.exec(header)?.[1]?.trim().replace(/^(["'])(.*)\1$/, '$2').trim()
-  const name = value(/^name:[ \t]*(\S.*)$/m)
-  const description = value(/^description:[ \t]*(\S.*)$/m)
-  return name && description ? { name, description } : null
+/** What the skill file at `path` says about itself, or null when there is no such file. */
+export function readSkillHeader(root: string, path: string): SkillHeader | null {
+  const file = readBoundedFile(root, join(root, path))
+  return file && skillHeader(file.text, basename(dirname(path)))
 }
 
 /** Says when to use a skill and where it is. The agent reads the full text only when it needs it. */
 function loadSkillPointer(root: string, path: string): InstructionFile | null {
-  const header = skillHeader(readBoundedFile(root, join(root, path))?.text ?? '')
-  return (
-    header && {
-      path,
-      text: `Skill "${header.name}": ${header.description}\nRead ${path} before you use this skill.`
-    }
-  )
+  const header = readSkillHeader(root, path)
+  if (!header) {
+    return null
+  }
+  const title = `Skill "${header.name}"${header.description ? `: ${header.description}` : '.'}`
+  return { path, text: `${title}\nRead ${path} before you use this skill.` }
 }
 
 export function isSkillPointer(file: InstructionFile): boolean {
