@@ -151,6 +151,8 @@ type Turn = {
   provider: AdapterProvider | null
   /** It reached a usage limit itself. */
   limited: boolean
+  /** The user pressed Stop, so its message must not be sent again by itself. */
+  stopped: boolean
 }
 
 /** What to send to go on with a thread whose last turn ended early. */
@@ -448,7 +450,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return false
     }
     resumedAtReset.delete(id)
-    const turn: Turn = { provider: thread.provider, limited: false }
+    const turn: Turn = { provider: thread.provider, limited: false, stopped: false }
     turns.set(id, turn)
     /** Changes the limit from before this turn. One that the turn itself reached stays. */
     const changeLimit = (change: (limit: NonNullable<Thread['limit']>) => Thread['limit']): void => {
@@ -645,8 +647,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       turn.limited = true
     }
     const provider = turn?.provider ?? null
-    // The user can pick another provider for the next message while the turn runs. That one has not reached a limit.
-    const action = wanted === 'resume' && provider !== thread.provider ? 'ask' : wanted
+    // The user can pick another provider for the next message while the turn runs. That one has not reached a limit. A
+    // turn that the user stopped can still reach one before it ends.
+    const action = wanted === 'resume' && (provider !== thread.provider || turn?.stopped) ? 'ask' : wanted
     const resetsAt =
       action !== 'ask' && reported !== null && reported <= now() ? now() + LIMIT_RETRY_MS : reported
     return {
@@ -923,6 +926,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       setLive(id, { stopping: true })
       const turn = turns.get(id)
+      if (turn) {
+        turn.stopped = true
+      }
+      if (thread.limit) {
+        // The limit from before the turn stays until the host accepts it. A new object also keeps an earlier undo from
+        // turning the resume on again.
+        update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume: false } }))
+      }
       request(chat.stop(id), (error) => {
         // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
         if (find(id)?.running && state.live[id]?.stopping && turns.get(id) === turn) {

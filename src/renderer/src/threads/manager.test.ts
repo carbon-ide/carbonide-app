@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatAgent } from '../../../shared/chat'
+import type { ChatAgent, ChatResult } from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
 import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
@@ -1035,6 +1035,93 @@ describe('usage limits', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(api.send).toHaveBeenCalledTimes(2)
     expect(get(id).limit).toBeNull()
+  })
+
+  describe('a message that the user stops', () => {
+    /** A thread that waits for a reset, and a new message in it that the host has not answered yet. */
+    const sending = async () => {
+      const rail = await setup({ onLimit: 'resume' })
+      vi.setSystemTime(1_800_000_000_000)
+      const reset = Date.now() + HOUR
+      const id = await rail.talk('Work', null)
+      rail.emit(id, limitAt(reset))
+      expect(rail.get(id).limit?.resume).toBe(true)
+      let answer: ((result: ChatResult) => void) | undefined
+      rail.api.send.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      const send = (): void => {
+        rail.manager.setDraft(id, { text: 'A mistake' })
+        rail.manager.send(id)
+      }
+      return {
+        ...rail,
+        id,
+        reset,
+        send,
+        answer: async (result: ChatResult): Promise<void> => {
+          answer?.(result)
+          await vi.advanceTimersByTimeAsync(0)
+        },
+        /** Lets the reset pass, and expects that only the two messages from the user were sent. */
+        staysStopped: async (): Promise<void> => {
+          expect(rail.get(id).limit?.resume ?? false).toBe(false)
+          await vi.advanceTimersByTimeAsync(2 * HOUR)
+          expect(rail.api.send).toHaveBeenCalledTimes(2)
+          expect(rail.get(id).running).toBe(false)
+        }
+      }
+    }
+    const refusal = { ok: false, error: 'The turn was stopped before the agent started.' } as const
+    const cancelled = { type: 'session.ended', reason: 'cancelled' } as const
+
+    it.each(['no event', 'the event first', 'the refusal first'])(
+      'is not sent at the reset when the host refuses the turn, with %s',
+      async (order) => {
+        const { manager, emit, id, send, answer, staysStopped } = await sending()
+        send()
+        manager.stop(id)
+        if (order === 'the event first') {
+          emit(id, cancelled)
+        }
+        await answer(refusal)
+        if (order === 'the refusal first') {
+          emit(id, cancelled)
+        }
+        await staysStopped()
+      }
+    )
+
+    it.each(['before', 'after'])('is not sent at the reset when Stop comes %s the host accepted the turn', async (time) => {
+      const { manager, emit, id, send, answer, staysStopped } = await sending()
+      send()
+      if (time === 'before') {
+        manager.stop(id)
+      }
+      await answer({ ok: true })
+      if (time === 'after') {
+        manager.stop(id)
+      }
+      emit(id, cancelled)
+      await staysStopped()
+    })
+
+    it('is not sent at the reset when the stopped turn still reaches the limit', async () => {
+      const { manager, emit, id, reset, send, answer, staysStopped } = await sending()
+      send()
+      await answer({ ok: true })
+      manager.stop(id)
+      emit(id, limitAt(reset))
+      await staysStopped()
+    })
+
+    it('is not sent at the reset after the undo of an earlier action', async () => {
+      const { manager, id, send, answer, staysStopped } = await sending()
+      manager.settle(id)
+      send()
+      manager.stop(id)
+      await answer(refusal)
+      manager.undo()
+      await staysStopped()
+    })
   })
 
   it('stays snoozed when it resumes at the reset, until the user writes', async () => {
