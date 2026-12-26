@@ -186,6 +186,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return id === state.openId || id === state.sideId
   }
 
+  /** The thread, or the parent of a side chat, is settled or archived. */
+  function isDone(thread: Thread): boolean {
+    return [thread, find(thread.parentId)].some((entry) => entry && (entry.settledAt !== null || entry.archivedAt !== null))
+  }
+
   function setLive(id: string, change: Partial<Live>): void {
     set({ live: { ...state.live, [id]: { ...(state.live[id] ?? NOT_LIVE), ...change } } })
   }
@@ -335,8 +340,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return { ...ended, snoozedUntil: null }
     }
     const reported = event.usageLimit.resetsAt === null ? null : event.usageLimit.resetsAt * 1000
-    // Without a time, or with one that is long over, there is nothing to wait for, so the user decides.
-    const action = reported === null || now() - reported > LIMIT_GIVE_UP_MS ? 'ask' : options.onLimit()
+    // Without a time, or with one that is long over, there is nothing to wait for, so the user decides. A thread that the
+    // user is done with must not go on by itself.
+    const waits = reported !== null && now() - reported <= LIMIT_GIVE_UP_MS && !isDone(thread)
+    const action = waits ? options.onLimit() : 'ask'
     const resetsAt =
       action !== 'ask' && reported !== null && reported <= now() ? now() + LIMIT_RETRY_MS : reported
     return {
@@ -403,22 +410,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!thread) {
       return
     }
-    const { pinned, settledAt, snoozedUntil, archivedAt, limit } = thread
-    const withResume = (current: Thread, resume: boolean): Thread['limit'] =>
-      current.limit && { ...current.limit, resume }
-    // The user is done with a thread that is settled or archived, so it must not go on by itself.
+    const { pinned, settledAt, snoozedUntil, archivedAt } = thread
+    // The user is done with a thread that is settled or archived, so it and its side chats must not go on by themselves.
     const done = Boolean(change.settledAt ?? change.archivedAt)
-    update(id, (current) => ({ ...current, ...change, ...(done ? { limit: withResume(current, false) } : {}) }))
-    undoable(label, () =>
-      update(id, (current) => ({
-        ...current,
-        pinned,
-        settledAt,
-        snoozedUntil,
-        archivedAt,
-        ...(done ? { limit: withResume(current, limit?.resume ?? false) } : {})
-      }))
-    )
+    const resuming = done
+      ? state.threads.filter((entry) => (entry.id === id || entry.parentId === id) && entry.limit?.resume).map((entry) => entry.id)
+      : []
+    const apply = (fields: typeof change, resume: boolean): void =>
+      set({
+        threads: state.threads.map((entry) => {
+          const placed = entry.id === id ? { ...entry, ...fields } : entry
+          return placed.limit && resuming.includes(entry.id) ? { ...placed, limit: { ...placed.limit, resume } } : placed
+        })
+      })
+    apply(change, false)
+    undoable(label, () => apply({ pinned, settledAt, snoozedUntil, archivedAt }, true))
   }
 
   /** Asks the question of the draft in a new side chat. Without a question, the draft waits there for one. */

@@ -488,6 +488,28 @@ describe('usage limits', () => {
     expect(section(id)).toBe(place)
   })
 
+  it.each(['settle', 'archive'] as const)('does not resume the side chats of a thread after %s, unless that is undone', async (action) => {
+    const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    const ask = (question: string): string => {
+      manager.startSide(id, { text: question })
+      return manager.getState().sideId ?? ''
+    }
+    const [limited, running] = [ask('Why?'), ask('How?')]
+    emit(limited, limitAt(Date.now() + HOUR))
+    manager[action](id)
+    expect(get(limited).limit?.resume).toBe(false)
+    manager.undo()
+    expect(get(limited).limit?.resume).toBe(true)
+    manager[action](id)
+    // This one reaches the limit only after the user was done with the thread.
+    emit(running, limitAt(Date.now() + HOUR))
+    const sent = api.send.mock.calls.length
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(sent)
+  })
+
   it('waits between attempts when the limit still holds after its reset, and gives up in the end', async () => {
     const { api, emit, get, talk } = await setup({ onLimit: 'resume' })
     vi.setSystemTime(1_800_000_000_000)
