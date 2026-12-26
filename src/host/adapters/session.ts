@@ -46,6 +46,8 @@ export type SessionHost = {
   usageLimits: (provider: AdapterProvider, model: string | null) => Promise<AdapterUsageWindow[]>
   /** The context window of a model that has not run yet. Undefined when the adapter cannot tell. */
   contextWindow: (provider: AdapterProvider, model: string | null) => number | undefined
+  /** Whether the sessions of an adapter take MCP servers. */
+  takesMcpServers: (provider: AdapterProvider) => boolean
   /** With a new `sessionId` of its own, the caller can cancel the session while it still starts. */
   start: (
     request: AdapterStartRequest,
@@ -585,6 +587,7 @@ export function createSessionHost(
       }
     },
     contextWindow: (provider, model) => adapters.get(provider)?.contextWindow?.(model),
+    takesMcpServers: (provider) => adapters.get(provider)?.capabilities().mcpServers === true,
     start: (request, sessionId) =>
       begin(
         {

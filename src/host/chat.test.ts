@@ -1661,6 +1661,275 @@ describe('switching the model of a thread', () => {
   })
 })
 
+describe('a delegated child thread', () => {
+  type ToolResult = { text: string; isError: boolean }
+
+  async function callTool(context: AdapterSessionContext, name: string, args: object): Promise<ToolResult> {
+    const server = context.mcpServers?.carbonide
+    if (server?.type !== 'http') {
+      throw new Error('The session has no delegate tool.')
+    }
+    const response = await fetch(server.url, {
+      method: 'POST',
+      headers: { ...server.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+    })
+    const { result } = (await response.json()) as { result: { content: Array<{ text: string }>; isError: boolean } }
+    return { text: result.content[0]?.text ?? '', isError: result.isError }
+  }
+
+  /** The parent delegates `task` and says what came back. Every other prompt goes to `work`. */
+  async function delegating({
+    task = { prompt: 'Child task' },
+    work = (context) => say(context, 'Child done'),
+    onParent = () => undefined,
+    modes = [...PERMISSION_MODES],
+    others = [],
+    options = {}
+  }: {
+    task?: object
+    work?: (context: AdapterSessionContext) => void | Promise<void>
+    onParent?: (context: AdapterSessionContext, result: ToolResult) => void | Promise<void>
+    modes?: PermissionMode[]
+    others?: AgentAdapter[]
+    options?: HostRuntimeOptions
+  } = {}) {
+    const results: ToolResult[] = []
+    const agent = scripted(async (context) => {
+      if (context.prompt !== 'Parent') {
+        return work(context)
+      }
+      const result = await callTool(context, 'delegate_task', task)
+      results.push(result)
+      await onParent(context, result)
+    })
+    agent.capabilities = () => ({ ...FAKE_CAPABILITIES, permissionModes: modes, mcpServers: true })
+    const rig = await openChat([agent, ...others], options)
+    const allow = async (decision: 'allow' | 'deny' = 'allow', feedback?: string) => {
+      const { requestId } = await rig.waitFor('permission')
+      return rig.chat({
+        type: 'chat.answer',
+        chatId: CHAT,
+        requestId,
+        decision,
+        ...(feedback ? { feedback } : {})
+      })
+    }
+    const child = () =>
+      until(() =>
+        rig.chatEvents.flatMap(({ chatId, event }) =>
+          chatId === CHAT && event.type === 'chat.delegated' ? [event.child] : []
+        )[0]
+      )
+    const ended = (chatId: string) =>
+      until(() =>
+        rig.chatEvents.flatMap((entry) =>
+          entry.chatId === chatId && entry.event.type === 'session.ended' ? [entry.event] : []
+        )[0]
+      )
+    const start = (fields: Partial<ChatSendRequest> = {}) => rig.send('Parent', { delegates: true, ...fields })
+    return { ...rig, agent, results, allow, child, ended, start }
+  }
+
+  it('works in a worktree of its own, and its edits are accepted on their own', async () => {
+    const write = (context: AdapterSessionContext, name: string): void =>
+      writeFileSync(join(context.cwd, name), 'x\n')
+    const rig = await delegating({
+      task: { prompt: 'Child task', title: 'Write the child file' },
+      work: (context) => {
+        write(context, 'child.txt')
+        say(context, 'Child done')
+      },
+      onParent: (context) => write(context, 'parent.txt')
+    })
+    await rig.start()
+    await expect(rig.waitFor('permission')).resolves.toMatchObject({
+      delegate: true,
+      detail: expect.stringContaining('Child task')
+    })
+    expect(rig.agent.turns).toHaveLength(1)
+    await expect(rig.allow()).resolves.toEqual({ ok: true })
+    const { chatId, ...child } = await rig.child()
+    expect(child).toEqual({
+      title: 'Write the child file',
+      prompt: 'Child task',
+      provider: 'fake',
+      permissionMode: 'supervised'
+    })
+    await rig.ended(chatId)
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'Child done', isError: false }])
+    expect(rig.chatEvents.every(isChatEvent)).toBe(true)
+
+    const [parentTurn, childTurn] = rig.agent.turns
+    expect(childTurn?.context.cwd).not.toBe(parentTurn?.context.cwd)
+    // A child cannot delegate further.
+    expect(childTurn?.context.mcpServers).toBeUndefined()
+    const runs = await vi.waitFor(async () => {
+      const listed = await rig.runs()
+      expect(listed.map(({ status }) => status)).toEqual(['review', 'review'])
+      return listed
+    })
+    const own = runs.find(({ cwd }) => cwd === childTurn?.context.cwd)
+    expect(own?.changed).toEqual(['child.txt'])
+    expect(existsSync(join(rig.root, 'child.txt'))).toBe(false)
+
+    await rig.request({ type: 'agent-run.accept', runId: own?.id ?? '' })
+    expect(existsSync(join(rig.root, 'child.txt'))).toBe(true)
+    expect(existsSync(join(rig.root, 'parent.txt'))).toBe(false)
+    expect((await rig.runs()).map(({ changed }) => changed)).toContainEqual(['parent.txt'])
+  })
+
+  it.each([
+    ['supervised', [...PERMISSION_MODES], 'supervised'],
+    ['auto', ['supervised', 'accept-edits', 'full-access'], 'accept-edits']
+  ] as const)('of a parent in %s that is offered %j starts in %s', async (parent, childModes, expected) => {
+    const claude = Object.assign(vendor('claude', 'ready'), {
+      capabilities: () => ({ ...FAKE_CAPABILITIES, permissionModes: [...childModes] })
+    })
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start({ permissionMode: parent })
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(claude.turns.map(({ context }) => context.permissionMode)).toEqual([expected])
+  })
+
+  it('does not start when its agent offers only wider modes than the parent', async () => {
+    const claude = Object.assign(vendor('claude', 'ready'), {
+      capabilities: () => ({ ...FAKE_CAPABILITIES, permissionModes: ['auto', 'full-access'] as PermissionMode[] })
+    })
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start({ permissionMode: 'accept-edits' })
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: expect.stringContaining('as strict as'), isError: true }])
+    expect(rig.events('permission')).toEqual([])
+    expect(claude.turns).toEqual([])
+  })
+
+  it('takes no later message in a wider mode than its parent', async () => {
+    const rig = await delegating()
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await rig.ended(chatId)
+    const refusal = { ok: false, error: expect.stringContaining('child thread cannot use Full access') }
+    await expect(rig.send('More', { chatId, permissionMode: 'full-access' })).resolves.toMatchObject(refusal)
+    await expect(
+      rig.send('More', { chatId, permissionMode: 'full-access', maxMode: 'accept-edits' })
+    ).resolves.toMatchObject(refusal)
+    // The user changed the mode of the parent.
+    await expect(rig.send('More', { chatId, permissionMode: 'auto', maxMode: 'auto' })).resolves.toEqual({ ok: true })
+  })
+
+  it('is stopped by Stop on the parent', async () => {
+    const rig = await delegating({ work: forever })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await until(() => rig.agent.turns.length === 2)
+    await expect(rig.chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(rig.ended(chatId)).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(rig.ended(CHAT)).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('goes on after the turn of the parent, and Stop on the parent still stops it', async () => {
+    const rig = await delegating({ work: forever, options: { delegateWaitMs: 20 } })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await expect(rig.ended(CHAT)).resolves.toMatchObject({ reason: 'completed' })
+    expect(rig.chatEvents.some((entry) => entry.chatId === chatId && entry.event.type === 'session.ended')).toBe(false)
+    await expect(rig.chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(rig.ended(chatId)).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(rig.chat({ type: 'chat.stop', chatId: CHAT })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('gives its result later when it takes long', async () => {
+    let finish: (() => void) | undefined
+    const late: ToolResult[] = []
+    const rig = await delegating({
+      options: { delegateWaitMs: 20 },
+      work: async (context) => {
+        await new Promise<void>((resolve) => {
+          finish = resolve
+        })
+        say(context, 'Late result')
+      },
+      onParent: async (context, first) => {
+        const taskId = /task_id "([^"]+)"/.exec(first.text)?.[1]
+        let result = first
+        while (/Call wait_for_task/.test(result.text)) {
+          result = await callTool(context, 'wait_for_task', { task_id: taskId })
+        }
+        late.push(result, await callTool(context, 'wait_for_task', { task_id: 'other' }))
+      }
+    })
+    await rig.start()
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.text).toContain('has not approved')
+    await rig.allow()
+    await until(() => finish)
+    finish?.()
+    await rig.ended(CHAT)
+    expect(late).toEqual([
+      { text: 'Late result', isError: false },
+      { text: 'This thread has no such task.', isError: true }
+    ])
+  })
+
+  it('does not start when the user denies it, and the agent reads why', async () => {
+    const rig = await delegating()
+    await rig.start()
+    await rig.allow('deny', 'Do it yourself')
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'The user denied this task and wrote: Do it yourself', isError: true }])
+    expect(rig.agent.turns).toHaveLength(1)
+  })
+
+  it('needs no approval in Full access', async () => {
+    const rig = await delegating()
+    await rig.start({ permissionMode: 'full-access' })
+    await rig.ended(CHAT)
+    expect(rig.events('permission')).toEqual([])
+    expect(rig.results).toEqual([{ text: 'Child done', isError: false }])
+  })
+
+  it('goes to the model that the user named, and the parent keeps its own', async () => {
+    const claude = vendor('claude', 'ready')
+    const rig = await delegating({ others: [claude] })
+    await rig.start({ model: 'fake-model', delegateTo: [{ provider: 'claude', model: 'opus' }] })
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(claude.turns.map(({ context }) => context.model)).toEqual(['opus'])
+    await expect(rig.child()).resolves.toMatchObject({ provider: 'claude', model: 'opus' })
+    await rig.send('Next', { model: 'fake-model', delegates: true })
+    await until(() => rig.agent.turns.length === 2)
+    expect(rig.agent.turns.map(({ context }) => context.model)).toEqual(['fake-model', 'fake-model'])
+  })
+
+  it('is refused for an agent that is not ready or a model that it does not have', async () => {
+    const rig = await delegating({ others: [vendor('codex', 'missing')], task: { prompt: 'x', provider: 'codex' } })
+    await rig.start()
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'Codex is not ready. Sign in to codex.', isError: true }])
+
+    const other = await delegating({ task: { prompt: 'x', model: 'made-up' } })
+    await other.start()
+    await other.ended(CHAT)
+    expect(other.results).toEqual([{ text: expect.stringContaining('has no model "made-up"'), isError: true }])
+  })
+
+  it('says so when the agent cannot delegate to the model that the user named', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { send, waitFor } = await openChat([agent])
+    await send('Parent', { delegates: true, delegateTo: [{ provider: 'claude', model: 'opus' }] })
+    await expect(waitFor('warning')).resolves.toMatchObject({
+      message: expect.stringContaining('cannot delegate to the model you named')
+    })
+    expect(agent.turns[0]?.context.mcpServers).toBeUndefined()
+  })
+})
+
 describe('the model options', () => {
   it('lists every vendor with its login, and the limits without a turn', async () => {
     const windows = [{ label: '5 hours', usedPercent: 10, windowMinutes: 300, resetsAt: null }]

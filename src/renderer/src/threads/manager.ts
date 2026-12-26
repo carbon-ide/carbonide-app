@@ -674,6 +674,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       // The user can pick another provider for the next message while the turn starts.
       update(chatId, (current) => ({ ...current, provider: current.provider ?? provider, runId, branch }))
+    } else if (event.type === 'chat.delegated') {
+      return
     } else if (thread.running || event.type === 'warning') {
       // A turn that was stopped when the project was left can still send events after the user came back. A warning is
       // always shown, because a host that restarts sends one to the threads whose turn is over.

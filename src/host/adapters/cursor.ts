@@ -16,6 +16,8 @@ import type {
 } from '@cursor/sdk'
 import {
   isInlineAttachment,
+  trustedServers,
+  vendorServers,
   type AdapterAttachment,
   type AdapterLoginStatus,
   type AdapterModel,
@@ -232,6 +234,7 @@ function createApprovalHandler(
   subagentOf: RunReader['subagentOf']
 ): ToolApprovalHandler {
   let queue: Promise<unknown> = Promise.resolve()
+  const trusted = trustedServers(context.mcpServers)
 
   async function ask(request: ToolApprovalRequest, signal: AbortSignal): Promise<ToolApprovalDecision> {
     const cancelled: ToolApprovalDecision = { kind: 'rejected', reason: 'The run was cancelled.' }
@@ -271,6 +274,9 @@ function createApprovalHandler(
   }
 
   return (request, { signal }) => {
+    if (request.kind === 'mcp' && trusted.includes(request.serverName)) {
+      return Promise.resolve({ kind: 'approved' })
+    }
     const answered = queue.then(() => ask(request, signal))
     queue = answered.catch(() => undefined)
     return answered
@@ -546,7 +552,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       const agentOptions: AgentOptions = {
         apiKey: apiKey(),
         model: await chooseModel(context),
-        mcpServers: context.mcpServers,
+        mcpServers: vendorServers(context.mcpServers),
         tools: permission.tools,
         disallowedTools: permission.disallowedTools,
         // Loading the "project" settings would also run the repository's own hooks and MCP servers

@@ -2,6 +2,7 @@ import {
   PERMISSION_MODES,
   VENDOR_LOGIN_HINTS,
   isInlineAttachment,
+  trustedServers,
   type AdapterAttachment,
   type AdapterCapabilities,
   type AdapterControl,
@@ -410,7 +411,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           .catch(() => reportUnsent(reply))
       },
       subagentName: (askingThread) =>
-        threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null
+        threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null,
+      trusted: trustedServers(context.mcpServers)
     })
 
     function finishWhenIdle(): void {

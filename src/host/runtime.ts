@@ -65,6 +65,7 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
+  delegateWaitMs?: number
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
 }
@@ -171,7 +172,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     publish: (payload) => {
       send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
     },
-    publishRuns
+    publishRuns,
+    delegateWaitMs: options.delegateWaitMs
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {

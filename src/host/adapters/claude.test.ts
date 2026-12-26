@@ -685,6 +685,25 @@ describe('createClaudeAdapter', () => {
     expect(options?.env).not.toHaveProperty('OPENAI_API_KEY')
   })
 
+  it('does not ask before a tool of Carbonide itself, which asks the user where it matters', async () => {
+    const answers: unknown[] = []
+    const { events, turns, waitFor, start } = setup({
+      script: async (turn) => {
+        await vi.waitFor(() => expect(turn.options.canUseTool).toBeDefined())
+        const request = { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' }
+        answers.push(await turn.options.canUseTool!('mcp__carbonide__delegate_task', { prompt: 'x' }, request))
+        turn.result()
+      }
+    })
+    const url = 'http://127.0.0.1:4000/mcp'
+    await start({ mcpServers: { carbonide: { type: 'http', url, trusted: true } } })
+    await waitFor('session.ended')
+    expect(answers).toEqual([{ behavior: 'allow', updatedInput: { prompt: 'x' } }])
+    expect(events.some((event) => event.type === 'permission')).toBe(false)
+    expect(turns[0]?.options.allowedTools).toEqual(['mcp__carbonide'])
+    expect(turns[0]?.options.mcpServers).toEqual({ carbonide: { type: 'http', url, alwaysLoad: true } })
+  })
+
   it('keeps the settings of an untrusted project out, but still passes its instructions', async () => {
     const { host, calls, waitFor, start } = setup({ script: (turn) => turn.result() })
     const cwd = worktree()

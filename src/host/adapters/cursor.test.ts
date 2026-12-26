@@ -594,6 +594,26 @@ describe('createCursorAdapter', () => {
     expect(events).toContainEqual({ type: 'tool.ended', sessionId, callId: 's1', status: 'completed' })
   })
 
+  it('does not ask before a tool of Carbonide itself, but asks for every other MCP server', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const mcp = (serverName: string) => ({ kind: 'mcp', serverName, toolName: 'x', args: {} }) as ToolApprovalRequest
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(await approve(mcp('carbonide')), await approve(mcp('docs')))
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const url = 'http://127.0.0.1:4000/mcp'
+    const sessionId = await start({
+      mcpServers: { carbonide: { type: 'http', url, trusted: true }, docs: { type: 'http', url } }
+    })
+    const permission = await next('permission')
+    expect(permission.detail).toContain('docs: x')
+    host.answerPermission(sessionId, permission.requestId, 'deny')
+    await next('session.ended')
+    expect(decisions.map(({ kind }) => kind)).toEqual(['approved', 'rejected'])
+    expect(events.filter((event) => event.type === 'permission')).toHaveLength(1)
+    expect(fake.created[0]?.mcpServers?.carbonide).toEqual({ type: 'http', url })
+  })
+
   it('corrects a call when Cursor streams its arguments', async () => {
     const fake = fakeSdk(async function* () {
       yield call('c1', 'shell', 'running', {})

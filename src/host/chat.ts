@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import {
   PERMISSION_MODE_LABELS,
   VENDOR_PROVIDERS,
+  isWiderMode,
   type AdapterEvent,
+  type AdapterMcpServers,
   type AdapterProvider,
   type PermissionMode
 } from '../shared/adapters'
@@ -27,6 +29,7 @@ import {
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
 import { gitHead } from './briefs/git'
+import { createDelegation } from './delegation'
 import {
   buildHandoff,
   estimateTokens,
@@ -64,6 +67,8 @@ export type ChatHostOptions = {
   inProjectQueue: <T>(work: () => T) => Promise<T>
   publish: (event: ChatEvent) => void
   publishRuns: () => void
+  /** How long a delegate tool waits for its task before the agent has to ask again. */
+  delegateWaitMs?: number
 }
 
 /** The vendor of a chat with the model that its last turn asked for. */
@@ -115,6 +120,9 @@ type Turn = {
   questions: Map<string, Question>
   /** How many files the answers of each set of questions had so far. */
   files: Map<string, number>
+  permissionMode: PermissionMode
+  /** The models that the user named for child threads. */
+  delegateTo: ModelChoice[]
 }
 
 type Started = {
@@ -225,6 +233,15 @@ function answerMessages(request: ChatAnswerRequest, question: Question | undefin
   ]
 }
 
+function choiceOf({ provider, model, effort, serviceTier }: ModelChoice): ModelChoice {
+  return {
+    provider,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(serviceTier ? { serviceTier } : {})
+  }
+}
+
 function modelKey({ provider, model = '' }: ModelChoice): string {
   return `${provider}:${model}`
 }
@@ -238,6 +255,35 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   const owners = new Map<string, Turn>()
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
+
+  const delegation = createDelegation({
+    waitMs: options.delegateWaitMs,
+    turnOf: (chatId) => {
+      const chat = chats.get(chatId)
+      const { turn, agent } = chat ?? {}
+      return chat && agent && turn?.sessionId && !turn.cancelled
+        ? { ...turn, sessionId: turn.sessionId, root: chat.root, folder: chat.folder, agent: choiceOf(agent) }
+        : null
+    },
+    describe: (provider) => sessions.describe(provider),
+    publish,
+    start: (request) => send(request),
+    stop: (chatId) => stopTurn(chatId),
+    lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null
+  })
+
+  function stopTurn(chatId: string): boolean {
+    const turn = chats.get(chatId)?.turn
+    if (!turn) {
+      return false
+    }
+    const again = turn.cancelled
+    turn.cancelled = true
+    if (turn.sessionId && !again) {
+      sessions.cancel(turn.sessionId)
+    }
+    return true
+  }
 
   /** Undefined when it is not known, so the handoff assumes a small one. */
   function windowOf(agent: Agent): number | undefined {
@@ -367,7 +413,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     agent: Agent,
     branch: string | null,
     permissionMode: PermissionMode,
-    turn: Turn
+    turn: Turn,
+    mcpServers: AdapterMcpServers | undefined
   ): ({ ok: true } & Started) | { ok: false; error: string } {
     const { chat } = turn
     if (turn.cancelled) {
@@ -475,9 +522,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     } else if (previous?.answered && !run.reused) {
       note(passesHistory ? NEW_SESSION_WITH_HISTORY : NEW_SESSION)
     }
+    if (turn.delegateTo.length > 0 && !mcpServers) {
+      note(`${PROVIDER_LABELS[provider]} cannot start child threads here, so it cannot delegate to the model you named.`)
+    }
     const starting = resuming
       ? sessions.resume({ sessionId, prompt: text, permissionMode, ...options, replaceModel: true })
-      : sessions.start({ provider, permissionMode, ...options, cwd: run.cwd, prompt: text }, sessionId)
+      : sessions.start({ provider, permissionMode, ...options, mcpServers, cwd: run.cwd, prompt: text }, sessionId)
     return {
       ok: true,
       sessionId,
@@ -521,14 +571,26 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       agent = { ...agent, model, effort, serviceTier }
     }
     const next = agent
-    const permissionMode = request.permissionMode ?? DEFAULT_MODE
+    const { permissionMode } = turn
+    const limit = request.maxMode ?? delegation.startedMode(chat.id)
+    if (limit && isWiderMode(permissionMode, limit)) {
+      return failed(
+        `A child thread cannot use ${PERMISSION_MODE_LABELS[permissionMode]}, because its parent uses ${PERMISSION_MODE_LABELS[limit]}. Choose another permission mode.`
+      )
+    }
     if (!next.permissionModes.includes(permissionMode)) {
       return failed(
         `${next.label} does not offer ${PERMISSION_MODE_LABELS[permissionMode]}. Choose another permission mode.`
       )
     }
-    const branch = await projectBranch(chat.root)
-    const started = await inProjectQueue(() => startTurn(request, next, branch, permissionMode, turn))
+    const [branch, mcpServers] = await Promise.all([
+      projectBranch(chat.root),
+      request.delegates && sessions.takesMcpServers(next.provider)
+        ? // The turn goes on without the tool when its server cannot start.
+          delegation.serversFor(chat.id).catch(() => undefined)
+        : undefined
+    ])
+    const started = await inProjectQueue(() => startTurn(request, next, branch, permissionMode, turn, mcpServers))
     if (!started.ok) {
       return started
     }
@@ -596,6 +658,43 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return result
   }
 
+  async function send(request: ChatSendRequest): Promise<ChatResult> {
+    const chat = chatFor(request)
+    if (!chat) {
+      return failed(OTHER_PROJECT)
+    }
+    if (chat.turn) {
+      return failed('Wait for the current turn to finish, or stop it first.')
+    }
+    const turn: Turn = {
+      chat,
+      sessionId: null,
+      runId: null,
+      cancelled: false,
+      answered: false,
+      reply: null,
+      questions: new Map(),
+      files: new Map(),
+      permissionMode: request.permissionMode ?? DEFAULT_MODE,
+      delegateTo: request.delegateTo ?? []
+    }
+    chat.turn = turn
+    let result: ChatResult
+    try {
+      result = await runTurn(request, turn)
+    } catch (error) {
+      result = failed(error instanceof Error ? error.message : 'The turn could not be started.')
+    }
+    if (!result.ok && chat.turn === turn) {
+      chat.turn = null
+    }
+    if (!result.ok && !chat.session && !chat.turn) {
+      // Nothing started, so the next turn can go to another vendor.
+      chat.agent = null
+    }
+    return result
+  }
+
   return {
     agent: async (chatId) => {
       const chosen = chats.get(chatId)?.agent
@@ -607,52 +706,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         failed(error instanceof Error ? error.message : 'The agents could not be checked.')
       )
     },
-    send: async (request) => {
-      const chat = chatFor(request)
-      if (!chat) {
-        return failed(OTHER_PROJECT)
-      }
-      if (chat.turn) {
-        return failed('Wait for the current turn to finish, or stop it first.')
-      }
-      const turn: Turn = {
-        chat,
-        sessionId: null,
-        runId: null,
-        cancelled: false,
-        answered: false,
-        reply: null,
-        questions: new Map(),
-        files: new Map()
-      }
-      chat.turn = turn
-      let result: ChatResult
-      try {
-        result = await runTurn(request, turn)
-      } catch (error) {
-        result = failed(error instanceof Error ? error.message : 'The turn could not be started.')
-      }
-      if (!result.ok && chat.turn === turn) {
-        chat.turn = null
-      }
-      if (!result.ok && !chat.session && !chat.turn) {
-        // Nothing started, so the next turn can go to another vendor.
-        chat.agent = null
-      }
-      return result
-    },
+    send,
     stop: (chatId) => {
-      const turn = chats.get(chatId)?.turn
-      if (!turn) {
-        return failed('No turn is running.')
-      }
-      turn.cancelled = true
-      if (turn.sessionId) {
-        sessions.cancel(turn.sessionId)
-      }
-      return { ok: true }
+      // The child work can go on after the turn that started it, and Stop ends that too.
+      const stopped = [stopTurn(chatId), delegation.stopTasks(chatId)]
+      return stopped.includes(true) ? { ok: true } : failed('No turn is running.')
     },
     answer: (request) => {
+      const delegated = delegation.answer(request)
+      if (delegated) {
+        return delegated
+      }
       const turn = chats.get(request.chatId)?.turn
       if (!turn?.sessionId) {
         return failed('No turn is running.')
@@ -735,6 +799,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (!chat.released) {
         publish({ chatId: chat.id, event })
       }
+      if (event.type === 'session.ended') {
+        delegation.ended(chat.id, event)
+      }
       return true
     },
     releaseOthers: (openRoot) => {
@@ -750,12 +817,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (replaced || chat.canonicalRoot !== openRoot) {
           chat.released = true
           chats.delete(chat.id)
+          delegation.forget(chat.id)
           forgetHistory(chat)
           publish({ chatId: chat.id, event: { type: 'chat.released' } })
         }
       }
     },
     close: () => {
+      delegation.close()
       for (const chat of chats.values()) {
         forgetHistory(chat)
       }

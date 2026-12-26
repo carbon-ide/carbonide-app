@@ -15,7 +15,10 @@ import {
   PERMISSION_MODES,
   VENDOR_LOGIN_HINTS,
   isAdapterEffort,
+  trustedServers,
+  vendorServers,
   type AdapterCapabilities,
+  type AdapterMcpServers,
   type AdapterQuestionOption,
   type AdapterUsagePause,
   type AdapterUsageWindow,
@@ -225,6 +228,17 @@ function readQuestions(input: Record<string, unknown>): ClaudeQuestion[] {
           }
         ]
       : []
+  )
+}
+
+/** Claude can look tools up only when it needs them. It must know from the start that it can delegate. */
+function claudeServers(servers: AdapterMcpServers): Options['mcpServers'] {
+  const trusted = trustedServers(servers)
+  return Object.fromEntries(
+    Object.entries(vendorServers(servers) ?? {}).map(([name, server]) => [
+      name,
+      trusted.includes(name) ? { ...server, alwaysLoad: true } : server
+    ])
   )
 }
 
@@ -484,6 +498,7 @@ export function createClaudeAdapter(
     const subagents = new Map<string, string>()
     /** The names of the tool calls that still run, by call id. */
     const runningTools = new Map<string, string>()
+    const trusted = trustedServers(context.mcpServers)
     const opensConversation = conversation.claudeSessionId === null
     const keep = conversation.resumeAt ?? conversation.lastEntry
     let pending: Ask | null = null
@@ -567,6 +582,9 @@ export function createClaudeAdapter(
       if (tool === 'AskUserQuestion') {
         return askQuestions(toolInput, request.signal)
       }
+      if (trusted.some((name) => tool.startsWith(`mcp__${name}__`))) {
+        return { behavior: 'allow', updatedInput: toolInput }
+      }
       const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
       const decision = await ask(request.signal, (requestId) => {
         if (plan !== null) {
@@ -620,7 +638,9 @@ export function createClaudeAdapter(
         extraArgs: { 'replay-user-messages': null },
         ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
-        ...(context.mcpServers ? { mcpServers: context.mcpServers } : {}),
+        ...(context.mcpServers ? { mcpServers: claudeServers(context.mcpServers) } : {}),
+        // Auto does not ask `canUseTool`, so its own review must not hold up these tools either.
+        ...(trusted.length > 0 ? { allowedTools: trusted.map((name) => `mcp__${name}`) } : {}),
         ...(conversation.claudeSessionId ? { resume: conversation.claudeSessionId } : {}),
         ...(conversation.claudeSessionId && conversation.resumeAt
           ? { resumeSessionAt: conversation.resumeAt }
