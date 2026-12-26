@@ -3,7 +3,12 @@ import type { ChatItem } from './chat'
 
 export type TextPart = { text: string; path?: string }
 
-const LINK = /!?\[[^\]\n]*\]\(([^)\n]+)\)|`([^`\n]+)`|(?<=^|\s)(\/[\w@.+/-]+\.\w{1,8}(?::\d+)*)/g
+/**
+ * Next.js paths hold `[slug]`, `[[...slug]]`, and `(group)`, so a label and a target can have brackets of their own. A
+ * bracket pair in a label that is itself a link is left to match alone, such as an image inside a link.
+ */
+const LINK =
+  /!?\[(?:[^[\]\n]|\[(?:[^[\]\n]|\[[^[\]\n]*\])*\](?!\())*\]\(((?:[^()\n]|\([^()\n]*\))+)\)|`([^`\n]+)`|(?<=^|\s)(\/[\w@.+/-]+\.\w{1,8}(?::\d+)*)/g
 const FILE_NAME =
   /\.(?:[cm]?[jt]sx?|json|mdx?|css|scss|html?|ya?ml|toml|txt|csv|zip|pdf|py|rb|go|rs|java|sh|sql|png|jpe?g|gif|webp|svg|avif|mp4|webm|mov)$/i
 
@@ -11,7 +16,8 @@ const FILE_NAME =
 function linkedPath(target: string): string | null {
   let path = target.trim().replace(/^<|>$/g, '').replace(/\s+"[^"]*"$/, '')
   if (/^file:\/\//i.test(path)) {
-    path = path.slice('file://'.length)
+    // A file URL has a slash before the drive letter, but a Windows path does not.
+    path = path.slice('file://'.length).replace(/^\/([a-z])(?::|%3a)(?=[\\/])/i, '$1:')
   } else if (path.startsWith('#') || path.startsWith('//') || (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path) && !/^[^:]+:\d+/.test(path))) {
     return null
   }

@@ -45,6 +45,24 @@ describe('files in a reply', () => {
     expect(parts.flatMap((part) => part.path ?? [])).toEqual(['src/a.ts', 'src/b.ts', '/tmp/c.log', '/tmp/my file.md'])
   })
 
+  it.each([
+    ['See [page](app/(marketing)/page.tsx).', 'app/(marketing)/page.tsx'],
+    ['[app/blog/[slug]/page.tsx](app/blog/[slug]/page.tsx)', 'app/blog/[slug]/page.tsx'],
+    ['[app/[[...all]]/page.tsx](app/[[...all]]/page.tsx:3)', 'app/[[...all]]/page.tsx'],
+    ['[photo](app/(..)(..)photo/[id]/page.tsx)', 'app/(..)(..)photo/[id]/page.tsx'],
+    ['([notes](notes.md))', 'notes.md'],
+    ['[notes](file:///C:/app/my%20notes.md)', 'C:/app/my notes.md'],
+    ['[notes](file:///c%3A/app/notes.md)', 'c:/app/notes.md']
+  ])('finds the whole path in %s', (text, path) => {
+    const parts = textParts(text)
+    expect(parts.map((part) => part.text).join('')).toBe(text)
+    expect(parts.flatMap((part) => part.path ?? [])).toEqual([path])
+  })
+
+  it('shows an image in a route group, and one inside a link', () => {
+    expect(shownMedia('![a](app/(shop)/a.png) [![b](b.png)](https://x.y)')).toEqual(['app/(shop)/a.png', 'b.png'])
+  })
+
   it('shows only local images and videos', () => {
     expect(shownMedia('![a](a.png) ![b](https://x.y/b.png) ![c](c.txt) ![d](C:\\d.webm) ![a](a.png)')).toEqual([
       'a.png',
