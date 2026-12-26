@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   isAdapterDescriptor,
@@ -11,7 +12,23 @@ import {
 import { createCodexAdapter } from './codex'
 import { createSessionHost } from './session'
 
-const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
+/** The system refuses to start this command. With a real one, that depends on the user who runs the test. */
+const BLOCKED = 'carbonide-blocked-codex'
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<{ spawn: (...args: unknown[]) => unknown }>()
+  const spawn = (...args: unknown[]): unknown => {
+    if (args[0] !== BLOCKED) {
+      return actual.spawn(...args)
+    }
+    const child = new EventEmitter()
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })))
+    return child
+  }
+  return { ...actual, spawn }
+})
+
+const SERVER =resolve(__dirname, 'fake-codex-app-server.mjs')
 /** Every wait is on a real child process, which a busy computer can hold up for seconds. Shorter than the test limit, so a hang still lists the events. */
 const WAIT_MS = 15_000
 
@@ -314,19 +331,13 @@ describe('createCodexAdapter capabilities', () => {
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
   })
 
-  it.skipIf(process.platform === 'win32')(
-    'says how to install Codex when a folder in PATH may not be read',
-    async () => {
-      const locked = mkdtempSync(join(tmpdir(), 'carbonide-locked-'))
-      chmodSync(locked, 0o000)
-      const codex = setup(
-        { PATH: [locked, process.env.PATH].join(delimiter) },
-        { command: 'carbonide-no-such-codex' }
-      )
-      const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
-      expect(descriptor?.login?.hint).toBe('Install Codex and run `codex login`, then try again.')
-    }
-  )
+  it('names both causes when the system refuses to start Codex', async () => {
+    const codex = setup({}, { command: BLOCKED })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    const hint = expect.stringMatching(/^Codex is not installed, or Carbonide is not allowed to run it\..*Install Codex/)
+    expect(descriptor).toMatchObject({ available: false, login: { state: 'unavailable', hint } })
+    await expect(codex.start('Go')).rejects.toThrow('not allowed to run it')
+  })
 
   it('never opens a thread with a writable sandbox, which would edit the Codex config', async () => {
     const codex = setup()
