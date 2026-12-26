@@ -2340,8 +2340,7 @@ body,
   align-self: flex-start;
 }
 
-.chat-rail__source,
-.chat-rail__hint {
+.chat-rail__source {
   margin: 0;
   color: var(--color-text-weak);
   font-size: 11px;
@@ -2376,18 +2375,102 @@ body,
   cursor: pointer;
 }
 
-.chat-rail__models {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 200px;
-  overflow: auto;
-}
-
 .chat-rail__form .ui-field {
   flex: 1;
   width: auto;
   min-width: 0;
+}
+
+.chat-rail__picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 0;
+}
+
+.chat-rail__selects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-rail__selects .ui-select {
+  flex: 1 1 90px;
+  width: auto;
+  min-width: 0;
+}
+
+.chat-rail__selects .ui-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The picker is at the bottom of the window, so its lists open upward. */
+.chat-rail__selects .ui-select__list {
+  top: auto;
+  bottom: calc(100% - 14px);
+  min-width: 160px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.chat-rail__selects .ui-select:last-child:not(:first-child) .ui-select__list {
+  right: 0;
+  left: auto;
+}
+
+.chat-rail__hint {
+  margin: 0;
+  color: var(--color-text-weak);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.chat-rail__notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.chat-rail__limits {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-rail__more summary {
+  color: var(--color-text-weak);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chat-rail__more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+  max-height: 260px;
+  padding-top: 8px;
+  overflow-y: auto;
+}
+
+.chat-rail__others {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.chat-rail__others legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--color-label);
+  font-size: 12px;
 }
 
 .product-shell__console {

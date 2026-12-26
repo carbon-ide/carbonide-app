@@ -10,13 +10,15 @@ import {
   isGraphSnapshot,
   isHeartbeatPayload,
   isProjectChangedEvent,
+  type AdapterDescriptor,
+  type AdapterUsageWindow,
   type BriefSnapshot,
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
-  type ChatAgent,
   type ChatAnswerRequest,
   type ChatEvent,
+  type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
   type GraphFailedEvent,
@@ -59,13 +61,14 @@ export type HostRuntime = {
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
   discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
+  /** The vendors with their login and models. */
+  chatOptions: () => Promise<AdapterDescriptor[]>
+  chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   sendChat: (request: ChatSendRequest) => Promise<ChatResult>
   stopChat: (chatId: string) => Promise<ChatResult>
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
-  /** The vendors with their login and models. */
-  listChatAgents: () => Promise<ChatAgent[]>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
 
@@ -76,7 +79,6 @@ type Pending = {
 
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
-const AGENTS_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
@@ -263,9 +265,6 @@ export function createHostRuntime(options: {
   function timeoutFor(type: HostRequest['type']): number | null {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
-    }
-    if (type === 'adapter.list') {
-      return AGENTS_TIMEOUT_MS
     }
     if (type.startsWith('agent-run.') || type.startsWith('chat.')) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
@@ -523,6 +522,16 @@ export function createHostRuntime(options: {
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     },
+    chatOptions: async () => {
+      const response = await request({ id: randomUUID(), type: 'chat.options' })
+      const adapters = response.type === 'chat.options' ? response.adapters.filter(isAdapterDescriptor) : []
+      // The test agent is not a vendor, so nobody can choose it.
+      return adapters.filter(({ provider }) => isVendorProvider(provider))
+    },
+    chatLimits: async ({ provider, model }) => {
+      const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
+      return response.type === 'chat.limits' ? response.windows : []
+    },
     sendChat: async (chat) => {
       startingChats.set(chat.chatId, (startingChats.get(chat.chatId) ?? 0) + 1)
       try {
@@ -545,19 +554,6 @@ export function createHostRuntime(options: {
       }
     },
     answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
-    listChatAgents: async () => {
-      const response = await request({ id: randomUUID(), type: 'adapter.list' })
-      const adapters = response.type === 'adapter.listed' ? response.adapters.filter(isAdapterDescriptor) : []
-      // The test agent is not a vendor, so nobody can choose it.
-      return adapters
-        .filter(({ provider }) => isVendorProvider(provider))
-        .map(({ provider, available, login, capabilities }) => ({
-          provider,
-          ready: available && login?.state === 'ready',
-          hint: login?.hint ?? (available ? null : 'This agent is not available.'),
-          models: capabilities.models.map(({ id, label }) => ({ id, label }))
-        }))
-    },
     onChatEvent: (listener) => {
       chatListeners.add(listener)
     }

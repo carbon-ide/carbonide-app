@@ -204,9 +204,9 @@ describe('createHostRuntime', () => {
       createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
     })
     runtime.start()
-    const listed = runtime.listChatAgents()
+    const listed = runtime.chatOptions()
     const { request } = port2.sent[0] as { request: { id: string; type: string } }
-    expect(request.type).toBe('adapter.list')
+    expect(request.type).toBe('chat.options')
     const models = [{ id: 'opus', label: 'Opus', efforts: ['low'] }]
     const adapter = (provider: string, available: boolean, state: string | null, hint: string | null = null) => ({
       provider,
@@ -221,13 +221,9 @@ describe('createHostRuntime', () => {
       adapter('fake', true, null),
       { provider: 'claude' }
     ]
-    port2.emit('message', { data: { id: request.id, type: 'adapter.listed', adapters } })
-    const shown = [{ id: 'opus', label: 'Opus' }]
-    await expect(listed).resolves.toEqual([
-      { provider: 'claude', ready: true, hint: null, models: shown },
-      { provider: 'codex', ready: false, hint: 'Run `codex login`.', models: shown },
-      { provider: 'cursor', ready: false, hint: 'This agent is not available.', models: shown }
-    ])
+    port2.emit('message', { data: { id: request.id, type: 'chat.options', adapters } })
+    // The rail reads the reason from the login. The test agent and a damaged entry are left out.
+    await expect(listed).resolves.toEqual(adapters.slice(0, 3))
   })
 
   it('asks the host to shut down, and kills it only when it does not exit in time', async () => {

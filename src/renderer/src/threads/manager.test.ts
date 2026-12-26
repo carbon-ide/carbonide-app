@@ -203,7 +203,6 @@ describe('a restart', () => {
       root: '/project',
       prompt: 'Go on',
       provider: 'codex',
-      model: null,
       runId: 'run-1',
       history: [{ from: 'user', text: 'Open one' }]
     })
@@ -227,13 +226,13 @@ describe('sending', () => {
     manager.setDraft(id, { text: 'Compare', files: ['/a.png'] })
     manager.send(id, 'stay', [
       { provider: 'claude', model: 'opus' },
-      { provider: 'codex', model: null },
+      { provider: 'codex' },
       { provider: 'claude', model: 'haiku' }
     ])
     const requests = api.send.mock.calls.map(([request]) => request)
     expect(requests.map(({ provider, model }) => [provider, model])).toEqual([
       ['claude', 'opus'],
-      ['codex', null],
+      ['codex', undefined],
       ['claude', 'haiku']
     ])
     expect(new Set(requests.map(({ chatId }) => chatId)).size).toBe(3)
@@ -243,13 +242,39 @@ describe('sending', () => {
     }
   })
 
-  it('starts a new thread for another vendor, because it cannot go on with the session', async () => {
-    const { manager, api, publish, talk } = await setup()
+  it('goes on in the same thread with another vendor, which gets the run and the earlier messages', async () => {
+    const { manager, api, get, publish, talk } = await setup()
     const id = await talk('Work')
     publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
     manager.setDraft(id, { text: 'More' })
-    manager.send(id, 'stay', [{ provider: 'codex', model: null }])
-    expect(api.send.mock.lastCall?.[0].chatId).not.toBe(id)
+    manager.send(id, 'stay', [{ provider: 'codex', model: 'gpt', effort: 'high' }])
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: id,
+      provider: 'codex',
+      model: 'gpt',
+      effort: 'high',
+      runId: 'run-1',
+      history: expect.arrayContaining([{ from: 'user', text: 'Work' }])
+    })
+    // The start of the turn does not undo a choice that the user made for the next message.
+    manager.choose(id, { provider: 'cursor' })
+    publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'codex', branch: null } })
+    expect(get(id)).toMatchObject({ provider: 'cursor', model: null, sent: { codex: { model: 'gpt', effort: 'high' } } })
+  })
+
+  it('keeps the model, effort and speed in a side chat and a fork, and drops them in a new thread', async () => {
+    const { manager, api, get, openId, talk } = await setup()
+    const id = await talk('Work')
+    const choice = { provider: 'claude' as const, model: 'opus', effort: 'high', serviceTier: 'fast' }
+    manager.choose(id, choice)
+    manager.startSide(id, { text: 'Why?' })
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Why?', ...choice })
+    manager.fork(id, get(id).items.findIndex((item) => item.kind === 'agent'))
+    expect(openId()).not.toBe(id)
+    expect(get(openId())).toMatchObject(choice)
+    manager.newThread()
+    expect(get(openId())).toMatchObject({ provider: null, model: null })
+    expect(get(openId()).effort).toBeUndefined()
   })
 
   it('leaves a fresh draft open after a background start, and can go to the next thread', async () => {

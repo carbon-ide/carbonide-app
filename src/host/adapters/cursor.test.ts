@@ -363,6 +363,47 @@ describe('createCursorAdapter', () => {
     expect(fake.created.map((options) => options.model?.id)).toEqual(['default', 'composer-2'])
   })
 
+  it('offers the effort and speed that a model lists, and passes the chosen ones', async () => {
+    const fake = fakeSdk(async function* () {}, {
+      listModels: async () => [
+        {
+          id: 'gpt',
+          displayName: 'GPT',
+          parameters: [
+            { id: 'reasoning', values: [{ value: 'low' }, { value: 'high' }] },
+            { id: 'fast', values: [{ value: 'false' }, { value: 'true' }] }
+          ],
+          variants: [{ displayName: 'GPT', isDefault: true, params: [{ id: 'reasoning', value: 'low' }] }]
+        },
+        { id: 'plain', displayName: 'Plain' }
+      ]
+    })
+    const { host, start } = open(fake.sdk)
+    // Nothing has listed the models yet, so the adapter does it for the parameters.
+    await start({ model: 'gpt', effort: 'high', serviceTier: 'true' })
+    expect(fake.created[0]?.model).toEqual({
+      id: 'gpt',
+      params: [
+        { id: 'reasoning', value: 'high' },
+        { id: 'fast', value: 'true' }
+      ]
+    })
+    expect((await host.describe('cursor')).capabilities.models).toEqual([
+      {
+        id: 'gpt',
+        label: 'GPT',
+        efforts: ['low', 'high'],
+        defaultEffort: 'low',
+        serviceTiers: [
+          { id: 'false', label: 'Standard' },
+          { id: 'true', label: 'Fast' }
+        ]
+      },
+      { id: 'plain', label: 'Plain' }
+    ])
+    await expect(start({ model: 'plain', serviceTier: 'true' })).rejects.toThrow('service tier is not available')
+  })
+
   it('sends project instructions, images, and session MCP servers', async () => {
     const fake = fakeSdk(async function* () {})
     const { start } = open(fake.sdk)

@@ -1,5 +1,6 @@
 import { createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
 
 const list = () => within(screen.getByRole('navigation', { name: 'Threads' }))
@@ -111,13 +112,25 @@ describe('the thread list', () => {
 
 describe('the open thread', () => {
   it('sends to several models at once', async () => {
-    const { api, user } = await setupRail()
+    const vendor = (provider: 'claude' | 'codex' | 'cursor', id: string, label: string, hint: string | null = null) => ({
+      provider,
+      available: true,
+      capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['accept-edits' as const], models: [{ id, label }] },
+      login: { provider, state: hint ? ('missing' as const) : ('ready' as const), hint }
+    })
+    const { api, user } = await setupRail('/tmp/one', memoryStore(), {
+      options: async () => [
+        vendor('claude', 'opus', 'Opus'),
+        vendor('codex', 'gpt', 'GPT'),
+        vendor('cursor', 'auto', 'Auto', 'Sign in with cursor-agent login.')
+      ],
+      preferences: { lastChoice: { provider: 'claude', model: 'opus' } }
+    })
     await user.type(screen.getByLabelText('Message'), 'Compare')
-    await user.click(screen.getByRole('button', { name: /^Model:/ }))
-    expect(await screen.findByText('Cursor: Sign in with cursor-agent login.')).toBeInTheDocument()
-    await user.click(screen.getByRole('checkbox', { name: 'Claude · Opus' }))
-    await user.click(screen.getByRole('checkbox', { name: 'Codex · GPT' }))
-    await user.click(screen.getByRole('button', { name: 'Send' }))
+    await user.click(screen.getByText('More model options'))
+    expect(screen.getByText('Cursor: Sign in with cursor-agent login.')).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
+    await user.click(screen.getByRole('button', { name: 'Send to 2 threads' }))
     expect(api.send.mock.calls.map(([request]) => request.model)).toEqual(['opus', 'gpt'])
     expect(section('Working').getAllByText('Compare')).toHaveLength(2)
   })

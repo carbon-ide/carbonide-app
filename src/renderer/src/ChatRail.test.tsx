@@ -8,7 +8,7 @@ describe('the chat rail', () => {
   it('sends a turn, shows the text as it streams, and can send again when it ends', async () => {
     const { api, send, emit } = await setup()
     const chatId = await send('Explain the Pages node')
-    expect(api.send).toHaveBeenCalledWith({ chatId, root: '/tmp/one', prompt: 'Explain the Pages node', model: null })
+    expect(api.send).toHaveBeenCalledWith({ chatId, root: '/tmp/one', prompt: 'Explain the Pages node' })
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
 
     emit(chatId, { type: 'text', text: 'It lists ' })

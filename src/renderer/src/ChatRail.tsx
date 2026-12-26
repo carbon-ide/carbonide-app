@@ -1,16 +1,9 @@
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { PROVIDER_LABELS, type ChatAgent } from '../../shared/chat'
+import { useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { Thread } from '../../shared/threads'
-import type { ChatAnswer, ChatAsk, ChatState } from './chat'
-import {
-  chatState,
-  statusOf,
-  type SendMode,
-  type ThreadManager,
-  type ThreadTarget,
-  type ThreadsState
-} from './threads/manager'
-import { STATUS_LABELS, fileName, sideCommand, takeReferences, threadAgent, threadTitle } from './threads/model'
+import { EMPTY_CHAT, type ChatAnswer, type ChatAsk, type ChatState } from './chat'
+import type { ModelChoices } from './modelChoice'
+import { chatState, statusOf, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
+import { STATUS_LABELS, fileName, sideCommand, takeReferences, threadTitle } from './threads/model'
 import { dragsFiles, droppedFiles, formatTime } from './threads/ThreadList'
 import { Button, Checkbox, Field, IconButton } from './ui'
 import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
@@ -184,95 +177,35 @@ function ChatTranscript({
   )
 }
 
-const targetKey = ({ provider, model }: ThreadTarget): string => `${provider}:${model ?? ''}`
-
-const targetLabel = ({ provider, model }: ThreadTarget): string =>
-  `${PROVIDER_LABELS[provider]} · ${model ?? 'default model'}`
-
-/** One model answers in this thread, and several each get a thread of their own. */
-function ModelChoices({
-  loadAgents,
-  targets,
-  onChange
-}: {
-  loadAgents: () => Promise<ChatAgent[]>
-  targets: ThreadTarget[]
-  onChange: (targets: ThreadTarget[]) => void
-}): ReactElement {
-  const [agents, setAgents] = useState<ChatAgent[] | null>(null)
-  useEffect(() => {
-    let current = true
-    loadAgents().then(
-      (loaded) => current && setAgents(loaded),
-      () => current && setAgents([])
-    )
-    return () => {
-      current = false
-    }
-  }, [loadAgents])
-  const picked = targets.map(targetKey)
-  return (
-    <div className="chat-rail__models" role="group" aria-label="Models">
-      {agents === null ? <p className="chat-rail__hint">Asking the agents for their models…</p> : null}
-      {agents?.length === 0 ? <p className="chat-rail__hint">The agents could not be listed.</p> : null}
-      {agents?.map((agent) =>
-        agent.ready ? (
-          [null, ...agent.models].map((model) => {
-            const target: ThreadTarget = { provider: agent.provider, model: model?.id ?? null }
-            const key = targetKey(target)
-            return (
-              <Checkbox
-                key={key}
-                checked={picked.includes(key)}
-                onChange={(event) =>
-                  onChange(
-                    event.target.checked ? [...targets, target] : targets.filter((entry) => targetKey(entry) !== key)
-                  )
-                }
-              >
-                {`${PROVIDER_LABELS[agent.provider]} · ${model?.label ?? 'default model'}`}
-              </Checkbox>
-            )
-          })
-        ) : (
-          <p key={agent.provider} className="chat-rail__hint">
-            {`${PROVIDER_LABELS[agent.provider]}: ${agent.hint ?? 'not ready.'}`}
-          </p>
-        )
-      )}
-      {targets.length > 1 ? (
-        <p className="chat-rail__hint">Each model gets its own thread and its own copy of the project.</p>
-      ) : null}
-    </div>
-  )
-}
-
 function ChatInput({
   thread,
   status,
   manager,
-  loadAgents,
+  models,
   pathOf
 }: {
   thread: Thread | null
   status: ChatState['status']
   manager: ThreadManager | null
-  loadAgents: () => Promise<ChatAgent[]>
+  /** Absent in a side chat, which keeps the model it started with. */
+  models?: ModelChoices
   pathOf: (file: File) => string | null
 }): ReactElement {
-  const [targets, setTargets] = useState<ThreadTarget[]>([])
-  const [choosing, setChoosing] = useState(false)
   const draft = thread?.draft
   const isSide = thread?.parentId != null
   const text = draft?.text ?? ''
-  // A side question does not wait for the turn, and neither do threads of their own for several models.
-  const canSend = text.trim().length > 0 && (status === 'idle' || sideCommand(text) !== null || targets.length > 1)
+  const isSideQuestion = sideCommand(text) !== null
+  // A side question does not wait for the turn.
+  const canSend = text.trim().length > 0 && !models?.blocked && (status === 'idle' || isSideQuestion)
+  const targets = models?.choice ? [models.choice, ...models.extras] : []
 
   const send = (mode: SendMode): void => {
     if (canSend && thread) {
       manager?.send(thread.id, mode, targets)
-      setTargets([])
-      setChoosing(false)
+      // A side question goes to one model only, so the others still wait for the next message.
+      if (!isSideQuestion) {
+        models?.setExtras([])
+      }
     }
   }
 
@@ -350,7 +283,7 @@ function ChatInput({
         />
         {status === 'idle' ? (
           <Button type="submit" size="small" disabled={!canSend}>
-            Send
+            {targets.length > 1 && !isSideQuestion ? `Send to ${targets.length} threads` : 'Send'}
           </Button>
         ) : (
           <Button
@@ -364,22 +297,14 @@ function ChatInput({
         )}
       </div>
       {thread && !isSide ? (
-        <>
-          <div className="chat-rail__actions">
-            <Button size="small" kind="ghost" aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>
-              {targets.length > 1
-                ? `${targets.length} models`
-                : `Model: ${targets[0] ? targetLabel(targets[0]) : threadAgent(thread)}`}
-            </Button>
-            <Button size="small" kind="ghost" disabled={!canSend} onClick={() => send('background')}>
-              Send in background
-            </Button>
-            <Button size="small" kind="ghost" disabled={!canSend} onClick={() => send('next')}>
-              Send and go to next
-            </Button>
-          </div>
-          {choosing ? <ModelChoices loadAgents={loadAgents} targets={targets} onChange={setTargets} /> : null}
-        </>
+        <div className="chat-rail__actions">
+          <Button size="small" kind="ghost" disabled={!canSend} onClick={() => send('background')}>
+            Send in background
+          </Button>
+          <Button size="small" kind="ghost" disabled={!canSend} onClick={() => send('next')}>
+            Send and go to next
+          </Button>
+        </div>
       ) : null}
     </form>
   )
@@ -426,7 +351,10 @@ export type ThreadPaneProps = {
   state: ThreadsState | null
   /** Null while no project is open or its threads are read. */
   thread: Thread | null
-  loadAgents: () => Promise<ChatAgent[]>
+  /** Absent in a side chat, which keeps the model it started with. */
+  models?: ModelChoices
+  /** Shown above the message, for the model of the thread. */
+  picker?: ReactNode
   pathOf: (file: File) => string | null
   onCopy: (text: string) => void
   /** Shown before the title, for the button that shows or hides the list. */
@@ -435,14 +363,13 @@ export type ThreadPaneProps = {
   children?: ReactNode
 }
 
-const NO_CHAT: ChatState = { items: [], asks: [], answering: [], status: 'idle', split: true }
-
 /** One thread: its transcript, what waits for the user, and the message to send next. */
 export function ThreadPane({
   manager,
   state,
   thread,
-  loadAgents,
+  models,
+  picker,
   pathOf,
   onCopy,
   lead,
@@ -453,7 +380,7 @@ export function ThreadPane({
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
   // The pane stays when another thread opens, and the passage does not belong to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
-  const chat = thread && state ? chatState(state, thread) : NO_CHAT
+  const chat = thread && state ? chatState(state, thread) : EMPTY_CHAT
   const isSide = thread?.parentId != null
   const hasTurns = chat.items.some((item) => item.kind === 'user')
   const sides = state?.threads.filter((entry) => thread && entry.parentId === thread.id) ?? []
@@ -562,12 +489,13 @@ export function ThreadPane({
           ) : null}
         </div>
       ) : null}
+      {picker}
       <ChatInput
         key={thread?.id ?? 'none'}
         thread={thread}
         status={chat.status}
         manager={manager}
-        loadAgents={loadAgents}
+        models={models}
         pathOf={pathOf}
       />
     </div>

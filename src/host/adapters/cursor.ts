@@ -3,8 +3,11 @@ import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 import type {
   AgentOptions,
+  ModelParameterDefinition,
+  ModelSelection,
   RateLimitError,
   SDKMessage,
+  SDKModel,
   SDKToolUseMessage,
   SDKUserMessage,
   ToolApprovalDecision,
@@ -73,7 +76,36 @@ export const SUPERVISED_EXCLUDED_TOOLS = ['writeShellStdin', 'listMcpResources',
  */
 const NO_SANDBOX = { enabled: false }
 
-const TARGET_KEYS =['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
+/** Cursor has no fixed names for these. Each model lists its own parameters. */
+const EFFORT_PARAMETER = /effort|reasoning/i
+const TIER_PARAMETER = /^(fast|speed|service[-_ ]?tier)$/i
+
+function parameterOf(model: SDKModel | undefined, name: RegExp): ModelParameterDefinition | undefined {
+  return model?.parameters?.find((parameter) => name.test(parameter.id) && parameter.values.length > 0)
+}
+
+function tierLabel(parameter: ModelParameterDefinition, value: { value: string; displayName?: string }): string {
+  if (value.value === 'true') {
+    return parameter.displayName ?? 'Fast'
+  }
+  return value.value === 'false' ? 'Standard' : (value.displayName ?? value.value)
+}
+
+function describeModel(model: SDKModel): AdapterModel {
+  const effort = parameterOf(model, EFFORT_PARAMETER)
+  const tier = parameterOf(model, TIER_PARAMETER)
+  const defaults = model.variants?.find((variant) => variant.isDefault)?.params
+  const defaultEffort = effort && defaults?.find((param) => param.id === effort.id)?.value
+  return {
+    id: model.id,
+    label: model.displayName || model.id,
+    ...(effort ? { efforts: effort.values.map(({ value }) => value) } : {}),
+    ...(defaultEffort ? { defaultEffort } : {}),
+    ...(tier ? { serviceTiers: tier.values.map((value) => ({ id: value.value, label: tierLabel(tier, value) })) } : {})
+  }
+}
+
+const TARGET_KEYS = ['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
 
 type StoredConversation = {
   agentId: string
@@ -302,7 +334,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
   const features = options.features ?? CURSOR_SDK_FEATURES
   const env = options.env ?? process.env
   const conversations = new Map<string, StoredConversation>()
-  let models: AdapterModel[] = []
+  let models: SDKModel[] = []
   let loading: Promise<CursorSdk> | null = null
 
   function sdk(): Promise<CursorSdk> {
@@ -340,24 +372,33 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     const isAuto = (model: (typeof listed)[number]): boolean =>
       [model.id, ...(model.aliases ?? [])].some((name) => name === 'auto' || name === 'default')
     // The first model is the default, so Cursor's own automatic choice leads the list.
-    models = [...listed.filter(isAuto), ...listed.filter((model) => !isAuto(model))].map((model) => ({
-      id: model.id,
-      label: model.displayName || model.id
-    }))
+    models = [...listed.filter(isAuto), ...listed.filter((model) => !isAuto(model))]
   }
 
-  async function chooseModel(requested: string | null): Promise<string> {
-    if (requested) {
-      return requested
-    }
-    if (models.length === 0) {
+  async function chooseModel(context: AdapterSessionContext): Promise<ModelSelection> {
+    const { model: requested, effort, serviceTier } = context
+    if (models.length === 0 && (!requested || effort || serviceTier)) {
       await refreshModels()
     }
-    const first = models[0]
-    if (!first) {
+    const model = requested ? models.find((entry) => entry.id === requested) : models[0]
+    const id = requested ?? model?.id
+    if (!id) {
       throw new Error('Cursor returned no models for this account.')
     }
-    return first.id
+    const params = [
+      { name: EFFORT_PARAMETER, value: effort, what: 'effort level' },
+      { name: TIER_PARAMETER, value: serviceTier, what: 'service tier' }
+    ].flatMap(({ name, value, what }) => {
+      if (value === undefined) {
+        return []
+      }
+      const parameter = parameterOf(model, name)
+      if (!parameter) {
+        throw new Error(`That ${what} is not available for this model.`)
+      }
+      return [{ id: parameter.id, value }]
+    })
+    return params.length > 0 ? { id, params } : { id }
   }
 
   async function runTurn(
@@ -431,7 +472,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       const permission = permissionOptions(context.permissionMode, createApprovalHandler(context, turn))
       const agentOptions: AgentOptions = {
         apiKey: apiKey(),
-        model: { id: await chooseModel(context.model) },
+        model: await chooseModel(context),
         mcpServers: context.mcpServers,
         tools: permission.tools,
         disallowedTools: permission.disallowedTools,
@@ -481,7 +522,9 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     provider: 'cursor',
     capabilities: () => ({
       permissionModes: features.autoReview ? ['supervised', 'auto', 'full-access'] : ['supervised', 'full-access'],
-      models,
+      models: models.map(describeModel),
+      // Until the models are listed, `chooseModel` checks the level.
+      effort: models.length === 0 || models.some((model) => parameterOf(model, EFFORT_PARAMETER)),
       steer: features.steer,
       attachments: features.attachments,
       rewind: features.rewind,

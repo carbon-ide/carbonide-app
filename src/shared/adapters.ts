@@ -15,12 +15,16 @@ export const ADAPTER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as cons
 
 export type AdapterEffort = (typeof ADAPTER_EFFORTS)[number]
 
+export type AdapterServiceTier = { id: string; label: string }
+
 export type AdapterModel = {
   id: string
   label: string
   /** Effort levels this model accepts. Absent when the model takes none. */
   efforts?: string[]
   defaultEffort?: string
+  /** Speeds the vendor offers for this model. Absent when there is only one. */
+  serviceTiers?: AdapterServiceTier[]
 }
 
 export type AdapterCapabilities = {
@@ -38,9 +42,11 @@ export type AdapterCapabilities = {
   goals?: boolean
   plans?: boolean
   usageLimits?: boolean
+  /** The vendor takes a model that is not in `models`. */
+  customModels?: boolean
 }
 
-const OPTIONAL_CAPABILITIES = ['effort', 'compact', 'goals', 'plans', 'usageLimits'] as const
+const OPTIONAL_CAPABILITIES = ['effort', 'compact', 'goals', 'plans', 'usageLimits', 'customModels'] as const
 
 /** File contents the caller already holds, or a file on this computer named by its absolute path. */
 export type AdapterAttachment =
@@ -88,6 +94,7 @@ export type InstructionFile = {
 export type AdapterTurnOptions = {
   model?: string
   effort?: string
+  serviceTier?: string
   attachments?: AdapterAttachment[]
   /** Plan first, without changing the project. */
   plan?: boolean
@@ -108,6 +115,8 @@ export type AdapterStartRequest = AdapterTurnOptions & {
 export type AdapterResumeRequest = AdapterTurnOptions & {
   sessionId: string
   prompt: string
+  /** The model, effort and service tier replace the earlier ones, also when they are absent. */
+  replaceModel?: true
 }
 
 /** What going back to a checkpoint did to the files. */
@@ -201,6 +210,8 @@ export type AdapterEvent =
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
   | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
   | { type: 'usage-limits'; sessionId: string; windows: AdapterUsageWindow[] }
+  /** How full the context window of the running model is. */
+  | { type: 'context-usage'; sessionId: string; usedTokens: number; maxTokens: number }
   | { type: 'checkpoint'; sessionId: string; checkpointId: string }
   /** `trigger` is absent when the vendor does not say what started it. */
   | { type: 'compacted'; sessionId: string; trigger?: 'manual' | 'auto' }
@@ -359,6 +370,7 @@ export function isAdapterTurnOptions(value: AdapterTurnOptions): boolean {
   return (
     (value.model === undefined || typeof value.model === 'string') &&
     (value.effort === undefined || isNonEmptyString(value.effort)) &&
+    (value.serviceTier === undefined || isNonEmptyString(value.serviceTier)) &&
     (value.attachments === undefined ||
       (Array.isArray(value.attachments) && value.attachments.every(isAdapterAttachment))) &&
     (value.plan === undefined || typeof value.plan === 'boolean') &&
@@ -397,7 +409,12 @@ export function isAdapterCapabilities(value: unknown): value is AdapterCapabilit
         model.id.length > 0 &&
         typeof model.label === 'string' &&
         (model.efforts === undefined || isStringArray(model.efforts)) &&
-        (model.defaultEffort === undefined || typeof model.defaultEffort === 'string')
+        (model.defaultEffort === undefined || typeof model.defaultEffort === 'string') &&
+        (model.serviceTiers === undefined ||
+          (Array.isArray(model.serviceTiers) &&
+            model.serviceTiers.every(
+              (tier) => !!tier && isNonEmptyString(tier.id) && typeof tier.label === 'string'
+            )))
     ) &&
     typeof capabilities.steer === 'boolean' &&
     typeof capabilities.attachments === 'boolean' &&
@@ -526,6 +543,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
           isNullableNumber(window.resetsAt)
       )
     )
+  }
+  if (event.type === 'context-usage') {
+    return Number.isFinite(event.usedTokens) && Number.isFinite(event.maxTokens) && event.maxTokens > 0
   }
   if (event.type === 'checkpoint') {
     return typeof event.checkpointId === 'string' && event.checkpointId.length > 0

@@ -29,6 +29,15 @@ describe('finding the git directory', () => {
     put(root, '.git', `gitdir: elsewhere\n${'a'.repeat(1024 * 1024)}`)
     expect(await findGitDir(root)).toBeNull()
   })
+
+  it('follows a .git that is a symlink to a file with a gitdir line', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-git-link-'))
+    put(root, 'elsewhere/HEAD', 'ref: refs/heads/main\n')
+    put(root, 'link/target', 'gitdir: elsewhere\n')
+    symlinkSync(join(root, 'link/target'), join(root, '.git'))
+    // Git refuses this folder too, so the link is followed here.
+    expect(await findGitDir(root)).toBe(join(root, 'elsewhere'))
+  })
 })
 
 describe('noticing that HEAD moved', () => {

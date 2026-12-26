@@ -18,6 +18,7 @@ import type {
   AdapterResumeRequest,
   AdapterRewindResult,
   AdapterStartRequest,
+  AdapterUsageWindow,
   PermissionDecision
 } from './adapters'
 import {
@@ -32,12 +33,28 @@ import {
   isPermissionMode
 } from './adapters'
 
-import type { ChatAgent, ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
-import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
+import type {
+  ChatAnswerRequest,
+  ChatApi,
+  ChatEvent,
+  ChatLimitsRequest,
+  ChatResult,
+  ChatSendRequest
+} from './chat'
+import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice } from './chat'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 
-export type { ChatAgent, ChatAnswerRequest,ChatApi, ChatEvent, ChatResult, ChatSendRequest }
-export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest }
+export type {
+  AdapterUsageWindow,
+  ChatAnswerRequest,
+  ChatApi,
+  ChatEvent,
+  ChatLimitsRequest,
+  ChatPreferences,
+  ChatResult,
+  ChatSendRequest
+}
+export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice, parseChatPreferences }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
@@ -81,10 +98,11 @@ export const IPC_CHANNELS = {
   agentRunAccept: 'carbonide:agent-run:accept',
   agentRunDiscard: 'carbonide:agent-run:discard',
   agentRunUpdated: 'carbonide:agent-run:updated',
+  chatOptions: 'carbonide:chat:options',
+  chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
-  chatAgents: 'carbonide:chat:agents',
   chatEvent: 'carbonide:chat:event',
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',
@@ -142,6 +160,7 @@ export type CarbonideSettings = {
 
 export type SettingsPatch = {
   theme?: ThemeName
+  /** Replaces all of the saved chat preferences. */
   chat?: ChatPreferences
 }
 
@@ -214,6 +233,8 @@ export type HostRequest =
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
   | { id: string; type: 'agent-run.discard'; runId: string }
+  | { id: string; type: 'chat.options' }
+  | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
@@ -255,6 +276,8 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatResult }
+  | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
+  | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
   | { id: string; type: 'adapter.rejected'; error: string }
@@ -340,6 +363,8 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
   }
   const request = value as HostRequest
   return (
+    request.type === 'chat.options' ||
+    (request.type === 'chat.limits' && isModelChoice(request)) ||
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
     (request.type === 'chat.stop' && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request))

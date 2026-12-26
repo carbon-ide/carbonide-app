@@ -1,5 +1,13 @@
 import { isAdapterProvider, type AdapterProvider } from './adapters'
-import { isChatId, isChatMessages, type ChatMessage } from './chat'
+import {
+  isChatId,
+  isChatMessages,
+  isModelChoice,
+  parseModelPreferences,
+  type ChatMessage,
+  type ModelChoice,
+  type ModelPreferences
+} from './chat'
 
 export const THREADS_VERSION = 1
 
@@ -34,6 +42,10 @@ export type Thread = {
   provider: AdapterProvider | null
   /** Null leaves the choice to the vendor. */
   model: string | null
+  effort?: string
+  serviceTier?: string
+  /** The choice that was last sent to each vendor. */
+  sent?: Partial<Record<AdapterProvider, ModelChoice>>
   /** The project's branch when the last turn started. */
   branch: string | null
   /** The run whose worktree holds the edits of this thread. */
@@ -100,7 +112,7 @@ export type TitlePreferences = {
   keyVariable: string
 }
 
-export type ChatPreferences = {
+export type ChatPreferences = ModelPreferences & {
   listWidth: number
   listHidden: boolean
   onLimit: OnLimit
@@ -182,6 +194,9 @@ export function isThread(value: unknown): value is Thread {
     typeof value.titleFixed === 'boolean' &&
     (value.provider === null || isAdapterProvider(value.provider)) &&
     isTextOrNull(value.model) &&
+    (value.effort === undefined || typeof value.effort === 'string') &&
+    (value.serviceTier === undefined || typeof value.serviceTier === 'string') &&
+    (value.sent === undefined || (isRecord(value.sent) && Object.values(value.sent).every(isModelChoice))) &&
     isTextOrNull(value.branch) &&
     isTextOrNull(value.runId) &&
     Array.isArray(value.items) &&
@@ -224,6 +239,7 @@ export function parseChatPreferences(value: unknown): ChatPreferences {
   const titles = isRecord(raw.titles) ? raw.titles : {}
   const text = (entry: unknown): string => (typeof entry === 'string' ? entry : '')
   return {
+    ...parseModelPreferences(raw),
     listWidth: isTime(raw.listWidth) ? clampListWidth(raw.listWidth) : DEFAULT_CHAT_PREFERENCES.listWidth,
     listHidden: raw.listHidden === true,
     onLimit: ON_LIMIT.find((entry) => entry === raw.onLimit) ?? DEFAULT_CHAT_PREFERENCES.onLimit,

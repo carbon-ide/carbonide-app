@@ -4,10 +4,14 @@ import {
   isAdapterProvider,
   isInlineAttachment,
   isPermissionDecision,
+  isVendorProvider,
+  type AdapterCapabilities,
+  type AdapterDescriptor,
   type AdapterEvent,
-  type AdapterModel,
   type AdapterProvider,
-  type PermissionDecision
+  type AdapterUsageWindow,
+  type PermissionDecision,
+  type PermissionMode
 } from './adapters'
 
 /** A file on this computer, named by its absolute path. */
@@ -16,15 +20,54 @@ export type ChatAttachment = { kind: 'image' | 'file'; path: string }
 /** One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. */
 export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string }
 
-export type ChatSendRequest = {
+/**
+ * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
+ * the user, so neither it nor full access is chosen for them.
+ */
+const CHAT_MODES: PermissionMode[] = ['accept-edits', 'supervised']
+
+/** The mode that chat uses with a vendor. Undefined when the vendor allows none that chat may use. */
+export function chatPermissionMode({ permissionModes }: AdapterCapabilities): PermissionMode | undefined {
+  return CHAT_MODES.find((mode) => permissionModes.includes(mode))
+}
+
+/** What the user picked for a thread. Without a model, the vendor's own configuration decides. */
+export type ModelChoice = {
+  provider: AdapterProvider
+  model?: string
+  effort?: string
+  serviceTier?: string
+}
+
+/** A model that the user added because the vendor does not list it. */
+export type CustomModel = { provider: AdapterProvider; id: string; label: string }
+
+/** The chat preferences about models. Each one is absent until the user sets it. */
+export type ModelPreferences = {
+  /** For new threads. */
+  lastChoice?: ModelChoice
+  /** For new threads of one project, by its path. These come before `lastChoice`. */
+  projectChoices?: Record<string, ModelChoice>
+  customModels?: CustomModel[]
+  /** Key combinations such as `Ctrl+Shift+ArrowUp`. */
+  effortKeys?: { increase?: string; decrease?: string }
+}
+
+export type ChatSendRequest = Omit<Partial<ModelChoice>, 'model'> & {
   /** Made by the sender. Every event of the chat carries it, so a late event of another chat can be ignored. */
   chatId: string
   /** The project the user sees. The host refuses the turn when another one is open by then. */
   root: string
   prompt: string
-  /** For the first turn of a chat. Without it the host takes the first vendor with a working login. */
+  /**
+   * With another provider than before, the chat goes on in a new session. Without one, the chat keeps its provider
+   * and model, or takes the first vendor with a working login.
+   */
   provider?: AdapterProvider
-  /** Null is the vendor's default. Without it a session keeps the model it has. */
+  /**
+   * Null goes back to the vendor's default in the same session. A provider without a model means that default too, but
+   * Claude and Codex then go on in a new session, which cannot keep the earlier model or effort.
+   */
   model?: string | null
   attachments?: ChatAttachment[]
   /** The conversation before this prompt. The host passes it on only when it has no session to resume. */
@@ -34,6 +77,8 @@ export type ChatSendRequest = {
   /** The run that holds the edits of this chat, for a host that does not know the chat. */
   runId?: string
 }
+
+export type ChatLimitsRequest = Pick<ModelChoice, 'provider' | 'model'>
 
 export type ChatAnswerRequest = {
   chatId: string
@@ -58,16 +103,11 @@ export type ChatEvent = {
   event: AdapterEvent | ChatReleasedEvent | ChatStartedEvent
 }
 
-/** An agent the user can choose for a chat. */
-export type ChatAgent = {
-  provider: AdapterProvider
-  ready: boolean
-  /** Why the agent is not ready. */
-  hint: string | null
-  models: Pick<AdapterModel, 'id' | 'label'>[]
-}
-
 export type ChatApi = {
+  /** Every vendor with its models and login. Asks the vendors again each time, which can take some seconds. */
+  options: () => Promise<AdapterDescriptor[]>
+  /** The usage limits that apply to a model. Starts no turn. Empty when the vendor reports none. */
+  limits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   /**
    * Resolves when the turn has started. Its output and its end arrive as events. When it is refused, the agent did not
    * get the message, and `session.ended` may already have said why.
@@ -76,8 +116,6 @@ export type ChatApi = {
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
-  /** Asks every vendor for its login and models, so it can take a few seconds. */
-  agents: () => Promise<ChatAgent[]>
   onEvent: (listener: (event: ChatEvent) => void) => () => void
 }
 
@@ -112,6 +150,23 @@ function isChatAttachments(value: unknown): value is ChatAttachment[] {
   return Array.isArray(value) && value.every((entry) => isAdapterAttachment(entry) && !isInlineAttachment(entry))
 }
 
+function isOptionalText(value: unknown): value is string | undefined {
+  return value === undefined || isNonEmptyString(value)
+}
+
+export function isModelChoice(value: unknown): value is ModelChoice {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const choice = value as ModelChoice
+  return (
+    isAdapterProvider(choice.provider) &&
+    isOptionalText(choice.model) &&
+    isOptionalText(choice.effort) &&
+    isOptionalText(choice.serviceTier)
+  )
+}
+
 export function isChatSendRequest(value: unknown): value is ChatSendRequest {
   if (!value || typeof value !== 'object') {
     return false
@@ -121,13 +176,43 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isChatId(request.chatId) &&
     isNonEmptyString(request.root) &&
     isNonEmptyString(request.prompt) &&
-    (request.provider === undefined || isAdapterProvider(request.provider)) &&
-    (request.model === undefined || request.model === null || isNonEmptyString(request.model)) &&
+    // A model means nothing without its provider.
+    (request.provider === undefined
+      ? (request.model ?? undefined) === undefined && request.effort === undefined && request.serviceTier === undefined
+      : isModelChoice({ ...request, model: request.model ?? undefined })) &&
     (request.attachments === undefined || isChatAttachments(request.attachments)) &&
     (request.history === undefined || isChatMessages(request.history)) &&
     (request.added === undefined || isChatMessages(request.added)) &&
     (request.runId === undefined || isNonEmptyString(request.runId))
   )
+}
+
+/** Keeps what is valid, so one damaged entry does not lose the rest. */
+export function parseModelPreferences(raw: Partial<Record<keyof ModelPreferences, unknown>>): ModelPreferences {
+  const isSaved = (choice: unknown): choice is ModelChoice => isModelChoice(choice) && isVendorProvider(choice.provider)
+  const preferences: ModelPreferences = {}
+  if (isSaved(raw.lastChoice)) {
+    preferences.lastChoice = raw.lastChoice
+  }
+  if (raw.projectChoices && typeof raw.projectChoices === 'object') {
+    preferences.projectChoices = Object.fromEntries(
+      Object.entries(raw.projectChoices).filter((entry): entry is [string, ModelChoice] => isSaved(entry[1]))
+    )
+  }
+  if (Array.isArray(raw.customModels)) {
+    preferences.customModels = (raw.customModels as Array<Partial<CustomModel> | null>).filter(
+      (model): model is CustomModel =>
+        isVendorProvider(model?.provider) && isNonEmptyString(model.id) && isNonEmptyString(model.label)
+    )
+  }
+  if (raw.effortKeys && typeof raw.effortKeys === 'object') {
+    const { increase, decrease } = raw.effortKeys as { increase?: unknown; decrease?: unknown }
+    preferences.effortKeys = {
+      ...(isNonEmptyString(increase) ? { increase } : {}),
+      ...(isNonEmptyString(decrease) ? { decrease } : {})
+    }
+  }
+  return preferences
 }
 
 export function isChatAnswerRequest(value: unknown): value is ChatAnswerRequest {

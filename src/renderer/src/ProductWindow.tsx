@@ -19,6 +19,7 @@ import {
 } from '../../shared/threads'
 import logoMark from './assets/logo-mark.svg'
 import { GraphCanvas } from './GraphCanvas'
+import { EffortKeyFields } from './ModelPicker'
 import { threadSections } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
@@ -116,11 +117,24 @@ export function ProductWindow(): ReactElement {
 
   const threads = useThreads(api, projectRoot, settings.chat, pushLine)
 
+  const saving = useRef(Promise.resolve())
   /** Shows the change at once. The saved copy does not come back into the state, because it can be older than a later change. */
-  const saveChat = (chat: ChatPreferences): void => {
-    setSettings((current) => ({ ...current, chat }))
-    void api?.settings.set({ chat })
-  }
+  const savePreferences = useCallback(
+    (change: (preferences: ChatPreferences) => ChatPreferences) => {
+      if (!api) {
+        return
+      }
+      setSettings((current) => ({ ...current, chat: change(current.chat) }))
+      // One at a time and from the saved state, because a save replaces all chat preferences.
+      saving.current = saving.current
+        .then(async () => {
+          const saved = await api.settings.get()
+          await api.settings.set({ chat: change(saved.chat) })
+        })
+        .catch(() => pushLine('The chat preferences could not be saved.'))
+    },
+    [api, pushLine]
+  )
 
   const reportLayoutNotices = useCallback(
     (root: string | null, notices: string[]) => {
@@ -599,9 +613,10 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
         <ThreadRail
           api={api}
+          root={projectRoot}
           open={threads}
           preferences={settings.chat}
-          onPreferences={saveChat}
+          savePreferences={savePreferences}
           runs={agentRuns.filter(
             (run) =>
               !projectRoot ||
@@ -648,7 +663,7 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Settings are saved on this machine."
+        description="Saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
@@ -665,7 +680,7 @@ export function ProductWindow(): ReactElement {
           onValueChange={(value) => {
             const theme = value === 'docs' ? 'docs' : 'graphite'
             void api?.settings.set({ theme }).then((next) => {
-              setSettings(next)
+              setSettings((current) => ({ ...current, theme: next.theme }))
               applyTheme(next.theme)
             })
           }}
@@ -679,7 +694,7 @@ export function ProductWindow(): ReactElement {
             { value: 'snooze', label: 'Snooze until reset' }
           ]}
           onValueChange={(value) =>
-            saveChat({ ...settings.chat, onLimit: ON_LIMIT.find((entry) => entry === value) ?? 'ask' })
+            savePreferences((saved) => ({ ...saved, onLimit: ON_LIMIT.find((entry) => entry === value) ?? 'ask' }))
           }
         />
         <p className="ui-dialog__description">
@@ -693,11 +708,13 @@ export function ProductWindow(): ReactElement {
             placeholder={placeholder}
             autoComplete="off"
             value={settings.chat.titles[name]}
-            onChange={(event) =>
-              saveChat({ ...settings.chat, titles: { ...settings.chat.titles, [name]: event.target.value } })
-            }
+            onChange={(event) => {
+              const { value } = event.target
+              savePreferences((saved) => ({ ...saved, titles: { ...saved.titles, [name]: value } }))
+            }}
           />
         ))}
+        <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
       </Dialog>
     </div>
   )

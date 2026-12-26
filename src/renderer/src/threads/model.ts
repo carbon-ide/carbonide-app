@@ -1,4 +1,4 @@
-import { PROVIDER_LABELS, type ChatMessage } from '../../../shared/chat'
+import { PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
 import { EMPTY_DRAFT, type Thread, type ThreadDraft, type ThreadItem, type ThreadLink } from '../../../shared/threads'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
@@ -47,6 +47,23 @@ export function newThread(fields: Partial<Thread> & { now: number }): Thread {
     parentId: null,
     ...rest
   }
+}
+
+/** The model of the thread, or null when neither the user nor the host picked one yet. */
+export function choiceOf({ provider, model, effort, serviceTier }: Thread): ModelChoice | null {
+  return provider
+    ? {
+        provider,
+        ...(model !== null ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        ...(serviceTier ? { serviceTier } : {})
+      }
+    : null
+}
+
+export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
+  const { provider = null, model = null, effort, serviceTier } = choice ?? {}
+  return { ...thread, provider, model, effort, serviceTier }
 }
 
 /** Nothing was sent yet. */

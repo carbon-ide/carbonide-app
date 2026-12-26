@@ -13,6 +13,7 @@ import {
   type ThreadStore,
   type ThreadsApi
 } from '../../../shared/threads'
+import { EffortKeyFields } from '../ModelPicker'
 import { ThreadRail } from './ThreadRail'
 import { useThreads } from './useThreads'
 
@@ -41,7 +42,7 @@ export function memoryStore(saved: Record<string, ThreadStore> = {}) {
   }
 }
 
-export function fakeChat() {
+export function fakeChat(options: ChatApi['options'] = async () => []) {
   const listeners = new Set<(event: ChatEvent) => void>()
   const publish = (event: ChatEvent): void => {
     for (const listener of [...listeners]) {
@@ -53,11 +54,9 @@ export function fakeChat() {
       send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
       stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
       answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
-      agents: vi.fn<ChatApi['agents']>(async () => [
-        { provider: 'claude', ready: true, hint: null, models: [{ id: 'opus', label: 'Opus' }] },
-        { provider: 'codex', ready: true, hint: null, models: [{ id: 'gpt', label: 'GPT' }] },
-        { provider: 'cursor', ready: false, hint: 'Sign in with cursor-agent login.', models: [] }
-      ]),
+      /** An empty list means that the vendors could not be asked, so a message names none. */
+      options: vi.fn<ChatApi['options']>(options),
+      limits: vi.fn<ChatApi['limits']>(async () => []),
       onEvent: (listener: (event: ChatEvent) => void) => {
         listeners.add(listener)
         return () => listeners.delete(listener)
@@ -71,34 +70,69 @@ export function fakeChat() {
 
 type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files'>
 
-function Rail({ api, root, notice }: { api: RailApi; root: string | null; notice: (text: string) => void }) {
-  const [preferences, setPreferences] = useState<ChatPreferences>(DEFAULT_CHAT_PREFERENCES)
+function Rail({
+  api,
+  root,
+  notice,
+  initial,
+  onSave
+}: {
+  api: RailApi
+  root: string | null
+  notice: (text: string) => void
+  initial: ChatPreferences
+  onSave: (preferences: ChatPreferences) => void
+}) {
+  const [preferences, setPreferences] = useState(initial)
   const open = useThreads(api, root, preferences, notice)
+  onSave(preferences)
   return (
-    <ThreadRail
-      api={api as CarbonideApi}
-      open={open}
-      preferences={preferences}
-      onPreferences={setPreferences}
-      runs={[]}
-      busyRunIds={[]}
-      runError={null}
-      onRunAction={() => undefined}
-      notice={notice}
-    />
+    <>
+      <ThreadRail
+        api={api as CarbonideApi}
+        root={root}
+        open={open}
+        preferences={preferences}
+        savePreferences={setPreferences}
+        runs={[]}
+        busyRunIds={[]}
+        runError={null}
+        onRunAction={() => undefined}
+        notice={notice}
+      />
+      {/* These are in the settings of the app. */}
+      <EffortKeyFields preferences={preferences} savePreferences={setPreferences} />
+    </>
   )
 }
 
-export async function setupRail(root: string | null = '/tmp/one', store = memoryStore()) {
+export async function setupRail(
+  root: string | null = '/tmp/one',
+  store = memoryStore(),
+  { options, preferences }: { options?: ChatApi['options']; preferences?: Partial<ChatPreferences> } = {}
+) {
   const user = userEvent.setup()
-  const chat = fakeChat()
+  const chat = fakeChat(options)
   const notice = vi.fn()
+  const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
+  let saved = initial
   const api: RailApi = {
     chat: chat.api,
     threads: store,
     files: { pathOf: (file) => `/files/${file.name}` }
   }
-  const view = render(<Rail api={api} root={root} notice={notice} />)
+  const rail = (shown: string | null) => (
+    <Rail
+      api={api}
+      root={shown}
+      notice={notice}
+      initial={initial}
+      onSave={(next) => {
+        saved = next
+      }}
+    />
+  )
+  const view = render(rail(root))
   // The saved threads are read first.
   await act(async () => undefined)
   return {
@@ -108,7 +142,9 @@ export async function setupRail(root: string | null = '/tmp/one', store = memory
     notice,
     close: () => view.unmount(),
     release: (chatId: string) => act(async () => chat.publish({ chatId, event: { type: 'chat.released' } })),
-    open: (next: string | null) => act(async () => view.rerender(<Rail api={api} root={next} notice={notice} />)),
+    preferences: () => saved,
+    open: (next: string | null) => act(async () => view.rerender(rail(next))),
+    publish: (event: ChatEvent) => act(() => chat.publish(event)),
     emit: (chatId: string, event: Unsent) => act(() => chat.emit(chatId, event)),
     send: async (text: string): Promise<string> => {
       await user.type(screen.getByLabelText('Message'), text)

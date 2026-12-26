@@ -1,5 +1,12 @@
-import type { AdapterEvent, AdapterProvider } from '../../../shared/adapters'
-import type { ChatApi, ChatEvent, ChatMessage, ChatResult, ChatStartedEvent } from '../../../shared/chat'
+import type { AdapterEvent } from '../../../shared/adapters'
+import type {
+  ChatApi,
+  ChatEvent,
+  ChatMessage,
+  ChatResult,
+  ChatStartedEvent,
+  ModelChoice
+} from '../../../shared/chat'
 import {
   EMPTY_DRAFT,
   EMPTY_THREAD_STORE,
@@ -15,6 +22,7 @@ import { applyChatEvent, withItem, type ChatAnswer, type ChatAsk, type ChatState
 import {
   SECTIONS,
   attachmentOf,
+  choiceOf,
   compareThreads,
   draftPrompt,
   isDraft,
@@ -30,6 +38,7 @@ import {
   threadStatus,
   threadTitle,
   titleFrom,
+  withChoice,
   type ThreadSection,
   type ThreadStatus
 } from './model'
@@ -46,9 +55,9 @@ const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far ar
 const LEFT_PROJECT = 'Stopped, because the project was closed.'
 
 /** What only matters while the app runs. */
-type Live = Pick<ChatState, 'asks' | 'answering' | 'split'> & { stopping: boolean }
+type Live = Pick<ChatState, 'asks' | 'answering' | 'split' | 'context'> & { stopping: boolean }
 
-const NOT_LIVE: Live = { asks: [], answering: [], split: true, stopping: false }
+const NOT_LIVE: Live = { asks: [], answering: [], split: true, context: null, stopping: false }
 
 export type ThreadsState = {
   /** False until the saved threads are read. */
@@ -61,8 +70,6 @@ export type ThreadsState = {
   /** The last action that can still be undone. */
   undo: string | null
 }
-
-export type ThreadTarget = { provider: AdapterProvider; model: string | null }
 
 /** Where the user goes after a send: nowhere, to a fresh draft, or to the next thread in the list. */
 export type SendMode = 'stay' | 'background' | 'next'
@@ -84,12 +91,13 @@ export type ThreadManager = ReturnType<typeof createThreadManager>
 const EMPTY_STATE: ThreadsState = { ready: false, threads: [], live: {}, openId: null, sideId: null, undo: null }
 
 export function chatState(state: ThreadsState, thread: Thread): ChatState {
-  const { asks, answering, split, stopping } = state.live[thread.id] ?? NOT_LIVE
+  const { asks, answering, split, context, stopping } = state.live[thread.id] ?? NOT_LIVE
   return {
     items: thread.items,
     asks,
     answering,
     split,
+    context,
     status: thread.running ? (stopping ? 'stopping' : 'running') : 'idle'
   }
 }
@@ -207,12 +215,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!thread) {
       return
     }
-    const { items, status, asks, answering, split } = change(chatState(state, thread))
+    const { items, status, asks, answering, split, context } = change(chatState(state, thread))
     set({
       threads: state.threads.map((entry) =>
         entry.id === id ? { ...entry, items, running: status !== 'idle', ...fields } : entry
       ),
-      live: { ...state.live, [id]: { asks, answering, split, stopping: status === 'stopping' } }
+      live: { ...state.live, [id]: { asks, answering, split, context, stopping: status === 'stopping' } }
     })
   }
 
@@ -238,6 +246,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     )
     const added: ChatMessage[] = [...undelivered, ...linked]
     const first = isDraft(thread)
+    const choice = choiceOf(thread)
     updateChat(
       id,
       (current) => ({
@@ -261,7 +270,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         settledAt: null,
         snoozedUntil: null,
         archivedAt: null,
-        limit: null
+        limit: null,
+        ...(choice ? { sent: { ...thread.sent, [choice.provider]: choice } } : {})
       }
     )
     request(
@@ -269,8 +279,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         chatId: id,
         root,
         prompt,
-        ...(thread.provider ? { provider: thread.provider } : {}),
-        model: thread.model,
+        ...choice,
         ...(thread.runId ? { runId: thread.runId } : {}),
         ...(files.length > 0 ? { attachments: files.map(attachmentOf) } : {}),
         ...(history.length > 0 ? { history } : {}),
@@ -324,7 +333,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     } else if (event.type === 'chat.started') {
       const { provider, runId, branch }: ChatStartedEvent = event
-      update(chatId, (current) => ({ ...current, provider, runId, branch }))
+      // The user can pick another provider for the next message while the turn starts.
+      update(chatId, (current) => ({ ...current, provider: current.provider ?? provider, runId, branch }))
     } else if (thread.running || event.type === 'warning') {
       // A turn that was stopped when the project was left can still send events after the user came back. A warning is
       // always shown, because a host that restarts sends one to the threads whose turn is over.
@@ -381,11 +391,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
     })
   }
 
-  /** Opens an empty draft that keeps the agent of the open thread. */
+  /** Opens an empty draft. It has no model of its own, so the preferences for new threads decide. */
   function openDraft(): void {
-    const { provider = null, model = null } = find(state.openId) ?? {}
     const empty = state.threads.find((thread) => thread.parentId === null && isUnused(state.threads, thread))
-    const draft = empty ? { ...empty, provider, model } : newThread({ now: now(), provider, model })
+    const draft = empty ? withChoice(empty, null) : newThread({ now: now() })
     set({ threads: [draft, ...state.threads.filter((thread) => thread.id !== draft.id)] })
     open(draft.id)
   }
@@ -437,22 +446,26 @@ export function createThreadManager(options: ThreadManagerOptions) {
     undoable(label, () => apply({ pinned, settledAt, snoozedUntil, archivedAt }, true))
   }
 
-  /** Asks the question of the draft in a new side chat. Without a question, the draft waits there for one. */
-  function startSide(fromId: string, fields: Partial<ThreadDraft>): void {
+  /**
+   * Asks the question of the draft in a new side chat. Without a question, the draft waits there for one. Without a
+   * choice, the side chat uses the model of the thread.
+   */
+  function startSide(fromId: string, fields: Partial<ThreadDraft>, choice?: ModelChoice | null): void {
     const from = find(fromId)
     if (!from) {
       return
     }
     const draft = { ...EMPTY_DRAFT, ...fields }
     const asks = draft.text.trim() !== ''
-    const side = newThread({
-      now: now(),
-      parentId: from.parentId ?? from.id,
-      provider: from.provider,
-      model: from.model,
-      context: [...from.context, ...messagesOf(from.items)],
-      draft: asks ? EMPTY_DRAFT : draft
-    })
+    const side = withChoice(
+      newThread({
+        now: now(),
+        parentId: from.parentId ?? from.id,
+        context: [...from.context, ...messagesOf(from.items)],
+        draft: asks ? EMPTY_DRAFT : draft
+      }),
+      choice ?? choiceOf(from)
+    )
     set({ threads: [...state.threads, side] })
     open(side.id)
     if (asks) {
@@ -484,11 +497,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function start(saved: ThreadStore): void {
-    const threads = saved.threads.map((thread) =>
-      thread.running
-        ? { ...thread, running: false, items: [...thread.items, { kind: 'note' as const, text: CUT_OFF }] }
-        : thread
-    )
+    const threads = saved.threads.map((thread) => {
+      if (thread.running) {
+        return { ...thread, running: false, items: [...thread.items, { kind: 'note' as const, text: CUT_OFF }] }
+      }
+      // A draft with nothing in it is a new thread, so the preferences for new threads decide again.
+      return thread.parentId === null && isEmptyDraft(thread) ? withChoice(thread, null) : thread
+    })
     set({ ready: true, threads })
     const openThread = find(saved.openThreadId)
     if (openThread) {
@@ -541,52 +556,44 @@ export function createThreadManager(options: ThreadManagerOptions) {
       open(id)
     },
 
-    /** Sends the draft of a thread. With several targets, each one gets a thread of its own. */
-    send: (id: string, mode: SendMode = 'stay', targets: ThreadTarget[] = []): void => {
+    /** Picks the model for the next message of a thread. */
+    choose: (id: string, choice: ModelChoice) => update(id, (thread) => withChoice(thread, choice)),
+
+    /**
+     * Sends the draft of a thread to the first target, or without one to the model that the thread has. Each other
+     * target gets the draft in a new thread of its own.
+     */
+    send: (id: string, mode: SendMode = 'stay', targets: ModelChoice[] = []): void => {
       const thread = find(id)
       if (!thread) {
         return
       }
       const { draft } = thread
+      const [target, ...others] = targets
       const question = draft.quote === null ? sideCommand(draft.text) : null
       if (question !== null) {
         update(id, (current) => ({ ...current, draft: EMPTY_DRAFT }))
-        startSide(id, { ...draft, text: question })
+        startSide(id, { ...draft, text: question }, target)
         return
       }
-      if (!draft.text.trim()) {
-        return
-      }
-      const [target] = targets
-      // Another vendor cannot go on with a session, so a thread that started keeps its own.
-      const changeable = thread.runId === null || thread.provider === target?.provider
-      const reuse = targets.length === 0 || (targets.length === 1 ? changeable : isDraft(thread))
-      if (reuse && thread.running) {
+      if (!draft.text.trim() || thread.running) {
         return
       }
       const order = threadSections(state).flatMap(({ section, threads }) =>
         section === 'Pinned' || section === 'Active' ? threads : []
       )
-      if (reuse && target) {
-        update(id, (current) => ({ ...current, ...target }))
-      }
-      const others = (reuse ? targets.slice(1) : targets).map((entry) => newThread({ now: now(), ...entry }))
-      set({
-        threads: [
-          ...others,
-          ...state.threads.map((entry) => (entry.id === id ? { ...entry, draft: EMPTY_DRAFT } : entry))
-        ]
-      })
-      const started = [...(reuse ? [id] : []), ...others.map((entry) => entry.id)]
-      for (const entry of started) {
-        post(entry, draftPrompt(draft), draft.files, draft.threads)
+      const added = others.map((choice) => withChoice(newThread({ now: now() }), choice))
+      const sent = { ...withChoice(thread, target ?? choiceOf(thread)), draft: EMPTY_DRAFT }
+      set({ threads: [...added, ...state.threads.map((entry) => (entry.id === id ? sent : entry))] })
+      for (const entry of [sent, ...added]) {
+        post(entry.id, draftPrompt(draft), draft.files, draft.threads)
       }
       if (mode === 'background') {
         openDraft()
       } else if (mode === 'next') {
         openNext(order, id)
-      } else if (started[0]) {
-        open(started[0])
+      } else {
+        open(id)
       }
     },
 
@@ -747,15 +754,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
       if (!thread || thread.items[itemIndex]?.kind !== 'agent') {
         return
       }
-      const fork = newThread({
-        now: now(),
-        title: `${threadTitle(thread)} (fork)`,
-        provider: thread.provider,
-        model: thread.model,
-        branch: thread.branch,
-        context: thread.context,
-        items: thread.items.slice(0, itemIndex + 1)
-      })
+      const fork = withChoice(
+        newThread({
+          now: now(),
+          title: `${threadTitle(thread)} (fork)`,
+          branch: thread.branch,
+          context: thread.context,
+          items: thread.items.slice(0, itemIndex + 1)
+        }),
+        choiceOf(thread)
+      )
       set({ threads: [fork, ...state.threads] })
       open(fork.id)
     },

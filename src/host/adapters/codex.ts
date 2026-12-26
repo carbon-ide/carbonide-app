@@ -75,6 +75,7 @@ export const CODEX_CAPABILITIES: AdapterCapabilities = {
   plans: true,
   subagents: true,
   usageLimits: true,
+  customModels: true,
   mcpServers: true
 }
 
@@ -91,6 +92,7 @@ type CodexModel = {
   isDefault?: boolean
   supportedReasoningEfforts?: Array<{ reasoningEffort: string }>
   defaultReasoningEffort?: string
+  serviceTiers?: Array<{ id: string; name?: string }>
 }
 
 type ThreadOpened = {
@@ -113,6 +115,7 @@ type NotificationParams = {
   plan?: unknown
   goal?: { objective?: string; status?: string }
   rateLimits?: CodexRateLimits
+  tokenUsage?: { last?: { totalTokens?: number }; modelContextWindow?: number | null }
 }
 
 /**
@@ -198,7 +201,10 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
       id: model.model,
       label: model.displayName ?? model.model,
       efforts: (model.supportedReasoningEfforts ?? []).map((effort) => effort.reasoningEffort),
-      ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {})
+      ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}),
+      ...(model.serviceTiers?.length
+        ? { serviceTiers: model.serviceTiers.map((tier) => ({ id: tier.id, label: tier.name ?? tier.id })) }
+        : {})
     }))
 }
 
@@ -280,6 +286,22 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     env: options.env ?? process.env
   }
   const threads = new Map<string, StoredThread>()
+  /** The service tier of each session's last turn. Codex keeps it for a thread until a turn changes it. */
+  const tiers = new Map<string, string>()
+
+  async function usageLimits(): Promise<AdapterUsageWindow[]> {
+    const connection = await connectCodex(launch, SILENT_HANDLERS)
+    try {
+      // Only a ChatGPT plan has limits.
+      if (!(await loggedIn(connection)).chatgpt) {
+        return []
+      }
+      const read = await connection.request<{ rateLimits: CodexRateLimits }>('account/rateLimits/read')
+      return usageWindows(read.rateLimits)
+    } finally {
+      connection.close()
+    }
+  }
 
   async function probe(): Promise<AdapterProbe> {
     const unavailable = (hint: string): AdapterProbe => ({
@@ -450,6 +472,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           explanation: params.explanation ?? null,
           steps: planSteps(params.plan)
         })
+      } else if (method === 'thread/tokenUsage/updated') {
+        const usedTokens = params.tokenUsage?.last?.totalTokens
+        const maxTokens = params.tokenUsage?.modelContextWindow
+        if (typeof usedTokens === 'number' && maxTokens) {
+          emit({ type: 'context-usage', sessionId, usedTokens, maxTokens })
+        }
       } else if (method === 'thread/goal/updated' && params.goal) {
         goalActive = params.goal.status === 'active'
         emit({
@@ -647,6 +675,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         approvalsReviewer: settings.reviewer,
         sandboxPolicy: SANDBOX_POLICIES[settings.sandbox],
         ...(context.effort ? { effort: context.effort } : {}),
+        // Null goes back to the tier of the user's own configuration.
+        ...(context.serviceTier || tiers.has(sessionId) ? { serviceTier: context.serviceTier ?? null } : {}),
         ...(collaboration
           ? {
               collaborationMode: {
@@ -661,6 +691,11 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           : {})
       })
       threads.set(sessionId, { threadId, planned, modelChosen: context.model !== null })
+      if (context.serviceTier) {
+        tiers.set(sessionId, context.serviceTier)
+      } else {
+        tiers.delete(sessionId)
+      }
       starting = false
       if (!ended && !finishedTurns.has(startedTurn.turn.id)) {
         activeTurn = startedTurn.turn.id
@@ -820,6 +855,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     provider: 'codex',
     capabilities: () => CODEX_CAPABILITIES,
     probe,
+    usageLimits,
     start: (context) => run(context, null),
     resume: async (context) => {
       const stored = threads.get(context.sessionId)

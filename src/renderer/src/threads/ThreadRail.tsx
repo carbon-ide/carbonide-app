@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import type { AgentRunSnapshot, CarbonideApi } from '../../../shared/ipc'
 import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences } from '../../../shared/threads'
+import { EMPTY_CHAT, type Chat } from '../chat'
 import { ThreadPane } from '../ChatRail'
+import { useModelChoices, type ModelChoices } from '../modelChoice'
+import { ModelPicker } from '../ModelPicker'
 import { RunReview } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
+import { chatState } from './manager'
+import { choiceOf } from './model'
 import { ThreadList } from './ThreadList'
 import type { OpenThreads } from './useThreads'
 
 const KEY_STEP = 20
+
+const NOTHING_SENT: Chat['sent'] = {}
 
 function ListResizer({ width, onChange }: { width: number; onChange: (width: number, done: boolean) => void }): ReactElement {
   const [drag, setDrag] = useState<{ x: number; width: number } | null>(null)
@@ -51,9 +58,10 @@ function ListResizer({ width, onChange }: { width: number; onChange: (width: num
 /** The rail: the thread list, the open thread, and a side chat next to it. */
 export function ThreadRail({
   api,
+  root,
   open,
   preferences,
-  onPreferences,
+  savePreferences,
   runs,
   busyRunIds,
   runError,
@@ -61,9 +69,11 @@ export function ThreadRail({
   notice
 }: {
   api: CarbonideApi | undefined
+  /** The open project, or null. */
+  root: string | null
   open: OpenThreads | null
   preferences: ChatPreferences
-  onPreferences: (preferences: ChatPreferences) => void
+  savePreferences: ModelChoices['savePreferences']
   runs: AgentRunSnapshot[]
   busyRunIds: string[]
   runError: string | null
@@ -78,7 +88,23 @@ export function ThreadRail({
   const thread = state?.threads.find((entry) => entry.id === state.openId) ?? null
   const side = state?.threads.find((entry) => entry.id === state.sideId) ?? null
 
-  const loadAgents = useCallback(async () => (await api?.chat.agents()) ?? [], [api])
+  const threadId = thread?.id ?? null
+  const choose = useCallback<Chat['choose']>(
+    (choice) => {
+      if (threadId) {
+        manager?.choose(threadId, choice)
+      }
+    },
+    [manager, threadId]
+  )
+  const chat: Chat = {
+    activeId: threadId,
+    state: thread && state ? chatState(state, thread) : EMPTY_CHAT,
+    choice: thread && choiceOf(thread),
+    sent: thread?.sent ?? NOTHING_SENT,
+    choose
+  }
+  const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
   const pathOf = useCallback((file: File) => api?.files.pathOf(file) ?? null, [api])
   const onCopy = (text: string): void => {
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
@@ -94,7 +120,7 @@ export function ThreadRail({
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
   const elsewhere = new Set(state?.threads.flatMap((entry) => (entry !== thread && entry.runId ? [entry.runId] : [])))
-  const pane = { manager, state, loadAgents, pathOf, onCopy }
+  const pane = { manager, state, pathOf, onCopy }
 
   return (
     <aside className="product-shell__chat" aria-label="Chat">
@@ -106,7 +132,7 @@ export function ThreadRail({
             onChange={(next, done) => {
               setWidth(next)
               if (done) {
-                onPreferences({ ...preferences, listWidth: next })
+                savePreferences((saved) => ({ ...saved, listWidth: next }))
               }
             }}
           />
@@ -115,11 +141,13 @@ export function ThreadRail({
       <ThreadPane
         {...pane}
         thread={thread}
+        models={models}
+        picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
         lead={
           manager ? (
             <IconButton
               label={listHidden ? 'Show thread list' : 'Hide thread list'}
-              onClick={() => onPreferences({ ...preferences, listHidden: !listHidden })}
+              onClick={() => savePreferences((saved) => ({ ...saved, listHidden: !listHidden }))}
             >
               <SidebarIcon size={16} />
             </IconButton>

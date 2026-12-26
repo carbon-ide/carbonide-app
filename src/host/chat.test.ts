@@ -1,21 +1,24 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
   FAKE_CAPABILITIES,
   type AdapterEvent,
   type AdapterLoginState,
+  type AdapterProvider,
   type VendorProvider
 } from '../shared/adapters'
 import {
@@ -137,16 +140,9 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     }
     return response.result
   }
-  type SendFields = Partial<Omit<ChatSendRequest, 'prompt' | 'provider'>> & { provider?: 'fake' | null }
+  type SendFields = Omit<Partial<ChatSendRequest>, 'prompt' | 'provider'> & { provider?: AdapterProvider | null }
   const send = (prompt: string, { provider = 'fake', ...fields }: SendFields = {}) =>
-    chat({
-      type: 'chat.send',
-      chatId: CHAT,
-      root,
-      prompt,
-      ...fields,
-      ...(provider === null ? {} : { provider })
-    })
+    chat({ type: 'chat.send', chatId: CHAT, root, ...fields, prompt, ...(provider === null ? {} : { provider }) })
   const events = <Type extends AdapterEvent['type']>(type: Type) =>
     chatEvents.map(({ event }) => event).filter((event): event is Extract<AdapterEvent, { type: Type }> => event.type === type)
   const waitFor = <Type extends AdapterEvent['type']>(type: Type, nth = 0) => until(() => events(type)[nth])
@@ -318,8 +314,9 @@ describe('a chat turn', () => {
   it('changes the model of a session, also back to the default', async () => {
     const agent = scripted((context) => say(context, 'Hi'))
     const { send, waitFor } = await openChat([agent])
-    for (const [index, model] of ['fake-model', undefined, null].entries()) {
-      await expect(send('Go', { model })).resolves.toEqual({ ok: true })
+    // Without a provider, the chat keeps its model. Null asks for the default.
+    for (const [index, fields] of [{ model: 'fake-model' }, { provider: null }, { model: null }].entries()) {
+      await expect(send('Go', fields)).resolves.toEqual({ ok: true })
       await waitFor('session.ended', index)
     }
     expect(agent.turns.map(({ kind, context }) => [kind, context.model])).toEqual([
@@ -409,6 +406,24 @@ describe('a chat turn', () => {
     await send('Second')
     await waitFor('session.ended', 1)
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start'])
+  })
+
+  it('leaves no run behind when the start fails again after a cancelled one', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    let starts = 0
+    agent.start = async (context) => {
+      starts += 1
+      if (starts === 1) {
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      }
+      throw new Error('The agent hangs.')
+    }
+    const { send, waitFor, runs } = await openChat([agent])
+    await send('First')
+    expect(await runs()).toHaveLength(1)
+    await send('Second')
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ error: 'The agent hangs.' })
+    expect(await runs()).toEqual([])
   })
 
   it('goes on in the same run after a Stop before Codex saved the thread', async () => {
@@ -696,15 +711,349 @@ describe('several threads', () => {
   })
 })
 
-describe('choosing the agent', () => {
-  function vendor(provider: VendorProvider, state: AdapterLoginState) {
-    const agent = scripted((context) => say(context, 'Hi'))
-    return Object.assign(agent, {
-      provider,
-      login: async () => ({ provider, state, hint: state === 'ready' ? null : `Sign in to ${provider}.` })
-    })
-  }
+function vendor(
+  provider: VendorProvider,
+  state: AdapterLoginState,
+  work: Parameters<typeof scripted>[0] = (context) => say(context, 'Hi')
+) {
+  return Object.assign(scripted(work), {
+    provider,
+    login: async () => ({ provider, state, hint: state === 'ready' ? null : `Sign in to ${provider}.` })
+  })
+}
 
+describe('switching the model of a thread', () => {
+  /** Answers with the name of the vendor, and reports the context use of its window. */
+  const reporting = (provider: VendorProvider, usedTokens: number, windows: Record<string, number> = {}) =>
+    vendor(provider, 'ready', (context) => {
+      const { sessionId, model } = context
+      context.emit({ type: 'tool', sessionId, name: 'Read', target: 'tool-only.ts' })
+      say(context, `${provider} `)
+      say(context, 'answers')
+      const maxTokens = windows[model ?? '']
+      if (maxTokens) {
+        context.emit({ type: 'context-usage', sessionId, usedTokens, maxTokens })
+      }
+    })
+
+  it.each(['claude', 'codex', 'cursor'] as const)('starts on %s and goes on in the same session with another model', async (provider) => {
+    const models = [
+      { id: 'small', label: 'Small', efforts: ['high'], serviceTiers: [{ id: 'fast', label: 'Fast' }] },
+      { id: 'large', label: 'Large' }
+    ]
+    const agent = Object.assign(reporting(provider, 1000, { small: 200_000 }), {
+      capabilities: () => ({ ...FAKE_CAPABILITIES, models })
+    })
+    const { send, waitFor, events } = await openChat([agent])
+    await send('First', { provider, model: 'small', effort: 'high', serviceTier: 'fast' })
+    await waitFor('session.ended')
+    await send('Second', { provider, model: 'large' })
+    await waitFor('session.ended', 1)
+    const [first, second] = agent.turns
+    expect(first).toMatchObject({ kind: 'start', context: { model: 'small', effort: 'high', serviceTier: 'fast' } })
+    expect(second).toMatchObject({ kind: 'resume', context: { model: 'large', prompt: 'Second' } })
+    expect(second?.context.sessionId).toBe(first?.context.sessionId)
+    expect(second?.context.effort).toBeUndefined()
+    expect(second?.context.serviceTier).toBeUndefined()
+    expect(events('warning')).toEqual([])
+  })
+
+  it.each(['claude', 'codex', 'cursor'] as const)('leaves the chosen model of %s when none is sent any more', async (provider) => {
+    const agent = reporting(provider, 1000)
+    const { send, waitFor, events, runs } = await openChat([agent])
+    await send('First', { provider, model: 'large' })
+    await waitFor('session.ended')
+    await send('Second', { provider })
+    await waitFor('session.ended', 1)
+    await send('Third', { provider })
+    await waitFor('session.ended', 2)
+    // Cursor gets a model with every turn, so its session never keeps the earlier one.
+    const resumes = provider === 'cursor'
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', resumes ? 'resume' : 'start', 'resume'])
+    const context = agent.turns[1]?.context
+    expect(context?.model).toBeNull()
+    expect(context?.cwd).toBe(agent.turns[0]?.context.cwd)
+    expect(context?.prompt).toMatch(resumes ? /^Second$/ : /First[\s\S]*answers[\s\S]*Second$/)
+    expect(events('warning').map(({ message }) => message)).toEqual(
+      resumes ? [] : [expect.stringContaining('could keep the model')]
+    )
+    expect(await runs()).toHaveLength(1)
+  })
+
+  it('hands the visible messages to another provider, which goes on in the same folder', async () => {
+    const claude = reporting('claude', 1000)
+    const codex = reporting('codex', 1000)
+    const { send, waitFor, events, runs } = await openChat([claude, codex])
+    await send('Build the page', { provider: 'claude' })
+    await waitFor('session.ended')
+    await send('Now add a test', { provider: 'codex', model: 'gpt' })
+    await waitFor('session.ended', 1)
+
+    const context = codex.turns[0]?.context
+    expect(codex.turns[0]?.kind).toBe('start')
+    expect(context).toMatchObject({ model: 'gpt', cwd: claude.turns[0]?.context.cwd })
+    expect(context?.sessionId).not.toBe(claude.turns[0]?.context.sessionId)
+    expect(context?.prompt).toMatch(/Build the page[\s\S]*claude answers[\s\S]*<\/thread_history>\n\nNow add a test$/)
+    expect(context?.prompt).not.toContain('tool-only.ts')
+    expect(await runs()).toHaveLength(1)
+    expect(events('warning')).toEqual([expect.objectContaining({ message: expect.stringContaining('Codex goes on') })])
+
+    // The next turn is an ordinary one, and a switch back hands off again.
+    await send('More', { provider: 'codex', model: 'gpt' })
+    await waitFor('session.ended', 2)
+    expect(codex.turns[1]).toMatchObject({ kind: 'resume', context: { prompt: 'More' } })
+    await send('Back', { provider: 'claude' })
+    await waitFor('session.ended', 3)
+    expect(claude.turns[1]?.kind).toBe('start')
+    expect(claude.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Back$/)
+  })
+
+  it('hands over the messages from before a restart, and the added context', async () => {
+    const codex = reporting('codex', 1000)
+    const { send, waitFor } = await openChat([reporting('claude', 1000), codex])
+    const history = [
+      { from: 'user' as const, text: 'Build the page' },
+      { from: 'agent' as const, text: 'Built before the restart' }
+    ]
+    await send('Go on', { provider: 'claude', history, added: [{ from: 'context', text: 'A side result' }] })
+    await waitFor('session.ended')
+    await send('Add a test', { provider: 'codex', history })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt ?? ''
+    expect(prompt).toMatch(/Build the page[\s\S]*before the restart[\s\S]*Go on[\s\S]*A side result[\s\S]*claude answers/)
+    expect(prompt.match(/Build the page/g)).toHaveLength(1)
+  })
+
+  it('hands over the questions and answers, but no secret answer', async () => {
+    let finish: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      const { sessionId } = context
+      say(context, 'Looking.')
+      context.emit({ type: 'question', sessionId, requestId: 'q1', prompt: 'CSS modules or Tailwind?' })
+      context.emit({ type: 'question', sessionId, requestId: 'q2', prompt: 'Which API key?', secret: true })
+      context.emit({ type: 'question', sessionId, requestId: 'q3', prompt: 'Never answered?' })
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      say(context, 'Done.')
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor } = await openChat([claude, codex])
+    await send('Style the page', { provider: 'claude' })
+    const answer = (requestId: string, text: string) =>
+      chat({ type: 'chat.answer', chatId: CHAT, requestId, answer: text })
+    await expect(answer('q1', 'CSS modules')).resolves.toEqual({ ok: true })
+    await expect(answer('q1', 'Tailwind')).resolves.toMatchObject({ ok: false })
+    await expect(answer('q2', 'sk-hidden')).resolves.toEqual({ ok: true })
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt ?? ''
+    expect(prompt).toMatch(
+      /Looking\.\n<\/message>[\s\S]*CSS modules or Tailwind\?[\s\S]*from="user">\nCSS modules\n[\s\S]*Which API key\?[\s\S]*secret[\s\S]*>\nDone\./
+    )
+    expect(prompt).not.toContain('sk-hidden')
+    expect(prompt).not.toContain('\nTailwind\n')
+    expect(prompt).not.toContain('Never answered?')
+  })
+
+  it('hands over what the agent says to an answer after that answer, and no refused answer', async () => {
+    let finish: (() => void) | undefined
+    let confirm: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      say(context, 'Before ')
+      context.emit({ type: 'question', sessionId: context.sessionId, requestId: 'q1', prompt: 'Which port?' })
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    })
+    const { start } = claude
+    claude.start = async (context) => {
+      const handle = await start(context)
+      await new Promise<void>((resolve) => {
+        confirm = resolve
+      })
+      return { ...handle, answerQuestion: () => say(context, 'Port is not valid.') }
+    }
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor } = await openChat([claude, codex])
+    const sending = send('Start it', { provider: 'claude' })
+    await waitFor('question')
+    const answer = (text: string) => chat({ type: 'chat.answer', chatId: CHAT, requestId: 'q1', answer: text })
+    await expect(answer('too early')).resolves.toMatchObject({ ok: false })
+    confirm?.()
+    await sending
+    await expect(answer('abc')).resolves.toEqual({ ok: true })
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt ?? ''
+    expect(prompt).toMatch(/Before[\s\S]*Which port\?[\s\S]*from="user">\nabc\n[\s\S]*Port is not valid\./)
+    expect(prompt.match(/Which port\?/g)).toHaveLength(1)
+    expect(prompt).not.toContain('too early')
+  })
+
+  it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
+    const claude = reporting('claude', 1000)
+    let turn = 0
+    const codex = vendor('codex', 'ready', (context) => {
+      turn += 1
+      return turn === 1 ? forever() : say(context, 'Hi')
+    })
+    const { chat, send, waitFor, events, runs } = await openChat([claude, codex])
+    await send('Build the page', { provider: 'claude' })
+    await waitFor('session.ended')
+    await expect(send('Add a test', { provider: 'codex' })).resolves.toEqual({ ok: true })
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await waitFor('session.ended', 1)
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 2)
+    expect(codex.turns.map(({ kind }) => kind)).toEqual(['start', 'start'])
+    expect(codex.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*claude answers[\s\S]*Add a test[\s\S]*Go on$/)
+    expect(events('warning').at(-1)?.message).toContain('ended before the agent answered')
+    expect(await runs()).toHaveLength(1)
+
+    await send('More', { provider: 'codex' })
+    await waitFor('session.ended', 3)
+    expect(codex.turns[2]).toMatchObject({ kind: 'resume', context: { prompt: 'More' } })
+  })
+
+  it('starts a fresh session with bounded history when the conversation does not fit the model', async () => {
+    const agent = reporting('codex', 150_000, { large: 400_000 })
+    const { host, send, waitFor, events } = await openChat([agent])
+    await send('First request', { provider: 'codex', model: 'large' })
+    await waitFor('session.ended')
+    for (let index = 1; index <= 4; index += 1) {
+      await send(`Request ${index} ${'x'.repeat(30_000)}`, { provider: 'codex', model: 'large' })
+      await waitFor('session.ended', index)
+    }
+    const prompt = `Go on ${'y'.repeat(60_000)}`
+    await send(prompt, { provider: 'codex', model: 'small' })
+    await waitFor('session.ended', 5)
+
+    const last = agent.turns.at(-1)
+    expect(last?.kind).toBe('start')
+    expect(last?.context.prompt.endsWith(prompt)).toBe(true)
+    expect(last?.context.prompt).toContain('First request')
+    expect(last?.context.prompt).toContain('Request 4')
+    expect(last?.context.prompt).not.toContain('Request 1 ')
+    expect(last?.context.prompt.length).toBeLessThan(prompt.length + 60_000)
+    expect(events('warning')).toEqual([expect.objectContaining({ message: expect.stringContaining('may not fit') })])
+
+    // The session can read what was left out, until the host stops.
+    const path = /Read (\S+) if you need it/.exec(last?.context.prompt ?? '')?.[1] ?? ''
+    expect(readFileSync(path, 'utf8')).toContain(`Request 1 ${'x'.repeat(30_000)}`)
+    expect(path.startsWith(last?.context.cwd ?? '')).toBe(false)
+    await host.stop()
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'opens another project when the saved history cannot be removed',
+    async () => {
+      const claude = reporting('claude', 1000)
+      const codex = reporting('codex', 1000)
+      const { request, send, waitFor, chatEvents } = await openChat([claude, codex])
+      await send(`Build ${'x'.repeat(30_000)}`, { provider: 'claude' })
+      await waitFor('session.ended')
+      await send('Go on', { provider: 'codex' })
+      await waitFor('session.ended', 1)
+      const path = /Read (\S+) if you need it/.exec(codex.turns[0]?.context.prompt ?? '')?.[1] ?? ''
+      expect(existsSync(path)).toBe(true)
+      chmodSync(dirname(path), 0o500)
+      try {
+        const opened = request({ type: 'project.open', path: initGitProject('other') })
+        await expect(opened).resolves.toMatchObject({ type: 'project.opened' })
+        expect(existsSync(path)).toBe(true)
+        expect(chatEvents.at(-1)?.event.type).toBe('chat.released')
+      } finally {
+        chmodSync(dirname(path), 0o700)
+        rmSync(dirname(path), { recursive: true })
+      }
+    }
+  )
+
+  it('goes on in the same session when the adapter knows that the new model has room', async () => {
+    const agent = Object.assign(reporting('claude', 250_000, { opus: 1_000_000 }), {
+      contextWindow: (model: string | null) => (model === 'sonnet' ? 1_000_000 : 200_000)
+    })
+    const { send, waitFor, events } = await openChat([agent])
+    await send('First', { provider: 'claude', model: 'opus' })
+    await waitFor('session.ended')
+    await send('Second', { provider: 'claude', model: 'sonnet' })
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]).toMatchObject({ kind: 'resume', context: { model: 'sonnet', prompt: 'Second' } })
+    expect(events('warning')).toEqual([])
+
+    await send('Third', { provider: 'claude', model: 'old' })
+    await waitFor('session.ended', 2)
+    expect(agent.turns[2]?.kind).toBe('start')
+    expect(events('warning')).toEqual([expect.objectContaining({ message: expect.stringContaining('may not fit') })])
+  })
+
+  it('keeps the earlier session when the other provider is signed out or does not start', async () => {
+    const claude = reporting('claude', 1000)
+    const codex = vendor('codex', 'missing')
+    const cursor = vendor('cursor', 'ready')
+    const { start } = cursor
+    cursor.start = async () => {
+      cursor.start = start
+      throw new Error('Cursor crashed.')
+    }
+    const { send, waitFor, events, runs } = await openChat([claude, codex, cursor])
+    await send('First', { provider: 'claude' })
+    await waitFor('session.ended')
+    await expect(send('Switch', { provider: 'codex' })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Sign in to codex.')
+    })
+    expect(codex.turns).toEqual([])
+    await send('Try cursor', { provider: 'cursor' })
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ error: 'Cursor crashed.' })
+    expect(await runs()).toHaveLength(1)
+
+    await send('Second', { provider: 'claude' })
+    await waitFor('session.ended', 2)
+    expect(claude.turns[1]).toMatchObject({ kind: 'resume', context: { prompt: 'Second' } })
+    await send('Third', { provider: 'cursor' })
+    await waitFor('session.ended', 3)
+    expect(cursor.turns[0]?.context.prompt).toContain('First')
+    // That message never reached an agent.
+    expect(cursor.turns[0]?.context.prompt).not.toContain('Try cursor')
+    expect(events('session.ended')).toHaveLength(4)
+  })
+})
+
+describe('the model options', () => {
+  it('lists every vendor with its login, and the limits without a turn', async () => {
+    const windows = [{ label: '5 hours', usedPercent: 10, windowMinutes: 300, resetsAt: null }]
+    const claude = Object.assign(vendor('claude', 'ready'), { usageLimits: vi.fn(async () => windows) })
+    const cursor = Object.assign(vendor('cursor', 'ready'), {
+      usageLimits: async () => {
+        throw new Error('Offline')
+      }
+    })
+    const { request } = await openChat([claude, vendor('codex', 'missing'), cursor])
+    const listed = await request({ type: 'chat.options' })
+    expect(listed.type === 'chat.options' && listed.adapters.map(({ provider, login }) => [provider, login?.state])).toEqual([
+      ['claude', 'ready'],
+      ['codex', 'missing'],
+      ['cursor', 'ready']
+    ])
+    await expect(request({ type: 'chat.limits', provider: 'claude', model: 'opus' })).resolves.toMatchObject({ windows })
+    expect(claude.usageLimits).toHaveBeenCalledWith('opus')
+    await expect(request({ type: 'chat.limits', provider: 'codex' })).resolves.toMatchObject({ windows: [] })
+    await expect(request({ type: 'chat.limits', provider: 'cursor' })).resolves.toMatchObject({ windows: [] })
+    expect(claude.turns).toEqual([])
+  })
+})
+
+describe('choosing the agent', () => {
   it('takes the first vendor with a working login', async () => {
     const agents = [vendor('claude', 'missing'), vendor('codex', 'ready'), vendor('cursor', 'ready')]
     const { send, waitFor } = await openChat(agents)

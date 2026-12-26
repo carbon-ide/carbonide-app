@@ -6,9 +6,10 @@ import {
   isChatId,
   isChatSendRequest,
   isLayoutPositions,
+  isModelChoice,
   isThemeName,
+  parseChatPreferences,
   type CarbonideSettings,
-  type ChatAgent,
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
@@ -16,7 +17,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
-import { isThreadStore, parseChatPreferences, type ThreadTitleResult, type ThreadsLoad } from '../shared/threads'
+import { isThreadStore, type ThreadTitleResult, type ThreadsLoad } from '../shared/threads'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -164,8 +165,10 @@ export function registerIpc(context: IpcContext): void {
     if (patch && typeof patch === 'object' && isThemeName((patch as SettingsPatch).theme)) {
       nextPatch.theme = (patch as SettingsPatch).theme
     }
-    if (patch && typeof patch === 'object' && (patch as SettingsPatch).chat) {
-      nextPatch.chat = parseChatPreferences((patch as SettingsPatch).chat)
+    const chat = (patch as SettingsPatch | null)?.chat
+    // Something damaged must not reset what is saved.
+    if (chat && typeof chat === 'object') {
+      nextPatch.chat = parseChatPreferences(chat)
     }
     return updateSettings(context.userDataDir, nextPatch)
   })
@@ -239,6 +242,13 @@ export function registerIpc(context: IpcContext): void {
     }
   }
 
+  // A host that fails here rejects, so the window can tell that apart from a vendor without models.
+  ipcMain.handle(IPC_CHANNELS.chatOptions, () => context.host.chatOptions())
+
+  ipcMain.handle(IPC_CHANNELS.chatLimits, async (_event, request: unknown) =>
+    isModelChoice(request) ? context.host.chatLimits(request) : []
+  )
+
   ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
     isChatSendRequest(request)
       ? chatRequest(() => context.host.sendChat(request))
@@ -256,14 +266,6 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
-
-  ipcMain.handle(IPC_CHANNELS.chatAgents, async (): Promise<ChatAgent[]> => {
-    try {
-      return await context.host.listChatAgents()
-    } catch {
-      return []
-    }
-  })
 
   /** The files that were read and may be written. The window can name no other one. */
   const threadKeys = new Set<string>()

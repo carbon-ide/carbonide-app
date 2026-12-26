@@ -1,5 +1,6 @@
 import type { AdapterEvent } from '../../shared/adapters'
-import type { ThreadItem } from '../../shared/threads'
+import type { ModelChoice } from '../../shared/chat'
+import type { Thread, ThreadItem } from '../../shared/threads'
 
 export type ChatAsk = Extract<AdapterEvent, { type: 'permission' | 'question' }>
 
@@ -14,6 +15,29 @@ export type ChatState = {
   status: 'idle' | 'running' | 'stopping'
   /** The agent did something between two texts, so the next text is a new message. */
   split: boolean
+  /** How full the context window was when the vendor last reported it. */
+  context: Extract<AdapterEvent, { type: 'context-usage' }> | null
+}
+
+export const EMPTY_CHAT: ChatState = {
+  items: [],
+  asks: [],
+  answering: [],
+  status: 'idle',
+  split: true,
+  context: null
+}
+
+/** What the model picker needs to know about the open thread. */
+export type Chat = {
+  /** Null while no thread is open. */
+  activeId: string | null
+  state: ChatState
+  /** The model that the user or the host picked for this thread. */
+  choice: ModelChoice | null
+  /** The choice that was last sent to each provider. */
+  sent: NonNullable<Thread['sent']>
+  choose: (choice: ModelChoice) => void
 }
 
 export function withItem(state: ChatState, kind: ThreadItem['kind'], text: string): ChatState {
@@ -44,6 +68,13 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState
   }
   if (event.type === 'tool') {
     return { ...state, split: true }
+  }
+  if (event.type === 'context-usage') {
+    return { ...state, context: event }
+  }
+  if (event.type === 'session.started') {
+    // A new session starts with an empty window.
+    return state.context && state.context.sessionId !== event.sessionId ? { ...state, context: null } : state
   }
   if (event.type === 'session.ended') {
     const ended: ChatState = { ...state, asks: [], status: 'idle', split: true }
