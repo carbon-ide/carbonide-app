@@ -71,7 +71,14 @@ type Owned = {
   error: string
 }
 
-type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & { agents: Agents }
+type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & {
+  agents: Agents
+  /** Why nothing may be added or removed. */
+  refusal: string | null
+}
+
+const NEWER_PROJECT =
+  'This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.'
 
 /**
  * Tells when git records `AGENTS.md` as a link but has no links on disk here. The functions below need the answer.
@@ -84,7 +91,7 @@ export function agentsLinkInGit(folder: string): Promise<GitLinkAnswer> {
 export async function checkSkills(root: string, linkInGit: GitLinkAnswer): Promise<SkillsState> {
   // Read before git runs, because the link can be changed in the meantime.
   const folder = canonicalRoot(root)
-  const { agents, notices, ...state } = inspect(root, linkInGit)
+  const { agents, refusal, notices, ...state } = inspect(root, linkInGit)
   const paths = [...new Set([...state.removals, ...state.changes].map(({ path }) => path))]
   const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
   if (ignored.length > 0) {
@@ -100,8 +107,11 @@ function isApproved(changes: readonly SkillApproval[], approved: readonly SkillA
 
 /** Writes what is missing or older, but only if that is exactly what the user approved. */
 export function addSkills(root: string, approved: readonly SkillApproval[], linkInGit: GitLinkAnswer): SkillsResult {
-  const { agents, changes } = inspect(root, linkInGit)
+  const { agents, changes, refusal } = inspect(root, linkInGit)
   const changed: string[] = []
+  if (refusal) {
+    return { ok: false, changed, error: refusal }
+  }
   if (!isApproved(changes, approved)) {
     return { ok: false, changed, error: 'The files changed in the meantime, so nothing was added. Look at them again.' }
   }
@@ -123,8 +133,11 @@ export function addSkills(root: string, approved: readonly SkillApproval[], link
 
 /** Takes out the block and the files that belong to Carbonide, if the user approved exactly that. The briefs stay. */
 export function removeSkills(root: string, approved: readonly SkillApproval[], linkInGit: GitLinkAnswer): SkillsResult {
-  const { agents, removals } = inspect(root, linkInGit)
+  const { agents, removals, refusal } = inspect(root, linkInGit)
   const changed: string[] = []
+  if (refusal) {
+    return { ok: false, changed, error: refusal }
+  }
   if (!isApproved(removals, approved)) {
     return { ok: false, changed, error: 'The files changed in the meantime, so nothing was removed. Look at them again.' }
   }
@@ -159,13 +172,22 @@ function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
   const notices = owned
     .filter(({ found }) => found === 'refused')
     .map(({ file, error }) => `Carbonide leaves ${file.path} alone: ${error}.`)
-  const result: Inspection = { agents, agentsLocked, removals, notices, paste: null, changes: [], offer: 'none' }
+  const result: Inspection = {
+    agents,
+    agentsLocked,
+    refusal: null,
+    removals,
+    notices,
+    paste: null,
+    changes: [],
+    offer: 'none'
+  }
 
   const versions = owned.flatMap(({ version }) => version ?? [])
   const newest = Math.max(0, ...versions, block.status === 'found' ? block.version : 0)
   if (newest > SKILLS_VERSION) {
-    notices.push('This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.')
-    return result
+    notices.push(NEWER_PROJECT)
+    return { ...result, refusal: NEWER_PROJECT, removals: [] }
   }
 
   const changes = ownedChanges(owned)

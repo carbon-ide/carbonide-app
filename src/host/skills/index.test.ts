@@ -639,14 +639,29 @@ describe('versions', () => {
     expect(state.changes.map(({ path }) => path)).toEqual(ALL.filter((path) => path !== SCRIPT))
   })
 
-  it('never replaces newer files, or adds older ones next to them', async () => {
+  it('never replaces or removes newer files, or adds older ones next to them', async () => {
     const root = project()
     putVersion(root, SKILLS_VERSION + 1)
     rmSync(join(root, RULE_FILE))
     const before = tree(root)
     const state = await checkSkills(root)
-    expect(state).toMatchObject({ offer: 'none', changes: [], notices: [expect.stringContaining('newer Carbonide')] })
-    expect(await add(root)).toEqual({ ok: true, changed: [] })
+    const error = expect.stringContaining('newer Carbonide')
+    expect(state).toMatchObject({ offer: 'none', changes: [], removals: [], notices: [error] })
+    expect(await add(root)).toEqual({ ok: false, changed: [], error })
+    expect(await remove(root)).toEqual({ ok: false, changed: [], error })
+    // Nor with a list from before the project was updated.
+    const approved = [{ path: UPDATE, action: 'delete' as const, hash: hashOf(root, UPDATE) }]
+    expect(skills.removeSkills(root, approved, null)).toEqual({ ok: false, changed: [], error })
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('leaves everything alone when only the block in AGENTS.md is newer', async () => {
+    const root = project()
+    await add(root)
+    put(root, AGENTS, `${withVersion(POINTER_BLOCK, SKILLS_VERSION + 1)}\n`)
+    const before = tree(root)
+    expect((await checkSkills(root)).removals).toEqual([])
+    expect(await remove(root)).toMatchObject({ ok: false, error: expect.stringContaining('newer Carbonide') })
     expect(tree(root)).toEqual(before)
   })
 
