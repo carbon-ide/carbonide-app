@@ -633,9 +633,10 @@ describe('ProductWindow', () => {
       ['the host exits', 'It is not known which files were changed: Host process exited'],
       ['another project is opened', null],
       ['another project is opened, with the old answer before its map', null],
-      ['another project is opened, with the old answer before it renders', null]
+      ['another project is opened, with the old answer before it renders', null],
+      ['another project is opened from the palette, with the old answer before it renders', null]
     ])('offers neither command until %s', async (end, error) => {
-      stubApi()
+      stubApi({ recents: vi.fn().mockResolvedValue(['/tmp/other']) })
       const check = vi.fn().mockImplementation(async (root: string) => ({
         root,
         folder: root,
@@ -677,18 +678,23 @@ describe('ProductWindow', () => {
           expect(screen.queryByText(late)).not.toBeInTheDocument()
           expect(screen.getByText('Ready')).toBeInTheDocument()
         }
-        await user.keyboard('{Escape}')
         const other = { root: '/tmp/other' }
         let answerOpen = (): void => undefined
-        window.carbonide.project.open = vi.fn().mockReturnValue(
-          new Promise((resolve) => (answerOpen = () => resolve({ ok: true, ...other })))
-        )
+        const opened = new Promise((resolve) => (answerOpen = () => resolve({ ok: true, ...other })))
+        window.carbonide.project.open = vi.fn().mockReturnValue(opened)
+        window.carbonide.project.openPath = vi.fn().mockReturnValue(opened)
         window.carbonide.project.get = vi.fn().mockResolvedValue(other)
         let showMap = (): void => undefined
         window.carbonide.graph.get = vi.fn().mockReturnValue(
           new Promise((resolve) => (showMap = () => resolve({ ...SAMPLE_GRAPH, ...other })))
         )
-        await user.click(screen.getByRole('button', { name: 'Open folder' }))
+        if (end.includes('from the palette')) {
+          await user.click(screen.getByText('/tmp/other'))
+          expect(window.carbonide.project.openPath).toHaveBeenCalledExactlyOnceWith('/tmp/other')
+        } else {
+          await user.keyboard('{Escape}')
+          await user.click(screen.getByRole('button', { name: 'Open folder' }))
+        }
         if (end.endsWith('before it renders')) {
           // The host sends both answers together, and React renders only after them.
           await answerLate(() => answerOpen())
