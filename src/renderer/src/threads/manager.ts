@@ -575,11 +575,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
           const kept = known.filter((entry) => !resent.includes(entry))
           const items = [...kept, ...leftOut]
           const changed = kept.length < known.length || leftOut.length > 0
+          // The whole of a thread can lack the same part again. The user still waits for that part, so it goes with the
+          // next message that does not refer to the thread.
+          const send = current.leftOut?.send === true && known.some(isCovered) && leftOut.some(isCovered)
           // The turn can end before the agent does anything, also before this answer.
           const accepted = {
             ...current,
             undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
-            ...(changed ? { leftOut: items.length > 0 ? { items, send: false } : undefined } : {}),
+            ...(changed ? { leftOut: items.length > 0 ? { items, send } : undefined } : {}),
             ...(resent.length > 0 && turns.get(id) === turn
               ? { sentRest: { items: resent, send: thread.leftOut?.send === true } }
               : {})

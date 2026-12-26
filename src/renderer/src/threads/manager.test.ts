@@ -704,6 +704,25 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toEqual({ items: [part], send })
     })
 
+    it('still goes with a later message when the whole of its thread did not fit either', async () => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const part = { ...lost, threadId: other }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, true)
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      await sendText(rail, id, 'Look again')
+      expect(rail.get(id).leftOut).toEqual({ items: [part], send: true })
+      rail.emit(id, { type: 'text', text: 'Looking.' })
+      rail.emit(id, { type: 'session.ended', reason: 'completed' })
+
+      await sendText(rail, id, 'And now')
+      expect(rail.api.send.mock.lastCall?.[0].added).toEqual(part.messages)
+      expect(rail.get(id).leftOut).toBeUndefined()
+    })
+
     it('does not go along with the whole of its thread', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')
