@@ -328,6 +328,26 @@ describe('a chat turn', () => {
     expect(agent.turns[1]?.kind).toBe('start')
     expect(readFileSync(join(agent.turns[1]?.context.cwd ?? '', PAGE), 'utf8')).toContain('two')
   })
+
+  it.skipIf(!canCreateSymlink())('is forgotten when a failed open goes back to a path that leads elsewhere', async () => {
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(initGitProject('one'), link)
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { request, send, waitFor, chatEvents } = await openChat([agent], {}, link)
+    const released = () => chatEvents.filter(({ event }) => event.type === 'chat.released')
+    await send('First')
+    await waitFor('session.ended')
+    // The deadline has passed, so the host gives this open up after it left the project.
+    const openTooLate = () => request({ type: 'project.open', path: initGitProject('other'), deadline: 1 })
+    await expect(openTooLate()).resolves.toMatchObject({ type: 'project.rejected' })
+    expect(released()).toEqual([])
+
+    unlinkSync(link)
+    symlinkSync(initGitProject('two'), link)
+    await expect(openTooLate()).resolves.toMatchObject({ type: 'project.rejected' })
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: link })
+    expect(released()).toEqual([{ chatId: CHAT, event: { type: 'chat.released' } }])
+  })
 })
 
 describe('choosing the agent', () => {

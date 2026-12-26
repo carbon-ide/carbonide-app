@@ -802,11 +802,18 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           await endProjectSessions(previousCanonical, Math.max(0, Math.min(sessionEndTimeoutMs, left - 500)))
         }
       }
+      const returnToPrevious = async (): Promise<void> => {
+        await restoreWatch(previousRoot)
+        await releasePrevious()
+        if (canonicalCurrentRoot) {
+          // The path of the previous project can be a link that leads to another folder by now.
+          chat.releaseOthers(canonicalCurrentRoot)
+        }
+      }
       await closeWatcher()
       if (nextWatcher.failed()) {
         await nextWatcher.close()
-        await restoreWatch(previousRoot)
-        await releasePrevious()
+        await returnToPrevious()
         sessions.stopSessionsStartedIn(openMarker, attemptedCanonical, canonicalCurrentRoot)
         send({
           id: request.id,
@@ -842,8 +849,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         if (watcher === nextWatcher) {
           await closeWatcher()
         }
-        await restoreWatch(previousRoot)
-        await releasePrevious()
+        await returnToPrevious()
         stopAttemptedRuns()
         send({ id: request.id, type: 'project.rejected', error: problem })
         return
