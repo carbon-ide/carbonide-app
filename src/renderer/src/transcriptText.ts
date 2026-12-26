@@ -12,17 +12,21 @@ const LINK =
 const FILE_NAME =
   /\.(?:[cm]?[jt]sx?|json|mdx?|css|scss|html?|ya?ml|toml|txt|csv|zip|pdf|py|rb|go|rs|java|sh|sql|png|jpe?g|gif|webp|svg|avif|mp4|webm|mov)$/i
 
-/** The file that a link or a name in the text leads to, or null when it leads anywhere else. Only a link has escapes. */
+/**
+ * The file that a link or a name in the text leads to, or null when it leads anywhere else. Only a link and a file URL
+ * have escapes.
+ */
 function linkedPath(target: string, isLink: boolean): string | null {
   let path = target.trim().replace(/^<|>$/g, '').replace(/\s+"[^"]*"$/, '')
-  if (/^file:\/\//i.test(path)) {
+  const isFileUrl = /^file:\/\//i.test(path)
+  if (isFileUrl) {
     // A file URL has a slash before the drive letter, but a Windows path does not.
     path = path.slice('file://'.length).replace(/^\/([a-z])(?::|%3a)(?=[\\/])/i, '$1:')
   } else if (path.startsWith('#') || path.startsWith('//') || (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path) && !/^[^:]+:\d+/.test(path))) {
     return null
   }
   path = path.replace(/#.*$/, '').replace(/(?::\d+)+$/, '')
-  if (!isLink) {
+  if (!isLink && !isFileUrl) {
     return path || null
   }
   try {
