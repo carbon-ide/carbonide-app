@@ -737,6 +737,33 @@ describe('a failed write', () => {
     expect(existsSync(root)).toBe(false)
   })
 
+  it.each(['Add', 'Remove'])('does not bring back a project that is gone just before %s writes AGENTS.md', async (name) => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    const adds = name === 'Add'
+    if (!adds) {
+      await add(root)
+    }
+    const { changes, removals } = await checkSkills(root)
+    // The override is the last file that is looked at before the first change.
+    let started = false
+    let gone = false
+    disk.resolve = (path) => {
+      started ||= path === join(root, 'AGENTS.override.md')
+      if (started && !gone && path === join(root, AGENTS)) {
+        gone = true
+        rmSync(root, { recursive: true, force: true })
+      }
+      return path
+    }
+    const result = adds ? skills.addSkills(root, changes, null) : skills.removeSkills(root, removals, null)
+    disk.resolve = null
+    const changed = adds ? ALL.slice(0, -1) : []
+    const done = adds ? `These were added: ${changed.join(', ')}.` : 'Nothing was removed.'
+    const error = `${AGENTS} could not be ${adds ? 'written' : 'removed'}: ENOENT: no such file or directory. ${done}`
+    expect(result).toEqual({ ok: false, changed, error })
+    expect(existsSync(root)).toBe(false)
+  })
+
   // Root may write to every file.
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('leaves a write-protected AGENTS.md as it is', async () => {
     const root = project({ [AGENTS]: '# Mine\n' })

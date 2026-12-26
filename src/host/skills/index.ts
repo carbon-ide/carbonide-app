@@ -381,7 +381,10 @@ function blockEnd(text: string | null): number {
 
 // Files
 
-/** The full path of a file that is written or removed. Throws when it leads out of the project, also through a link. */
+/**
+ * The full path of a file that is written or removed. Throws when it leads out of the project, also through a link, and
+ * when the project is gone.
+ */
 function insidePath(root: string, path: string): string {
   const top = resolve(root)
   const full = join(top, path)
@@ -390,7 +393,10 @@ function insidePath(root: string, path: string): string {
   while (existing !== top && !isThere(existing)) {
     existing = dirname(existing)
   }
-  if (existing !== top && !containedPath(top, existing)) {
+  if (existing === top) {
+    // Throws when it is not there.
+    statSync(top)
+  } else if (!containedPath(top, existing)) {
     throw new Error('it leads out of the project')
   }
   return full
@@ -424,7 +430,11 @@ function replaceFile(root: string, path: string, content: string | Buffer): void
   }
 }
 
+/** Never makes the project root, also when it is gone since the path was checked. */
 function makeFolders(root: string, folder: string, made: string[]): void {
+  if (folder === '.') {
+    return
+  }
   let full = root
   for (const name of folder.split('/')) {
     full = join(full, name)
