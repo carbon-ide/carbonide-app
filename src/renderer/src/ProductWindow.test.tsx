@@ -14,7 +14,7 @@ import {
 import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
-import { lines, memoryStore } from './threads/rail.fixture'
+import { fakeWorkspace, lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
@@ -209,9 +209,11 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
       agent: vi.fn().mockResolvedValue({ ok: false, error: 'No agent is ready.' }),
+      rewind: vi.fn().mockResolvedValue({ ok: true, note: null }),
       pickFiles: vi.fn().mockResolvedValue([]),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
+    workspace: fakeWorkspace(),
     threads: memoryStore(),
     files: { pathOf: vi.fn().mockReturnValue(null) },
     app: {

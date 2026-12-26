@@ -43,6 +43,7 @@ import {
   type AcceptRun,
   type AcceptState
 } from './accept'
+import { removeCheckpointRefs } from './checkpoints'
 import {
   canonicalPath,
   caseInsensitiveMatch,
@@ -79,6 +80,24 @@ export type AgentRunAcceptResult =
   | { ok: true; run: AgentRunSnapshot | null; changed: string[] }
   | AgentRunFailure
 
+/** What the checkpoints, the diffs and the file pane need to know about a run. */
+export type RunWorkspace = {
+  id: string
+  /** The private folder of the run. It is deleted with the run. */
+  runDir: string
+  /** The whole isolated copy, with the rest of a monorepo. */
+  folder: string
+  /** The opened folder inside the copy, and its path there. */
+  cwd: string
+  prefix: string
+  isolation: AgentRunIsolation
+  running: boolean
+  /** Why the files cannot be changed any more, or null when they can. */
+  locked: string | null
+  /** The files that a review of the run reads, from the whole copy. Throws when one of them cannot be read. */
+  readTree: () => TreeWalk
+}
+
 export type AgentRunHost = {
   /** `canonicalRoot` is the folder that was opened. Without it, the path is resolved again. */
   start: (
@@ -99,6 +118,10 @@ export type AgentRunHost = {
   folder: (runId: string) => string | null
   /** The folders of all runs that belong to a project. */
   foldersOf: (projectRoot: string) => string[]
+  /** Null when the run is not listed or its copy is gone. */
+  workspace: (runId: string) => RunWorkspace | null
+  /** Reads the edits again after the user changed or reverted files of a run that is ready for review. */
+  refreshReview: (runId: string) => void
   /** Why no agent can work in a folder, because its run is finished or its Accept was interrupted. Null when one can. */
   blocksAgents: (folder: string) => string | null
   /** Returns the run when it stays listed, so its backups can be shown. */
@@ -1488,7 +1511,9 @@ function removeLeftover(runsDir: string, name: string): void {
     const entry = worktreeEntry(tree)
     if (entry !== null && entryBelongsTo(entry, tree)) {
       // The entry is in the `worktrees` folder of the repository's own git folder.
-      removeRegisteredWorktree(dirname(dirname(entry)), tree)
+      const repository = dirname(dirname(entry))
+      removeCheckpointRefs(repository, name)
+      removeRegisteredWorktree(repository, tree)
     }
     rmSync(runDir, { recursive: true, force: true })
   } catch {
@@ -1503,6 +1528,7 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
     throw new Error('That agent run record is not valid.')
   }
   if (record.isolation === 'worktree' && record.gitRoot && record.worktreeRoot && isInside(runDir, record.worktreeRoot)) {
+    removeCheckpointRefs(record.gitRoot, record.id)
     removeRegisteredWorktree(record.gitRoot, record.worktreeRoot)
   }
   if (!existsSync(runDir)) {
@@ -2172,6 +2198,39 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       [...runs.values()]
         .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
         .map((record) => record.worktreeRoot ?? record.cwd),
+    workspace: (runId) => {
+      const record = runs.get(runId)
+      if (!record || !existsSync(record.cwd)) {
+        return null
+      }
+      const prefix = worktreePrefix(record)
+      const folder = copyFolder(record)
+      return {
+        id: record.id,
+        runDir: runDirFor(runsDir, record),
+        folder,
+        cwd: record.cwd,
+        prefix: prefix === '.' ? '' : prefix,
+        isolation: record.isolation,
+        running: record.status === 'running',
+        locked: record.settled
+          ? `This run was already ${record.settled}, so its files can no longer be changed.`
+          : record.acceptUnreadable || isAccepting(record)
+            ? 'The Accept of this run is not finished, so its files cannot be changed. Finish the Accept or discard the run first.'
+            : null,
+        readTree: () => {
+          const ignored = ignoredEntriesFor(record, 'worktree')
+          return walkTree(folder, folder, { files: [], links: {} }, true, (path) => pathIsIgnored(path, ignored))
+        }
+      }
+    },
+    refreshReview: (runId) => {
+      const record = runs.get(runId)
+      if (record && record.status === 'review' && !record.settled && !isAccepting(record)) {
+        takeReview(record)
+        persist(record)
+      }
+    },
     blocksAgents: (folder) => {
       const record = [...runs.values()].find((run) => isInside(runDirFor(runsDir, run), folder))
       if (!record) {

@@ -42,10 +42,20 @@ import type {
   ChatEvent,
   ChatLimitsRequest,
   ChatResult,
+  ChatRewindRequest,
+  ChatRewindResult,
   ChatSendRequest
 } from './chat'
-import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice } from './chat'
+import {
+  isChatAnswerRequest,
+  isChatEvent,
+  isChatId,
+  isChatRewindRequest,
+  isChatSendRequest,
+  isModelChoice
+} from './chat'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
+import type { WorkspaceApi, WorkspaceCall, WorkspaceResult } from './workspace'
 
 export type {
   AdapterUsageWindow,
@@ -108,6 +118,8 @@ export const IPC_CHANNELS = {
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
   chatAgent: 'carbonide:chat:agent',
+  chatRewind: 'carbonide:chat:rewind',
+  workspace: 'carbonide:workspace',
   chatPickFiles: 'carbonide:chat:pick-files',
   chatEvent: 'carbonide:chat:event',
   threadsLoad: 'carbonide:threads:load',
@@ -250,6 +262,8 @@ export type CarbonideApi = {
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
   chat: ChatApi
+  /** The changes and the files of a run. */
+  workspace: WorkspaceApi
   threads: ThreadsApi
   files: {
     /** The absolute path of a dropped file, or null when it is not a file on disk. */
@@ -292,6 +306,8 @@ export type HostRequest =
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | { id: string; type: 'chat.agent'; chatId: string }
+  | ({ id: string; type: 'chat.rewind' } & ChatRewindRequest)
+  | { id: string; type: 'workspace'; call: WorkspaceCall }
   | { id: string; type: 'adapter.list' }
   | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
   | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
@@ -336,6 +352,8 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatResult }
+  | { id: string; type: 'chat.rewound'; result: ChatRewindResult }
+  | { id: string; type: 'workspace'; result: WorkspaceResult }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
@@ -464,7 +482,8 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.limits' && isModelChoice(request)) ||
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
-    (request.type === 'chat.answer' && isChatAnswerRequest(request))
+    (request.type === 'chat.answer' && isChatAnswerRequest(request)) ||
+    (request.type === 'chat.rewind' && isChatRewindRequest(request))
   )
 }
 

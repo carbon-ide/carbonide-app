@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import { App } from './App'
 import { Galleries, shouldShowGalleries } from './Galleries'
-import { memoryStore } from './threads/rail.fixture'
+import { fakeWorkspace, memoryStore } from './threads/rail.fixture'
 
 function stubApi(): void {
   window.carbonide = {
@@ -51,9 +51,11 @@ function stubApi(): void {
       stop: vi.fn(),
       answer: vi.fn(),
       agent: vi.fn().mockResolvedValue({ ok: false, error: 'No agent is ready.' }),
+      rewind: vi.fn(),
       pickFiles: vi.fn(),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
+    workspace: fakeWorkspace(),
     threads: memoryStore(),
     files: { pathOf: vi.fn() },
     app: {

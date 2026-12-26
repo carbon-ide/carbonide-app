@@ -33,6 +33,8 @@ import {
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import type { ChatRewindRequest, ChatRewindResult } from '../shared/chat'
+import type { WorkspaceCall, WorkspaceResult } from '../shared/workspace'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -81,6 +83,8 @@ export type HostRuntime = {
   stopAllChats: () => void
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
   chatAgent: (chatId: string) => Promise<ChatAgentResult>
+  rewindChat: (request: ChatRewindRequest) => Promise<ChatRewindResult>
+  workspace: (call: WorkspaceCall) => Promise<WorkspaceResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
 
@@ -287,7 +291,7 @@ export function createHostRuntime(options: {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (type.startsWith('agent-run.') || type.startsWith('chat.')) {
+    if (type.startsWith('agent-run.') || type.startsWith('chat.') || type === 'workspace') {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
       // The request still ends when the host exits.
       return null
@@ -617,6 +621,16 @@ export function createHostRuntime(options: {
       return response.type === 'chat.agent'
         ? response.result
         : { ok: false, error: 'The host could not check the agents.' }
+    },
+    rewindChat: async (rewind) => {
+      const response = await request({ ...rewind, id: randomUUID(), type: 'chat.rewind' })
+      return response.type === 'chat.rewound'
+        ? response.result
+        : { ok: false, error: 'The host could not rewind the chat.' }
+    },
+    workspace: async (call) => {
+      const response = await request({ id: randomUUID(), type: 'workspace', call })
+      return response.type === 'workspace' ? response.result : { ok: false, error: 'The host could not read the files.' }
     },
     onChatEvent: (listener) => {
       chatListeners.add(listener)

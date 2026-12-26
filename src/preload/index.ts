@@ -14,6 +14,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { ThreadsSaved } from '../shared/threads'
+import { WORKSPACE_METHODS, type WorkspaceApi, type WorkspaceRequest } from '../shared/workspace'
 
 export type { CarbonideApi }
 
@@ -75,9 +76,16 @@ export function createCarbonideApi(): CarbonideApi {
       stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
+      rewind: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatRewind, request),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
     },
+    workspace: Object.fromEntries(
+      WORKSPACE_METHODS.map((method) => [
+        method,
+        (request: WorkspaceRequest) => ipcRenderer.invoke(IPC_CHANNELS.workspace, { method, request })
+      ])
+    ) as WorkspaceApi,
     threads: {
       load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
       save: (key, change) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, change),

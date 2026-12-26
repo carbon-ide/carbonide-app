@@ -61,6 +61,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       stopAllChats: () => undefined,
       answerChat: async () => ({ ok: true }),
       chatAgent: async () => ({ ok: false, error: 'No agent is ready.' }),
+      rewindChat: async () => ({ ok: true, note: null }),
+      workspace: async () => ({ ok: true, paths: [] }),
       onChatEvent: () => undefined
     }
   }
@@ -421,6 +423,36 @@ describe('settings IPC', () => {
     expect(readSettings(dir).chat).toEqual(chat)
     expect(readSettings(dir).permissionModes).toEqual(permissionModes)
     expect(handlers.get(IPC_CHANNELS.settingsGet)?.({})).toMatchObject({ permissionModes })
+  })
+})
+
+describe('workspace IPC', () => {
+  it('passes valid file requests and rewinds to the host, and refuses the others', async () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), async () => ({ ok: true, root: '/tmp/one' }))
+    const workspace = vi.spyOn(context.host, 'workspace')
+    const rewindChat = vi.spyOn(context.host, 'rewindChat')
+    handlers.clear()
+    registerIpc(context)
+    const call = (request: unknown) => handlers.get(IPC_CHANNELS.workspace)?.({}, request)
+    const rewind = (request: unknown) => handlers.get(IPC_CHANNELS.chatRewind)?.({}, request)
+
+    await expect(call({ method: 'files', request: { runId: 'run' } })).resolves.toEqual({ ok: true, paths: [] })
+    for (const request of [
+      null,
+      { method: 'delete', request: { runId: 'run', path: 'a' } },
+      { method: 'save', request: { runId: null, path: 'a', text: '', base: 'x' } },
+      { method: 'read', request: { runId: 'run', path: 'a\0b' } },
+      { method: 'diff', request: { runId: 'run', scope: { type: 'commit', commit: '--output=x' } } },
+      { method: 'diff', request: { runId: 'run', scope: { type: 'turn', checkpointId: '../x' } } }
+    ]) {
+      await expect(call(request)).resolves.toMatchObject({ ok: false })
+    }
+    expect(workspace).toHaveBeenCalledTimes(1)
+
+    const request = { chatId: 'chat', root: '/tmp/one', history: [], revertFiles: false }
+    await expect(rewind(request)).resolves.toEqual({ ok: true, note: null })
+    await expect(rewind({ ...request, checkpointId: 'HEAD' })).resolves.toMatchObject({ ok: false })
+    expect(rewindChat).toHaveBeenCalledTimes(1)
   })
 })
 

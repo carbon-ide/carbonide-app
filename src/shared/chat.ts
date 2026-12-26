@@ -16,6 +16,7 @@ import {
   type PermissionMode
 } from './adapters'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { isCheckpointId } from './workspace'
 
 /** A file on this computer, named by its absolute path. */
 export type ChatAttachment = { kind: 'image' | 'file'; path: string }
@@ -93,6 +94,23 @@ export type ChatSendRequest = Omit<Partial<ModelChoice>, 'model'> & {
   permissionMode?: PermissionMode
 }
 
+/** Takes the conversation back to before one message of the user. */
+export type ChatRewindRequest = {
+  chatId: string
+  root: string
+  /** The checkpoint before that message. Without one, only the conversation can go back. */
+  checkpointId?: string
+  /** The run that has the checkpoint. */
+  runId?: string
+  /** The messages that stay. */
+  history: ChatMessage[]
+  /** Puts the files of the run back to the checkpoint too. The open project never changes. */
+  revertFiles: boolean
+}
+
+/** `note` says how the agent goes on when it cannot keep its session. */
+export type ChatRewindResult = { ok: true; note: string | null } | { ok: false; error: string }
+
 export type ChatLimitsRequest = Pick<ModelChoice, 'provider' | 'model'>
 
 export type ChatAnswerRequest = {
@@ -132,6 +150,8 @@ export type ChatStartedEvent = {
   runId: string
   provider: AdapterProvider
   branch: string | null
+  /** The files as they were before this message. Absent when they could not be saved. */
+  checkpointId?: string
 }
 
 export type ChatEvent = {
@@ -152,6 +172,8 @@ export type ChatApi = {
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
+  /** Refused while a turn runs. When it is refused, neither the conversation nor a file went back. */
+  rewind: (request: ChatRewindRequest) => Promise<ChatRewindResult>
   agent: (chatId: string) => Promise<ChatAgentResult>
   /** Lets the user choose files for an answer. Resolves with their paths, or none when the user cancels. */
   pickFiles: () => Promise<string[]>
@@ -235,6 +257,21 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
   )
 }
 
+export function isChatRewindRequest(value: unknown): value is ChatRewindRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as ChatRewindRequest
+  return (
+    isChatId(request.chatId) &&
+    isNonEmptyString(request.root) &&
+    (request.checkpointId === undefined || isCheckpointId(request.checkpointId)) &&
+    (request.runId === undefined || isNonEmptyString(request.runId)) &&
+    isChatMessages(request.history) &&
+    typeof request.revertFiles === 'boolean'
+  )
+}
+
 /** Keeps what is valid, so one damaged entry does not lose the rest. */
 export function parseModelPreferences(raw: Partial<Record<keyof ModelPreferences, unknown>>): ModelPreferences {
   const isSaved = (choice: unknown): choice is ModelChoice => isModelChoice(choice) && isVendorProvider(choice.provider)
@@ -294,7 +331,8 @@ function isChatStartedEvent(value: unknown): value is ChatStartedEvent {
     event?.type === 'chat.started' &&
     isNonEmptyString(event.runId) &&
     isAdapterProvider(event.provider) &&
-    (event.branch === null || typeof event.branch === 'string')
+    (event.branch === null || typeof event.branch === 'string') &&
+    (event.checkpointId === undefined || isCheckpointId(event.checkpointId))
   )
 }
 
