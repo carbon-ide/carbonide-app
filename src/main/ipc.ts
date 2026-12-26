@@ -277,7 +277,8 @@ export function registerIpc(context: IpcContext): void {
     return typeof root === 'string' && root ? context.host.getChatCatalog(root).catch(() => empty) : empty
   })
 
-  ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents().catch(() => []))
+  // A failure reaches the renderer, because an empty list would say that this computer has no agents.
+  ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())
 
   ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
     const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []

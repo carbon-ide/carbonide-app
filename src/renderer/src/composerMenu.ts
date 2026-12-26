@@ -1,3 +1,4 @@
+import { isVendorProvider } from '../../shared/adapters'
 import type { Chat, ChatState } from './chat'
 import { fileChip, modelChip, projectChip, threadChip, type ContextChip } from './draft'
 
@@ -109,6 +110,8 @@ export function menuOptions(
       }))
   }
   const models = (agents ?? [])
+    // The host also lists its test agent, which does no work.
+    .filter(({ provider }) => isVendorProvider(provider))
     // Only the first turn can choose the agent. Later turns can choose another model of the same agent.
     .filter(({ provider, available, login }) =>
       state.agent ? provider === state.agent.provider : available && (login === null || login.state === 'ready')

@@ -180,6 +180,7 @@ export type Chat = {
   agents: AdapterDescriptor[] | null
   /** Reads the project's files and skills again. They can change at any time. */
   loadCatalog: () => void
+  /** Asks the vendors again. The user can sign in or out at any time. */
   loadAgents: () => void
   /** Chips from outside the composer that it has not taken yet. */
   incoming: ContextChip[]
@@ -210,6 +211,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   latest.current = state
   const skills = useRef(catalog.skills)
   skills.current = catalog.skills
+  const loadingAgents = useRef(false)
   const openRoot = useRef(root)
   openRoot.current = root
 
@@ -565,7 +567,16 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   }, [api, root])
 
   const loadAgents = useCallback(() => {
-    api?.agents().then(setAgents, () => undefined)
+    if (api && !loadingAgents.current) {
+      loadingAgents.current = true
+      api
+        .agents()
+        // After a failure the earlier list stays, and the next load tries again.
+        .then(setAgents, () => undefined)
+        .finally(() => {
+          loadingAgents.current = false
+        })
+    }
   }, [api])
 
   const addChip = useCallback((chip: ContextChip) => setIncoming((current) => [...current, chip]), [])

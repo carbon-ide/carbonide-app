@@ -2,7 +2,12 @@ import { useState } from 'react'
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EMPTY_CAPABILITIES, type AdapterCapabilities, type AdapterEvent } from '../../shared/adapters'
+import {
+  EMPTY_CAPABILITIES,
+  type AdapterCapabilities,
+  type AdapterDescriptor,
+  type AdapterEvent
+} from '../../shared/adapters'
 import { LARGE_PASTE_BYTES, MAX_ATTACHMENTS, MESSAGE_LIMIT, type ChatApi, type FilesApi } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
 import { useChat } from './chat'
@@ -518,6 +523,26 @@ describe('pickers', () => {
         context: expect.stringMatching(/Mentioned file: app\/page\.tsx[\s\S]*Mentioned project folder: \/tmp\/one/)
       })
     )
+  })
+
+  it('asks for the agents again each time, and never offers the test agent', async () => {
+    const { api, user } = setup()
+    const agent = (provider: 'fake' | 'codex', label: string): AdapterDescriptor => ({
+      provider,
+      available: true,
+      login: null,
+      capabilities: { ...EMPTY_CAPABILITIES, models: [{ id: label, label }] }
+    })
+    api.agents.mockRejectedValueOnce(new Error('Host request timed out'))
+    await user.type(message(), '@model')
+    expect(screen.queryByRole('option')).not.toBeInTheDocument()
+    await user.clear(message())
+
+    // The user signed in meanwhile.
+    api.agents.mockResolvedValue([agent('fake', 'Fake model'), agent('codex', 'Codex model')])
+    await user.type(message(), '@model')
+    expect(await screen.findAllByRole('option')).toHaveLength(1)
+    expect(screen.getByRole('option')).toHaveTextContent('Codex model')
   })
 
   it('leaves out a recalled model of another vendor, and says so', async () => {

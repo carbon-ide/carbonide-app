@@ -125,17 +125,14 @@ export function Composer({
     }
   }, [found === null])
 
-  const needsAgents = kind === '@' && agents === null
   useEffect(() => {
     if (kind === '@' || kind === '$') {
       loadCatalog()
     }
-  }, [kind, loadCatalog])
-  useEffect(() => {
-    if (needsAgents) {
+    if (kind === '@') {
       loadAgents()
     }
-  }, [loadAgents, needsAgents])
+  }, [kind, loadAgents, loadCatalog])
 
   const replaceDraft = (next: Draft): void => {
     nextCaret.current = next.text.length
