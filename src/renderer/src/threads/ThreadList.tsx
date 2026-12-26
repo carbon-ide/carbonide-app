@@ -2,7 +2,7 @@ import { useState, type DragEvent, type ReactElement } from 'react'
 import type { Thread } from '../../../shared/threads'
 import { Button, Checkbox, Field, IconButton, SearchField } from '../ui'
 import { CaretDownIcon, CaretRightIcon, PlusIcon } from '../ui/icons/Icon'
-import { sideStatusOf, statusOf, threadSections, type ThreadManager, type ThreadsState } from './manager'
+import { hasBusySide, sideStatusOf, statusOf, threadSections, type ThreadManager, type ThreadsState } from './manager'
 import {
   STATUS_LABELS,
   isDraft,
@@ -54,6 +54,7 @@ function SnoozeChoices({ onSnooze }: { onSnooze: (until: number) => void }): Rea
 function ThreadActions({
   thread,
   section,
+  sideBusy,
   pinnedOrder,
   manager,
   onCopy,
@@ -61,6 +62,8 @@ function ThreadActions({
 }: {
   thread: Thread
   section: ThreadSection
+  /** A side chat of the thread runs or waits for the user. */
+  sideBusy: boolean
   pinnedOrder: string[]
   manager: ThreadManager
   onCopy: (text: string) => void
@@ -103,7 +106,7 @@ function ThreadActions({
           Snooze…
         </Button>
       )}
-      {section === 'Archived' ? null : action('Archive', () => manager.archive(id), thread.running)}
+      {section === 'Archived' ? null : action('Archive', () => manager.archive(id), thread.running || sideBusy)}
       <Button size="small" kind="ghost" aria-expanded={panel === 'rename'} onClick={() => setPanel(panel === 'rename' ? null : 'rename')}>
         Rename…
       </Button>
@@ -237,6 +240,7 @@ export function ThreadList({
           <ThreadActions
             thread={thread}
             section={section}
+            sideBusy={hasBusySide(state, thread)}
             pinnedOrder={pinnedOrder}
             manager={manager}
             onCopy={onCopy}

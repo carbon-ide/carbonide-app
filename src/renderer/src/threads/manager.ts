@@ -116,7 +116,14 @@ export function sideStatusOf(state: ThreadsState, thread: Thread): ThreadStatus 
   return SIDE_STATUSES.find((status) => statuses.includes(status)) ?? null
 }
 
-/** An empty draft without side chats. A side chat can be reached only through its parent. */
+const BUSY: ThreadStatus[] = ['approval', 'input', 'working']
+
+/** A side chat of the thread runs or waits for the user, which nobody would see in the archive. */
+export function hasBusySide(state: ThreadsState, thread: Thread): boolean {
+  return state.threads.some((entry) => entry.parentId === thread.id && BUSY.includes(statusOf(state, entry)))
+}
+
+/** An empty draft without side chats.A side chat can be reached only through its parent. */
 function isUnused(threads: Thread[], thread: Thread): boolean {
   return isEmptyDraft(thread) && !threads.some((entry) => entry.parentId === thread.id && !isEmptyDraft(entry))
 }

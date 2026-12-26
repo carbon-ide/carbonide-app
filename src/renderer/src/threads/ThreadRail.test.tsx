@@ -191,6 +191,22 @@ describe('the open thread', () => {
     expect(screen.getByRole('region', { name: 'Permission request' })).toBeInTheDocument()
   })
 
+  it('does not archive a thread while its side chat runs or waits for the user', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    const side = await rail.send('/side Run the tests')
+    await rail.user.click(screen.getByRole('button', { name: 'Close side chat' }))
+    await rail.user.click(list().getByRole('button', { name: 'Actions for Alpha' }))
+    const archive = list().getByRole('button', { name: 'Archive' })
+    expect(archive).toBeDisabled()
+    rail.emit(side, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'npm test' })
+    expect(archive).toBeDisabled()
+    rail.emit(side, { type: 'session.ended', reason: 'completed' })
+    expect(archive).toBeEnabled()
+    await rail.user.click(archive)
+    expect(section('Archived')).toBeDefined()
+  })
+
   it('forks from a reply', async () => {
     const rail = await setupRail()
     const id = await finished(rail, 'One', 'First')
