@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,8 +13,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, type TestContext } from 'vitest'
+import { delimiter, join } from 'node:path'
+import { afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createFakeAdapter } from './adapters/fake'
@@ -28,6 +29,7 @@ import { watchProject } from './watch'
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await Promise.all(hosts.map((host) => host.stop()))
   hosts.length = 0
 })
@@ -332,6 +334,47 @@ describe('brief skills', () => {
     expect(await ask({ id: 'late-add', type: 'skills.add', root: link, folder, paths })).toMatchObject(refused)
     expect(paths.filter((path) => !existsSync(join(withSkills, path)))).toEqual([])
   })
+
+  it.skipIf(process.platform === 'win32').each(['skills.add', 'skills.remove'] as const)(
+    'are left alone when the project path is moved while git runs, for %s',
+    async (type) => {
+      const [opened, other] = [writeNextApp('one'), writeNextApp('two')]
+      const tools = mkdtempSync(join(tmpdir(), 'carbonide-host-git-'))
+      const link = join(tools, 'project')
+      const host = createHostRuntime({ watch: () => silentWatch() })
+      hosts.push(host)
+      const recorder = createRecorder()
+      host.attachPort(recorder.port)
+      const ask = askThroughPort(recorder)
+      if (type === 'skills.remove') {
+        await ask({ id: 'open', type: 'project.open', path: other })
+        const added = await ask({ id: 'add', type: 'skills.add', root: other, folder: realpathSync(other), paths })
+        expect(added).toMatchObject({ result: { ok: true } })
+      }
+      symlinkSync(opened, link)
+      await ask({ id: 'open-link', type: 'project.open', path: link })
+
+      const path = process.env.PATH ?? ''
+      const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+      writeFileSync(
+        join(tools, 'git'),
+        `#!/bin/sh
+case "$*" in *ls-files*AGENTS.md*) rm '${link}'; ln -s '${other}' '${link}';; esac
+exec '${real}' "$@"
+`
+      )
+      chmodSync(join(tools, 'git'), 0o755)
+      vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
+      const request = { id: 'moved', root: link, folder: realpathSync(opened) }
+      const answer = await ask(type === 'skills.add' ? { ...request, type, paths } : { ...request, type })
+      expect(realpathSync(link)).toBe(realpathSync(other))
+      expect(answer).toMatchObject({
+        result: { ok: false, changed: [], error: expect.stringContaining('another folder') }
+      })
+      const left = paths.filter((file) => existsSync(join(other, file)))
+      expect(left).toEqual(type === 'skills.remove' ? paths : [])
+    }
+  )
 })
 
 describe('host graph loads', () => {
