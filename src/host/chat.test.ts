@@ -858,6 +858,42 @@ describe('going on after a turn that ended early', () => {
     expect(agent.turns[1]).toMatchObject({ kind: 'start', context: { prompt: both } })
   })
 
+  it('sends the request again when the session that got it failed before the agent did anything', async () => {
+    let turn = 0
+    let fail: (() => void) | undefined
+    const agent = scripted(async (context) => {
+      turn += 1
+      if (turn === 2) {
+        await new Promise<void>((resolve) => {
+          fail = resolve
+        })
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'error', error: 'No settings.' })
+        return
+      }
+      writeFileSync(join(context.cwd, 'made.txt'), 'x\n')
+      say(context, 'Half')
+    })
+    const { request, send, waitFor, runs } = await openChat([agent])
+    await send('Build the page')
+    await waitFor('session.ended')
+    const [run] = await runs()
+    await request({ type: 'agent-run.accept', runId: run?.id ?? '' })
+    // The start is confirmed first, and the turn fails after that.
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    fail?.()
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'error' })
+
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(agent.turns[2]?.kind).toBe('start')
+    expect(agent.turns[2]?.context.prompt.endsWith(both)).toBe(true)
+
+    // The agent did something this time, so its session is resumed.
+    await send('Continue where you stopped.', goesOn)
+    await waitFor('session.ended', 3)
+    expect(agent.turns[3]).toMatchObject({ kind: 'resume', context: { prompt: 'Continue where you stopped.' } })
+  })
+
   it('sends the request too after a restart of the host, and hands it to another provider later', async () => {
     const root = initGitProject('one')
     const before = await openChat([writing()], {}, root)

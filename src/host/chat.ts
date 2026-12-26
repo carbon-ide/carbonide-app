@@ -69,7 +69,10 @@ type Session = {
   runId: string
   /** False until the agent started or did something. Before that a vendor may have nothing to resume. */
   answered: boolean
-  /** The session got the earlier messages as text, so one that replaces it before it answered needs them too. */
+  /**
+   * The session got the earlier messages or the original request as text, so one that replaces it before it answered
+   * needs them too.
+   */
   handedOff: boolean
   /** What its context window holds, when the vendor reports it. */
   usedTokens: number | null
@@ -363,7 +366,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       id: sessionId,
       runId: run.id,
       answered: resuming,
-      handedOff: handingOff,
+      handedOff: handingOff || whole !== prompt,
       usedTokens: resuming ? previous.usedTokens : null
     }
     chat.history.push(message)
@@ -437,7 +440,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const result = await started.starting
     if (result.ok) {
       // A session that was cancelled while it started may have nothing to resume. The vendor may also confirm a start
-      // before it saved anything, so a session that got a handoff counts only once the agent did something.
+      // before it saved anything, so a session that got a handoff or the original request counts only once the agent
+      // did something.
       if (!turn.cancelled && chat.session?.id === started.sessionId && !chat.session.handedOff) {
         chat.session.answered = true
       }
