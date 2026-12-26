@@ -123,6 +123,9 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
+  /** The folder that the host last checked for each project path. An answer is about that folder, wherever a link leads now. */
+  const checkedFolders = new Map<string, string>()
+
   ipcMain.handle(IPC_CHANNELS.skillsCheck, async (_event, root: unknown): Promise<SkillsCheck | SkillsRefusal | null> => {
     if (typeof root !== 'string') {
       return null
@@ -132,7 +135,8 @@ export function registerIpc(context: IpcContext): void {
       if (!state || 'error' in state) {
         return state
       }
-      return { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, root)) }
+      checkedFolders.set(root, state.folder)
+      return { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, state.folder)) }
     } catch {
       return null
     }
@@ -155,11 +159,12 @@ export function registerIpc(context: IpcContext): void {
   )
 
   ipcMain.handle(IPC_CHANNELS.skillsRemove, async (_event, root: unknown) => {
+    const folder = typeof root === 'string' ? checkedFolders.get(root) : undefined
     const result = await changeSkills(root, (open) => context.host.removeSkills(open))
-    if (typeof root === 'string' && result.ok) {
+    if (folder !== undefined && result.ok) {
       // Removing the files says no to adding them. If a teammate adds them again, a later update is still offered.
       try {
-        declineSkills(context.userDataDir, root, 0)
+        declineSkills(context.userDataDir, folder, 0)
       } catch {
         // The files are gone all the same. The next start then asks once more.
       }
@@ -168,8 +173,10 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.skillsNotNow, async (_event, root: unknown, version: unknown): Promise<void> => {
-    if (typeof root === 'string' && typeof version === 'number' && (await layoutRootAllowed(context, root))) {
-      declineSkills(context.userDataDir, root, version)
+    // Only a project that was open has a checked folder.
+    const folder = typeof root === 'string' ? checkedFolders.get(root) : undefined
+    if (folder !== undefined && typeof version === 'number') {
+      declineSkills(context.userDataDir, folder, version)
     }
   })
 

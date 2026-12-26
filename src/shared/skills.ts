@@ -25,6 +25,8 @@ export type SkillPaste = { path: string; reason: string; text: string }
 
 export type SkillsState = {
   root: string
+  /** The folder that `root` led to when the files were read. `root` can be a link that is changed later. */
+  folder: string
   /** The version of the skills in this Carbonide. */
   version: number
   offer: 'add' | 'update' | 'none'

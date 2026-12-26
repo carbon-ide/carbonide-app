@@ -18,6 +18,7 @@ import type { SkillFileChange, SkillPaste, SkillsResult, SkillsState } from '../
 import { gitIgnoredPaths } from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
+import { canonicalRoot } from '../project-teardown'
 import {
   AGENTS_FILE,
   OWNED_FILES,
@@ -48,16 +49,18 @@ type Agents = {
 
 type Owned = { file: OwnedFile; found: 'missing' | 'present' | 'refused'; version: number | null; error: string }
 
-type Inspection = Omit<SkillsState, 'root' | 'version'> & { agents: Agents }
+type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & { agents: Agents }
 
 export async function checkSkills(root: string): Promise<SkillsState> {
+  // Read before git runs, because the link can be changed in the meantime.
+  const folder = canonicalRoot(root)
   const { agents, notices, ...state } = inspect(root)
   const paths = [...new Set([...state.present, ...state.changes.map(({ path }) => path)])]
   const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
   if (ignored.length > 0) {
     notices.push(`Git ignores ${ignored.join(', ')}, so teammates and isolated agent runs will not get this text.`)
   }
-  return { root, version: SKILLS_VERSION, ...state, notices }
+  return { root, folder, version: SKILLS_VERSION, ...state, notices }
 }
 
 /** Writes what is missing or older, but nothing whose path is not in `approved`. */

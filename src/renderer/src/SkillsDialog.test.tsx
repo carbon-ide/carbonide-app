@@ -9,6 +9,7 @@ const ROOT = '/tmp/mini-next'
 const TEXT = 'Follow the `update` skill.'
 const MISSING: SkillsCheck = {
   root: ROOT,
+  folder: ROOT,
   version: 2,
   offer: 'add',
   ask: true,

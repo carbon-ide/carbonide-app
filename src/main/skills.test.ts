@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,6 +25,7 @@ vi.mock('electron', () => ({
 const folder = (): string => mkdtempSync(join(tmpdir(), 'carbonide-answers-'))
 const stateOf = (root: string, fields: Partial<SkillsState> = {}): SkillsState => ({
   root,
+  folder: root,
   version: 2,
   offer: 'add',
   changes: [],
@@ -91,7 +92,24 @@ describe('skills IPC', () => {
     expect(host.addSkills).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['"Not now"', IPC_CHANNELS.skillsNotNow, 2],
+    ['a removal', IPC_CHANNELS.skillsRemove, 0]
+  ])('saves %s for the folder that was checked when the project link moves', async (_what, channel, saved) => {
+    const other = folder()
+    const link = join(folder(), 'link')
+    symlinkSync(root, link)
+    host.checkSkills.mockResolvedValue(stateOf(link, { folder: root }))
+    await call(IPC_CHANNELS.skillsCheck, link)
+    unlinkSync(link)
+    symlinkSync(other, link)
+    await call(channel, link, 2)
+    expect(declinedSkills(person, root)).toBe(saved)
+    expect(declinedSkills(person, other)).toBeNull()
+  })
+
   it('does not ask again after a removal', async () => {
+    await call(IPC_CHANNELS.skillsCheck, root)
     expect(await call(IPC_CHANNELS.skillsRemove, root)).toEqual({ ok: true, changed: ['AGENTS.md'] })
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toMatchObject({ ask: false })
   })

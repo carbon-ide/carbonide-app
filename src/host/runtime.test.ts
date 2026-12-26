@@ -278,7 +278,9 @@ describe('brief skills', () => {
     expect(await ask({ id: 'add', type: 'skills.add', root: withSkills, paths })).toMatchObject({ result: { ok: true } })
     symlinkSync(opened, link)
     await ask({ id: 'open-link', type: 'project.open', path: link })
-    expect(await ask({ id: 'check', type: 'skills.check', root: link })).toMatchObject({ state: { offer: 'add' } })
+    expect(await ask({ id: 'check', type: 'skills.check', root: link })).toMatchObject({
+      state: { root: link, folder: realpathSync(opened), offer: 'add' }
+    })
 
     const refused = { result: { ok: false, changed: [], error: expect.stringContaining('another folder') } }
     unlinkSync(link)
