@@ -1,9 +1,11 @@
-import { posix } from 'node:path'
+import { createHash } from 'node:crypto'
+import { lstatSync } from 'node:fs'
+import { join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
 import { endOf, quotedPath, repositoryArgs, type Checkpoints } from './checkpoints'
-import { RUN_SKIP_DIRS } from './run-files'
+import { hashFile, RUN_SKIP_DIRS } from './run-files'
 import { git } from './run-git'
 
 const TIMEOUT_MS = 60_000
@@ -13,7 +15,12 @@ const MAX_FILE_PATCH = 1_000_000
 const MAX_PATCH = 20_000_000
 const NO_GIT = 'This run is a copy of a folder without git, so only the changes of a turn can be shown.'
 
-type RawChange = { path: string; status: DiffFile['status'] }
+type RawChange = {
+  path: string
+  status: DiffFile['status']
+  /** The object of the file before the change. */
+  oid: string
+}
 
 function read(run: RunWorkspace, args: string[], fallback: string): string {
   const result = git(run.folder, [...repositoryArgs(run), ...args], TIMEOUT_MS)
@@ -36,15 +43,50 @@ function listChanges(run: RunWorkspace, from: string, to: string): RawChange[] {
   const changes: RawChange[] = []
   const submodules: string[] = []
   for (let index = 0; index + 1 < parts.length; index += 2) {
-    const [before = '', after = '', , , status] = parts[index]!.split(' ')
+    const [before = '', after = '', oid = '', , status] = parts[index]!.split(' ')
     const path = parts[index + 1]!
     if (before === ':160000' || after === '160000') {
       submodules.push(path)
     } else if (!path.split('/').some((part) => RUN_SKIP_DIRS.has(part))) {
-      changes.push({ path, status: status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'edited' })
+      changes.push({ path, oid, status: status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'edited' })
     }
   }
   return changes.filter(({ path }) => !submodules.some((submodule) => path.startsWith(`${submodule}/`)))
+}
+
+/** The object of the pointer that git-lfs would commit for a file. Null when the file cannot be read. */
+function lfsPointerId(file: string, algorithm: 'sha1' | 'sha256'): string | null {
+  const content = hashFile(file, null)
+  const size = lstatSync(file, { throwIfNoEntry: false })?.size
+  if (content === null || size === undefined) {
+    return null
+  }
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${content}\nsize ${size}\n`
+  return createHash(algorithm).update(`blob ${pointer.length}\0${pointer}`).digest('hex')
+}
+
+/**
+ * Leaves out the git-lfs files that were only downloaded. The commit has a pointer for them and the isolated copy has the
+ * real file, because the filter that turns one into the other is off.
+ */
+function withoutDownloads(run: RunWorkspace, changes: RawChange[]): RawChange[] {
+  const edited = changes.filter(({ status }) => status === 'edited')
+  if (edited.length === 0) {
+    return changes
+  }
+  const names = edited.map(({ path }) => `${path}\0`).join('')
+  const listed = git(run.folder, ['check-attr', '-z', '--stdin', 'filter'], TIMEOUT_MS, names)
+  if (!listed.ok) {
+    throw new Error(listed.stderr || 'The changes could not be read.')
+  }
+  // Three fields for each file: its path, the name of the attribute and the value.
+  const fields = listed.stdout.split('\0')
+  const tracked = new Set(fields.filter((_, index) => index % 3 === 0 && fields[index + 2] === 'lfs'))
+  const isDownload = ({ path, oid, status }: RawChange): boolean =>
+    status === 'edited' &&
+    tracked.has(path) &&
+    lfsPointerId(join(run.folder, path), oid.length === 64 ? 'sha256' : 'sha1') === oid
+  return changes.filter((change) => !isDownload(change))
 }
 
 /** The part of the patch that belongs to each file, by the header that git prints for it. */
@@ -113,8 +155,15 @@ function describeFile(
   return hideWhitespace ? null : { ...file, note: 'No line changed.' }
 }
 
-function diffTrees(run: RunWorkspace, from: string, to: string, hideWhitespace: boolean): DiffFile[] {
-  const changes = listChanges(run, from, to)
+/** `againstCommit` is set when the files as they are now are compared with a commit of the user. */
+function diffTrees(
+  run: RunWorkspace,
+  [from, to]: [from: string, to: string],
+  hideWhitespace: boolean,
+  againstCommit: boolean
+): DiffFile[] {
+  const listed = listChanges(run, from, to)
+  const changes = againstCommit ? withoutDownloads(run, listed) : listed
   if (changes.length === 0) {
     return []
   }
@@ -211,8 +260,8 @@ export function readDiff(
   hideWhitespace = false
 ): WorkspaceResult<'diff'> {
   try {
-    const [from, to] = treesFor(run, checkpoints, scope)
-    return { ok: true, files: diffTrees(run, from, to, hideWhitespace) }
+    const againstCommit = scope.type === 'uncommitted' || scope.type === 'branch'
+    return { ok: true, files: diffTrees(run, treesFor(run, checkpoints, scope), hideWhitespace, againstCommit) }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'The changes could not be read.' }
   }
