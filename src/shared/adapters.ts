@@ -202,6 +202,8 @@ export type AdapterEvent =
       message: string
       /** What the user wrote with a denial, when the agent did not get it. The denial itself still counts. */
       unsent?: string
+      /** The message of the user that this is about. A reply with a denial has the id of the permission request. */
+      messageId?: string
     }
   | {
       type: 'tool'
@@ -546,7 +548,11 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     )
   }
   if (event.type === 'warning') {
-    return typeof event.message === 'string' && (event.unsent === undefined || typeof event.unsent === 'string')
+    return (
+      typeof event.message === 'string' &&
+      (event.unsent === undefined || typeof event.unsent === 'string') &&
+      (event.messageId === undefined || isNonEmptyString(event.messageId))
+    )
   }
   if (event.type === 'tool') {
     return (

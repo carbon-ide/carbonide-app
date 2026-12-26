@@ -233,7 +233,7 @@ describe('createCodexAdapter sessions', () => {
     codex.host.answerPermission(sessionId, requestId, 'deny', 'too late')
     await codex.waitFor('session.ended')
     expect(codex.events.slice(-2)).toEqual([
-      expect.objectContaining({ type: 'warning', unsent: 'too late' }),
+      expect.objectContaining({ type: 'warning', unsent: 'too late', messageId: requestId }),
       expect.objectContaining({ type: 'session.ended', reason: 'completed' })
     ])
     expect(codex.events.filter((event) => event.type === 'warning')).toHaveLength(1)

@@ -1092,7 +1092,8 @@ describe('switching the model of a thread', () => {
       ...(await start(context)),
       answerPermission: (requestId, _decision, feedback) => {
         if (requestId === 'p2') {
-          context.emit({ type: 'warning', sessionId: context.sessionId, message: 'Not taken.', unsent: feedback })
+          const { sessionId } = context
+          context.emit({ type: 'warning', sessionId, message: 'Not taken.', unsent: feedback, messageId: requestId })
         }
       }
     })
@@ -1114,6 +1115,39 @@ describe('switching the model of a thread', () => {
     expect(context?.prompt).toMatch(/from="user">\nUse pnpm\n[\s\S]*Which design\?[\s\S]*1 attached files were not copied/)
     expect(context?.prompt).not.toContain('Never arrived')
     expect(context?.prompt).not.toContain('/tmp/a.png')
+  })
+
+  it('leaves out the reply that the agent did not get, and not a later one with the same text', async () => {
+    let finish: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      const { sessionId } = context
+      for (const requestId of ['p1', 'p2']) {
+        context.emit({ type: 'permission', sessionId, requestId, tool: 'Bash', detail: 'npm test' })
+      }
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      context.emit({ type: 'warning', sessionId, message: 'Not taken.', unsent: 'Use pnpm', messageId: 'p1' })
+    })
+    const { start } = claude
+    claude.start = async (context) => ({
+      ...(await start(context)),
+      answerPermission: (requestId) => say(context, `Denied ${requestId}.`)
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor } = await openChat([claude, codex])
+    await send('Test it', { provider: 'claude' })
+    for (const requestId of ['p1', 'p2']) {
+      await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'deny', feedback: 'Use pnpm' })
+    }
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt ?? ''
+    expect(prompt).toMatch(/Denied p1\.[\s\S]*from="user">\nUse pnpm\n[\s\S]*Denied p2\./)
+    expect(prompt.match(/Use pnpm/g)).toHaveLength(1)
   })
 
   it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {

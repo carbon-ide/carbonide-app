@@ -138,6 +138,8 @@ type Turn = {
   questions: Map<string, Question>
   /** How many files the answers of each set of questions had so far. */
   files: Map<string, number>
+  /** What the answers of the user added to the history, by request id. */
+  answers: Map<string, HistoryMessage[]>
 }
 
 type Started = {
@@ -590,7 +592,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       request: null,
       reply: null,
       questions: new Map(),
-      files: new Map()
+      files: new Map(),
+      answers: new Map()
     }
     chat.turn = turn
     return turn
@@ -755,6 +758,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (noted.length > 0) {
         // The agent can react before the call returns, and its reaction comes after the answer.
         chat.history.push(...noted)
+        turn.answers.set(requestId, noted)
         turn.reply = null
       }
       const result =
@@ -792,10 +796,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
           chat.session.answered = true
         }
       }
-      if (event.type === 'warning' && event.unsent) {
+      if (event.type === 'warning' && event.unsent && event.messageId) {
         // The agent did not get this reply, and the user is told to send it again.
-        const lost = chat.history.filter(({ role, text }) => role === 'user' && text === event.unsent).at(-1)
-        chat.history = chat.history.filter((message) => message !== lost)
+        const lost = turn.answers.get(event.messageId) ?? []
+        chat.history = chat.history.filter((message) => !lost.includes(message))
       }
       if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {
         const text = event.type === 'text' ? event.text : (event.explanation ?? '')

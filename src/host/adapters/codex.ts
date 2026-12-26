@@ -331,7 +331,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
     /** Replies to an approval that Codex has not accepted yet. */
-    const replies = new Set<{ text: string }>()
+    const replies = new Set<{ text: string; requestId: string }>()
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
@@ -352,13 +352,14 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
-    function reportUnsent(reply: { text: string }): void {
+    function reportUnsent(reply: { text: string; requestId: string }): void {
       if (replies.delete(reply)) {
         emit({
           type: 'warning',
           sessionId,
           message: 'Codex did not take your reply. Send it as a new message.',
-          unsent: reply.text
+          unsent: reply.text,
+          messageId: reply.requestId
         })
       }
     }
@@ -387,8 +388,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       emit,
       respond: (id, result) => connection?.respond(id, result),
       refuse: (id, message) => connection?.refuse(id, message),
-      tell: (askingThread, turnId, text) => {
-        const reply = { text }
+      tell: (askingThread, turnId, text, requestId) => {
+        const reply = { text, requestId }
         replies.add(reply)
         connection
           ?.request('turn/steer', { threadId: askingThread, input: userInput(text), expectedTurnId: turnId }, () => {
