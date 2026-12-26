@@ -1099,6 +1099,24 @@ describe('moving briefs', () => {
     })
   }
 
+  it("keeps an agent's line on an old copy when another function in its file changed too", async () => {
+    const [modal, team] = ['app/@modal/default.tsx', 'app/@team/default.tsx']
+    const empty = 'export default function Default() { return null }\n'
+    const helper = (value: number): string => `${empty}\nexport function helper() { return ${value} }\n`
+    const root = makeProject({ [modal]: empty, [team]: helper(1) })
+    writeBriefs(root, modal, { symbols: { Default: { line: 'Renders nothing' } } })
+    writeBriefs(root, team, { symbols: { Default: { line: 'Shows no team panel' } } })
+    commitAll(root)
+    put(root, briefFile(modal), read(root, briefFile(modal)).replace('Renders nothing', 'Keeps the modal closed'))
+    const index = await open(root, 0)
+    rmSync(join(root, modal))
+    put(root, team, helper(2))
+    await index.reload()
+    await index.refresh()
+    expect(index.snapshot()?.briefs[`fn:${team}::Default:0`]).toEqual({ status: 'current', line: 'Shows no team panel' })
+    expect(existsSync(join(root, briefFile(modal)))).toBe(false)
+  })
+
   it.skipIf(process.platform === 'win32')('leaves a brief with its file when the code returns while its move waits for git', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
