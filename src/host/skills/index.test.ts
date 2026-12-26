@@ -405,21 +405,19 @@ describe('AGENTS.md that is left alone', () => {
   })
 
   it.each([
-    ['there', '# Mine\n', null, true],
-    ['with the block', `# Mine\n\n${POINTER_BLOCK}\n`, AGENTS, false],
-    ['with an older block', `# Mine\n\n${withVersion(POINTER_BLOCK, SKILLS_VERSION - 1)}\n`, AGENTS, true],
-    ['with a damaged block', `# Mine\n\n${START}\n`, AGENTS, true],
-    ['too large to search', 'x'.repeat(1024 * 1024 + 1), AGENTS, true],
-    ['missing', null, null, true]
-  ])('cannot be looked up in git, and is %s', async (_name, text, textIn, noticed) => {
+    ['there', '# Mine\n'],
+    ['with the block', `# Mine\n\n${POINTER_BLOCK}\n`],
+    ['only the target of a link', 'CLAUDE.md'],
+    ['missing', null]
+  ])('cannot be looked up in git, and is %s', async (_name, text) => {
     // As in a worktree whose main folder cannot be reached from here.
     const root = project({ '.git': 'gitdir: /carbonide/nowhere\n', ...(text === null ? {} : { [AGENTS]: text }) })
     const reason = 'git could not tell whether it records it as a link'
     expect(await checkSkills(root)).toMatchObject({
       offer: 'add',
       paste: null,
-      agentsLocked: { reason, textIn },
-      notices: noticed ? [`Carbonide leaves AGENTS.md alone, because ${reason}.`] : []
+      agentsLocked: { reason, textIn: null, linkUnknown: true },
+      notices: [`Carbonide leaves AGENTS.md alone, because ${reason}.`]
     })
     await expectLocked(root)
   })

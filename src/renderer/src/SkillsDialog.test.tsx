@@ -308,6 +308,17 @@ describe('SkillsDialog', () => {
     expect(remove).not.toHaveTextContent('take it out yourself')
   })
 
+  it('says in Remove where the text can still be when git cannot tell about the link', async () => {
+    const reason = 'git could not tell whether it records it as a link'
+    api.check.mockResolvedValue({ ...THERE, agentsLocked: { reason, textIn: null, linkUnknown: true } })
+    render(<Window root={ROOT} />)
+    await waitFor(() => expect(report).toHaveBeenCalled())
+    act(() => ask('remove'))
+    expect(await screen.findByRole('dialog', { name: 'Remove the brief skills?' })).toHaveTextContent(
+      `AGENTS.md is left alone, because ${reason}. If AGENTS.md, or a file that it leads to, has the Carbonide text, take it out yourself.`
+    )
+  })
+
   it('closes when the project changes, and ignores a late answer about the old one', async () => {
     let answer: (state: SkillsCheck) => void = () => undefined
     api.check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))

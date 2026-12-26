@@ -23,6 +23,8 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
   }
   const { kind, state } = asking
   if (kind === 'remove') {
+    const locked = state.agentsLocked
+    const textIn = locked?.linkUnknown ? 'AGENTS.md, or a file that it leads to,' : locked?.textIn
     return (
       <Dialog
         // A dialog takes the focus only when it opens, so this one must not reuse the offer.
@@ -45,12 +47,10 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
             </li>
           ))}
         </ul>
-        {state.agentsLocked ? (
+        {locked ? (
           <p className="skills-dialog__note">
-            AGENTS.md is left alone, because {state.agentsLocked.reason}.
-            {state.agentsLocked.textIn
-              ? ` If ${state.agentsLocked.textIn} has the Carbonide text, take it out yourself.`
-              : null}
+            AGENTS.md is left alone, because {locked.reason}.
+            {textIn ? ` If ${textIn} has the Carbonide text, take it out yourself.` : null}
           </p>
         ) : null}
       </Dialog>

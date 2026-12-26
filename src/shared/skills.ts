@@ -35,8 +35,13 @@ export type SkillFileRemoval = SkillApproval & {
 /** The text that the user can paste into the file at `path`, and why Carbonide does not change `AGENTS.md`. */
 export type SkillPaste = { path: string; reason: string; text: string }
 
-/** `textIn` is the file that has or can get the text. Null when there is none in the project. */
-export type AgentsLocked = { reason: string; textIn: string | null }
+export type AgentsLocked = {
+  reason: string
+  /** The file that has or can get the text. Null when there is none in the project, or when `linkUnknown` is set. */
+  textIn: string | null
+  /** Git could not tell whether `AGENTS.md` is a link. Nothing was searched, so the text can be there or where it leads. */
+  linkUnknown?: boolean
+}
 
 export type SkillsState = {
   root: string
