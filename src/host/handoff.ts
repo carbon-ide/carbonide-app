@@ -364,8 +364,8 @@ export function selectMessages(
   const reached = new Set<number | null>([null])
   const referred = (): LinkedThread[] => threads.filter(({ request, rest }) => !rest && reached.has(request))
   /** The room for these threads next to the own messages. A thread without room for its title gets none. */
-  const reserve = (linked: LinkedThread[]): number => {
-    const room = Math.min(Math.floor(limit * LINKED_SHARE), limit - used)
+  const reserve = (linked: LinkedThread[], whole = limit): number => {
+    const room = Math.min(Math.floor(whole * LINKED_SHARE), limit - used)
     return [...allotRoom(linked, room).values()].reduce((sum, share) => sum + share, 0)
   }
   let reserved = reserve(referred())
@@ -443,7 +443,7 @@ export function selectMessages(
   takeThreads(referred())
 
   const restThreads = threads.filter(({ rest }) => rest)
-  reserved = reserve(restThreads)
+  reserved = reserve(restThreads, limit - used)
   for (const [index, message] of unlinked.filter(([, { rest }]) => rest).reverse()) {
     if (!take(index, message)) {
       takeEnd(index, message)

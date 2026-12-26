@@ -356,6 +356,23 @@ describe('selectMessages', () => {
       expect(select(asRest(referred('A', 4, 700))).leftOut).toEqual([])
     })
 
+    it('shares what is left between the side chat results and the threads of an earlier prompt', () => {
+      const result = side(`Old ${'x'.repeat(200)}`)
+      const rest = [result, ...referred('A', 4, 700)].map((message) => ({ ...message, rest: true as const }))
+      // This leaves less than a quarter of the limit.
+      const fresh = side(`New ${'x'.repeat(3100)}`)
+      const { addedLines, leftOut } = selectMessages([], {
+        limit: LIMIT,
+        unit: 'characters',
+        added: [...rest, fresh],
+        leftOut: () => 'left out'
+      })
+      const text = addedLines.join('')
+      expect(text.includes(result.text) && text.includes(fresh.text)).toBe(true)
+      expect(text.length).toBeLessThanOrEqual(LIMIT)
+      expect(leftOut).toMatchObject([{ thread: 'A', whole: false, again: true }])
+    })
+
     it.each(['characters', 'tokens'] as const)('is exactly the part that was cut, in %s', (unit) => {
       const body = Array.from({ length: 5000 }, (_, index) => `${index}\u{1F600}`).join(' ')
       // Each limit moves the cut, so some of them are inside an emoji.
