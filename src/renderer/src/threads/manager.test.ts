@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ChatAgent } from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
 import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
@@ -12,8 +13,22 @@ const FOLDER: FolderIdentity = { ino: '1', birthtime: '1' }
 
 const texts = (items: ThreadItem[]) => items.map((item) => (item.kind === 'tool' ? item.name : item.text))
 
-async function setup({ store = memoryStore(), onLimit = 'ask' as OnLimit, titleModel = false, folder = FOLDER } = {}) {
-  const chat = fakeChat()
+const CLAUDE: ChatAgent = {
+  provider: 'claude',
+  label: 'Claude',
+  permissionModes: ['supervised', 'full-access'],
+  resume: true
+}
+
+async function setup({
+  store = memoryStore(),
+  onLimit = 'ask' as OnLimit,
+  titleModel = false,
+  folder = FOLDER,
+  /** The agent that the host names for a thread without a provider. */
+  agent = CLAUDE
+} = {}) {
+  const chat = fakeChat(undefined, agent)
   const notice = vi.fn()
   const manager = createThreadManager({
     root: '/project',
@@ -475,7 +490,8 @@ describe('sending', () => {
     await vi.advanceTimersByTimeAsync(0)
     manager.resume(id)
     const [first, second] = api.send.mock.calls.slice(-2).map(([request]) => request)
-    expect(second).toEqual(first)
+    // The host has named the agent of the thread by then.
+    expect(second).toEqual({ ...first, provider: 'claude' })
   })
 
   it('sends the messages of a thread that the user refers to', async () => {
@@ -879,6 +895,7 @@ describe('usage limits', () => {
     const saved = before.store.saved['/project']!
     saved.threads = saved.threads.map((thread) => ({ ...thread, provider: 'codex' }))
     const after = await setup({ store: memoryStore({ '/project': saved }) })
+    after.manager.follow({ provider: 'codex', agents: [CLAUDE, { ...CLAUDE, provider: 'codex', label: 'Codex' }] })
     await vi.advanceTimersByTimeAsync(HOUR + 20_000)
     expect(after.api.send).not.toHaveBeenCalled()
   })
@@ -890,6 +907,8 @@ describe('usage limits', () => {
     manager.startSide(id, { text: 'Why?' })
     const side = manager.getState().sideId ?? ''
     emit(side, limitAt(Date.now() + HOUR))
+    // The host names the agent of the side chat.
+    await vi.advanceTimersByTimeAsync(0)
     vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
     manager.sweep()
     expect(api.send).toHaveBeenCalledTimes(3)
@@ -911,9 +930,56 @@ describe('usage limits', () => {
     emit(side, limitAt(Date.now() + HOUR))
     expect(get(side).limit?.resume).toBe(true)
     manager.resume(side)
+    // The limit is over once the host accepted the turn.
+    await vi.advanceTimersByTimeAsync(0)
     emit(side, { type: 'session.ended', reason: 'completed' })
     manager.sweep()
     expect(section(id)).toBe('Settled')
+  })
+
+  /** A thread in Full access that waits for a reset, and that Carbonide reads again only after it. */
+  const reopenedAfterReset = async () => {
+    const before = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await before.talk('Work', null)
+    before.publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
+    before.manager.setMode(id, 'full-access')
+    before.emit(id, limitAt(Date.now() + HOUR))
+    before.manager.flush()
+    vi.setSystemTime(Date.now() + 2 * HOUR)
+    const after = await setup({ store: memoryStore(before.store.saved), agent: { ...CLAUDE, provider: 'codex' } })
+    return { ...after, id }
+  }
+
+  it('resumes after a restart only when the agents are known, and then in the mode of the thread', async () => {
+    const { manager, api, get, status, id } = await reopenedAfterReset()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.send).not.toHaveBeenCalled()
+    expect([status(id), get(id).limit?.resume]).toEqual(['limited', true])
+
+    manager.follow({ provider: 'claude', agents: [CLAUDE] })
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, provider: 'claude', permissionMode: 'full-access' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).limit).toBeNull()
+  })
+
+  it('keeps the limit of a resume that the host refuses, so the user can try it again', async () => {
+    const { manager, api, get, status, id } = await reopenedAfterReset()
+    const { limit } = get(id)
+    api.send.mockResolvedValueOnce({ ok: false, error: 'Not allowed.' })
+    manager.follow({ provider: 'claude', agents: [CLAUDE] })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(get(id).items.at(-1)).toEqual({ kind: 'error', text: 'Not allowed.' })
+    expect(status(id)).toBe('limited')
+    // It is not sent and refused every few seconds.
+    expect(get(id).limit).toEqual({ ...limit, resume: false })
+    expect(api.send).toHaveBeenCalledOnce()
+
+    manager.resume(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(get(id).limit).toBeNull()
   })
 
   it('waits between attempts when the limit still holds after its reset, and gives up in the end', async () => {

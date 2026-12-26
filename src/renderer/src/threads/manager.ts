@@ -145,6 +145,13 @@ export function chatState(state: ThreadsState, thread: Thread): ChatState {
   return { ...rest, items: thread.items, status: thread.running ? (stopping ? 'stopping' : 'running') : 'idle' }
 }
 
+type Turn = {
+  /** The provider that runs it. */
+  provider: AdapterProvider | null
+  /** It reached a usage limit itself. */
+  limited: boolean
+}
+
 /** What to send to go on with a thread whose last turn ended early. */
 type Recovery = { prompt: string; original: string | null }
 
@@ -221,7 +228,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
    * The last turn of each thread, with the provider that runs it. An answer of the host about an earlier one must not
    * change it.
    */
-  const turns = new Map<string, { provider: AdapterProvider | null }>()
+  const turns = new Map<string, Turn>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
@@ -392,7 +399,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       files = [],
       links = [],
       original = null,
-      again = false
+      again = false,
+      atReset = false
     }: {
       files?: string[]
       links?: ThreadLink[]
@@ -400,6 +408,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       original?: string | null
       /** The agent did not get the last message, and this is the same one. */
       again?: boolean
+      /** The thread goes on by itself, because its limit was reset. */
+      atReset?: boolean
     } = {}
   ): boolean {
     const thread = find(id)
@@ -407,8 +417,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return false
     }
     resumedAtReset.delete(id)
-    const turn = { provider: thread.provider }
+    const turn: Turn = { provider: thread.provider, limited: false }
     turns.set(id, turn)
+    /** Changes the limit from before this turn. One that the turn itself reached stays. */
+    const changeLimit = (change: (limit: NonNullable<Thread['limit']>) => Thread['limit']): void => {
+      if (find(id)?.limit && turns.get(id) === turn && !turn.limited) {
+        update(id, (current) => ({ ...current, limit: current.limit && change(current.limit) }))
+      }
+    }
     const { undelivered } = thread
     const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
@@ -444,7 +460,6 @@ export function createThreadManager(options: ThreadManagerOptions) {
         settledAt: null,
         snoozedUntil: null,
         archivedAt: null,
-        limit: null,
         // A later change of the project's default is for new threads. While no agent is known, Supervised is only for
         // this message, so the thread keeps the mode that the user wants.
         mode: { value: taker && taken ? taken : wanted, folder },
@@ -476,9 +491,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
             ...(stopped ? {} : { snoozedUntil: null })
           })
         }
+        if (atReset) {
+          // The limit stays on screen with its Resume. By itself, the thread would be refused again and again.
+          changeLimit((limit) => ({ ...limit, resume: false }))
+        }
         findAgent(id)
       },
       () => {
+        changeLimit(() => null)
         update(id, (current) => ({
           ...current,
           undelivered: current.undelivered.filter((message) => !undelivered.includes(message))
@@ -498,7 +518,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
    * Goes on after a turn that ended early. The choice is the one that the picker shows. Without it, the thread keeps its
    * own, which the vendor may not offer any more.
    */
-  function goOn(id: string, choice?: ModelChoice | null): boolean {
+  function goOn(id: string, choice?: ModelChoice | null, atReset = false): boolean {
     const thread = find(id)
     const recovery = state.live[id]?.recovery ?? (thread ? savedRecovery(thread) : null)
     if (!thread || thread.running || !recovery) {
@@ -512,7 +532,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const last = thread.items[at]
     // The agent did not get this message, so its files and threads go with it again.
     const again = last !== undefined && isPrompt(last) && last.text === prompt && !hasWork(thread.items.slice(at))
-    return post(id, prompt, again ? { files: last.files, links: last.threads, original, again } : { original })
+    return post(id, prompt, {
+      original,
+      atReset,
+      ...(again ? { files: last.files, links: last.threads, again } : {})
+    })
   }
 
   /**
@@ -584,7 +608,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     // A limit that still holds after its reset is the one that the thread already waited for, so that choice stays.
     const stillHolds = resumedAtReset.has(thread.id) && reported !== null && reported <= now()
     const wanted = !waits ? 'ask' : stillHolds ? 'resume' : options.onLimit()
-    const provider = turns.get(thread.id)?.provider ?? null
+    const turn = turns.get(thread.id)
+    if (turn) {
+      turn.limited = true
+    }
+    const provider = turn?.provider ?? null
     // The user can pick another provider for the next message while the turn runs. That one has not reached a limit.
     const action = wanted === 'resume' && provider !== thread.provider ? 'ask' : wanted
     const resetsAt =
@@ -723,11 +751,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (swept.some((thread, index) => thread !== state.threads[index])) {
       set({ threads: swept })
     }
-    for (const thread of swept) {
-      if (thread.limit?.resume && thread.limit.resetsAt !== null && thread.limit.resetsAt <= time) {
-        if (canResumeAtReset(thread) && goOn(thread.id)) {
-          resumedAtReset.add(thread.id)
+    resumeReset()
+  }
+
+  /**
+   * Goes on with the threads whose limit was reset. Each one waits until its agent is known, because only then it can
+   * run in its own permission mode.
+   */
+  function resumeReset(): void {
+    const time = now()
+    for (const thread of state.threads) {
+      const { id, limit, provider, running } = thread
+      if (running || !limit?.resume || limit.resetsAt === null || limit.resetsAt > time || !canResumeAtReset(thread)) {
+        continue
+      }
+      if (!agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, provider)) {
+        if (!provider) {
+          // Only the host can say which agent this thread has.
+          findAgent(id)
         }
+      } else if (goOn(id, null, true)) {
+        resumedAtReset.add(id)
       }
     }
   }
@@ -862,7 +906,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
     setMode: (id: string, value: PermissionMode) =>
       update(id, (thread) => ({ ...thread, mode: { value, folder: options.folder() } })),
     /** Takes what the model picker shows, so the agent and the mode of the open thread belong to it. */
-    follow: (target: ChatTarget) => set({ target }),
+    follow: (target: ChatTarget): void => {
+      set({ target })
+      resumeReset()
+    },
 
     /** Quotes a plan in the next message. */
     cite: (id: string, text: string) =>
@@ -1097,7 +1144,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       open(fork.id)
     },
 
-    resume: goOn,
+    resume: (id: string, choice?: ModelChoice | null) => goOn(id, choice),
     setResumeAtReset: (id: string, resume: boolean) =>
       update(id, (thread) =>
         thread.limit && (!resume || canResumeAtReset(thread))
