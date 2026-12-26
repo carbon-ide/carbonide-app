@@ -378,7 +378,8 @@ function insidePath(root: string, path: string): string {
   const top = resolve(root)
   const full = join(top, path)
   let existing = full
-  while (!isThere(existing)) {
+  // The root can be gone too. On Windows its drive can be gone with it, and then no folder above it exists either.
+  while (existing !== top && !isThere(existing)) {
     existing = dirname(existing)
   }
   if (existing !== top && !containedPath(top, existing)) {

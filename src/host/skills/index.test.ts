@@ -43,6 +43,7 @@ const folders: string[] = []
 
 afterEach(() => {
   disk.before = null
+  disk.resolve = null
   for (const folder of folders.splice(0)) {
     rmSync(folder, { recursive: true, force: true })
   }
@@ -711,6 +712,26 @@ describe('a failed write', () => {
       expect((await remove(root)).ok).toBe(true)
       expect(tree(root)).toEqual(before)
     }
+  })
+
+  it('says that the project is gone, and never looks above it', async () => {
+    const root = project()
+    const { changes } = await checkSkills(root)
+    rmSync(root, { recursive: true })
+    // On Windows the drive can be gone too, and then the search for a folder that exists would never end.
+    disk.resolve = (path) => {
+      if (path !== root && !path.startsWith(join(root, '/'))) {
+        throw new Error(`Looked at ${path}`)
+      }
+      return path
+    }
+    expect(skills.addSkills(root, changes, null)).toEqual({
+      ok: false,
+      changed: [],
+      error: `${SCRIPT} could not be written: ENOENT: no such file or directory. Nothing was added.`
+    })
+    disk.resolve = null
+    expect(existsSync(root)).toBe(false)
   })
 
   // Root may write to every file.
