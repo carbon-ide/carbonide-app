@@ -122,6 +122,15 @@ describe('skills IPC', () => {
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toMatchObject({ ask: false })
   })
 
+  it('passes on why the host did not check, and still saves an answer to the question before', async () => {
+    await call(IPC_CHANNELS.skillsCheck, root)
+    const refusal = { error: 'The project path now leads to another folder. Open the project again.' }
+    host.checkSkills.mockResolvedValue(refusal)
+    expect(await call(IPC_CHANNELS.skillsCheck, root)).toEqual(refusal)
+    await call(IPC_CHANNELS.skillsNotNow, root, 2)
+    expect(declinedSkills(person, root)).toBe(2)
+  })
+
   it('gives no error for a project that is not open', async () => {
     host.checkSkills.mockResolvedValue(null)
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toBeNull()
