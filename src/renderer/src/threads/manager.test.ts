@@ -385,6 +385,35 @@ describe('sending', () => {
     ])
   })
 
+  it('still has the messages of a referred thread after a restart, as they were sent', async () => {
+    const before = await setup()
+    const other = await before.talk('Pick a color', 'Blue.')
+    before.manager.newThread()
+    const id = before.openId()
+    before.manager.setDraft(id, { text: 'Use it', threads: [{ id: other, title: 'Pick a color' }] })
+    before.manager.send(id)
+    const added = before.api.send.mock.lastCall?.[0].added ?? []
+    expect(added).toHaveLength(3)
+    before.emit(id, { type: 'session.ended', reason: 'completed' })
+    // The other thread goes on, but the reference stays what the agent got.
+    before.manager.setDraft(other, { text: 'Red instead' })
+    before.manager.send(other)
+    before.manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    after.manager.setDraft(id, { text: 'Go on' })
+    after.manager.send(id)
+    expect(after.api.send.mock.lastCall?.[0].history).toEqual([
+      { from: 'user', text: 'Use it\nReferred to the thread "Pick a color"' },
+      ...added
+    ])
+    // A reference to this thread does not take the messages of its own references along.
+    after.manager.newThread()
+    after.manager.setDraft(after.openId(), { text: 'And this', threads: [{ id, title: 'Use it' }] })
+    after.manager.send(after.openId())
+    expect(JSON.stringify(after.api.send.mock.lastCall?.[0].added)).not.toContain('Blue.')
+  })
+
   it('keeps accepted answers with their questions for the next session, but no secret and no refused one', async () => {
     const { manager, api, emit, get, store, talk } = await setup()
     const id = await talk('Style the card', null)

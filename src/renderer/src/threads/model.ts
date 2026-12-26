@@ -240,6 +240,11 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
   })
 }
 
+/** The messages of a thread for its own next session, which also has to know the threads that the user referred to. */
+export function historyOf(thread: Thread): ChatMessage[] {
+  return [...thread.context, ...thread.items.flatMap((item) => [...messagesOf([item]), ...(item.linked ?? [])])]
+}
+
 export function sideResult(text: string): ChatMessage {
   return { from: 'context', text: `The user added this result of a side chat:\n${text}` }
 }

@@ -27,10 +27,10 @@ import {
   choiceOf,
   compareThreads,
   draftPrompt,
+  historyOf,
   isDraft,
   isEmptyDraft,
   linkedThread,
-  messagesOf,
   newThread,
   sideCommand,
   sideResult,
@@ -258,7 +258,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const { undelivered } = thread
     const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
-    const history = [...thread.context, ...messagesOf(thread.items)].filter(
+    const history = historyOf(thread).filter(
       (message) => !undelivered.some(({ text }) => text === message.text)
     )
     const added: ChatMessage[] = [...undelivered, ...linked]
@@ -276,7 +276,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
             kind: 'user',
             text: prompt,
             ...(files.length > 0 ? { files } : {}),
-            ...(links.length > 0 ? { threads: links } : {})
+            ...(links.length > 0 ? { threads: links } : {}),
+            ...(linked.length > 0 ? { linked } : {})
           }
         ]
       }),
@@ -486,7 +487,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       newThread({
         now: now(),
         parentId: from.parentId ?? from.id,
-        context: [...from.context, ...messagesOf(from.items)],
+        context: historyOf(from),
         draft: asks ? EMPTY_DRAFT : draft
       }),
       choice ?? choiceOf(from)
