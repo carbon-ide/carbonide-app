@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1300,6 +1301,26 @@ describe('an interrupted accept', () => {
       const error = result.ok ? '' : result.error
       expect(error).toContain('nothing was done')
       expect(error).toContain(join(run.runsDir, run.id))
+    }
+    expect(readTree(run.project)).toEqual(project)
+    expect(readTree(run.runsDir)).toEqual(kept)
+  })
+
+  it('says which runs are kept when the folder of all runs could not be read', () => {
+    const run = prepare()
+    const gone = randomUUID()
+    const project = readTree(run.project)
+    const kept = readTree(run.runsDir)
+    failRead(run.runsDir)
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    disk.resolve = null
+    expect(host.unreadable()).toBeNull()
+    for (const act of [(id: string) => host.accept(id, run.project), host.discard, host.stop]) {
+      const result = act(run.id)
+      const error = result.ok ? '' : result.error
+      expect(error).toContain('nothing was done')
+      expect(error).toContain(join(run.runsDir, run.id))
+      expect(act(gone)).toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
     }
     expect(readTree(run.project)).toEqual(project)
     expect(readTree(run.runsDir)).toEqual(kept)
