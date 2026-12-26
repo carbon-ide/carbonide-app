@@ -582,13 +582,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
             current.leftOut?.send === true &&
             leftOut.some(isCovered) &&
             leftOut.every((entry) => isPartOf(known, entry))
+          // The user can have dismissed it, or changed the choice, since the message was sent.
+          const sentItems = resent.filter((entry) => known.includes(entry))
           // The turn can end before the agent does anything, also before this answer.
           const accepted = {
             ...current,
             undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
             ...(changed ? { leftOut: items.length > 0 ? { items, send } : undefined } : {}),
-            ...(resent.length > 0 && turns.get(id) === turn
-              ? { sentRest: { items: resent, send: thread.leftOut?.send === true } }
+            ...(sentItems.length > 0 && turns.get(id) === turn
+              ? { sentRest: { items: sentItems, send: current.leftOut?.send === true } }
               : {})
           }
           return settleRest(accepted, state.live[id]?.began ?? false)
@@ -1267,8 +1269,29 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
     /** Whether the added context that did not fit goes with the next message. */
     setSendLeftOut: (id: string, send: boolean) =>
-      update(id, (thread) => (thread.leftOut ? { ...thread, leftOut: { ...thread.leftOut, send } } : thread)),
-    dismissLeftOut: (id: string) => update(id, (thread) => ({ ...thread, leftOut: undefined })),
+      update(id, (thread) =>
+        thread.leftOut
+          ? {
+              ...thread,
+              leftOut: { ...thread.leftOut, send },
+              // What went with the running turn can come back, and this is the user's latest choice about it.
+              ...(thread.sentRest ? { sentRest: { ...thread.sentRest, send } } : {})
+            }
+          : thread
+      ),
+    /** What the notice does not show can still come back when the running turn ends early. */
+    dismissLeftOut: (id: string) =>
+      update(id, (thread) => {
+        const dismissed = thread.leftOut?.items ?? []
+        const items = (thread.sentRest?.items ?? []).filter(
+          (item) => !dismissed.some((entry) => isPartOf([item], entry))
+        )
+        return {
+          ...thread,
+          leftOut: undefined,
+          sentRest: thread.sentRest && items.length > 0 ? { ...thread.sentRest, items } : undefined
+        }
+      }),
 
     /** Copies the conversation up to and including one reply into a new thread. */
     fork: (id: string, itemIndex: number) => {

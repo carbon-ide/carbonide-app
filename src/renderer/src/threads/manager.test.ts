@@ -744,6 +744,54 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toEqual({ items, send: false })
     })
 
+    describe.each(['before', 'after'])('when the user decides %s the host accepted a message that did not arrive', (time) => {
+      const decide = async (decision: (rail: Awaited<ReturnType<typeof setup>>, id: string) => void) => {
+        const rail = await setup()
+        const other = await rail.talk('Pick a color', 'Blue.')
+        const part = { ...lost, threadId: other }
+        rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+        const id = await rail.talk('Use it')
+        rail.manager.setSendLeftOut(id, true)
+        rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+        rail.api.send.mockImplementationOnce(async () => {
+          if (time === 'before') {
+            decision(rail, id)
+          }
+          return { ok: true, leftOut: time === 'before' ? [] : [part] }
+        })
+        await sendText(rail, id, 'Look again')
+        if (time === 'after') {
+          decision(rail, id)
+        }
+        rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+        return { part, leftOut: rail.get(id).leftOut }
+      }
+
+      it('is not sent after the user turned that off', async () => {
+        const { part, leftOut } = await decide(({ manager }, id) => manager.setSendLeftOut(id, false))
+        expect(leftOut).toEqual({ items: [part], send: false })
+      })
+
+      it('stays dismissed', async () => {
+        const { leftOut } = await decide(({ manager }, id) => manager.dismissLeftOut(id))
+        expect(leftOut).toBeUndefined()
+      })
+    })
+
+    it('comes back when the user only dismissed another part', async () => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const part = { ...lost, threadId: other }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part, result] })
+      const id = await rail.talk('Use it')
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      await sendText(rail, id, 'Look again')
+      expect(rail.get(id).leftOut?.items).toEqual([result])
+      rail.manager.dismissLeftOut(id)
+      rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+      expect(rail.get(id).leftOut).toEqual({ items: [part], send: false })
+    })
+
     it('stays when it did not go with a message that did not arrive', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')
