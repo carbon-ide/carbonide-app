@@ -383,6 +383,24 @@ describe('the model picker', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Then test', model: 'opus' }))
   })
 
+  it('stops the turn for a message sent now after another model was picked', async () => {
+    const { api, pick, send, emit, user } = setup({ claude: 'ready' })
+    await pick('Model', 'Haiku')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await pick('Model', 'Opus')
+    await send('Then test', 'Queue')
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, { ...ended, reason: 'cancelled' })
+    await waitFor(() =>
+      expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Then test', model: 'opus' }))
+    )
+    expect(api.stop).toHaveBeenCalledOnce()
+    expect(api.steer).not.toHaveBeenCalled()
+  })
+
   it('gives two messages sent now that each name a model a full turn each', async () => {
     const { api, user, send, emit } = setup({ claude: 'ready' })
     api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
