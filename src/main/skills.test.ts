@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -37,16 +37,22 @@ const stateOf = (root: string, fields: Partial<SkillsState> = {}): SkillsState =
 })
 
 describe('the saved answer', () => {
-  it('holds per project and per person, also through a link to the project', () => {
+  it('holds per project and per person', () => {
     const [gene, teammate, project, other] = [folder(), folder(), folder(), folder()]
     declineSkills(gene, project, 1)
     expect(declinedSkills(gene, project)).toBe(1)
     expect(declinedSkills(gene, other)).toBeNull()
     expect(declinedSkills(teammate, project)).toBeNull()
-    const link = join(folder(), 'link')
-    symlinkSync(project, link)
-    expect(declinedSkills(gene, link)).toBe(1)
     expect(readdirSync(project)).toEqual([])
+  })
+
+  it('does not count for another project that a link in place of the folder leads to', () => {
+    const [person, project, other] = [folder(), folder(), folder()]
+    renameSync(project, `${project}-old`)
+    symlinkSync(other, project)
+    declineSkills(person, project, 1)
+    expect(declinedSkills(person, project)).toBe(1)
+    expect(declinedSkills(person, other)).toBeNull()
   })
 
   it('counts as not given when it cannot be read', () => {
