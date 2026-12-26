@@ -89,5 +89,6 @@ describe('messages', () => {
       ['a', 'b "c", d'],
       ['1', '']
     ])
+    expect(csvRows('a,b\tc\n', '\t')).toEqual([['a,b', 'c']])
   })
 })

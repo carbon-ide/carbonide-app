@@ -41,15 +41,19 @@ function useBlobUrl(preview: FilePreview | null): string | null {
   return url
 }
 
-/** Splits CSV into rows. A quoted cell can hold commas, quotes, and line breaks. */
-export function csvRows(text: string): string[][] {
+/** Splits CSV into rows. A quoted cell can hold separators, quotes, and line breaks. */
+export function csvRows(text: string, separator: ',' | '\t' = ','): string[][] {
   const rows: string[][] = [[]]
-  for (const [, quoted, plain, end] of text.matchAll(/(?:"((?:[^"]|"")*)"|([^,\r\n]*))(,|\r?\n|\r|$)/g)) {
+  const cells =
+    separator === ','
+      ? /(?:"((?:[^"]|"")*)"|([^,\r\n]*))(,|\r?\n|\r|$)/g
+      : /(?:"((?:[^"]|"")*)"|([^\t\r\n]*))(\t|\r?\n|\r|$)/g
+  for (const [, quoted, plain, end] of text.matchAll(cells)) {
     rows.at(-1)?.push(quoted?.replace(/""/g, '"') ?? plain ?? '')
     if (end === '') {
       break
     }
-    if (end !== ',') {
+    if (end !== separator) {
       rows.push([])
     }
   }
@@ -74,7 +78,7 @@ function PreviewBody({ preview, url }: { preview: FilePreview; url: string | nul
     return <Markdown text={preview.text} />
   }
   if (preview.kind === 'csv') {
-    const rows = csvRows(preview.text)
+    const rows = csvRows(preview.text, /\.tsv$/i.test(preview.name) ? '\t' : ',')
     return (
       <>
         <table className="file-preview__table">
