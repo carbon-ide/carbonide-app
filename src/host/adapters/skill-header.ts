@@ -49,7 +49,7 @@ function unescaped(text: string): string {
   // A backslash at the end of a line joins it to the next one without a space.
   const joined = text.replace(/\\\n[ \t]*|\\[^\n]/g, (found) => (found[1] === '\n' ? '' : found))
   return fold(joined).replace(
-    /\\(?:x([\da-f]{2})|u([\da-f]{4})|U([\da-f]{8})|([\s\S]))/gi,
+    /\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|U([\da-fA-F]{8})|([\s\S]))/g,
     (_, short?: string, medium?: string, long?: string, sign = '') => {
       const code = short ?? medium ?? long
       if (code === undefined) {

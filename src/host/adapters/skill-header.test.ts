@@ -13,6 +13,7 @@ describe('skillHeader', () => {
     ['a value after a comment', ['description: # what it does', '  # and when', '  Review code.'], 'Review code.'],
     ['single quotes', ["description: 'It''s # one' # not this"], "It's # one"],
     ['double quotes', ['description: "Say \\"hi\\"\\u0021 \\x41\\\\n"'], 'Say "hi"! A\\n'],
+    ['long and short escapes', ['description: "\\U0001F680 Deploy \\u00E9\\x4a \\U0001f680"'], '🚀 Deploy éJ 🚀'],
     ['quotes over several lines', ['description: "Review', '  the \\', '  code."'], 'Review the code.'],
     ['quotes around only the first word', ['description: "Quick" and small'], '"Quick" and small'],
     ['a quote without an end', ["description: 'Quick"], "'Quick"],
