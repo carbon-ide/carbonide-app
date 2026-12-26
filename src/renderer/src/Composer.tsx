@@ -42,8 +42,11 @@ import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
 import { Button, IconButton } from './ui'
 import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
 
-/** A single full path. A network path is left out, because only looking at it can send a login to that server. */
-const ONE_PATH = /^(?:~?\/(?!\/)|[A-Za-z]:[\\/])[^\n]*$/
+/**
+ * A single full path. A network path is left out, because only looking at it can send a login to that server. Windows
+ * takes both slashes for one.
+ */
+const ONE_PATH = /^(?:~?\/(?![\\/])|[A-Za-z]:[\\/])[^\n]*$/
 
 export type ComposerProps = {
   chat: Chat

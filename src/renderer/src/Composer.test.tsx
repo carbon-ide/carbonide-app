@@ -187,7 +187,9 @@ describe('attachments', () => {
     paste({ text: '/tmp/a.txt' })
     await waitFor(() => expect(message()).toHaveValue('/tmp/a.txt'))
     // Looking at a network path can send a login to that server.
-    paste({ text: '//server/share' })
+    for (const text of ['//server/share', '/\\server\\share', '\\\\server\\share', '\\/server/share']) {
+      paste({ text })
+    }
     expect(files.describe).toHaveBeenCalledTimes(2)
   })
 
