@@ -181,7 +181,8 @@ function pausedAfter(state: ChatState): boolean {
 
 export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgentEvent | ChatTurnEvent): ChatState {
   if (event.type === 'chat.turn') {
-    return { ...state, turnId: event.turnId }
+    // An agent with a goal goes on to more turns by itself. Only the first one was started for the message.
+    return { ...state, turnId: event.turnId, urgentTurn: state.turnId === null && state.urgentTurn }
   }
   if (event.type === 'text') {
     const last = state.items.at(-1)

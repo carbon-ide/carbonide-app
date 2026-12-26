@@ -654,6 +654,28 @@ describe('follow-ups', () => {
     expect(api.stop).toHaveBeenCalledTimes(2)
   })
 
+  it('can stop the next turn of a goal after the turn that a message sent now started', async () => {
+    const { api, user, begin, end, nameTurn } = setup({ capabilities: { steer: false } })
+    await begin()
+    await user.type(message(), 'A{Enter}')
+    await sendNow(user, 'A')
+    end('cancelled')
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'A']))
+    api.stop.mockClear()
+    nameTurn('turn-2')
+    await user.type(message(), 'B{Enter}')
+    await user.type(message(), 'C{Enter}')
+    await sendNow(user, 'B')
+    expect(api.stop).not.toHaveBeenCalled()
+    // The agent goes on to its next turn without an end of the session.
+    nameTurn('turn-3')
+    expect(api.stop).not.toHaveBeenCalled()
+    await sendNow(user, 'C')
+    expect(api.stop).toHaveBeenCalledOnce()
+    end('cancelled')
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'A', 'B']))
+  })
+
   it('gives two messages with images a full turn each when the running turn takes only text', async () => {
     const rail = setup({ capabilities: { steerTextOnly: true, attachments: true } })
     const { api, user, begin, end, nameTurn } = rail
