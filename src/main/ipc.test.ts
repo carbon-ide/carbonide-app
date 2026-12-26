@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../shared/ipc'
+import { EMPTY_THREAD_STORE, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
 
@@ -18,6 +19,9 @@ vi.mock('electron', () => ({
   },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+      handlers.set(channel, handler)
+    }),
+    on: vi.fn((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
       handlers.set(channel, handler)
     })
   }
@@ -50,6 +54,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
       answerChat: async () => ({ ok: true }),
+      listChatAgents: async () => [],
       onChatEvent: () => undefined
     }
   }
@@ -283,6 +288,40 @@ describe('chat IPC', () => {
       handlers.get(IPC_CHANNELS.chatAnswer)?.({}, { chatId: 'chat-1', requestId: 'r', decision: 'maybe' })
     ).toMatchObject({ ok: false })
     expect(answerChat).not.toHaveBeenCalled()
+  })
+})
+
+describe('threads IPC', () => {
+  it('saves only files that were loaded for an opened project', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
+    const context = contextFor(dir, async () => ({ ok: true, root }))
+    context.host.getProject = async () => root
+    handlers.clear()
+    registerIpc(context)
+    const load = async (path: string) => (await handlers.get(IPC_CHANNELS.threadsLoad)?.({}, path)) as ThreadsLoad
+    const save = (key: string, store: unknown) => handlers.get(IPC_CHANNELS.threadsSave)?.({}, key, store)
+
+    await expect(load('/tmp/unknown-next')).rejects.toThrow('opened project')
+    const { key } = await load(root)
+    expect(() => save('../carbonide-state', EMPTY_THREAD_STORE)).toThrow('not saved')
+    expect(() => save(key, { version: 1 })).toThrow('not saved')
+    save(key, { ...EMPTY_THREAD_STORE, openThreadId: 'a' })
+    expect((await load(root)).store.openThreadId).toBe('a')
+
+    const event = { returnValue: undefined as unknown }
+    handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, { ...EMPTY_THREAD_STORE, openThreadId: 'b' })
+    expect(event.returnValue).toBeNull()
+    expect((await load(root)).store.openThreadId).toBe('b')
+  })
+
+  it('saves chat preferences next to the theme', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
+    handlers.clear()
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: { listHidden: true } })
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { theme: 'docs' })
+    expect(readSettings(dir)).toMatchObject({ theme: 'docs', chat: { listHidden: true, listWidth: 220 } })
   })
 })
 

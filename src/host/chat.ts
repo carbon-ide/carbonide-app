@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { VENDOR_PROVIDERS, type AdapterEvent, type AdapterProvider, type PermissionMode } from '../shared/adapters'
-import type { ChatAnswerRequest, ChatEvent, ChatResult, ChatSendRequest } from '../shared/chat'
+import {
+  PROVIDER_LABELS,
+  type ChatAnswerRequest,
+  type ChatEvent,
+  type ChatMessage,
+  type ChatResult,
+  type ChatSendRequest
+} from '../shared/chat'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
+import { gitHead } from './briefs/git'
 import { canonicalRoot } from './project-teardown'
 
 export type ChatHost = {
@@ -67,20 +75,53 @@ const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
   'usage-limits'
 ])
 
-const PROVIDER_LABELS: Record<AdapterProvider, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  fake: 'The test agent'
-}
+/** The newest messages up to this length are passed on. A longer history would not fit next to the work itself. */
+const MAX_HISTORY_LENGTH = 200_000
 
 const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
 const NEW_SESSION =
   'The edits of the earlier turns were accepted or discarded, so the agent starts again without the earlier messages.'
+const NEW_SESSION_WITH_HISTORY =
+  'The edits of the earlier turns were accepted or discarded, so the agent starts a new session in a new copy of the project. It gets the earlier messages as text.'
+
+const HISTORY_NOTE =
+  'These are the earlier messages of this conversation. You are in a new session, so the files can differ from what they say.'
 
 function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
+}
+
+function transcript(messages: ChatMessage[]): string {
+  const speakers = { user: 'User', agent: 'Agent', context: 'Context' }
+  const lines: string[] = []
+  let length = 0
+  for (const message of [...messages].reverse()) {
+    const line = `${speakers[message.from]}: ${message.text}`
+    length += line.length
+    if (length > MAX_HISTORY_LENGTH) {
+      lines.push(lines.length === 0 ? line.slice(-MAX_HISTORY_LENGTH) : '(Earlier messages were left out.)')
+      break
+    }
+    lines.push(line)
+  }
+  return lines.reverse().join('\n\n')
+}
+
+/** The prompt with what its agent has not seen. A resumed session already has the history. */
+function fullPrompt({ prompt, history = [], added = [] }: ChatSendRequest, resuming: boolean): string {
+  return [
+    ...(resuming || history.length === 0
+      ? []
+      : [`<earlier_messages>\n${HISTORY_NOTE}\n\n${transcript(history)}\n</earlier_messages>`]),
+    ...(added.length > 0 ? [`<added_context>\n${transcript(added)}\n</added_context>`] : []),
+    prompt
+  ].join('\n\n')
+}
+
+/** Null for a detached HEAD, and without git. */
+async function projectBranch(root: string): Promise<string | null> {
+  return /^refs\/heads\/(\S+)/.exec((await gitHead(root)) ?? '')?.[1] ?? null
 }
 
 export function createChatHost(options: ChatHostOptions): ChatHost {
@@ -144,9 +185,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   /** The run of the earlier turns, or a new one when that run was accepted, discarded, or belongs elsewhere. */
   function openRun(
     chat: Chat,
-    openedRoot: string
+    openedRoot: string,
+    savedRunId: string | undefined
   ): { ok: true; id: string; cwd: string; reused: boolean } | { ok: false; error: string } {
-    const previous = chat.session?.runId
+    // Two chats must never edit the same copy.
+    const taken = [...chats.values()].some((other) => other !== chat && other.session?.runId === savedRunId)
+    const previous = chat.session?.runId ?? (taken ? undefined : savedRunId)
     const relation = previous ? agentRuns.relation(previous, chat.root) : null
     if (previous && (relation === 'own' || relation === 'moved')) {
       const reopened = agentRuns.resume(previous)
@@ -163,7 +207,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /** Runs in the project queue. The session is registered before this returns, so leaving the project stops it. */
-  function startTurn(prompt: string, agent: Agent, turn: Turn): ({ ok: true } & Started) | { ok: false; error: string } {
+  function startTurn(
+    request: ChatSendRequest,
+    agent: Agent,
+    branch: string | null,
+    turn: Turn
+  ): ({ ok: true } & Started) | { ok: false; error: string } {
     const { chat } = turn
     if (turn.cancelled) {
       return failed(STOPPED)
@@ -175,7 +224,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (canonicalRoot(chat.root) !== open.canonicalRoot) {
       return failed('The project path now leads to another folder, so the turn was not sent. Open the project again.')
     }
-    const run = openRun(chat, open.canonicalRoot)
+    const run = openRun(chat, open.canonicalRoot, request.runId)
     if (!run.ok) {
       return run
     }
@@ -187,12 +236,22 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     turn.runId = run.id
     turns.set(sessionId, turn)
     chat.session = { id: sessionId, runId: run.id, answered: resuming }
+    publish({
+      chatId: chat.id,
+      event: { type: 'chat.started', runId: run.id, provider: agent.provider, branch }
+    })
     if (previous?.answered && !run.reused) {
-      publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: NEW_SESSION } })
+      const message = request.history?.length ? NEW_SESSION_WITH_HISTORY : NEW_SESSION
+      publish({ chatId: chat.id, event: { type: 'warning', sessionId, message } })
+    }
+    const options = {
+      prompt: fullPrompt(request, resuming),
+      model: request.model,
+      attachments: request.attachments
     }
     const starting = resuming
-      ? sessions.resume({ sessionId, prompt })
-      : sessions.start({ ...agent, cwd: run.cwd, prompt }, sessionId)
+      ? sessions.resume({ sessionId, ...options })
+      : sessions.start({ ...agent, cwd: run.cwd, ...options }, sessionId)
     return { ok: true, sessionId, runId: run.id, resuming, starting }
   }
 
@@ -219,7 +278,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       chat.agent = chosen.agent
     }
     const agent = chat.agent
-    const started = await inProjectQueue(() => startTurn(request.prompt, agent, turn))
+    const branch = await projectBranch(chat.root)
+    const started = await inProjectQueue(() => startTurn(request, agent, branch, turn))
     if (!started.ok) {
       return started
     }

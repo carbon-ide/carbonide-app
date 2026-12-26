@@ -32,10 +32,11 @@ import {
   isPermissionMode
 } from './adapters'
 
-import type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
+import type { ChatAgent, ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
 import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
+import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 
-export type { ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest }
+export type { ChatAgent, ChatAnswerRequest,ChatApi, ChatEvent, ChatResult, ChatSendRequest }
 export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
@@ -83,7 +84,12 @@ export const IPC_CHANNELS = {
   chatSend: 'carbonide:chat:send',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
-  chatEvent: 'carbonide:chat:event'
+  chatAgents: 'carbonide:chat:agents',
+  chatEvent: 'carbonide:chat:event',
+  threadsLoad: 'carbonide:threads:load',
+  threadsSave: 'carbonide:threads:save',
+  threadsFlush: 'carbonide:threads:flush',
+  threadsTitle: 'carbonide:threads:title'
 } as const
 
 export type ThemeName = 'graphite' | 'docs'
@@ -131,10 +137,12 @@ export type CarbonideSettings = {
   lastProjectPath: string | null
   recentProjects: string[]
   windowBounds: WindowBounds | null
+  chat: ChatPreferences
 }
 
 export type SettingsPatch = {
   theme?: ThemeName
+  chat?: ChatPreferences
 }
 
 export type CarbonideApi = {
@@ -176,6 +184,11 @@ export type CarbonideApi = {
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
   chat: ChatApi
+  threads: ThreadsApi
+  files: {
+    /** The absolute path of a dropped file, or null when it is not a file on disk. */
+    pathOf: (file: File) => string | null
+  }
   app: {
     about: () => Promise<void>
   }
@@ -266,7 +279,8 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
   lastProjectPath: null,
   recentProjects: [],
-  windowBounds: null
+  windowBounds: null,
+  chat: DEFAULT_CHAT_PREFERENCES
 }
 
 export const MAX_RECENT_PROJECTS = 8
@@ -445,6 +459,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     recentProjects: Array.isArray(raw.recentProjects)
       ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
       : [],
-    windowBounds
+    windowBounds,
+    chat: parseChatPreferences(raw.chat)
   }
 }

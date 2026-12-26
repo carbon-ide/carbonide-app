@@ -133,7 +133,7 @@ describe('createHostRuntime', () => {
     expect(events.slice(2)).toEqual([
       {
         chatId: 'chat-1',
-        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('without the earlier messages') }
+        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('earlier messages as text') }
       }
     ])
     // The new host never knew this chat, so its exit has nothing to add.

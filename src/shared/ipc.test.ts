@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ignoredFilesWarning, isAgentRunSnapshot } from './agent-runs'
 import { isGraphSnapshot } from './graph'
 import {
+  DEFAULT_SETTINGS,
   isAbsoluteProjectPath,
   isAdapterHostRequest,
   isHeartbeatPayload,
@@ -198,7 +199,8 @@ describe('theme and settings', () => {
       theme: 'docs',
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
-      windowBounds: { x: 10, y: 20, width: 1280, height: 800 }
+      windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
+      chat: DEFAULT_SETTINGS.chat
     })
   })
 })

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   type BriefSnapshot,
@@ -70,7 +70,20 @@ export function createCarbonideApi(): CarbonideApi {
       send: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, request),
       stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
+      agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
+    },
+    threads: {
+      load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
+      save: (key, store) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, store),
+      flush: (key, store) => {
+        // The page is gone before an answer to `invoke` would arrive.
+        ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, store)
+      },
+      title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
+    },
+    files: {
+      pathOf: (file: File) => webUtils.getPathForFile(file) || null
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

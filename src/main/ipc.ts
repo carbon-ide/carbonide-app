@@ -8,6 +8,7 @@ import {
   isLayoutPositions,
   isThemeName,
   type CarbonideSettings,
+  type ChatAgent,
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
@@ -15,9 +16,12 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
+import { isThreadStore, parseChatPreferences, type ThreadTitleResult, type ThreadsLoad } from '../shared/threads'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { requestThreadTitle } from './thread-title'
+import { readProjectThreads, writeProjectThreads } from './threads'
 
 export type IpcContext = {
   userDataDir: string
@@ -160,6 +164,9 @@ export function registerIpc(context: IpcContext): void {
     if (patch && typeof patch === 'object' && isThemeName((patch as SettingsPatch).theme)) {
       nextPatch.theme = (patch as SettingsPatch).theme
     }
+    if (patch && typeof patch === 'object' && (patch as SettingsPatch).chat) {
+      nextPatch.chat = parseChatPreferences((patch as SettingsPatch).chat)
+    }
     return updateSettings(context.userDataDir, nextPatch)
   })
 
@@ -249,6 +256,56 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  ipcMain.handle(IPC_CHANNELS.chatAgents, async (): Promise<ChatAgent[]> => {
+    try {
+      return await context.host.listChatAgents()
+    } catch {
+      return []
+    }
+  })
+
+  /** The files that were read and may be written. The window can name no other one. */
+  const threadKeys = new Set<string>()
+
+  ipcMain.handle(IPC_CHANNELS.threadsLoad, async (_event, root: unknown): Promise<ThreadsLoad> => {
+    if (typeof root !== 'string' || root.length === 0 || !(await layoutRootAllowed(context, root))) {
+      throw new Error('Thread reads must name an opened project.')
+    }
+    const loaded = readProjectThreads(context.userDataDir, root)
+    if (loaded.writable) {
+      threadKeys.add(loaded.key)
+    } else {
+      threadKeys.delete(loaded.key)
+    }
+    return loaded
+  })
+
+  const saveThreads = (key: unknown, store: unknown): void => {
+    if (typeof key !== 'string' || !threadKeys.has(key) || !isThreadStore(store)) {
+      throw new Error('The threads were not valid, so they were not saved.')
+    }
+    writeProjectThreads(context.userDataDir, key, store)
+  }
+
+  ipcMain.handle(IPC_CHANNELS.threadsSave, (_event, key: unknown, store: unknown) => saveThreads(key, store))
+
+  ipcMain.on(IPC_CHANNELS.threadsFlush, (event, key: unknown, store: unknown) => {
+    try {
+      saveThreads(key, store)
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : 'The threads could not be saved.')
+    }
+    // The window waits for this before it closes.
+    event.returnValue = null
+  })
+
+  ipcMain.handle(IPC_CHANNELS.threadsTitle, async (_event, prompt: unknown): Promise<ThreadTitleResult> => {
+    if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+      return { ok: false, error: 'There is no message to make a title from.' }
+    }
+    return requestThreadTitle(readSettings(context.userDataDir).chat.titles, prompt)
+  })
 
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()

@@ -18,7 +18,14 @@ import {
   type AdapterLoginState,
   type VendorProvider
 } from '../shared/adapters'
-import { HOST_MESSAGE, type ChatEvent, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import {
+  HOST_MESSAGE,
+  type ChatEvent,
+  type ChatSendRequest,
+  type HostEvent,
+  type HostRequest,
+  type HostResponse
+} from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
@@ -130,13 +137,15 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     }
     return response.result
   }
-  const send = (prompt: string, fields: { chatId?: string; root?: string; provider?: 'fake' | null } = {}) =>
+  type SendFields = Partial<Omit<ChatSendRequest, 'prompt' | 'provider'>> & { provider?: 'fake' | null }
+  const send = (prompt: string, { provider = 'fake', ...fields }: SendFields = {}) =>
     chat({
       type: 'chat.send',
-      chatId: fields.chatId ?? CHAT,
-      root: fields.root ?? root,
+      chatId: CHAT,
+      root,
       prompt,
-      ...(fields.provider === null ? {} : { provider: 'fake' })
+      ...fields,
+      ...(provider === null ? {} : { provider })
     })
   const events = <Type extends AdapterEvent['type']>(type: Type) =>
     chatEvents.map(({ event }) => event).filter((event): event is Extract<AdapterEvent, { type: Type }> => event.type === type)
@@ -509,6 +518,98 @@ describe('a chat turn', () => {
     await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: null })
     // A change during the watch start is found before the new folder is read.
     expect(seen).toEqual({ watch: 2, load: loads })
+  })
+})
+
+describe('several threads', () => {
+  it('runs two at once in worktrees of their own', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, `${context.prompt}.txt`), 'x\n')
+      say(context, context.prompt)
+      return forever()
+    })
+    const { root, chat, send, chatEvents, runs } = await openChat([agent])
+    await Promise.all([send('one', { chatId: 'a', model: 'fake-model' }), send('two', { chatId: 'b' })])
+    const [first, second] = agent.turns.map(({ context }) => context)
+    expect(first?.cwd).not.toBe(second?.cwd)
+    expect(first?.model).toBe('fake-model')
+    const running = await runs()
+    expect(running.map(({ status, isolation }) => [status, isolation])).toEqual([
+      ['running', 'worktree'],
+      ['running', 'worktree']
+    ])
+    expect(existsSync(join(root, 'one.txt'))).toBe(false)
+
+    const started = (chatId: string) =>
+      chatEvents.flatMap(({ chatId: id, event }) => (id === chatId && event.type === 'chat.started' ? [event] : []))
+    const branch = git(root, ['branch', '--show-current'])
+    for (const chatId of ['a', 'b']) {
+      expect(started(chatId)).toEqual([
+        { type: 'chat.started', provider: 'fake', branch, runId: expect.any(String) }
+      ])
+    }
+    expect(new Set([started('a')[0]?.runId, started('b')[0]?.runId])).toEqual(new Set(running.map(({ id }) => id)))
+
+    await chat({ type: 'chat.stop', chatId: 'a' })
+    await until(() => chatEvents.some(({ chatId, event }) => chatId === 'a' && event.type === 'session.ended'))
+    expect(chatEvents.some(({ chatId, event }) => chatId === 'b' && event.type === 'session.ended')).toBe(false)
+    await chat({ type: 'chat.stop', chatId: 'b' })
+  })
+
+  it('goes on in the saved run with the earlier messages after a restart', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, `turn-${agent.turns.length}.txt`), 'x\n')
+      say(context, 'Done')
+    })
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-'))
+    const before = await openChat([agent], { runsDir })
+    await before.send('First')
+    await before.waitFor('session.ended')
+    const runId = (await until(async () => (await before.runs())[0]))?.id ?? ''
+    await before.host.stop()
+
+    const after = await openChat([agent], { runsDir }, before.root)
+    const history = [
+      { from: 'user', text: 'First' },
+      { from: 'agent', text: 'Done' }
+    ] as const
+    await expect(after.send('Second', { runId, history: [...history] })).resolves.toEqual({ ok: true })
+    await after.waitFor('session.ended')
+    expect(agent.turns[1]?.kind).toBe('start')
+    expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
+    expect(agent.turns[1]?.context.prompt).toMatch(/User: First\n\nAgent: Done\n<\/earlier_messages>\n\nSecond$/)
+    expect(await after.runs()).toEqual([
+      expect.objectContaining({ id: runId, changed: ['turn-1.txt', 'turn-2.txt'] })
+    ])
+
+    // The session is known now, so it gets only what is new.
+    await after.send('Third', { runId, history: [...history], added: [{ from: 'context', text: 'A side result' }] })
+    await after.waitFor('session.ended', 1)
+    expect(agent.turns[2]?.kind).toBe('resume')
+    expect(agent.turns[2]?.context.prompt).toBe(
+      '<added_context>\nContext: A side result\n</added_context>\n\nThird'
+    )
+
+    // Another thread can never work in the same copy.
+    await after.send('Fourth', { chatId: 'other', runId })
+    await after.waitFor('session.ended', 2)
+    expect(agent.turns[3]?.context.cwd).not.toBe(agent.turns[0]?.context.cwd)
+  })
+
+  it('passes the newest part of a history that is too long', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { send, waitFor } = await openChat([agent])
+    const history = [
+      { from: 'user' as const, text: 'Oldest' },
+      { from: 'agent' as const, text: 'x'.repeat(199_000) },
+      { from: 'user' as const, text: `Newest${'y'.repeat(2000)}` }
+    ]
+    await send('Go on', { history })
+    await waitFor('session.ended')
+    const prompt = agent.turns[0]?.context.prompt ?? ''
+    // Booleans, so a failure does not print the whole prompt.
+    expect(prompt.includes('(Earlier messages were left out.)\n\nUser: Newest')).toBe(true)
+    expect([prompt.includes('Oldest'), prompt.includes('xxx')]).toEqual([false, false])
   })
 })
 

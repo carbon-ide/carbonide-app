@@ -1,0 +1,237 @@
+import { isAdapterProvider, type AdapterProvider } from './adapters'
+import { isChatId, isChatMessages, type ChatMessage } from './chat'
+
+export const THREADS_VERSION = 1
+
+/** Points at another thread. The title is the one it had when the link was made. */
+export type ThreadLink = { id: string; title: string }
+
+export type ThreadItem = {
+  /** `side` is a result that the user added from a side chat. */
+  kind: 'user' | 'agent' | 'note' | 'error' | 'side'
+  text: string
+  /** Absolute paths of the files sent with a user message. */
+  files?: string[]
+  threads?: ThreadLink[]
+}
+
+/** A message the user has not sent yet. */
+export type ThreadDraft = {
+  text: string
+  /** The passage that a side chat asks about. */
+  quote: string | null
+  files: string[]
+  threads: ThreadLink[]
+}
+
+/** All times are Unix milliseconds. */
+export type Thread = {
+  /** Also the id of its chat in the host. */
+  id: string
+  title: string
+  /** The user chose the title, so nothing else changes it. */
+  titleFixed: boolean
+  provider: AdapterProvider | null
+  /** Null leaves the choice to the vendor. */
+  model: string | null
+  /** The project's branch when the last turn started. */
+  branch: string | null
+  /** The run whose worktree holds the edits of this thread. */
+  runId: string | null
+  items: ThreadItem[]
+  /** Messages from before this thread, which its agent gets but the transcript does not show. Side chats use it. */
+  context: ChatMessage[]
+  /** Text added since the last message that the agent has not received. */
+  undelivered: ChatMessage[]
+  draft: ThreadDraft
+  createdAt: number
+  activeAt: number
+  /** A turn is running. A saved thread keeps it, so the next launch knows that the turn was cut off. */
+  running: boolean
+  unread: boolean
+  /** The place among the pinned threads, or null. */
+  pinned: number | null
+  settledAt: number | null
+  neverSettle: boolean
+  snoozedUntil: number | null
+  archivedAt: number | null
+  /** The account reached its usage limit. With `resume` the thread goes on by itself when the limit resets. */
+  limit: { resetsAt: number | null; resume: boolean } | null
+  /** Set on a side chat. */
+  parentId: string | null
+}
+
+export type ThreadStore = {
+  version: typeof THREADS_VERSION
+  openThreadId: string | null
+  threads: Thread[]
+}
+
+export type ThreadsLoad = {
+  /** Names the saved file. A save uses it, because the project path can lead to another folder by then. */
+  key: string
+  store: ThreadStore
+  notices: string[]
+  writable: boolean
+}
+
+export type ThreadTitleResult = { ok: true; title: string } | { ok: false; error: string }
+
+export type ThreadsApi = {
+  load: (root: string) => Promise<ThreadsLoad>
+  save: (key: string, store: ThreadStore) => Promise<void>
+  /** Saves before it returns, for a window that is about to close. */
+  flush: (key: string, store: ThreadStore) => void
+  /** Asks the title model from the settings. */
+  title: (prompt: string) => Promise<ThreadTitleResult>
+}
+
+export const ON_LIMIT = ['ask', 'resume', 'snooze'] as const
+
+export type OnLimit = (typeof ON_LIMIT)[number]
+
+/** Titles come from the first prompt. A model writes them only when the user sets one up here. */
+export type TitlePreferences = {
+  instructions: string
+  /** The base URL of an API that takes OpenAI-style chat completions, such as a local model server. */
+  endpoint: string
+  model: string
+  /** The environment variable that holds the user's own key. Carbonide never saves the key itself. */
+  keyVariable: string
+}
+
+export type ChatPreferences = {
+  listWidth: number
+  listHidden: boolean
+  onLimit: OnLimit
+  titles: TitlePreferences
+}
+
+export const MIN_LIST_WIDTH = 160
+export const MAX_LIST_WIDTH = 420
+
+export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
+  listWidth: 220,
+  listHidden: false,
+  onLimit: 'ask',
+  titles: { instructions: '', endpoint: '', model: '', keyVariable: '' }
+}
+
+export const EMPTY_DRAFT: ThreadDraft = { text: '', quote: null, files: [], threads: [] }
+
+export const EMPTY_THREAD_STORE: ThreadStore = { version: THREADS_VERSION, openThreadId: null, threads: [] }
+
+const ITEM_KINDS: readonly unknown[] = ['user', 'agent', 'note', 'error', 'side'] satisfies ThreadItem['kind'][]
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isTimeOrNull(value: unknown): value is number | null {
+  return value === null || isTime(value)
+}
+
+function isTextOrNull(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isLinks(value: unknown): value is ThreadLink[] {
+  return (
+    Array.isArray(value) &&
+    value.every((link) => isRecord(link) && isChatId(link.id) && typeof link.title === 'string')
+  )
+}
+
+function isThreadItem(value: unknown): value is ThreadItem {
+  return (
+    isRecord(value) &&
+    ITEM_KINDS.includes(value.kind) &&
+    typeof value.text === 'string' &&
+    (value.files === undefined || isStrings(value.files)) &&
+    (value.threads === undefined || isLinks(value.threads))
+  )
+}
+
+function isThreadDraft(value: unknown): value is ThreadDraft {
+  return (
+    isRecord(value) &&
+    typeof value.text === 'string' &&
+    isTextOrNull(value.quote) &&
+    isStrings(value.files) &&
+    isLinks(value.threads)
+  )
+}
+
+function isThreadLimit(value: unknown): value is Thread['limit'] {
+  return value === null || (isRecord(value) && isTimeOrNull(value.resetsAt) && typeof value.resume === 'boolean')
+}
+
+export function isThread(value: unknown): value is Thread {
+  return (
+    isRecord(value) &&
+    isChatId(value.id) &&
+    typeof value.title === 'string' &&
+    typeof value.titleFixed === 'boolean' &&
+    (value.provider === null || isAdapterProvider(value.provider)) &&
+    isTextOrNull(value.model) &&
+    isTextOrNull(value.branch) &&
+    isTextOrNull(value.runId) &&
+    Array.isArray(value.items) &&
+    value.items.every(isThreadItem) &&
+    isChatMessages(value.context) &&
+    isChatMessages(value.undelivered) &&
+    isThreadDraft(value.draft) &&
+    isTime(value.createdAt) &&
+    isTime(value.activeAt) &&
+    typeof value.running === 'boolean' &&
+    typeof value.unread === 'boolean' &&
+    isTimeOrNull(value.pinned) &&
+    isTimeOrNull(value.settledAt) &&
+    typeof value.neverSettle === 'boolean' &&
+    isTimeOrNull(value.snoozedUntil) &&
+    isTimeOrNull(value.archivedAt) &&
+    isThreadLimit(value.limit) &&
+    isTextOrNull(value.parentId)
+  )
+}
+
+export function isThreadStore(value: unknown): value is ThreadStore {
+  return (
+    isRecord(value) &&
+    value.version === THREADS_VERSION &&
+    isTextOrNull(value.openThreadId) &&
+    Array.isArray(value.threads) &&
+    value.threads.every(isThread) &&
+    new Set(value.threads.map((thread) => thread.id)).size === value.threads.length
+  )
+}
+
+export function clampListWidth(width: number): number {
+  return Math.round(Math.min(MAX_LIST_WIDTH, Math.max(MIN_LIST_WIDTH, width)))
+}
+
+/** Reads each setting on its own, so one that is missing or wrong does not reset the others. */
+export function parseChatPreferences(value: unknown): ChatPreferences {
+  const raw = isRecord(value) ? value : {}
+  const titles = isRecord(raw.titles) ? raw.titles : {}
+  const text = (entry: unknown): string => (typeof entry === 'string' ? entry : '')
+  return {
+    listWidth: isTime(raw.listWidth) ? clampListWidth(raw.listWidth) : DEFAULT_CHAT_PREFERENCES.listWidth,
+    listHidden: raw.listHidden === true,
+    onLimit: ON_LIMIT.find((entry) => entry === raw.onLimit) ?? DEFAULT_CHAT_PREFERENCES.onLimit,
+    titles: {
+      instructions: text(titles.instructions),
+      endpoint: text(titles.endpoint),
+      model: text(titles.model),
+      keyVariable: text(titles.keyVariable)
+    }
+  }
+}
