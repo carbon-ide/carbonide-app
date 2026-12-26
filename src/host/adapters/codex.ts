@@ -21,6 +21,7 @@ import {
 } from './codex-connection'
 import { createCodexPrompts } from './codex-prompts'
 import { itemEvents, planSteps, usageWindows, type CodexItem, type CodexRateLimits } from './codex-events'
+import { isSkillPointer } from './instructions'
 import type {
   AdapterControlContext,
   AdapterProbe,
@@ -125,6 +126,11 @@ function refuseWhileStopping(stored: StoredThread): void {
   if (stored.unconfirmedRewind?.stopping) {
     throw new Error('Codex is still stopping after the earlier rewind. Wait a moment, then try again.')
   }
+}
+
+/** Codex saves a thread only once it records the first user message, which is after it answers `turn/start`. */
+function neverSaved(error: unknown): boolean {
+  return error instanceof CodexRpcError && error.message.startsWith('no rollout found')
 }
 
 const SILENT_HANDLERS: CodexHandlers = {
@@ -543,14 +549,30 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         sandbox: 'read-only',
         config
       }
-      const opened = stored
-        ? await connection.request<ThreadOpened>('thread/resume', { ...overrides, threadId: stored.threadId })
-        : await connection.request<ThreadOpened>('thread/start', overrides)
+      let earlier = stored
+      let opened: ThreadOpened | null = null
+      if (earlier) {
+        try {
+          opened = await connection.request<ThreadOpened>('thread/resume', { ...overrides, threadId: earlier.threadId })
+        } catch (error) {
+          if (!neverSaved(error)) {
+            throw error
+          }
+          earlier = null
+        }
+      }
+      opened ??= await connection.request<ThreadOpened>('thread/start', overrides)
       threadId = opened.thread.id
+      const skills = context.instructions.filter(isSkillPointer)
+      if (!earlier && skills.length > 0) {
+        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this for later turns.
+        const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
+        input.push({ type: 'text', text, text_elements: [] })
+      }
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
-      const collaboration = planned || stored?.planned
-      threads.set(sessionId, { ...stored, threadId, planned: planned || (stored?.planned ?? false) })
+      const collaboration = planned || earlier?.planned
+      threads.set(sessionId, { ...earlier, threadId, planned: planned || (earlier?.planned ?? false) })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -609,6 +631,11 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     } catch (error) {
       if (context.signal?.aborted) {
         finish('cancelled')
+        return handle
+      }
+      if (turnStarted) {
+        // The turn can begin, and even end, before the reply to its start. Then the start did not fail.
+        finish('error', error instanceof Error ? error.message : 'Codex stopped before the session finished.')
         return handle
       }
       ended = true

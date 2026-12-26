@@ -1,0 +1,654 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  EMPTY_CAPABILITIES,
+  FAKE_CAPABILITIES,
+  type AdapterEvent,
+  type AdapterLoginState,
+  type VendorProvider
+} from '../shared/adapters'
+import { HOST_MESSAGE, type ChatEvent, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import { createCodexAdapter } from './adapters/codex'
+import { createFakeAdapter } from './adapters/fake'
+import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
+import { createAgentRunHost } from './agent-runs'
+import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
+import { loadCompiledProject } from './compilers'
+import { createHostRuntime, type HostRuntimeOptions } from './runtime'
+
+const CHAT = 'chat-1'
+const PAGE = 'app/page.tsx'
+const hosts: Array<ReturnType<typeof createHostRuntime>> = []
+
+afterEach(async () => {
+  await Promise.all(hosts.map((host) => host.stop()))
+  hosts.length = 0
+})
+
+async function until<Match>(find: () => Match | undefined | false | null): Promise<Match> {
+  const started = Date.now()
+  while (Date.now() - started < 5000) {
+    const match = find()
+    if (match) {
+      return match
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error('Timed out.')
+}
+
+/** Runs `work` as the agent's turn. A cancel ends the turn after `onCancel`. */
+function scripted(
+  work: (context: AdapterSessionContext) => void | Promise<void>,
+  onCancel: (context: AdapterSessionContext) => void | Promise<void> = () => undefined
+): AgentAdapter & { turns: Array<{ kind: 'start' | 'resume'; context: AdapterSessionContext }> } {
+  const turns: Array<{ kind: 'start' | 'resume'; context: AdapterSessionContext }> = []
+  const run = (kind: 'start' | 'resume') => async (context: AdapterSessionContext) => {
+    turns.push({ kind, context })
+    let cancelled = false
+    const end = (reason: 'completed' | 'cancelled'): void =>
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason })
+    void Promise.resolve(work(context)).then(() => {
+      if (!cancelled) {
+        end('completed')
+      }
+    })
+    return {
+      sessionId: context.sessionId,
+      cwd: context.cwd,
+      answerPermission: () => undefined,
+      answerQuestion: () => undefined,
+      cancel: () => {
+        if (!cancelled) {
+          cancelled = true
+          void Promise.resolve(onCancel(context)).then(() => end('cancelled'))
+        }
+      }
+    }
+  }
+  return { provider: 'fake', capabilities: () => FAKE_CAPABILITIES, start: run('start'), resume: run('resume'), turns }
+}
+
+const say = (context: AdapterSessionContext, text: string): void =>
+  context.emit({ type: 'text', sessionId: context.sessionId, text })
+
+const forever = (): Promise<void> => new Promise(() => undefined)
+
+async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = {}, root = initGitProject('one')) {
+  const host = createHostRuntime({
+    watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
+    runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
+    adapters,
+    ...options
+  })
+  hosts.push(host)
+  const responses = new Map<string, HostResponse>()
+  const chatEvents: ChatEvent[] = []
+  const adapterEvents: AdapterEvent[] = []
+  let post: ((event: { data: unknown }) => void) | undefined
+  host.attachPort({
+    on: (_event, listener) => {
+      post = listener
+    },
+    start: () => undefined,
+    postMessage: (message) => {
+      const envelope = message as HostResponse | { event: HostEvent }
+      if ('id' in envelope) {
+        responses.set(envelope.id, envelope)
+      } else if (envelope.event.type === 'chat.event') {
+        chatEvents.push(envelope.event.payload)
+      } else if (envelope.event.type === 'adapter.event') {
+        adapterEvents.push(envelope.event.payload)
+      }
+    }
+  })
+
+  let nextId = 0
+  type Unsent = HostRequest extends infer Request ? (Request extends { id: string } ? Omit<Request, 'id'> : never) : never
+  /** Goes through the port, so requests wait for each other as they do in the app. */
+  const request = async (payload: Unsent): Promise<HostResponse> => {
+    nextId += 1
+    const id = `request-${nextId}`
+    post?.({ data: { type: HOST_MESSAGE.request, request: { ...payload, id } } })
+    return until(() => responses.get(id))
+  }
+  const chat = async (payload: Unsent) => {
+    const response = await request(payload)
+    if (response.type !== 'chat.done') {
+      throw new Error(`Unexpected ${response.type}`)
+    }
+    return response.result
+  }
+  const send = (prompt: string, fields: { chatId?: string; root?: string; provider?: 'fake' | null } = {}) =>
+    chat({
+      type: 'chat.send',
+      chatId: fields.chatId ?? CHAT,
+      root: fields.root ?? root,
+      prompt,
+      ...(fields.provider === null ? {} : { provider: 'fake' })
+    })
+  const events = <Type extends AdapterEvent['type']>(type: Type) =>
+    chatEvents.map(({ event }) => event).filter((event): event is Extract<AdapterEvent, { type: Type }> => event.type === type)
+  const waitFor = <Type extends AdapterEvent['type']>(type: Type, nth = 0) => until(() => events(type)[nth])
+  const runs = async () => {
+    const listed = await request({ type: 'agent-run.list' })
+    return listed.type === 'agent-run.state' ? listed.runs : []
+  }
+
+  await request({ type: 'project.open', path: root })
+  return { root, host, request, chat, send, events, waitFor, runs, chatEvents, adapterEvents }
+}
+
+describe('a chat turn', () => {
+  it('sends, streams, takes answers, and leaves the run ready for review', async () => {
+    const { chat, send, events, waitFor, runs, chatEvents, adapterEvents } = await openChat([createFakeAdapter()])
+    await expect(send('Explain the /blog/[slug] node')).resolves.toEqual({ ok: true })
+
+    const permission = await waitFor('permission')
+    expect(events('text')[0]?.text).toContain('Explain the /blog/[slug] node')
+    expect((await runs())[0]).toMatchObject({ status: 'running' })
+    await expect(send('Another')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('current turn') })
+    const allow = { type: 'chat.answer', chatId: CHAT, requestId: permission.requestId, decision: 'allow' } as const
+    await expect(chat(allow)).resolves.toEqual({ ok: true })
+    const question = await waitFor('question')
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId: question.requestId, answer: PAGE })
+
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(events('text').at(-1)?.text).toContain(`Updated ${PAGE}`)
+    expect((await runs())[0]).toMatchObject({ status: 'review' })
+    expect(chatEvents.every((event) => event.chatId === CHAT)).toBe(true)
+    expect(adapterEvents).toEqual([])
+  })
+
+  it('is cancelled by Stop', async () => {
+    const { chat, send, waitFor, runs } = await openChat([createFakeAdapter()])
+    await send('Work')
+    await waitFor('permission')
+    await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toMatchObject({ ok: false })
+    expect((await runs())[0]).toMatchObject({ status: 'review', changed: [] })
+  })
+
+  it('takes the answer to an early request once the start is confirmed', async () => {
+    let confirm: (() => void) | undefined
+    const answerPermission = vi.fn()
+    const agent = scripted(forever)
+    const { start } = agent
+    agent.start = async (context) => {
+      const handle = await start(context)
+      context.emit({ type: 'permission', sessionId: context.sessionId, requestId: 'p1', tool: 'Bash', detail: 'ls' })
+      await new Promise<void>((resolve) => {
+        confirm = resolve
+      })
+      return { ...handle, answerPermission }
+    }
+    const { chat, send, waitFor } = await openChat([agent])
+    const sending = send('Work')
+    await waitFor('permission')
+    const allow = { type: 'chat.answer', chatId: CHAT, requestId: 'p1', decision: 'allow' } as const
+    await expect(chat(allow)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('still starting') })
+    confirm?.()
+    await sending
+    await expect(chat(allow)).resolves.toEqual({ ok: true })
+    expect(answerPermission).toHaveBeenCalledExactlyOnceWith('p1', 'allow')
+  })
+
+  it('can still be answered and stopped after a Send for another project was refused', async () => {
+    const { chat, send, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    const { requestId } = await waitFor('permission')
+    await expect(send('Other', { root: initGitProject('other') })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Another project')
+    })
+    await expect(chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })).resolves.toEqual({ ok: true })
+    await waitFor('question')
+    await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
+  it.skipIf(!canCreateSymlink())('keeps its running turn when the same folder is opened by another path', async () => {
+    const { root, request, chat, send, waitFor } = await openChat([createFakeAdapter()])
+    await send('Work')
+    await waitFor('permission')
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(root, link)
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    await expect(send('Other', { root: link })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('current turn')
+    })
+    await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('can be stopped while the login is still being checked, before any run exists', async () => {
+    let answerLogin: (() => void) | undefined
+    const claude: AgentAdapter = {
+      ...scripted(() => undefined),
+      provider: 'claude',
+      login: () =>
+        new Promise((resolve) => {
+          answerLogin = () => resolve({ provider: 'claude', state: 'ready', hint: null })
+        })
+    }
+    const { chat, send, runs } = await openChat([claude])
+    const sending = send('Work', { provider: null })
+    await until(() => answerLogin)
+    await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    answerLogin?.()
+    await expect(sending).resolves.toMatchObject({ ok: false, error: expect.stringContaining('stopped') })
+    expect(await runs()).toEqual([])
+  })
+
+  it('works in the run worktree and changes the project only on accept', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, PAGE), 'export default function two() { return null }\n')
+      say(context, 'Done')
+    })
+    const { root, request, send, waitFor, runs } = await openChat([agent])
+    await send('Rename the page')
+    await waitFor('session.ended')
+    const [run] = await runs()
+    expect(run).toMatchObject({ isolation: 'worktree', status: 'review', changed: [PAGE] })
+    expect(agent.turns[0]?.context.cwd).toBe(run?.cwd)
+    expect(realpathSync(run?.cwd ?? '')).not.toBe(realpathSync(root))
+    expect(agent.turns[0]?.context.permissionMode).toBe('accept-edits')
+    expect(readFileSync(join(root, PAGE), 'utf8')).toContain('one')
+
+    await expect(request({ type: 'agent-run.accept', runId: run?.id ?? '' })).resolves.toMatchObject({
+      type: 'agent-run.accepted'
+    })
+    expect(readFileSync(join(root, PAGE), 'utf8')).toContain('two')
+  })
+
+  it('goes on with the same session and folder, and starts a new one after an accept', async () => {
+    let turn = 0
+    const agent = scripted((context) => {
+      turn += 1
+      writeFileSync(join(context.cwd, `turn-${turn}.txt`), 'x\n')
+      say(context, `Turn ${turn}`)
+    })
+    const { root, request, send, waitFor, events, runs } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    await send('Second')
+    await waitFor('session.ended', 1)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
+    expect(agent.turns[1]?.context).toMatchObject({
+      sessionId: agent.turns[0]?.context.sessionId,
+      cwd: agent.turns[0]?.context.cwd
+    })
+    const [run, ...others] = await runs()
+    expect(others).toEqual([])
+    expect(run).toMatchObject({ status: 'review', changed: ['turn-1.txt', 'turn-2.txt'] })
+    expect(events('warning')).toEqual([])
+
+    await request({ type: 'agent-run.accept', runId: run?.id ?? '' })
+    await expect(send('Third')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(agent.turns[2]?.kind).toBe('start')
+    expect(agent.turns[2]?.context.cwd).not.toBe(run?.cwd)
+    expect(events('warning')).toHaveLength(1)
+    expect(existsSync(join(root, 'turn-2.txt'))).toBe(true)
+    expect(existsSync(join(root, 'turn-3.txt'))).toBe(false)
+  })
+
+  it('says once why the agent did not start, and leaves no run behind', async () => {
+    const broken: AgentAdapter = {
+      ...createFakeAdapter(),
+      start: async () => {
+        throw new Error('The agent crashed.')
+      }
+    }
+    const { send, events, runs } = await openChat([broken])
+    await expect(send('Work')).resolves.toEqual({ ok: true })
+    expect(events('session.ended')).toEqual([expect.objectContaining({ reason: 'error', error: 'The agent crashed.' })])
+    expect(await runs()).toEqual([])
+    await send('Again')
+    expect(events('session.ended')).toHaveLength(2)
+  })
+
+  it.each([
+    ['a sibling package', '../../packages/lib/index.ts'],
+    ['an ignored file', 'debug.log']
+  ])('keeps the run of a failed start that wrote to %s', async (_name, path) => {
+    const repo = mkdtempSync(join(tmpdir(), 'carbonide-chat-monorepo-'))
+    const web = join(repo, 'apps/web')
+    mkdirSync(join(repo, 'packages/lib'), { recursive: true })
+    writeFileSync(join(repo, 'packages/lib/index.ts'), 'export {}\n')
+    writeFileSync(join(repo, '.gitignore'), '*.log\n')
+    writeNextFiles(web, 'web')
+    commitAll(repo)
+    const broken: AgentAdapter = {
+      ...createFakeAdapter(),
+      start: async (context) => {
+        writeFileSync(join(context.cwd, path), 'export const edited = true\n')
+        throw new Error('The agent crashed.')
+      }
+    }
+    const { send, runs } = await openChat([broken], {}, web)
+    await send('Work')
+    const [run] = await runs()
+    expect(run).toMatchObject({ status: 'review', changed: [] })
+    expect(readFileSync(join(run?.cwd ?? '', path), 'utf8')).toContain('edited')
+  })
+
+  const endTurn = (reason: 'completed' | 'error') => (context: AdapterSessionContext) =>
+    context.emit({ type: 'session.ended', sessionId: context.sessionId, reason })
+  it.each([
+    ['a text', (context: AdapterSessionContext) => say(context, 'Hi')],
+    ['the end of the turn', endTurn('completed')],
+    ['the failed end of the turn', endTurn('error')]
+  ])('goes on with the same session and folder when the start fails after %s', async (_name, emit) => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    let first: AdapterSessionContext | undefined
+    agent.start = async (context) => {
+      first = context
+      emit(context)
+      throw new Error('The reply was lost.')
+    }
+    const { send, events, waitFor, runs } = await openChat([agent])
+    await expect(send('First')).resolves.toEqual({ ok: true })
+    expect(events('session.ended')).toHaveLength(1)
+    expect(await runs()).toEqual([expect.objectContaining({ status: 'review', changed: [], cwd: first?.cwd })])
+
+    await expect(send('Second')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['resume'])
+    expect(agent.turns[0]?.context).toMatchObject({ sessionId: first?.sessionId, cwd: first?.cwd })
+    expect(await runs()).toHaveLength(1)
+    expect(events('warning')).toEqual([])
+  })
+
+  it('starts again after a session that was cancelled while it started', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { start } = agent
+    agent.start = async (context) => {
+      agent.start = start
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      throw new Error('The start was cancelled.')
+    }
+    const { send, waitFor } = await openChat([agent])
+    await send('First')
+    await send('Second')
+    await waitFor('session.ended', 1)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start'])
+  })
+
+  it('goes on in the same run after a Stop before Codex saved the thread', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-codex-'))
+    const codex = createCodexAdapter({
+      command: process.execPath,
+      args: [resolve(__dirname, 'adapters/fake-codex-app-server.mjs')],
+      env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: join(home, 'messages.jsonl') }
+    })
+    const { root, chat, events, waitFor, runs } = await openChat([codex])
+    const send = (prompt: string) => chat({ type: 'chat.send', chatId: CHAT, root, prompt, provider: 'codex' })
+    await expect(send('unsaved')).resolves.toEqual({ ok: true })
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    const [run] = await runs()
+
+    await expect(send('Go on')).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+    expect(events('text').map(({ text }) => text).join('')).toBe('Hello café')
+    expect(events('session.started').map(({ cwd }) => cwd)).toEqual([run?.cwd, run?.cwd])
+    expect(await runs()).toHaveLength(1)
+  })
+
+  it('keeps its session when the run cannot be saved, so the message can be sent again', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const agentRuns = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')) })
+    const { send, events, waitFor, runs } = await openChat([agent], { agentRuns })
+    await send('First')
+    await waitFor('session.ended')
+    vi.spyOn(agentRuns, 'resume').mockReturnValueOnce({ ok: false, error: 'The disk is full.', finished: false })
+    await expect(send('Second')).resolves.toEqual({ ok: false, error: 'The disk is full.' })
+    await expect(send('Second')).resolves.toEqual({ ok: true })
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
+    expect(events('warning')).toEqual([])
+    expect(await runs()).toHaveLength(1)
+  })
+
+  it.skipIf(!canCreateSymlink())('is refused when the path leads to another folder, until that one is opened', async () => {
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(initGitProject('one'), link)
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { request, send, waitFor, chatEvents } = await openChat([agent], {}, link)
+    const released = () => chatEvents.filter(({ event }) => event.type === 'chat.released')
+    await send('First')
+    await waitFor('session.ended')
+    await request({ type: 'project.open', path: link })
+    expect(released()).toEqual([])
+
+    unlinkSync(link)
+    symlinkSync(initGitProject('two'), link)
+    await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
+    expect(agent.turns).toHaveLength(1)
+
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(released()).toEqual([{ chatId: CHAT, event: { type: 'chat.released' } }])
+    await expect(send('Work', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]?.kind).toBe('start')
+    expect(readFileSync(join(agent.turns[1]?.context.cwd ?? '', PAGE), 'utf8')).toContain('two')
+  })
+
+  it.skipIf(!canCreateSymlink())('finds no project open when a failed open goes back to a path that leads elsewhere', async () => {
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(initGitProject('one'), link)
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { request, send, waitFor, chatEvents } = await openChat([agent], {}, link)
+    const released = () => chatEvents.filter(({ event }) => event.type === 'chat.released')
+    await send('First')
+    await waitFor('session.ended')
+    // The deadline has passed, so the host gives this open up after it left the project.
+    const openTooLate = () => request({ type: 'project.open', path: initGitProject('other'), deadline: 1 })
+    await expect(openTooLate()).resolves.toMatchObject({ type: 'project.rejected' })
+    expect(released()).toEqual([])
+
+    unlinkSync(link)
+    symlinkSync(initGitProject('two'), link)
+    await expect(openTooLate()).resolves.toMatchObject({ type: 'project.rejected' })
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: null })
+    await expect(send('Work', { chatId: 'chat-2' })).resolves.toMatchObject({ ok: false })
+    expect(agent.turns).toHaveLength(1)
+
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(released()).toContainEqual({ chatId: CHAT, event: { type: 'chat.released' } })
+  })
+
+  it.skipIf(!canCreateSymlink()).each([
+    ['watch starts', 'watch', 1],
+    ['graph loads', 'load', 2]
+  ] as const)('finds no project open when the path is changed while its %s after a failed open', async (_name, step, loads) => {
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(initGitProject('one'), link)
+    const elsewhere = initGitProject('two')
+    const seen = { watch: 0, load: 0 }
+    /** The first time is the open of the project, and the second is the return to it. */
+    const note = (current: 'watch' | 'load', path: string): void => {
+      if (path !== link) {
+        return
+      }
+      seen[current] += 1
+      if (current === step && seen[current] === 2) {
+        unlinkSync(link)
+        symlinkSync(elsewhere, link)
+      }
+    }
+    const options: HostRuntimeOptions = {
+      watch: (path) => {
+        note('watch', path)
+        return { ready: Promise.resolve(), failed: () => false, close: async () => undefined }
+      },
+      load: (path) => {
+        note('load', path)
+        return loadCompiledProject(path)
+      }
+    }
+    const { request } = await openChat([scripted(() => undefined)], options, link)
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: link })
+
+    const tooLate = { type: 'project.open', path: initGitProject('other'), deadline: 1 } as const
+    await expect(request(tooLate)).resolves.toMatchObject({ type: 'project.rejected' })
+    expect(realpathSync(link)).toBe(realpathSync(elsewhere))
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: null })
+    // A change during the watch start is found before the new folder is read.
+    expect(seen).toEqual({ watch: 2, load: loads })
+  })
+})
+
+describe('choosing the agent', () => {
+  function vendor(provider: VendorProvider, state: AdapterLoginState) {
+    const agent = scripted((context) => say(context, 'Hi'))
+    return Object.assign(agent, {
+      provider,
+      login: async () => ({ provider, state, hint: state === 'ready' ? null : `Sign in to ${provider}.` })
+    })
+  }
+
+  it('takes the first vendor with a working login', async () => {
+    const agents = [vendor('claude', 'missing'), vendor('codex', 'ready'), vendor('cursor', 'ready')]
+    const { send, waitFor } = await openChat(agents)
+    await expect(send('Hello', { provider: null })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    expect(agents.map((agent) => agent.turns.length)).toEqual([0, 1, 0])
+  })
+
+  it('says how to sign in when no vendor is ready, and starts nothing', async () => {
+    const agents = [vendor('claude', 'missing'), vendor('codex', 'unavailable'), vendor('cursor', 'missing')]
+    const { send, runs } = await openChat(agents)
+    const refused = await send('Hello', { provider: null })
+    expect(refused).toMatchObject({ ok: false })
+    for (const provider of ['claude', 'codex', 'cursor']) {
+      expect(refused).toMatchObject({ error: expect.stringContaining(`Sign in to ${provider}.`) })
+    }
+    expect(await runs()).toEqual([])
+  })
+
+  it.each(['auto', 'full-access'] as const)('never chooses %s for the user', async (mode) => {
+    const agent = scripted(() => undefined)
+    agent.capabilities = () => ({ ...EMPTY_CAPABILITIES, permissionModes: [mode] })
+    const { send } = await openChat([agent])
+    await expect(send('Hello')).resolves.toMatchObject({ ok: false })
+    expect(agent.turns).toEqual([])
+  })
+})
+
+describe('leaving a project', () => {
+  it('ignores what the session of the previous project still sends', async () => {
+    let finishCancel: (() => void) | undefined
+    const agent = scripted(
+      (context) => {
+        say(context, 'Early')
+        return forever()
+      },
+      async (context) => {
+        await new Promise<void>((resolve) => {
+          finishCancel = resolve
+        })
+        say(context, 'Late')
+      }
+    )
+    const { root, request, send, events, waitFor, chatEvents, adapterEvents } = await openChat([agent], {
+      sessionEndTimeoutMs: 20
+    })
+    const other = initGitProject('other')
+    await send('Work')
+    await waitFor('text')
+    await expect(request({ type: 'project.open', path: other })).resolves.toMatchObject({ type: 'project.opened' })
+    const before = chatEvents.length
+    finishCancel?.()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(events('text').map((event) => event.text)).toEqual(['Early'])
+    expect(chatEvents).toHaveLength(before)
+    expect(adapterEvents).toEqual([])
+
+    await expect(send('More')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Another project') })
+    expect(agent.turns).toHaveLength(1)
+    await expect(send('Hello', { chatId: 'chat-2', root: other })).resolves.toEqual({ ok: true })
+    expect(agent.turns[1]?.kind).toBe('start')
+    expect(readFileSync(join(agent.turns[1]?.context.cwd ?? '', PAGE), 'utf8')).toContain('other')
+    expect(root).not.toBe(other)
+    // Lets the second session end, so the host can stop.
+    finishCancel = undefined
+    void until(() => finishCancel).then((finish) => finish())
+  })
+})
+
+describe('an open that fails after the turn was cancelled', () => {
+  it('goes back to a chat that got the end of its turn and takes the next message', async () => {
+    const other = initGitProject('other')
+    let failOther: (() => void) | undefined
+    let finishCancel: (() => void) | undefined
+    const agent = scripted(
+      (context) => {
+        say(context, 'Hi')
+        return agent.turns.length === 1 ? forever() : undefined
+      },
+      () =>
+        new Promise<void>((resolve) => {
+          finishCancel = resolve
+        })
+    )
+    const { request, send, waitFor } = await openChat([agent], {
+      watch: (path, _onChange, _debounceMs, onError) => {
+        let failed = false
+        if (path === other) {
+          failOther = () => {
+            failed = true
+            onError?.(new Error('The watch failed.'))
+          }
+        }
+        return { ready: Promise.resolve(), failed: () => failed, close: async () => undefined }
+      }
+    })
+    await send('Work')
+    await waitFor('text')
+    const switching = request({ type: 'project.open', path: other })
+    await until(() => finishCancel)
+    failOther?.()
+    finishCancel?.()
+    await expect(switching).resolves.toMatchObject({ type: 'project.rejected' })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(send('Again')).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+  })
+})
+
+describe('after a git update', () => {
+  it('starts no session', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const start = vi.spyOn(agent, 'start')
+    const { root, host, send, waitFor, runs, chatEvents } = await openChat([agent], { gitPollMs: 20, briefMarkDelayMs: 20 })
+    const update = async (name: string): Promise<void> => {
+      writeFileSync(join(root, PAGE), `export default function ${name}() { return null }\n`)
+      git(root, ['commit', '-am', name])
+      host.notifyChanged(root, [join(root, PAGE)])
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    await update('two')
+    expect(start).not.toHaveBeenCalled()
+    expect(chatEvents).toEqual([])
+    expect(await runs()).toEqual([])
+
+    await send('Hello')
+    await waitFor('session.ended')
+    await update('three')
+    expect(agent.turns).toHaveLength(1)
+  })
+})

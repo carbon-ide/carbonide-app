@@ -4,6 +4,7 @@ import {
   HOST_MESSAGE,
   isBriefSnapshot,
   isAgentRunList,
+  isChatEvent,
   isGraphFailedEvent,
   isGraphSnapshot,
   isHeartbeatPayload,
@@ -12,6 +13,10 @@ import {
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
+  type ChatAnswerRequest,
+  type ChatEvent,
+  type ChatResult,
+  type ChatSendRequest,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -51,6 +56,12 @@ export type HostRuntime = {
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
   discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
+  sendChat: (request: ChatSendRequest) => Promise<ChatResult>
+  stopChat: (chatId: string) => Promise<ChatResult>
+  /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
+  stopAllChats: () => void
+  answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
+  onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
 
 type Pending = {
@@ -61,6 +72,8 @@ type Pending = {
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
+const CHAT_FORGOTTEN =
+  'The host restarted, so the agent starts again without the earlier messages and edits. Edits that were not accepted or discarded are still in the run list.'
 const HOST_RESTART_TRIES = 3
 const STOP_TIMEOUT_MS = 8000
 
@@ -82,6 +95,16 @@ export function createHostRuntime(options: {
   const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
   const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
   const agentRunListeners = new Set<(list: AgentRunList) => void>()
+  const chatListeners = new Set<(event: ChatEvent) => void>()
+  /** The session of each chat turn that is running, by chat id. */
+  const chatTurns = new Map<string, string>()
+  /** The last session of each chat that the running host knows, by chat id. */
+  const knownChats = new Map<string, string>()
+  /**
+   * How many sends of each chat the host has not answered, for example while the login is checked. The next send can
+   * begin before the last one is answered.
+   */
+  const startingChats = new Map<string, number>()
 
   const createChannel =
     options.createChannel ??
@@ -96,6 +119,44 @@ export function createHostRuntime(options: {
     }
     pending.clear()
     lateOpens.clear()
+  }
+
+  function publishChat(payload: ChatEvent): void {
+    const { chatId, event } = payload
+    if (event.type === 'session.started') {
+      chatTurns.set(chatId, event.sessionId)
+      knownChats.set(chatId, event.sessionId)
+    } else if (event.type === 'chat.released') {
+      knownChats.delete(chatId)
+    } else if (event.type === 'session.ended') {
+      chatTurns.delete(chatId)
+    }
+    for (const listener of chatListeners) {
+      listener(payload)
+    }
+  }
+
+  /** A host that exits cannot report the end of its turns, and the chat would wait for it forever. */
+  function endChatTurns(): void {
+    for (const [chatId, sessionId] of [...chatTurns]) {
+      publishChat({
+        chatId,
+        event: {
+          type: 'session.ended',
+          sessionId,
+          reason: 'error',
+          error: 'The host stopped before the turn finished. The edits so far are in the run list.'
+        }
+      })
+    }
+  }
+
+  /** The next host knows none of these chats, but the window still shows their messages. */
+  function noteForgottenChats(): void {
+    for (const [chatId, sessionId] of knownChats) {
+      publishChat({ chatId, event: { type: 'warning', sessionId, message: CHAT_FORGOTTEN } })
+    }
+    knownChats.clear()
   }
 
   function handleHostMessage(message: unknown): void {
@@ -135,6 +196,9 @@ export function createHostRuntime(options: {
         for (const listener of agentRunListeners) {
           listener(event.payload)
         }
+      }
+      if (event?.type === 'chat.event' && isChatEvent(event.payload)) {
+        publishChat(event.payload)
       }
       return
     }
@@ -176,6 +240,8 @@ export function createHostRuntime(options: {
       child = null
       port = null
       rejectPending(new Error(HOST_EXITED))
+      endChatTurns()
+      noteForgottenChats()
       if (!stopped) {
         spawn()
         const root = openRoot
@@ -192,7 +258,7 @@ export function createHostRuntime(options: {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (type.startsWith('agent-run.')) {
+    if (type.startsWith('agent-run.') || type.startsWith('chat.')) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
       // The request still ends when the host exits.
       return null
@@ -233,6 +299,15 @@ export function createHostRuntime(options: {
   async function readProject(): Promise<string | null> {
     const response = await request({ id: randomUUID(), type: 'project.get' })
     return response.type === 'project.state' ? response.root : null
+  }
+
+  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
+    const response = await request(payload)
+    return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
+  }
+
+  function stopChat(chatId: string): Promise<ChatResult> {
+    return requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
   }
 
   async function listAgentRuns(): Promise<AgentRunList> {
@@ -438,6 +513,31 @@ export function createHostRuntime(options: {
     discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
+    },
+    sendChat: async (chat) => {
+      startingChats.set(chat.chatId, (startingChats.get(chat.chatId) ?? 0) + 1)
+      try {
+        return await requestChat({ ...chat, id: randomUUID(), type: 'chat.send' })
+      } finally {
+        const left = (startingChats.get(chat.chatId) ?? 1) - 1
+        if (left > 0) {
+          startingChats.set(chat.chatId, left)
+        } else {
+          startingChats.delete(chat.chatId)
+        }
+      }
+    },
+    stopChat,
+    stopAllChats: () => {
+      for (const chatId of new Set([...startingChats.keys(), ...chatTurns.keys()])) {
+        stopChat(chatId).catch(() => {
+          // A host that is gone has no turn left to stop.
+        })
+      }
+    },
+    answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
+    onChatEvent: (listener) => {
+      chatListeners.add(listener)
     }
   }
 }
