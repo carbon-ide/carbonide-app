@@ -169,7 +169,9 @@ export function useSkills(
           report(`${prefix}${result.error}`)
         }
         if (kind === 'offer' && seen.paste) {
-          report(`${prefix}AGENTS.md was left alone, because ${seen.paste.reason}. ${PASTE_HINT}`)
+          // The command acts on the project in the window, so it is no help for another one.
+          const hint = elsewhere ? '' : ` ${PASTE_HINT}`
+          report(`${prefix}AGENTS.md was left alone, because ${seen.paste.reason}.${hint}`)
         }
         if (!elsewhere) {
           void check()

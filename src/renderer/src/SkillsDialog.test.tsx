@@ -301,6 +301,30 @@ describe('SkillsDialog', () => {
     )
   })
 
+  it.each([
+    ['names the command with the text to paste', ROOT, ''],
+    ['leaves that command out when another project is open by then', '/tmp/other', `${ROOT}: `]
+  ])('%s', async (_what, openRoot, prefix) => {
+    const reason = 'it is a link to a file outside the project'
+    const paste = { path: 'AGENTS.md', reason, text: TEXT }
+    const changes = MISSING.changes.slice(0, 1)
+    api.check.mockResolvedValueOnce({ ...MISSING, changes, paste, agentsLocked: { reason, textIn: 'AGENTS.md' } })
+    api.check.mockResolvedValue({ ...THERE, root: openRoot, notices: [] })
+    let answer = (): void => undefined
+    api.add.mockReturnValue(
+      new Promise((resolve) => (answer = () => resolve({ ok: true, changed: ['.carbon/skills/update/SKILL.md'] })))
+    )
+    const { rerender } = render(<Window root={ROOT} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
+    rerender(<Window root={openRoot} />)
+    await act(async () => answer())
+    const hint = prefix ? '' : ' Choose "Add brief skills" in the command palette to see the text to paste.'
+    expect(report.mock.calls).toEqual([
+      [`${prefix}Added .carbon/skills/update/SKILL.md`],
+      [`${prefix}AGENTS.md was left alone, because ${reason}.${hint}`]
+    ])
+  })
+
   it('only says why AGENTS.md is left alone when there is no file to paste into', async () => {
     const agentsLocked = { reason: 'git records it as a link', textIn: null }
     const notice = 'Carbonide leaves AGENTS.md alone, because git records it as a link.'
