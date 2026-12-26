@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
 import { createHostRuntime, type HostChild } from './host'
 
@@ -770,7 +771,26 @@ describe('createHostRuntime', () => {
         [],
         { ok: false, error: expect.stringContaining('choose Discard again') }
       ],
-      ['discard', [], [], { ok: true, run: null }],
+      // No list came before the exit, so it is not known if an Accept had started.
+      ['discard', [], [], { ok: false, error: RUN_NOT_AVAILABLE }],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: false, backups: ['a.txt'] }],
+        [],
+        { ok: false, error: expect.stringMatching(/already applied, so it was not discarded\. Choose Dismiss .* keeps the backups/) }
+      ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, copyKept: true, backups: ['a.txt'] }],
+        [],
+        { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Remove copy .* keeps the backups/) }
+      ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, backups: [] }],
+        [],
+        { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Remove copy (?!.*backups)/) }
+      ],
       ['discard', [], null, { ok: false, error: expect.stringContaining('not known if the discard finished') }],
       [
         'discard',
@@ -787,6 +807,73 @@ describe('createHostRuntime', () => {
       expect((ports[1]?.sent[0] as Sent).request.type).toBe('agent-run.list')
       reply(ports[1], { type: 'agent-run.state', runs, unreadable })
       await expect(result).resolves.toMatchObject(expected)
+    })
+
+    const listed = {
+      id: 'run-1',
+      projectRoot: '/tmp/mini-next',
+      canonicalRoot: '/tmp/mini-next',
+      cwd: '/tmp/runs/run-1/tree',
+      isolation: 'copy',
+      warning: null,
+      status: 'review',
+      changed: [],
+      changes: [],
+      settled: null,
+      copyLeft: false,
+      backups: [],
+      projectMissing: false
+    }
+
+    it.each([
+      { source: 'event', acceptStarted: false, expected: { ok: true, run: null } },
+      { source: 'answer', acceptStarted: false, expected: { ok: true, run: null } },
+      { source: 'event', acceptStarted: true, expected: { ok: false, error: RUN_NOT_AVAILABLE } },
+      { source: 'answer', acceptStarted: true, expected: { ok: false, error: RUN_NOT_AVAILABLE } }
+    ])(
+      'answers a discard of a run that is gone from the last list before the exit: $source, Accept started: $acceptStarted',
+      async ({ source, acceptStarted, expected }) => {
+        const { runtime, children, ports } = startHost()
+        const send = (started: boolean): void => {
+          ports[0]?.emit('message', {
+            data: {
+              type: HOST_MESSAGE.event,
+              event: { type: 'agent-run.updated', payload: { runs: [{ ...listed, acceptStarted: started }] } }
+            }
+          })
+        }
+        // Only the last list counts.
+        send(!acceptStarted)
+        if (source === 'event') {
+          send(acceptStarted)
+        } else {
+          const list = runtime.listAgentRuns()
+          reply(ports[0], { type: 'agent-run.state', runs: [{ ...listed, acceptStarted }], unreadable: [] })
+          await list
+        }
+        const result = runtime.discardAgentRun('run-1')
+        children[0]?.emit('exit', 1)
+        await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+        reply(ports[1], { type: 'agent-run.state', runs: [], unreadable: [] })
+        await expect(result).resolves.toEqual(expected)
+      }
+    )
+
+    it('does not call a run discarded when an Accept of it had no answer before the exit', async () => {
+      const { runtime, children, ports } = startHost()
+      const list = runtime.listAgentRuns()
+      reply(ports[0], { type: 'agent-run.state', runs: [{ ...listed, acceptStarted: false }], unreadable: [] })
+      await list
+      // A window that reloads during the Accept offers Discard again.
+      const accepted = runtime.acceptAgentRun('run-1')
+      const discarded = runtime.discardAgentRun('run-1')
+      children[0]?.emit('exit', 1)
+      await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(2))
+      for (const { request } of ports[1]?.sent as Sent[]) {
+        ports[1]?.emit('message', { data: { id: request.id, type: 'agent-run.state', runs: [], unreadable: [] } })
+      }
+      await expect(accepted).resolves.toEqual({ ok: true, run: null })
+      await expect(discarded).resolves.toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
     })
 
     it('says that an accept can still finish when the host keeps exiting', async () => {

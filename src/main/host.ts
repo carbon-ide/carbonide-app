@@ -28,6 +28,7 @@ import {
   type HostResponse,
   type ProjectChangedEvent
 } from '../shared/ipc'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -110,6 +111,10 @@ export function createHostRuntime(options: {
    * begin before the last one is answered.
    */
   const startingChats = new Map<string, number>()
+  /** The runs of the last list that a host sent. */
+  let lastRuns: AgentRunList['runs'] = []
+  /** The run of each Accept without an answer. The last list can be older than such an Accept. */
+  const openAccepts = new Set<{ runId: string }>()
 
   const createChannel =
     options.createChannel ??
@@ -198,6 +203,7 @@ export function createHostRuntime(options: {
         }
       }
       if (event?.type === 'agent-run.updated' && isAgentRunList(event.payload)) {
+        lastRuns = event.payload.runs
         for (const listener of agentRunListeners) {
           listener(event.payload)
         }
@@ -209,6 +215,10 @@ export function createHostRuntime(options: {
     }
 
     if (typeof envelope.id === 'string') {
+      const answer = envelope as HostResponse
+      if (answer.type === 'agent-run.state') {
+        lastRuns = answer.runs
+      }
       const waiter = pending.get(envelope.id)
       if (waiter) {
         pending.delete(envelope.id)
@@ -346,6 +356,10 @@ export function createHostRuntime(options: {
         throw error
       }
     }
+    // The new host has not sent a list yet, so this is what was known before the exit.
+    const noAcceptStarted =
+      lastRuns.find((entry) => entry.id === runId)?.acceptStarted === false &&
+      ![...openAccepts].some((accept) => accept.runId === runId)
     for (let tries = 0; tries < HOST_RESTART_TRIES && !stopped; tries += 1) {
       let response: HostResponse
       try {
@@ -364,7 +378,15 @@ export function createHostRuntime(options: {
         }
       }
       if (!run) {
-        return { ok: true, run: null }
+        // The new host can also have finished an Accept of this run, and the edits are then in the project.
+        return action === 'accept' || noAcceptStarted ? { ok: true, run: null } : { ok: false, error: RUN_NOT_AVAILABLE }
+      }
+      if (action === 'discard' && run.settled === 'accepted') {
+        const next =
+          run.backups.length === 0
+            ? 'Choose Remove copy to remove the isolated copy.'
+            : `Choose ${run.copyKept ? 'Remove copy' : 'Dismiss'} to remove it from the list. This keeps the backups.`
+        return { ok: false, error: `The edits of this run were already applied, so it was not discarded. ${next}` }
       }
       if (run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
         // A copy with newer edits is kept on purpose, and the run list says so.
@@ -518,7 +540,15 @@ export function createHostRuntime(options: {
       return { ok: false, error: 'The host could not stop the agent run.' }
     },
     listAgentRuns,
-    acceptAgentRun: (runId) => settleAgentRun({ type: 'agent-run.accept' }, runId),
+    acceptAgentRun: async (runId) => {
+      const accept = { runId }
+      openAccepts.add(accept)
+      try {
+        return await settleAgentRun({ type: 'agent-run.accept' }, runId)
+      } finally {
+        openAccepts.delete(accept)
+      }
+    },
     discardAgentRun: (runId, copyQuestionShown = false) =>
       settleAgentRun({ type: 'agent-run.discard', copyQuestionShown }, runId),
     onAgentRunsUpdated: (listener) => {

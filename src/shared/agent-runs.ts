@@ -61,6 +61,8 @@ export type AgentRunSnapshot = {
   projectMissing: boolean
   /** An Accept was started, but its saved state cannot be read. The run can only be discarded. */
   acceptUnreadable?: boolean
+  /** An Accept was started, finished or not. A host that starts again can finish it, so the edits can get applied. */
+  acceptStarted?: boolean
 }
 
 export type AgentRunList = {
@@ -116,7 +118,8 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     Array.isArray(run.backups) &&
     run.backups.every((path) => typeof path === 'string') &&
     typeof run.projectMissing === 'boolean' &&
-    (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean')
+    (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean') &&
+    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean')
   )
 }
 

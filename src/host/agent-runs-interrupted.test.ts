@@ -1306,6 +1306,21 @@ describe('an interrupted accept', () => {
     expect(readTree(run.runsDir)).toEqual(kept)
   })
 
+  it('lists if an Accept was started, also when it is not finished or its saved state cannot be read', () => {
+    const run = prepare()
+    expect(run.host.list()).toMatchObject([{ settled: null, acceptStarted: false }])
+    failAt(run, 'app/same.txt')
+    expect(run.host.list()).toMatchObject([{ settled: null, acceptStarted: true }])
+    const statePath = join(run.runsDir, run.id, 'accept.json')
+    const saved = readFileSync(statePath)
+    writeFileSync(statePath, 'damaged')
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([
+      { settled: null, acceptUnreadable: true, acceptStarted: true }
+    ])
+    writeFileSync(statePath, saved)
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([{ settled: 'accepted', acceptStarted: true }])
+  })
+
   it('says which runs are kept when the folder of all runs could not be read', () => {
     const run = prepare()
     const gone = randomUUID()

@@ -1608,7 +1608,8 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     ...(keptCopy ? { copyKept: true } : {}),
     backups: [...new Set(backups.map((backup) => backup.path))].sort(),
     projectMissing,
-    ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {})
+    ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {}),
+    acceptStarted: record.accept !== null || record.acceptUnreadable !== null || record.settled === 'accepted'
   }
 }
 
