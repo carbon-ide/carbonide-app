@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { FilePreview } from '../shared/chat'
 import { readPreview } from './preview'
 
@@ -102,7 +102,17 @@ describe('readPreview', () => {
   })
 
   // Elsewhere a backslash is part of a name, so every target is a real file that would open without the check.
-  describe.skipIf(process.platform === 'win32')('a link into the Windows device namespace', () => {
+  describe.skipIf(process.platform === 'win32')('a link on Windows', () => {
+    const { platform } = process
+
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+    })
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', { value: platform })
+    })
+
     function link(target: string) {
       const { project, preview } = setup()
       writeFileSync(join(project, target), 'content')
@@ -111,19 +121,24 @@ describe('readPreview', () => {
     }
 
     it.each([
+      String.raw`\Device\Mup\evil\share\shot.png`,
+      String.raw`\GLOBAL??\UNC\evil\share\shot.png`,
+      String.raw`\\evil\share\shot.png`,
+      String.raw`\??\UNC\evil\share\shot.png`,
+      String.raw`\\?\UNC\evil\share\shot.png`,
       String.raw`\??\GLOBALROOT\Device\Mup\evil\share\shot.png`,
       String.raw`\\?\GLOBALROOT\Device\Mup\evil\share\shot.png`,
       String.raw`\\.\GLOBALROOT\Device\Mup\evil\share\shot.png`,
-      String.raw`\??\UNC\evil\share\shot.png`,
-      String.raw`\\?\UNC\evil\share\shot.png`,
+      String.raw`\images\shot.png`,
+      String.raw`C:shot.png`,
       String.raw`\??\C:shot.png`,
-      String.raw`\\.\C:\..\UNC\evil\share\shot.png`
+      String.raw`\??\C:\..\UNC\evil\share\shot.png`
     ])('does not open for %s', async (target) => {
       await expect(link(target)).rejects.toThrow('could not be opened')
     })
 
-    it.each([String.raw`\??\C:\shot.png`, String.raw`\\?\C:\shot.png`, String.raw`\\.\C:\shot.png`])(
-      'opens for the local drive path %s',
+    it.each([String.raw`C:\images\shot.png`, String.raw`\??\C:\images\shot.png`, String.raw`images\shot.png`])(
+      'opens for the local path %s',
       async (target) => {
         await expect(link(target)).resolves.toMatchObject({ kind: 'image' })
       }

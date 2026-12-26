@@ -45,10 +45,13 @@ function isNetworkPath(path: string): boolean {
   return /^[\\/]{2}/.test(path)
 }
 
-/** Windows reaches devices through `\??\`, `\\?\`, and `\\.\`, and some of them lead to another computer. */
-const DEVICE_NAMESPACE = /^(?:[\\/]\?\?|[\\/]{2}[?.])[\\/]/
-/** The same start before a plain path on a drive. With `..`, the path could leave the drive again. */
-const DRIVE_PREFIX = /^(?:[\\/]\?\?|[\\/]{2}[?.])[\\/](?=[a-z]:[\\/])(?!.*[\\/]\.\.(?:[\\/]|$))/is
+/**
+ * The only link targets that are followed on Windows: a full path on a drive, or a relative path. One that starts with a
+ * separator can be an NT path such as `\Device\Mup`, which leads to another computer, and `readlink` does not say so.
+ */
+const WINDOWS_TARGET = /^(?:[a-z]:[\\/]|(?![\\/]|[a-z]:))/i
+/** Windows can store this before a full path on a drive. With `..`, the path could leave the drive again. */
+const DRIVE_PREFIX = /^\\\?\?\\(?=[a-z]:[\\/])(?!.*[\\/]\.\.(?:[\\/]|$))/is
 
 /** The first link on the way from `folder` to `path`, and where the whole path leads through it. */
 async function firstLink(folder: string, path: string): Promise<{ target: string; path: string } | null> {
@@ -61,7 +64,9 @@ async function firstLink(folder: string, path: string): Promise<{ target: string
       return null
     }
     if (stats.isSymbolicLink()) {
-      const target = (await readlink(at)).replace(DRIVE_PREFIX, '')
+      const stored = await readlink(at)
+      // Elsewhere a backslash is part of a name.
+      const target = process.platform === 'win32' ? stored.replace(DRIVE_PREFIX, '') : stored
       return { target, path: resolve(dirname(at), target, ...names.slice(index + 1)) }
     }
   }
@@ -90,7 +95,7 @@ async function reachesNetwork(path: string, bases: string[]): Promise<boolean> {
     if (!link) {
       return false
     }
-    if (DEVICE_NAMESPACE.test(link.target) || refused(link.target)) {
+    if (process.platform === 'win32' ? !WINDOWS_TARGET.test(link.target) : refused(link.target)) {
       return true
     }
     current = link.path
