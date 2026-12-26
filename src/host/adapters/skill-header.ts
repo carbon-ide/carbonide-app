@@ -29,6 +29,10 @@ function isBlank(line: string): boolean {
   return line.trim() === ''
 }
 
+function isBlankOrComment(line: string): boolean {
+  return isBlank(line) || line.trimStart().startsWith('#')
+}
+
 /** One line break is a space, and each blank line is a line break. */
 function fold(text: string): string {
   const [first = '', ...rest] = text.split('\n').map((line) => line.trim())
@@ -91,7 +95,7 @@ function blockText(lines: string[], indent: number, folded: boolean): string {
 function readValue(rest: string, body: string[], keyIndent: number): string {
   let lines = [rest.trim(), ...body]
   // The value can start on a later line.
-  const start = lines.findIndex((line) => !isBlank(line) && !line.trimStart().startsWith('#'))
+  const start = lines.findIndex((line) => !isBlankOrComment(line))
   if (start < 0) {
     return ''
   }
@@ -132,7 +136,7 @@ function readValue(rest: string, body: string[], keyIndent: number): string {
  */
 export function skillHeader(text: string, folder: string): SkillHeader {
   const lines = (HEADER.exec(text)?.[1] ?? '').split(/\r?\n/)
-  const keyIndent = indentOf(lines.find((line) => !isBlank(line) && !line.trimStart().startsWith('#')) ?? '')
+  const keyIndent = indentOf(lines.find((line) => !isBlankOrComment(line)) ?? '')
   const values = new Map<string, string>()
   lines.forEach((line, at) => {
     const [, key = '', rest = ''] = /^[ \t]*(?:["'](?=\w+["']))?(name|description)["']?[ \t]*:(?:[ \t]+(.*))?$/.exec(line) ?? []
@@ -140,7 +144,9 @@ export function skillHeader(text: string, folder: string): SkillHeader {
       return
     }
     const below = lines.slice(at + 1)
-    const end = below.findIndex((other) => !isBlank(other) && indentOf(other) <= keyIndent)
+    // A comment before the value can have any indentation. From its start on, a line without enough of it is the end.
+    const start = isBlankOrComment(rest) ? below.findIndex((other) => !isBlankOrComment(other)) : 0
+    const end = below.findIndex((other, index) => index >= start && !isBlank(other) && indentOf(other) <= keyIndent)
     values.set(key, readValue(rest, end < 0 ? below : below.slice(0, end), keyIndent).trim())
   })
   // The user types the name after a `$`, so it is one line.
