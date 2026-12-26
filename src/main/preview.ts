@@ -46,12 +46,39 @@ function isNetworkPath(path: string): boolean {
 }
 
 /**
- * The only link targets that are followed on Windows: a full path on a drive, or a relative path. One that starts with a
- * separator can be an NT path such as `\Device\Mup`, which leads to another computer, and `readlink` does not say so.
+ * The link targets that are followed on Windows wherever they lead: a full path on a drive, or a relative path. One that
+ * starts with a separator can be an NT path such as `\Device\Mup`, which leads to another computer, and `readlink` does
+ * not say so. Of those, only a share path inside an open folder is followed.
  */
 const WINDOWS_TARGET = /^(?:[a-z]:[\\/]|(?![\\/]|[a-z]:))/i
 /** Windows can store this before a full path on a drive. With `..`, the path could leave the drive again. */
 const DRIVE_PREFIX = /^\\\?\?\\(?=[a-z]:[\\/])(?!.*[\\/]\.\.(?:[\\/]|$))/is
+
+/** A server, a share and the rest, but not the `\\?\` or `\\.\` form. */
+const SHARE_PATH = /^[\\/]{2}(?![?.]+[\\/])[^\\/]+[\\/](?!\.{1,2}(?:[\\/]|$))[^\\/]+(.*)$/s
+
+/**
+ * Whether this is a normal network path whose `..` never climb above its share. Node stops them at the share when it
+ * normalizes a path, so one that leaves the share would look like it stays inside.
+ */
+function isSharePath(path: string): boolean {
+  const rest = SHARE_PATH.exec(path)?.[1]
+  if (rest === undefined) {
+    return false
+  }
+  let depth = 0
+  for (const name of rest.split(/[\\/]/)) {
+    if (name === '..') {
+      depth -= 1
+    } else if (name && name !== '.') {
+      depth += 1
+    }
+    if (depth < 0) {
+      return false
+    }
+  }
+  return true
+}
 
 /** The first link on the way from `folder` to `path`, and where the whole path leads through it. */
 async function firstLink(folder: string, path: string): Promise<{ target: string; path: string } | null> {
@@ -80,6 +107,10 @@ async function firstLink(folder: string, path: string): Promise<{ target: string
 async function reachesNetwork(path: string, bases: string[]): Promise<boolean> {
   const baseOf = (candidate: string): string | undefined => bases.find((base) => isInside(base, candidate))
   const refused = (candidate: string): boolean => isNetworkPath(candidate) && !baseOf(candidate)
+  const refusedTarget = (target: string): boolean =>
+    process.platform === 'win32'
+      ? !WINDOWS_TARGET.test(target) && !(isSharePath(target) && baseOf(target))
+      : refused(target)
   let current = path
   for (let links = 0; links < MAX_LINKS; links += 1) {
     if (refused(current)) {
@@ -95,7 +126,7 @@ async function reachesNetwork(path: string, bases: string[]): Promise<boolean> {
     if (!link) {
       return false
     }
-    if (process.platform === 'win32' ? !WINDOWS_TARGET.test(link.target) : refused(link.target)) {
+    if (refusedTarget(link.target)) {
       return true
     }
     current = link.path

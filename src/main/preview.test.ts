@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { FilePreview } from '../shared/chat'
 import { readPreview } from './preview'
@@ -143,6 +143,55 @@ describe('readPreview', () => {
         await expect(link(target)).resolves.toMatchObject({ kind: 'image' })
       }
     )
+
+    describe('with a project on a network share', () => {
+      /** Linux takes two slashes for one, so every target is a real file that would open without the check. */
+      function share() {
+        const { project, run } = setup()
+        const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+        for (const folder of [project, outside]) {
+          writeFileSync(join(folder, 'shot.png'), 'content')
+        }
+        const open = (target: string, path = '') => {
+          symlinkSync(target, join(run, 'link'))
+          return readPreview({ path: join(run, 'link', path), bases: [`/${project}`] })
+        }
+        return { project, outside, open }
+      }
+
+      it('opens a link into the project', async () => {
+        const { project, open } = share()
+        await expect(open(`/${join(project, 'shot.png')}`)).resolves.toMatchObject({ ok: true })
+      })
+
+      it('opens a file through a folder link to the project', async () => {
+        const { project, open } = share()
+        await expect(open(`/${project}`, 'shot.png')).resolves.toMatchObject({ ok: true })
+      })
+
+      it('opens a link with .. that stays in the project', async () => {
+        const { project, open } = share()
+        mkdirSync(join(project, 'images'))
+        await expect(open(`/${project}/images/../shot.png`)).resolves.toMatchObject({ ok: true })
+      })
+
+      it('does not open a link to another share on the same server', async () => {
+        const { outside, open } = share()
+        await expect(open(`/${join(outside, 'shot.png')}`)).resolves.toMatchObject({ ok: false })
+      })
+
+      it('does not open a link that leaves the project with ..', async () => {
+        const { project, outside, open } = share()
+        await expect(open(`/${project}/../${basename(outside)}/shot.png`)).resolves.toMatchObject({ ok: false })
+      })
+
+      it('does not open a link that climbs above its share, even if it comes back', async () => {
+        const { project, open } = share()
+        const [, ...folders] = project.split('/').filter(Boolean)
+        const target = `/${project}/${'../'.repeat(folders.length)}${folders.join('/')}/shot.png`
+        await expect(open(target)).resolves.toMatchObject({ ok: false })
+      })
+    })
   })
 
   it('shows no folder, missing file, network path, or unknown binary file', async () => {
