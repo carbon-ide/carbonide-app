@@ -100,8 +100,11 @@ export function createHostRuntime(options: {
   const chatTurns = new Map<string, string>()
   /** The last session of each chat that the running host knows, by chat id. */
   const knownChats = new Map<string, string>()
-  /** Chats whose turn is still starting, for example while the login is checked. */
-  const startingChats = new Set<string>()
+  /**
+   * How many sends of each chat the host has not answered, for example while the login is checked. The next send can
+   * begin before the last one is answered.
+   */
+  const startingChats = new Map<string, number>()
 
   const createChannel =
     options.createChannel ??
@@ -512,16 +515,21 @@ export function createHostRuntime(options: {
       agentRunListeners.add(listener)
     },
     sendChat: async (chat) => {
-      startingChats.add(chat.chatId)
+      startingChats.set(chat.chatId, (startingChats.get(chat.chatId) ?? 0) + 1)
       try {
         return await requestChat({ ...chat, id: randomUUID(), type: 'chat.send' })
       } finally {
-        startingChats.delete(chat.chatId)
+        const left = (startingChats.get(chat.chatId) ?? 1) - 1
+        if (left > 0) {
+          startingChats.set(chat.chatId, left)
+        } else {
+          startingChats.delete(chat.chatId)
+        }
       }
     },
     stopChat,
     stopAllChats: () => {
-      for (const chatId of new Set([...startingChats, ...chatTurns.keys()])) {
+      for (const chatId of new Set([...startingChats.keys(), ...chatTurns.keys()])) {
         stopChat(chatId).catch(() => {
           // A host that is gone has no turn left to stop.
         })

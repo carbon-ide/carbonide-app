@@ -172,6 +172,30 @@ describe('createHostRuntime', () => {
     ])
   })
 
+  it('stops a turn that is still starting after an earlier send of the same chat was answered', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' }
+    const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
+    const reply = (index: number): void => {
+      port2.emit('message', { data: { id: requests()[index]?.id, type: 'chat.done', result: { ok: true } } })
+    }
+    const sends = [runtime.sendChat(chat), runtime.sendChat(chat)]
+    reply(0)
+    await sends[0]
+    runtime.stopAllChats()
+    expect(requests().slice(2)).toEqual([expect.objectContaining({ type: 'chat.stop', chatId: 'chat-1' })])
+
+    reply(1)
+    await sends[1]
+    runtime.stopAllChats()
+    expect(requests()).toHaveLength(3)
+  })
+
   it('asks the host to shut down, and kills it only when it does not exit in time', async () => {
     vi.useFakeTimers()
     try {
