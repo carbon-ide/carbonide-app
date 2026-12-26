@@ -416,6 +416,39 @@ describe('usage limits', () => {
     expect(status(id)).toBe('working')
   })
 
+  it.each(['settle', 'archive'] as const)('does not resume a thread after %s, unless that is undone', async (action) => {
+    const { manager, api, emit, get, section, talk } = await setup({ onLimit: 'resume' })
+    const id = await talk('Work', null)
+    emit(id, limitAt(Date.now() + HOUR))
+    manager[action](id)
+    manager.undo()
+    expect(get(id).limit?.resume).toBe(true)
+    manager[action](id)
+    const place = section(id)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(section(id)).toBe(place)
+  })
+
+  it('waits between attempts when the limit still holds after its reset, and gives up in the end', async () => {
+    const { api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() - 1000
+    const id = await talk('Work', null)
+    api.send.mockImplementation(async () => {
+      setTimeout(() => emit(id, limitAt(reset)), 1)
+      return { ok: true }
+    })
+    emit(id, limitAt(reset))
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(5 * HOUR)
+    expect(api.send.mock.calls.length).toBeLessThanOrEqual(7)
+    expect(get(id).limit).toEqual({ resetsAt: reset, resume: false })
+  })
+
   it('keeps the message that the user is writing when it resumes', async () => {
     const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
     const id = await talk('Work', null)

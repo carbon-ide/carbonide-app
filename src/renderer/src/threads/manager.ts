@@ -37,6 +37,9 @@ import {
 export const UNDO_MS = 5000
 const SAVE_DELAY_MS = 300
 const SWEEP_MS = 15_000
+/** The vendor's clock can be behind, so a limit can hold for a while after its reset. */
+const LIMIT_RETRY_MS = 5 * 60_000
+const LIMIT_GIVE_UP_MS = 30 * 60_000
 
 const RESUME_PROMPT = 'Continue from where you stopped.'
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
@@ -314,9 +317,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!event.usageLimit) {
       return { ...ended, snoozedUntil: null }
     }
-    const resetsAt = event.usageLimit.resetsAt === null ? null : event.usageLimit.resetsAt * 1000
-    // Without a time there is nothing to wait for, so the user decides.
-    const action = resetsAt === null ? 'ask' : options.onLimit()
+    const reported = event.usageLimit.resetsAt === null ? null : event.usageLimit.resetsAt * 1000
+    // Without a time, or with one that is long over, there is nothing to wait for, so the user decides.
+    const action = reported === null || now() - reported > LIMIT_GIVE_UP_MS ? 'ask' : options.onLimit()
+    const resetsAt =
+      action !== 'ask' && reported !== null && reported <= now() ? now() + LIMIT_RETRY_MS : reported
     return {
       ...ended,
       limit: { resetsAt, resume: action === 'resume' },
@@ -381,9 +386,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!thread) {
       return
     }
-    const { pinned, settledAt, snoozedUntil, archivedAt } = thread
-    update(id, (current) => ({ ...current, ...change }))
-    undoable(label, () => update(id, (current) => ({ ...current, pinned, settledAt, snoozedUntil, archivedAt })))
+    const { pinned, settledAt, snoozedUntil, archivedAt, limit } = thread
+    const withResume = (current: Thread, resume: boolean): Thread['limit'] =>
+      current.limit && { ...current.limit, resume }
+    // The user is done with a thread that is settled or archived, so it must not go on by itself.
+    const done = Boolean(change.settledAt ?? change.archivedAt)
+    update(id, (current) => ({ ...current, ...change, ...(done ? { limit: withResume(current, false) } : {}) }))
+    undoable(label, () =>
+      update(id, (current) => ({
+        ...current,
+        pinned,
+        settledAt,
+        snoozedUntil,
+        archivedAt,
+        ...(done ? { limit: withResume(current, limit?.resume ?? false) } : {})
+      }))
+    )
   }
 
   /** Asks the question of the draft in a new side chat. Without a question, the draft waits there for one. */
