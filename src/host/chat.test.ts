@@ -705,6 +705,23 @@ describe('another folder at the project path', () => {
     await expect(send('Work', { chatId: 'chat-3' })).resolves.toEqual({ ok: true })
   })
 
+  it('is assumed when the first message has no folder', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, chat } = await openChat([agent])
+    await expect(
+      chat({
+        type: 'chat.send',
+        chatId: CHAT,
+        root,
+        folder: null,
+        prompt: 'Work',
+        provider: 'fake',
+        permissionMode: 'full-access'
+      })
+    ).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
+    expect(agent.turns).toEqual([])
+  })
+
   it.each([
     ['the path is opened again', false],
     ['another project fails to open', true]
