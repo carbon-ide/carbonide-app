@@ -148,6 +148,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const resumedAtReset = new Set<string>()
   /** The last turn of each thread. An answer of the host about an earlier one must not change it. */
   const turns = new Map<string, symbol>()
+  /** The last title request of each thread. */
+  const titleRequests = new Map<string, symbol>()
   let state = EMPTY_STATE
   let key: string | null = null
   let disposed = false
@@ -320,12 +322,20 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return true
   }
 
-  /** Asks the title model, if the user set one up. Returns false when the title must come from the prompt. */
+  /**
+   * Asks the title model, if the user set one up. Returns false when the title must come from the prompt. A request that
+   * is not the last one of its thread changes nothing.
+   */
   async function writeTitle(id: string, prompt: string): Promise<boolean> {
+    const request = Symbol(id)
+    titleRequests.set(id, request)
     if (!options.hasTitleModel()) {
       return false
     }
     const result = await store.title(prompt).catch(() => ({ ok: false as const, error: 'The title model did not answer.' }))
+    if (titleRequests.get(id) !== request) {
+      return true
+    }
     if (!result.ok) {
       notice(result.error)
       return false

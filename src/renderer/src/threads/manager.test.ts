@@ -800,6 +800,26 @@ describe('titles', () => {
     expect(get(id)).toMatchObject({ title: 'My title', titleFixed: true })
   })
 
+  it.each([
+    { ok: false, error: 'The title model did not answer.' },
+    { ok: true, title: 'Too late' }
+  ] as const)('stay as the last request made them when an earlier one ends later (it succeeds: $ok)', async (late) => {
+    const { manager, store, notice, get, talk } = await setup({ titleModel: true })
+    let finish: ((value: typeof late) => void) | undefined
+    store.title.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const id = await talk('fix the login')
+    await manager.regenerateTitle(id)
+    expect(get(id).title).toBe('A title from the model')
+    finish?.(late)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).title).toBe('A title from the model')
+    expect(notice).not.toHaveBeenCalled()
+  })
+
   it('do not come from an answer to a question of the agent', async () => {
     const { manager, emit, get, talk } = await setup()
     const id = await talk('fix the login', null)
