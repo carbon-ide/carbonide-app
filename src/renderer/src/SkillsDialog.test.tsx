@@ -239,6 +239,19 @@ describe('SkillsDialog', () => {
     )
   })
 
+  it('says after adding the other files that AGENTS.md was left alone, and not the file to paste into', async () => {
+    const reason = 'git records it as a link to CLAUDE.md'
+    const changes = MISSING.changes.slice(0, 1)
+    const paste = { path: 'CLAUDE.md', reason, text: TEXT }
+    api.check.mockResolvedValue({ ...MISSING, changes, paste, agentsLocked: { reason, textIn: 'CLAUDE.md' } })
+    render(<Window root={ROOT} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
+    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, ['.carbon/skills/update/SKILL.md'])
+    await waitFor(() =>
+      expect(report).toHaveBeenCalledWith(expect.stringMatching(/^AGENTS\.md was left alone, because git records it as a link to CLAUDE\.md\./))
+    )
+  })
+
   it('only says why AGENTS.md is left alone when there is no file to paste into', async () => {
     const agentsLocked = { reason: 'git records it as a link', textIn: null }
     const notice = 'Carbonide leaves AGENTS.md alone, because git records it as a link.'
