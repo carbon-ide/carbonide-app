@@ -225,7 +225,12 @@ describe('the open thread', () => {
   it('says what the agent did not get, and sends it with the next message on request', async () => {
     const rail = await setupRail()
     const messages = [{ from: 'context' as const, text: 'A side result', rest: true as const }]
-    const color = [{ from: 'context' as const, text: 'Blue', rest: true as const, linked: true as const }]
+    const color = ['The user refers to a thread.', 'Blue <message>', 'Red'].map((text) => ({
+      from: 'context' as const,
+      text,
+      rest: true as const,
+      linked: true as const
+    }))
     rail.api.send.mockResolvedValueOnce({
       ok: true,
       leftOut: [
@@ -237,6 +242,12 @@ describe('the open thread', () => {
     rail.emit(id, { type: 'session.ended', reason: 'completed' })
     const notice = within(screen.getByRole('region', { name: 'Context that did not fit' }))
     expect(notice.getByText(/Left out: a side chat result\./)).toBeInTheDocument()
+    expect(notice.getByText('A side result')).not.toBeVisible()
+    for (const summary of notice.getAllByText('Show the missing text')) {
+      await rail.user.click(summary)
+    }
+    expect(notice.getByText('A side result')).toBeVisible()
+    expect(notice.getByText(/^Blue/).textContent).toBe('Blue <message>\n\nRed')
     const result = 'Send the missing part of a side chat result with the next message'
     const thread = 'Send the missing part of the thread "Pick a color" with the next message'
     await rail.user.click(notice.getByRole('checkbox', { name: result }))

@@ -460,6 +460,16 @@ function LeftOutNotice({
           >
             {`Send the missing part of ${leftOutName(entry)} with the next message`}
           </Checkbox>
+          <details className="chat-rail__more">
+            <summary>Show the missing text</summary>
+            <pre className="chat-rail__detail" tabIndex={0}>
+              {/* The first message of a thread only names it. */}
+              {entry.messages
+                .slice(entry.thread === null ? 0 : 1)
+                .map(({ text }) => text)
+                .join('\n\n')}
+            </pre>
+          </details>
         </div>
       ))}
       <div className="chat-rail__actions">
