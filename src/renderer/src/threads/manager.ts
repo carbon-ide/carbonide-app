@@ -157,6 +157,8 @@ type Turn = {
   limited: boolean
   /** The user stopped it, so its message must not be sent again by itself. */
   stopped: boolean
+  /** The user turned the resume off while this turn waited for its answer. */
+  staysOff?: boolean
 }
 
 /** What to send to go on with a thread whose last turn ended early. */
@@ -705,9 +707,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
       turn.limited = true
     }
     const provider = turn?.provider ?? null
+    // Only the user turns the resume for a limit on again. A limit that the turn reaches after it did some work is
+    // another one, unless it holds since the last reset.
+    const staysOff = turn?.staysOff === true && (stillHolds || !state.live[thread.id]?.began)
     // The user can pick another provider for the next message while the turn runs. That one has not reached a limit. A
     // turn that the user stopped can still reach one before it ends.
-    const action = wanted === 'resume' && (provider !== thread.provider || turn?.stopped) ? 'ask' : wanted
+    const action =
+      wanted === 'resume' && (provider !== thread.provider || turn?.stopped || staysOff) ? 'ask' : wanted
     const resetsAt =
       action !== 'ask' && reported !== null && reported <= now() ? now() + LIMIT_RETRY_MS : reported
     return {
@@ -1317,12 +1323,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
 
     resume: (id: string, choice?: ModelChoice | null) => goOn(id, choice),
-    setResumeAtReset: (id: string, resume: boolean) =>
-      update(id, (thread) =>
-        thread.limit && (!resume || canResumeAtReset(thread))
-          ? { ...thread, limit: { ...thread.limit, resume } }
-          : thread
-      ),
+    setResumeAtReset: (id: string, resume: boolean): void => {
+      const thread = find(id)
+      if (!thread?.limit || (resume && !canResumeAtReset(thread))) {
+        return
+      }
+      const turn = turns.get(id)
+      if (turn && thread.running) {
+        turn.staysOff = !resume
+      }
+      update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume } }))
+    },
 
     find,
     reference: (id: string) => {

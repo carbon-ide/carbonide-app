@@ -1542,6 +1542,52 @@ describe('usage limits', () => {
     expect(api.send).toHaveBeenCalledTimes(3)
   })
 
+  describe('when the user turns the resume off while the attempt at the reset waits for its answer', () => {
+    const waiting = async () => {
+      const rail = await setup({ onLimit: 'resume' })
+      vi.setSystemTime(1_800_000_000_000)
+      const reset = Date.now() + HOUR
+      const id = await rail.talk('Work', null)
+      rail.emit(id, limitAt(reset))
+      let accept: () => void = () => undefined
+      rail.api.send.mockReturnValueOnce(new Promise((resolve) => (accept = () => resolve({ ok: true }))))
+      await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+      expect(rail.api.send).toHaveBeenCalledTimes(2)
+      rail.manager.setResumeAtReset(id, false)
+      return { ...rail, id, reset, accept }
+    }
+
+    it.each([
+      ['the same limit', false, 0],
+      ['the same limit, after the host accepted the turn', true, 0],
+      ['a later reset', false, 2 * HOUR]
+    ])('stays off when the answer is %s', async (_, accepted, later) => {
+      const { api, emit, get, id, reset, accept } = await waiting()
+      if (accepted) {
+        accept()
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      emit(id, limitAt(reset + later))
+      expect(get(id).limit).toEqual({ resetsAt: reset + later, resume: false })
+      await vi.advanceTimersByTimeAsync(3 * HOUR)
+      expect(api.send).toHaveBeenCalledTimes(2)
+    })
+
+    it('goes on when the user turns it on again, and for the next limit', async () => {
+      const again = await waiting()
+      again.manager.setResumeAtReset(again.id, true)
+      again.emit(again.id, limitAt(again.reset))
+      expect(again.get(again.id).limit?.resume).toBe(true)
+
+      const next = await waiting()
+      next.accept()
+      await vi.advanceTimersByTimeAsync(0)
+      next.emit(next.id, { type: 'text', text: 'Working.' })
+      next.emit(next.id, limitAt(Date.now() + HOUR))
+      expect(next.get(next.id).limit?.resume).toBe(true)
+    })
+  })
+
   it('follows the setting again after the user sends a message, even while the same limit holds', async () => {
     const { manager, api, emit, get, talk } = await setup()
     vi.setSystemTime(1_800_000_000_000)
