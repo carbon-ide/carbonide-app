@@ -228,18 +228,23 @@ export function maxBytes(kind: AttachmentKind): number {
 }
 
 /** Line breaks, also the two that only Unicode knows, and every other control character. */
-const CONTROL_CHARACTER = /[\p{Cc}\u2028\u2029]/u
+const CONTROL_CHARACTERS = /[\p{Cc}\u2028\u2029]/gu
+
+/** The text with `replacement` for each character that `pathProblem` refuses. */
+export function replaceControlCharacters(text: string, replacement: string): string {
+  return text.replace(CONTROL_CHARACTERS, replacement)
+}
 
 /**
  * Why the agent cannot be given this path, or null. The agent reads each path as a part of a line, so what comes after a
  * line break could pass for words of the user.
  */
 export function pathProblem(path: string): string | null {
-  if (!CONTROL_CHARACTER.test(path)) {
+  if (replaceControlCharacters(path, '') === path) {
     return null
   }
   const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
-  const shown = name.replace(new RegExp(CONTROL_CHARACTER, 'gu'), '\uFFFD')
+  const shown = replaceControlCharacters(name, '\uFFFD')
   return `${shown} has a line break or another control character in its path. Rename the file or folder to use it.`
 }
 

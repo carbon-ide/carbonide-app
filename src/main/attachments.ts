@@ -2,7 +2,15 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
-import { MAX_ATTACHMENTS, fileProblem, mediaKind, pathProblem, type ChatFile, type FilesResult } from '../shared/chat'
+import {
+  MAX_ATTACHMENTS,
+  fileProblem,
+  mediaKind,
+  pathProblem,
+  replaceControlCharacters,
+  type ChatFile,
+  type FilesResult
+} from '../shared/chat'
 
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_NAME = 120
@@ -13,9 +21,8 @@ function savedDir(userDataDir: string): string {
 
 /** A name that every system accepts, without a way out of its folder. */
 export function safeFileName(name: string): string {
-  const cleaned = basename(name.replace(/\\/g, '/'))
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
+  const cleaned = replaceControlCharacters(basename(name.replace(/\\/g, '/')), '_')
+    .replace(/[<>:"/\\|?*]/g, '_')
     .replace(/^\.+|[. ]+$/g, '')
   const extension = /\.[A-Za-z0-9]{1,10}$/.exec(cleaned)?.[0] ?? ''
   return cleaned.slice(0, cleaned.length - extension.length).slice(0, MAX_NAME) + extension || 'attachment'

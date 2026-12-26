@@ -73,6 +73,12 @@ describe('saveAttachment', () => {
     expect(safeFileName(`${'a'.repeat(400)}.md`)).toHaveLength(123)
   })
 
+  it.each(['\n', '\u007f', '\u0092', '\u2028', '\u2029'])('saves a name with the control character %j', async (sign) => {
+    const { files, errors } = await saveAttachment(tempDir(), `Today${sign}s notes.txt`, new Uint8Array([1]))
+    expect(errors).toEqual([])
+    expect(files.map(({ name }) => name)).toEqual(['Today_s notes.txt'])
+  })
+
   it('removes only the files that are old', async () => {
     const dir = tempDir()
     const old = (await saveAttachment(dir, 'old.txt', new Uint8Array([1]))).files[0]?.path ?? ''
