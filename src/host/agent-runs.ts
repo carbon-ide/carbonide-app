@@ -133,7 +133,9 @@ export type AgentRunHost = {
   discard: (
     runId: string,
     copyQuestionShown?: boolean,
-    discardToken?: string
+    discardToken?: string,
+    /** The open folder, so a run whose project was moved there also leaves nothing in its repository. */
+    openRoot?: string | null
   ) => { ok: true; run: null } | (AgentRunFailure & { asksAboutCopy?: boolean })
 }
 
@@ -2328,7 +2330,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       return completeAccept(record, record.accept)
     },
-    discard: (runId, copyQuestionShown = false, discardToken) => {
+    discard: (runId, copyQuestionShown = false, discardToken, openRoot = null) => {
       const record = runs.get(runId)
       if (!record) {
         return { ok: false, error: missingRunText(runId) }
@@ -2376,6 +2378,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         } catch {
           // When the copy cannot be removed now either, the next launch keeps it and asks again.
         }
+      }
+      if (openRoot && relationTo(record, openRoot) === 'moved') {
+        // The checkpoints and the entry of the worktree are in the repository at the new path.
+        repairWorktree(record, canonicalPath(openRoot))
       }
       try {
         removeSettled(record, true)
