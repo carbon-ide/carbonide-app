@@ -92,10 +92,9 @@ function changesDiff(item: CodexItem): string {
       }
       const type = typeof kind === 'string' ? kind : kind?.type
       const sign = type === 'add' ? '+' : type === 'delete' ? '-' : null
-      const body =
-        sign && !diff.startsWith('@@')
-          ? diff.replace(/\n$/, '').split('\n').map((line) => `${sign}${line}`).join('\n')
-          : diff.trimEnd()
+      // Only the last line break goes. Spaces at the end of a line are part of the change.
+      const text = diff.replace(/\n$/, '')
+      const body = sign ? text.split('\n').map((line) => `${sign}${line}`).join('\n') : text
       return [`--- ${path ?? 'file'}\n${body}`]
     })
     .join('\n')

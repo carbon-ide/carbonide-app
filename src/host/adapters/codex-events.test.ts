@@ -28,6 +28,22 @@ describe('itemEvents', () => {
     ])
   })
 
+  it('marks every line of a new or deleted file that looks like a diff, and keeps spaces at the end', () => {
+    const changes = [
+      { path: 'new.patch', kind: { type: 'add' }, diff: '@@ -1 +1 @@\n+two\n' },
+      { path: 'old.patch', kind: 'delete', diff: '@@ one\n' },
+      { path: 'a.md', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-one\n+one  \n' }
+    ]
+    const diff = [
+      '--- new.patch\n+@@ -1 +1 @@\n++two',
+      '--- old.patch\n-@@ one',
+      '--- a.md\n@@ -1 +1 @@\n-one\n+one  '
+    ].join('\n')
+    expect(itemEvents('s', { id: 'i', type: 'fileChange', status: 'completed', changes }, 'completed')).toEqual([
+      { ...ended, status: 'completed', diff }
+    ])
+  })
+
   it('reports an MCP result and error', () => {
     const item = { id: 'i', type: 'mcpToolCall', status: 'completed', result: { content: [{ text: 'found' }] } }
     expect(itemEvents('s', item, 'completed')).toEqual([{ ...ended, status: 'completed', output: 'found' }])
