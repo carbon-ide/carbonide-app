@@ -618,6 +618,11 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         finish('cancelled')
         return handle
       }
+      if (turnStarted) {
+        // The turn can begin, and even end, before the reply to its start. Then the start did not fail.
+        finish('error', error instanceof Error ? error.message : 'Codex stopped before the session finished.')
+        return handle
+      }
       ended = true
       connection?.close()
       throw error

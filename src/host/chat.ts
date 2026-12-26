@@ -34,7 +34,7 @@ type Chat = {
   root: string
   canonicalRoot: string
   agent: Agent | null
-  /** `answered` is false until the agent did something. Before that a vendor may have nothing to resume. */
+  /** `answered` is false until the agent started or did something. Before that a vendor may have nothing to resume. */
   session: { id: string; runId: string; answered: boolean } | null
   turn: Turn | null
   released: boolean
@@ -46,6 +46,8 @@ type Turn = {
   sessionId: string | null
   runId: string | null
   cancelled: boolean
+  /** The agent sent an event of this turn, so the turn began even if its start reports a failure. */
+  answered: boolean
 }
 
 type Started = { sessionId: string; runId: string; resuming: boolean; starting: ReturnType<SessionHost['start']> }
@@ -214,16 +216,21 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const result = await started.starting
     if (result.ok) {
+      // A session that was cancelled while it started may have nothing to resume.
+      if (!turn.cancelled && chat.session?.id === started.sessionId) {
+        chat.session.answered = true
+      }
       return { ok: true }
     }
-    if (!started.resuming && chat.session?.id === started.sessionId) {
+    const began = started.resuming || turn.answered
+    if (!began && chat.session?.id === started.sessionId) {
       chat.session = null
       // The vendor may be signed out by now, so the next turn checks again.
       chat.agent = null
     }
     // A session that ended with an event already told the user why.
     const reported = !turns.delete(started.sessionId)
-    void reviewRun(started.runId, !started.resuming)
+    void reviewRun(started.runId, !began)
     return reported ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
   }
 
@@ -233,7 +240,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (chat.turn) {
         return failed('Wait for the current turn to finish, or stop it first.')
       }
-      const turn: Turn = { chat, sessionId: null, runId: null, cancelled: false }
+      const turn: Turn = { chat, sessionId: null, runId: null, cancelled: false, answered: false }
       chat.turn = turn
       let result: ChatResult
       try {
@@ -272,10 +279,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return false
       }
       const { chat } = turn
-      if (chat.session?.id === event.sessionId && !SILENT_EVENTS.has(event.type)) {
-        chat.session.answered = true
+      if (!SILENT_EVENTS.has(event.type)) {
+        turn.answered = true
+        if (chat.session?.id === event.sessionId) {
+          chat.session.answered = true
+        }
       }
       if (event.type === 'session.ended') {
+        // Leaving the project cancels a session without a Stop from the user.
+        turn.cancelled ||= event.reason === 'cancelled'
         turns.delete(event.sessionId)
         if (chat.turn === turn) {
           chat.turn = null

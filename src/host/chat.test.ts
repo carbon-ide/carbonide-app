@@ -291,6 +291,48 @@ describe('a chat turn', () => {
     expect(readFileSync(join(run?.cwd ?? '', path), 'utf8')).toContain('edited')
   })
 
+  const endTurn = (reason: 'completed' | 'error') => (context: AdapterSessionContext) =>
+    context.emit({ type: 'session.ended', sessionId: context.sessionId, reason })
+  it.each([
+    ['a text', (context: AdapterSessionContext) => say(context, 'Hi')],
+    ['the end of the turn', endTurn('completed')],
+    ['the failed end of the turn', endTurn('error')]
+  ])('goes on with the same session and folder when the start fails after %s', async (_name, emit) => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    let first: AdapterSessionContext | undefined
+    agent.start = async (context) => {
+      first = context
+      emit(context)
+      throw new Error('The reply was lost.')
+    }
+    const { send, events, waitFor, runs } = await openChat([agent])
+    await expect(send('First')).resolves.toEqual({ ok: true })
+    expect(events('session.ended')).toHaveLength(1)
+    expect(await runs()).toEqual([expect.objectContaining({ status: 'review', changed: [], cwd: first?.cwd })])
+
+    await expect(send('Second')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['resume'])
+    expect(agent.turns[0]?.context).toMatchObject({ sessionId: first?.sessionId, cwd: first?.cwd })
+    expect(await runs()).toHaveLength(1)
+    expect(events('warning')).toEqual([])
+  })
+
+  it('starts again after a session that was cancelled while it started', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { start } = agent
+    agent.start = async (context) => {
+      agent.start = start
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      throw new Error('The start was cancelled.')
+    }
+    const { send, waitFor } = await openChat([agent])
+    await send('First')
+    await send('Second')
+    await waitFor('session.ended', 1)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start'])
+  })
+
   it('keeps its session when the run cannot be saved, so the message can be sent again', async () => {
     const agent = scripted((context) => say(context, 'Hi'))
     const agentRuns = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')) })

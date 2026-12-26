@@ -402,6 +402,19 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.text()).toContain('goal work')
   })
 
+  it.each([
+    ['early', 'completed'],
+    ['early crash', 'error']
+  ])('keeps the thread when the turn begins before the reply to its start: %s', async (prompt, reason) => {
+    const codex = setup()
+    const sessionId = await codex.start(prompt)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason })
+    await expect(codex.host.resume({ sessionId, prompt: 'Go on' })).resolves.toMatchObject({ ok: true })
+    await expect(codex.waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1' })
+    expect(codex.events.filter((event) => event.type === 'session.ended')).toHaveLength(2)
+  })
+
   it('sends the goal when the first turn ends together with the reply that started it', async () => {
     const codex = setup()
     await codex.start('instant', { goal: 'Finish the page' })

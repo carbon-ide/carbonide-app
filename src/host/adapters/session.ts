@@ -438,10 +438,12 @@ export function createSessionHost(
     } catch (error) {
       const message = errorMessage(error, 'The adapter could not start.')
       const current = sessions.get(sessionId)
-      if (current && current.runId === runId) {
-        release(sessionId)
-        publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      if (!current || current.runId !== runId) {
+        // The adapter already reported the end of the turn, so the turn did start.
+        return { ok: true, sessionId }
       }
+      release(sessionId)
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
       return { ok: false, error: message }
     }
   }

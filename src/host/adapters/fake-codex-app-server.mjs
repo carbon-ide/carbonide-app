@@ -287,6 +287,14 @@ function receive(message) {
     process.stdout.write(`${JSON.stringify(reply)}\n${JSON.stringify(ended)}\n`)
     return
   }
+  if (message.method === 'turn/start' && message.params.input[0].text.startsWith('early')) {
+    // The turn begins before the reply to its start, and that reply never comes.
+    const { id } = beginTurn()
+    notify('turn/started', { threadId: THREAD, turn: { id, status: 'inProgress' } })
+    if (message.params.input[0].text === 'early crash') process.exit(3)
+    endTurn()
+    return
+  }
   if (message.method === 'thread/goal/set' && message.params.objective === 'instant') {
     // One write, so the client reads the reply and the whole goal turn together.
     goal = message.params.objective
