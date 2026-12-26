@@ -111,6 +111,19 @@ describe('project threads', () => {
     })
   })
 
+  it.each([
+    ['damaged', (path: string) => writeFileSync(path, '')],
+    ['missing', (path: string) => rmSync(path)]
+  ])('makes a side chat a thread of its own only when the file of its parent is %s', (_name, lose) => {
+    const { dir, key, folder, load } = saved()
+    const side: Thread = { ...THREAD, id: 'side-1', parentId: THREAD.id }
+    const otherSide: Thread = { ...THREAD, id: 'side-2', parentId: OTHER.id }
+    writeProjectThreads(dir, key, change([THREAD.id, OTHER.id, side.id, otherSide.id], [side, otherSide]))
+    expect(load().store.threads).toEqual([THREAD, OTHER, side, otherSide])
+    lose(threadFilePath(folder, THREAD.id))
+    expect(load().store.threads).toEqual([OTHER, { ...side, parentId: null }, otherSide])
+  })
+
   it.each(['{nope', JSON.stringify(change([THREAD.id, THREAD.id], []).index)])(
     'still finds the threads when the index is damaged: %s',
     (text) => {

@@ -78,9 +78,14 @@ export function readProjectThreads(userDataDir: string, projectRoot: string): Th
     // The threads are still there without their index. Only their order is lost.
     threads.sort((left, right) => right.createdAt - left.createdAt)
   }
+  const loaded = new Set(threads.map((thread) => thread.id))
+  // A side chat can be reached only through its parent, so one that lost its parent becomes a thread of its own.
+  const reachable = threads.map((thread) =>
+    thread.parentId === null || loaded.has(thread.parentId) ? thread : { ...thread, parentId: null }
+  )
   return {
     key,
-    store: { version: THREADS_VERSION, openThreadId: index?.openThreadId ?? null, threads },
+    store: { version: THREADS_VERSION, openThreadId: index?.openThreadId ?? null, threads: reachable },
     notices,
     writable
   }
