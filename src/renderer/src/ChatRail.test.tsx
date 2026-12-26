@@ -722,8 +722,43 @@ describe('going on after a turn that ended early', () => {
     }
     await user.click(button!)
     expect(api.send).toHaveBeenLastCalledWith(
-      expect.objectContaining({ chatId, prompt: 'Continue where you stopped.' })
+      expect.objectContaining({ chatId, prompt: 'Continue where you stopped.', original: 'Work' })
     )
+  })
+
+  it('keeps the original request when going on fails again, before or after the agent did something', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    const goesOn = { prompt: 'Continue where you stopped.', original: 'Work' }
+    emit(chatId, { type: 'text', text: 'Half' })
+    emit(chatId, { type: 'session.ended', reason: 'error', error: 'Lost' })
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send.mock.lastCall?.[0]).toMatchObject(goesOn)
+    emit(chatId, { type: 'session.ended', reason: 'error', error: 'Lost' })
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send.mock.lastCall?.[0]).toMatchObject(goesOn)
+    emit(chatId, { type: 'text', text: 'More' })
+    emit(chatId, { type: 'session.ended', reason: 'error', error: 'Lost' })
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenCalledTimes(4)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject(goesOn)
+  })
+
+  it('sends the original request along with a reply that did not reach the agent', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'text', text: 'Half' })
+    emit(chatId, { type: 'warning', message: 'Not taken.', unsent: 'Use npm' })
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    await user.click(screen.getByRole('button', { name: 'Send reply again' }))
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Use npm', original: 'Work' })
+    emit(chatId, { type: 'text', text: 'More' })
+    emit(chatId, { type: 'session.ended', reason: 'error', error: 'Lost' })
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'Continue where you stopped.',
+      original: 'Work\n\nUse npm'
+    })
   })
 
   it('offers nothing after the user stopped the turn', async () => {

@@ -56,6 +56,8 @@ export type ChatSendRequest = Partial<ModelChoice> & {
   /** The folder the user sees at `root`. The host refuses the turn when another one is there, or when this is null. */
   folder: FolderIdentity | null
   prompt: string
+  /** The request that `prompt` goes on with. The agent gets it too when its earlier session cannot be resumed. */
+  original?: string
   /**
    * With another provider than before, the chat goes on in a new session. Without one, the chat keeps its provider
    * and model, or takes the first vendor with a working login.
@@ -154,6 +156,7 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isNonEmptyString(request.root) &&
     (request.folder === null || isFolderIdentity(request.folder)) &&
     isNonEmptyString(request.prompt) &&
+    isOptionalText(request.original) &&
     (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
     // A model means nothing without its provider.
     (request.provider === undefined

@@ -283,7 +283,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   )
 
   const sendTo = useCallback(
-    (thread: ChatThread, prompt: string, next?: ModelChoice) => {
+    (thread: ChatThread, prompt: string, next?: ModelChoice, original: string | null = null) => {
       if (!api || !root) {
         return
       }
@@ -293,7 +293,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       const taken = effectiveMode(wanted, taker)
       used.current.add(id)
       updateThread(id, (current) => ({
-        state: startTurn(current.state, prompt),
+        state: startTurn(current.state, prompt, original),
         choice: next ?? current.choice,
         sent: next ? { ...current.sent, [next.provider]: next } : current.sent,
         // A later change of the project's default is for new chats. While no agent is known, Supervised is only for
@@ -307,6 +307,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
           root,
           folder,
           prompt,
+          ...(original === null ? {} : { original }),
           // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
           permissionMode: taken ?? 'supervised',
           // The user chose from the modes of this agent, so the turn must not go to another one.
@@ -426,7 +427,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   const retry = useCallback(() => {
     if (!isLost) {
       if (state.recovery && state.status === 'idle' && mode) {
-        sendTo(active, state.recovery.prompt, choice ?? undefined)
+        sendTo(active, state.recovery.prompt, choice ?? undefined, state.recovery.original)
       }
       return
     }

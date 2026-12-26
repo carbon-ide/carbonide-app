@@ -337,6 +337,7 @@ describe('chat IPC', () => {
     expect(sendChat).toHaveBeenCalledWith(request)
     for (const invalid of [
       { ...request, prompt: ' ' },
+      { ...request, original: ' ' },
       { ...request, root: '' },
       { ...request, folder: undefined },
       { ...request, provider: 'x' },

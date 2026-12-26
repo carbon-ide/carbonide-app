@@ -405,6 +405,7 @@ describe('the model picker', () => {
       ...COMMON,
       chatId,
       prompt: 'Continue where you stopped.',
+      original: 'Work',
       provider: 'codex',
       model: 'gpt',
       effort: 'medium'

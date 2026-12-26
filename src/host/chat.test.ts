@@ -827,6 +827,56 @@ function vendor(
   })
 }
 
+describe('going on after a turn that ended early', () => {
+  const goesOn = { original: 'Build the page' }
+  const both = 'Build the page\n\nContinue where you stopped.'
+  const writing = () =>
+    scripted((context) => {
+      writeFileSync(join(context.cwd, 'made.txt'), 'x\n')
+      say(context, 'Half')
+    })
+
+  it('sends only the prompt to a session that it resumes', async () => {
+    const agent = writing()
+    const { send, waitFor } = await openChat([agent])
+    await send('Build the page')
+    await waitFor('session.ended')
+    await send('Continue where you stopped.', goesOn)
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]).toMatchObject({ kind: 'resume', context: { prompt: 'Continue where you stopped.' } })
+  })
+
+  it.each(['agent-run.accept', 'agent-run.discard'] as const)('sends the request too after %s', async (type) => {
+    const agent = writing()
+    const { request, send, waitFor, runs } = await openChat([agent])
+    await send('Build the page')
+    await waitFor('session.ended')
+    const [run] = await runs()
+    await request({ type, runId: run?.id ?? '' })
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]).toMatchObject({ kind: 'start', context: { prompt: both } })
+  })
+
+  it('sends the request too after a restart of the host, and hands it to another provider later', async () => {
+    const root = initGitProject('one')
+    const before = await openChat([writing()], {}, root)
+    await before.send('Build the page')
+    await before.waitFor('session.ended')
+    await before.host.stop()
+
+    const agent = writing()
+    const codex = vendor('codex', 'ready')
+    const { send, waitFor } = await openChat([agent, codex], {}, root)
+    await expect(send('Continue where you stopped.', goesOn)).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    expect(agent.turns[0]).toMatchObject({ kind: 'start', context: { prompt: both } })
+    await send('Now add a test', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toMatch(/Build the page[\s\S]*<\/thread_history>\n\nNow add a test$/)
+  })
+})
+
 describe('switching the model of a thread', () => {
   /** Answers with the name of the vendor, and reports the context use of its window. */
   const reporting = (provider: VendorProvider, usedTokens: number, windows: Record<string, number> = {}) =>

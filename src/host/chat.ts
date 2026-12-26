@@ -295,7 +295,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
 
   /** Runs in the project queue. The session is registered before this returns, so leaving the project stops it. */
   function startTurn(
-    prompt: string,
+    { prompt, original }: Pick<ChatSendRequest, 'prompt' | 'original'>,
     agent: Agent,
     permissionMode: PermissionMode,
     turn: Turn
@@ -341,16 +341,20 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const sessionId = resuming ? previous.id : randomUUID()
     const { provider, model, effort, serviceTier } = agent
     const options = { model, effort, serviceTier }
-    let text = prompt
+    // A session that cannot be resumed knows nothing about the request that the prompt goes on with.
+    const whole = original && !resuming ? `${original}\n\n${prompt}` : prompt
+    let text = whole
     if (handingOff) {
       try {
-        text = withHistory(chat, prompt, agent)
+        text = withHistory(chat, whole, agent)
       } catch {
         void reviewRun(run.id, !run.reused)
         return failed('The earlier messages could not be saved for the agent, so the prompt was not sent.')
       }
     }
-    const message: HistoryMessage = { role: 'user', text: prompt }
+    // After a restart of the host the history lacks the request too, and a later handoff needs it.
+    const recorded = chat.history.some(({ role, text }) => role === 'user' && text === original)
+    const message: HistoryMessage = { role: 'user', text: recorded ? prompt : whole }
     turn.sessionId = sessionId
     turn.runId = run.id
     turns.set(sessionId, turn)
@@ -426,7 +430,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         `${next.label} does not offer ${PERMISSION_MODE_LABELS[permissionMode]}. Choose another permission mode.`
       )
     }
-    const started = await inProjectQueue(() => startTurn(request.prompt, next, permissionMode, turn))
+    const started = await inProjectQueue(() => startTurn(request, next, permissionMode, turn))
     if (!started.ok) {
       return started
     }

@@ -40,6 +40,8 @@ export type ChatState = {
   split: boolean
   /** What the user sent for the current or last turn. */
   prompt: string
+  /** The request that `prompt` goes on with. Null when the prompt is a request of its own. */
+  original: string | null
   /** The agent did something in this turn, so its conversation has the prompt. */
   began: boolean
   /** Replies to an approval in this turn that did not reach the agent. */
@@ -49,7 +51,7 @@ export type ChatState = {
   /** How the last turn ended. Null while one runs, and before the first. */
   outcome: 'completed' | 'cancelled' | 'error' | null
   /** What to send to go on after a turn that ended early, or that did not take a reply of the user. */
-  recovery: { prompt: string; pause: AdapterUsagePause | null } | null
+  recovery: { prompt: string; original: string | null; pause: AdapterUsagePause | null } | null
   /** How full the context window was when the vendor last reported it. */
   context: Extract<AdapterEvent, { type: 'context-usage' }> | null
 }
@@ -64,6 +66,7 @@ export const EMPTY_CHAT: ChatState = {
   status: 'idle',
   split: false,
   prompt: '',
+  original: null,
   began: false,
   unsent: [],
   step: null,
@@ -105,11 +108,12 @@ function withSubagent(state: ChatState, event: Extract<AdapterEvent, { type: 'su
   return known ? { ...state, items: state.items.with(index, item) } : withItem(state, item)
 }
 
-export function startTurn(state: ChatState, prompt: string): ChatState {
+export function startTurn(state: ChatState, prompt: string, original: string | null = null): ChatState {
   return {
     ...withItem(state, { kind: 'user', text: prompt }),
     status: 'running',
     prompt,
+    original,
     began: false,
     unsent: [],
     step: null,
@@ -118,11 +122,21 @@ export function startTurn(state: ChatState, prompt: string): ChatState {
   }
 }
 
+/** Everything that the user asked for in the turn, also when it went on with an earlier one. */
+function requestOf({ prompt, original }: ChatState): string {
+  if (original === null) {
+    return prompt
+  }
+  return prompt === CONTINUE_PROMPT ? original : `${original}\n\n${prompt}`
+}
+
 function endTurn(state: ChatState, outcome: ChatState['outcome'], pause: AdapterUsagePause | null = null): ChatState {
   // A turn that the user did not stop can be cut off too, for example when the project folder goes missing.
   const cutOff = outcome === 'error' || (outcome === 'cancelled' && state.status === 'running')
   const unsent = state.unsent.join('\n\n')
-  const prompt = unsent || (state.began ? CONTINUE_PROMPT : state.prompt)
+  const again = !unsent && !state.began
+  const prompt = again ? state.prompt : unsent || CONTINUE_PROMPT
+  const original = again ? state.original : requestOf(state)
   return {
     ...state,
     items: state.items.map((item) =>
@@ -138,7 +152,7 @@ function endTurn(state: ChatState, outcome: ChatState['outcome'], pause: Adapter
     split: true,
     step: null,
     outcome,
-    recovery: cutOff || (unsent && outcome === 'completed') ? { prompt, pause } : null
+    recovery: cutOff || (unsent && outcome === 'completed') ? { prompt, original, pause } : null
   }
 }
 
