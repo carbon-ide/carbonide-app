@@ -154,8 +154,9 @@ function QuestionCard({
 }
 
 /** What to do about a turn that ended early, or a project that is gone. */
-function ChatRecovery({ chat }: { chat: Chat }): ReactElement | null {
+function ChatRecovery({ chat, models }: { chat: Chat; models?: ModelChoices }): ReactElement | null {
   const { lost, agent, mode } = chat
+  const retry = (): void => chat.retry(models?.choice ?? undefined)
   const { status, recovery, began, unsent } = chat.state
   if (lost) {
     return (
@@ -164,7 +165,7 @@ function ChatRecovery({ chat }: { chat: Chat }): ReactElement | null {
           The project of this chat is no longer open. If its folder is missing, put it back, then retry.
           {lost.error ? ` ${lost.error}` : ''}
         </p>
-        <Button size="small" kind="secondary" onClick={chat.retry}>
+        <Button size="small" kind="secondary" onClick={retry}>
           Retry
         </Button>
       </div>
@@ -178,7 +179,7 @@ function ChatRecovery({ chat }: { chat: Chat }): ReactElement | null {
   if (!recovery.pause) {
     return possible ? (
       <div className="chat-rail__recovery">
-        <Button size="small" kind="secondary" disabled={mode === null} onClick={chat.retry}>
+        <Button size="small" kind="secondary" disabled={mode === null} onClick={retry}>
           {unsent.length > 0 ? 'Send reply again' : 'Retry'}
         </Button>
       </div>
@@ -193,7 +194,7 @@ function ChatRecovery({ chat }: { chat: Chat }): ReactElement | null {
           : `The agent is paused, because the usage limit is reached. It resets on ${new Date(resetsAt * 1000).toLocaleString()}.`}
       </p>
       {agent?.resume ? (
-        <Button size="small" kind="secondary" disabled={mode === null} onClick={chat.retry}>
+        <Button size="small" kind="secondary" disabled={mode === null} onClick={retry}>
           Resume
         </Button>
       ) : null}
@@ -203,10 +204,12 @@ function ChatRecovery({ chat }: { chat: Chat }): ReactElement | null {
 
 export function ChatTranscript({
   chat,
+  models,
   display = 'all',
   onDisplayChange
 }: {
   chat: Chat
+  models?: ModelChoices
   display?: ToolDisplay
   onDisplayChange?: (display: ToolDisplay) => void
 }): ReactElement {
@@ -310,7 +313,7 @@ export function ChatTranscript({
             />
           )
         )}
-        <ChatRecovery chat={chat} />
+        <ChatRecovery chat={chat} models={models} />
       </div>
       {diffCall?.kind === 'tool' && diffCall.diff ? (
         <DiffDialog tool={diffCall} onClose={() => setDiffIndex(null)} />

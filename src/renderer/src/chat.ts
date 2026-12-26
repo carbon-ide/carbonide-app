@@ -80,8 +80,11 @@ export type Chat = {
   detach: (ask: ChatAsk, path: string) => void
   /** Set when the project of the threads is no longer open, for example because its folder is missing. */
   lost: { error: string | null } | null
-  /** Opens a lost project again, or goes on after a turn that ended early. */
-  retry: () => void
+  /**
+   * Opens a lost project again, or goes on after a turn that ended early. The choice is the one the picker shows.
+   * Without it, the last choice of the thread is sent, which the vendor may not offer any more.
+   */
+  retry: (choice?: ModelChoice) => void
 }
 
 export type ChatOptions = {
@@ -424,10 +427,10 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     [activeId, api, updateState]
   )
 
-  const retry = useCallback(() => {
+  const retry = useCallback((next?: ModelChoice) => {
     if (!isLost) {
       if (state.recovery && state.status === 'idle' && mode) {
-        sendTo(active, state.recovery.prompt, choice ?? undefined, state.recovery.original)
+        sendTo(active, state.recovery.prompt, next ?? choice ?? undefined, state.recovery.original)
       }
       return
     }

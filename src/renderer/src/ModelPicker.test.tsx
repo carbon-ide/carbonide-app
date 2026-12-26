@@ -67,7 +67,7 @@ function Rail({ api, root, initial, onSave }: {
   return (
     <>
       <ChatThreads chat={chat} models={models} />
-      <ChatTranscript key={chat.activeId} chat={chat} />
+      <ChatTranscript key={chat.activeId} chat={chat} models={models} />
       <ModelPicker chat={chat} models={models} root={root} />
       <ChatInput chat={chat} enabled models={models} />
       <ChatAnnouncer chat={chat} />
@@ -410,6 +410,38 @@ describe('the model picker', () => {
       model: 'gpt',
       effort: 'medium'
     })
+  })
+
+  it('retries with the choice that the picker shows after the failed model was removed', async () => {
+    const custom = { provider: 'claude' as const, id: 'claude-wrong', label: 'Wrong' }
+    const { api, user, pick, send, emit } = setup({ claude: 'ready' }, { customModels: [custom] })
+    await pick('Model', 'Wrong')
+    const { chatId = '', model } = (await send('Work')) ?? {}
+    expect(model).toBe('claude-wrong')
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'No such model' })
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('button', { name: 'Remove this model' }))
+    expect(await value('Model')).toBe('Set in Claude')
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Work', provider: 'claude' })
+  })
+
+  it('retries without a model that the vendor no longer lists', async () => {
+    let listed = vendors({ claude: 'ready' })
+    const { api, user, pick, send, emit } = setup({}, {}, async () => listed)
+    await pick('Model', 'Haiku')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'No such model' })
+    listed = listed.map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, models: adapter.capabilities.models.filter(({ id }) => id !== 'haiku') }
+    }))
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(async () => expect(await value('Model')).toBe('Set in Claude'))
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Work', provider: 'claude' })
   })
 
   it('shows the usage limits of the model, and asks again after a turn', async () => {

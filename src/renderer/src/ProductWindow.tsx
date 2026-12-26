@@ -590,6 +590,7 @@ export function ProductWindow(): ReactElement {
             <ChatTranscript
               key={chat.activeId}
               chat={chat}
+              models={models}
               display={settings.chatView.toolDisplay}
               onDisplayChange={(toolDisplay) => saveSettings({ chatView: { toolDisplay } })}
             />
