@@ -18,6 +18,8 @@ function QueuedEditor({ entry, chat }: { entry: QueuedMessage; chat: Chat }): Re
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
+            // The editor is gone before the window hears of the key, which would then stop the turn.
+            event.preventDefault()
             chat.editQueued(null)
           }
         }}

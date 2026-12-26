@@ -419,6 +419,25 @@ describe('follow-ups', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' }))
   })
 
+  // The browser runs React's update between two listeners of one event, and jsdom does not. So this checks what the
+  // window looks at, and not only that the turn goes on.
+  it.each([
+    ['the edit of a queued message', 'Edit', 'Edit queued message'],
+    ['a quote', 'Quote', 'Comment (optional)']
+  ])('cancels %s with Escape without stopping the turn', async (_name, open, field) => {
+    const { api, user, begin, emit } = setup()
+    await begin()
+    emit({ type: 'text', text: 'Use a map here.' })
+    await user.type(message(), 'Next{Enter}')
+    await user.click(button(open))
+    const input = screen.getByLabelText(field)
+    const escape = createEvent.keyDown(input, { key: 'Escape' })
+    fireEvent(input, escape)
+    expect(escape.defaultPrevented).toBe(true)
+    expect(screen.queryByLabelText(field)).not.toBeInTheDocument()
+    expect(api.stop).not.toHaveBeenCalled()
+  })
+
   it('pauses the queue after Stop until Resume', async () => {
     const { api, user, begin, end } = setup()
     await begin()

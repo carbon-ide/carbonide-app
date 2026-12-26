@@ -28,6 +28,8 @@ export function CommentForm({
       }}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
+          // The form is gone before the window hears of the key, which would then stop the turn.
+          event.preventDefault()
           onCancel()
         }
       }}
