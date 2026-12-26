@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  GIT_UNREADABLE,
   SKILLS_CHECK_FAILED,
   approvalsOf,
   type SkillsApi,
@@ -25,15 +24,16 @@ export type Skills = {
 const PASTE_HINT = 'Choose "Add brief skills" in the command palette to see the text to paste.'
 
 /**
- * The brief skills of the project whose map is showing. `root` is null until then. `report` writes to the console, and
- * `fail` shows an error, or clears it with null. `clear` clears only the given error, and leaves another one on screen.
+ * The brief skills of the project whose map is showing. `root` is null until then. `report` writes to the console.
+ * `fail` shows an error, or clears it with null, and is told when the error is a git error that a check found.
+ * `clearGitCheckError` clears only such an error, and leaves any other one on screen.
  */
 export function useSkills(
   api: SkillsApi | undefined,
   root: string | null,
   report: (line: string) => void,
-  fail: (error: string | null) => void,
-  clear: (error: string) => void
+  fail: (error: string | null, fromGitCheck?: boolean) => void,
+  clearGitCheckError: () => void
 ): Skills {
   const [state, setState] = useState<SkillsCheck | null>(null)
   const [asking, setAsking] = useState<Skills['asking']>(null)
@@ -41,9 +41,9 @@ export function useSkills(
 
   /**
    * Null when no project is showing, or when the answer came after the user left it. The host can close the project
-   * before the window shows the next one, and that is no error either. `keepError` leaves the git error on screen.
+   * before the window shows the next one, and that is no error either.
    */
-  const check = useCallback(async (keepError = false): Promise<SkillsCheck | SkillsRefusal | null> => {
+  const check = useCallback(async (): Promise<SkillsCheck | SkillsRefusal | null> => {
     if (!api || !root) {
       return null
     }
@@ -53,13 +53,14 @@ export function useSkills(
     }
     if (!('error' in next)) {
       setState(next)
-      if (!next.gitError && !keepError) {
-        // Git works again, and the command that showed its error may no longer be in the palette.
-        clear(GIT_UNREADABLE)
+      if (!next.gitError) {
+        // Git works again, and the command whose check failed may no longer be in the palette. An error that Add or
+        // Remove returned stays, because it says that the command was refused.
+        clearGitCheckError()
       }
     }
     return next
-  }, [api, clear, root])
+  }, [api, clearGitCheckError, root])
 
   useEffect(() => {
     shownRoot.current = root
@@ -93,16 +94,14 @@ export function useSkills(
       if (!next) {
         return
       }
-      const refuse = (error: string): void => {
-        fail(error)
-        report(error)
-      }
       if ('error' in next) {
-        refuse(next.error)
+        fail(next.error)
+        report(next.error)
         return
       }
       if (next.gitError) {
-        refuse(next.gitError)
+        fail(next.gitError, true)
+        report(next.gitError)
         return
       }
       // The reason of an earlier command that could not check is no longer true.
@@ -139,8 +138,7 @@ export function useSkills(
         if (kind === 'offer' && seen.paste) {
           report(`AGENTS.md was left alone, because ${seen.paste.reason}. ${PASTE_HINT}`)
         }
-        // The error of this command stays until a later check, even when git already works again.
-        void check(true)
+        void check()
       })
   }
 

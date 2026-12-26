@@ -68,7 +68,9 @@ export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(EMPTY_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
+  const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
+  const error = shownError?.text ?? null
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -106,12 +108,16 @@ export function ProductWindow(): ReactElement {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
 
-  const clearError = useCallback((text: string) => {
-    setError((current) => (current === text ? null : current))
+  const setError = useCallback((text: string | null, fromGitCheck = false) => {
+    setShownError(text === null ? null : { text, fromGitCheck })
+  }, [])
+
+  const clearGitCheckError = useCallback(() => {
+    setShownError((current) => (current?.fromGitCheck ? null : current))
   }, [])
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
-  const skills = useSkills(api?.skills, mapShown ? projectRoot : null, pushLine, setError, clearError)
+  const skills = useSkills(api?.skills, mapShown ? projectRoot : null, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
 
   // The commands depend on which files are there now.
@@ -412,7 +418,7 @@ export function ProductWindow(): ReactElement {
     pushLine(`Opened ${result.root}`)
     setRecents(await api.project.recents())
     await loadGraph()
-  }, [api, loadGraph, pushLine])
+  }, [api, loadGraph, pushLine, setError])
 
   const openRecent = useCallback(
     async (path: string) => {
@@ -433,7 +439,7 @@ export function ProductWindow(): ReactElement {
       setRecents(await api.project.recents())
       await loadGraph()
     },
-    [api, loadGraph, pushLine]
+    [api, loadGraph, pushLine, setError]
   )
 
   const saveLayout = useCallback(

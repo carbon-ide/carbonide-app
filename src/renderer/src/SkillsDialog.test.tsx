@@ -47,12 +47,12 @@ const api = {
   notNow: vi.fn<SkillsApi['notNow']>()
 }
 const report = vi.fn<(line: string) => void>()
-const fail = vi.fn<(error: string | null) => void>()
-const clear = vi.fn<(error: string) => void>()
+const fail = vi.fn<(error: string | null, fromGitCheck?: boolean) => void>()
+const clearGitCheckError = vi.fn<() => void>()
 let ask: (kind: SkillsDialogKind) => void
 
 function Window({ root }: { root: string | null }): React.ReactElement {
-  const skills = useSkills(api, root, report, fail, clear)
+  const skills = useSkills(api, root, report, fail, clearGitCheckError)
   ask = skills.ask
   return <SkillsDialog skills={skills} hidden={false} />
 }
@@ -316,7 +316,7 @@ describe('SkillsDialog', () => {
     await waitFor(() => expect(report).toHaveBeenCalledExactlyOnceWith(gitError))
     expect(fail).not.toHaveBeenCalled()
     await act(async () => ask(kind))
-    expect(fail).toHaveBeenCalledExactlyOnceWith(gitError)
+    expect(fail).toHaveBeenCalledExactlyOnceWith(gitError, true)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
@@ -324,7 +324,7 @@ describe('SkillsDialog', () => {
     let answer: (state: SkillsCheck) => void = () => undefined
     api.check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     api.check.mockResolvedValue({ ...THERE, root: '/tmp/other' })
-    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, report, fail, clear), {
+    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, report, fail, clearGitCheckError), {
       initialProps: { root: ROOT }
     })
     rerender({ root: '/tmp/other' })

@@ -559,9 +559,9 @@ describe('ProductWindow', () => {
   it.each([
     ['add', 'Add brief skills', 'Add files'],
     ['remove', 'Remove brief skills', 'Remove files']
-  ] as const)('keeps the git error of a refused %s until the palette opens again', async (method, title, button) => {
+  ] as const)('keeps the git error of a refused %s until the next command', async (method, title, button) => {
     stubApi()
-    const check = vi.fn().mockResolvedValue({
+    const state = {
       root: '/tmp/mini-next',
       folder: '/work/mini-next',
       version: 1,
@@ -572,10 +572,16 @@ describe('ProductWindow', () => {
       agentsLocked: null,
       removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'a1', differs: false }],
       notices: []
-    })
+    }
+    const check = vi.fn().mockResolvedValue(state)
     window.carbonide.skills.check = check
     // Git fails only for the command itself, and works for every check.
-    window.carbonide.skills[method] = vi.fn().mockResolvedValue({ ok: false, changed: [], error: GIT_UNREADABLE })
+    let refuse = (): void => undefined
+    window.carbonide.skills[method] = vi.fn().mockReturnValue(
+      new Promise((resolve) => {
+        refuse = () => resolve({ ok: false, changed: [], error: GIT_UNREADABLE })
+      })
+    )
     const shownError = (): string | null => document.querySelector('.product-shell__error')?.textContent ?? null
     const user = userEvent.setup()
     render(<ProductWindow />)
@@ -584,14 +590,35 @@ describe('ProductWindow', () => {
     await user.keyboard('{Control>}k{/Control}')
     await user.click(await screen.findByText(title))
     const confirm = await screen.findByRole('button', { name: button })
-    const checks = check.mock.calls.length
     await user.click(confirm)
+
+    // The palette opens while the command still runs, and the host answers its check after the command.
+    let answerCheck = (): void => undefined
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerCheck = () => resolve(state)
+      })
+    )
+    const checks = check.mock.calls.length
+    await user.keyboard('{Control>}k{/Control}')
     await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 1))
+    expect(shownError()).toBeNull()
+    await act(async () => refuse())
+    // The refused command looks at the files again itself.
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 2))
+    expect(shownError()).toBe(GIT_UNREADABLE)
+    await act(async () => answerCheck())
+    expect(shownError()).toBe(GIT_UNREADABLE)
+
+    // A check that starts after the refusal leaves the error too.
+    await user.keyboard('{Escape}')
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 3))
     await act(async () => undefined)
     expect(shownError()).toBe(GIT_UNREADABLE)
     expect(screen.getByText('Needs attention')).toBeInTheDocument()
 
-    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText(title))
     await waitFor(() => expect(shownError()).toBeNull())
     expect(screen.queryByText('Needs attention')).not.toBeInTheDocument()
   })
