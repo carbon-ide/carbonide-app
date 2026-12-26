@@ -7,7 +7,21 @@ describe('fileLinks', () => {
     ['See `src/a.ts:12`.', ['See ', { label: 'src/a.ts:12', path: 'src/a.ts', line: 12 }, '.']],
     ['`a.ts:12:5`', [{ label: 'a.ts:12:5', path: 'a.ts', line: 12 }]],
     ['[page](app/%5Bid%5D/page.tsx#L3-L9)', [{ label: 'page', path: 'app/[id]/page.tsx', line: 3 }]],
-    ['[a](file:///tmp/a.md)', [{ label: 'a', path: '/tmp/a.md', line: null }]]
+    ['[a](file:///tmp/a.md)', [{ label: 'a', path: '/tmp/a.md', line: null }]],
+    ['[page](app/(marketing)/page.tsx).', [{ label: 'page', path: 'app/(marketing)/page.tsx', line: null }, '.']],
+    ['[it](<app/(a)/my page.tsx>)', [{ label: 'it', path: 'app/(a)/my page.tsx', line: null }]],
+    ['`app/(shop)/(.)cart/page.tsx:4`', [{ label: 'app/(shop)/(.)cart/page.tsx:4', path: 'app/(shop)/(.)cart/page.tsx', line: 4 }]],
+    [
+      '[app/blog/[slug]/page.tsx](app/blog/[slug]/page.tsx)',
+      [{ label: 'app/blog/[slug]/page.tsx', path: 'app/blog/[slug]/page.tsx', line: null }]
+    ],
+    ['[docs](app/docs/[[...slug]]/page.tsx)', [{ label: 'docs', path: 'app/docs/[[...slug]]/page.tsx', line: null }]],
+    ['[Dockerfile](Dockerfile)', [{ label: 'Dockerfile', path: 'Dockerfile', line: null }]],
+    ['[the rules](.gitignore)', [{ label: 'the rules', path: '.gitignore', line: null }]],
+    [
+      '```ts\na[b](c/d.ts)\n```\nSee [a](src/a.ts)',
+      ['```ts\na[b](c/d.ts)\n```\nSee ', { label: 'a', path: 'src/a.ts', line: null }]
+    ]
   ])('finds the file in %s', (text, parts) => {
     expect(fileLinks(text)).toEqual(parts)
   })
@@ -15,7 +29,12 @@ describe('fileLinks', () => {
   it.each([
     'Read [the docs](https://example.com/a.ts) and [x](carbonide://thread/a)',
     'Call `Array.from` or `npm`, and match `src/**/*.ts`',
-    'Go to [the part](#install)'
+    'Go to [the part](#install)',
+    'So const r = handlers[event.type](payload) runs',
+    'Use `handlers[type](src/a.ts)` or ``a ` [b](c/d.ts)`` or `require(a.ts`',
+    '```ts\nconst r = handlers[event.type](src/a.ts)\n```',
+    '- Like this:\n\n  ~~~\n  [a](src/a.ts)\n  ~~~',
+    'Still writing:\n```\n[a](src/a.ts)\n`src/b.ts`'
   ])('leaves %s as it is', (text) => {
     expect(fileLinks(text)).toEqual([text])
   })
