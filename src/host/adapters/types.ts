@@ -7,6 +7,7 @@ import type {
   AdapterMcpServers,
   AdapterProvider,
   AdapterRewindResult,
+  AdapterUsagePause,
   AdapterUsageWindow,
   InstructionFile,
   PermissionDecision,
@@ -26,6 +27,8 @@ export type AdapterSessionContext = {
   attachments?: AdapterAttachment[]
   plan?: boolean
   goal?: string
+  /** Set on a resumed turn after skills, plugins, or MCP servers changed. */
+  reloaded?: boolean
   mcpServers?: AdapterMcpServers
   trustProject?: boolean
   /** Aborts when the session is cancelled, including while it is still starting. */
@@ -40,6 +43,16 @@ export type AdapterControlContext = {
   emit: (event: AdapterEvent) => void
 }
 
+/** Fails the start of a turn because a usage limit was hit, so the end of the turn can say when it resets. */
+export class UsageLimitError extends Error {
+  readonly usagePause: AdapterUsagePause
+
+  constructor(message: string, usagePause: AdapterUsagePause) {
+    super(message)
+    this.usagePause = usagePause
+  }
+}
+
 export type SteerResult = { ok: true } | { ok: false; error: string }
 
 export type AdapterSessionHandle = {
@@ -49,7 +62,7 @@ export type AdapterSessionHandle = {
   answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => void
   answerQuestion: (requestId: string, answer: string) => void
   steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
-  setGoal?: (objective: string | null) => Promise<void>
+  setGoal?: (objective: string | null, paused?: boolean) => Promise<void>
   cancel: () => void
 }
 

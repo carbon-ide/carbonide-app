@@ -2,24 +2,63 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_LABELS,
+  type AdapterDescriptor,
   type AdapterProvider,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
-import type { ChatAgent, ChatApi, ChatResult, ModelChoice } from '../../shared/chat'
+import {
+  isSentAsImage,
+  pathProblem,
+  type ChatAgent,
+  type ChatApi,
+  type ChatCatalog,
+  type ChatControl,
+  type ChatMessage,
+  type ChatResult,
+  type ModelChoice
+} from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   EMPTY_CHAT,
   addFiles,
   applyChatEvent,
   finishAsk,
+  giveBack,
+  isSending,
+  markSending,
+  markUrgent,
   refuseTurn,
   removeFile,
+  sendsUrgent,
   startTurn,
+  startWork,
+  taken,
+  urgentFirst,
+  wholeText,
   withItem,
   type ChatAsk,
-  type ChatState
+  type ChatItem,
+  type ChatState,
+  type ChatText,
+  type QueuedMessage
 } from './chatState'
+import {
+  EMPTY_DRAFT,
+  draftModel,
+  namesUnknownSkill,
+  toMessage,
+  toThread,
+  withCitations,
+  type ContextChip,
+  type Draft,
+  type EarlierThread
+} from './draft'
+import { providerLabel, sameChoice } from './modelChoice'
+
+export type FollowUp = 'queue' | 'steer'
+
+const EMPTY_CATALOG: ChatCatalog = { files: [], skills: [] }
 
 export type ChatReply =
   | { decision: PermissionDecision; feedback?: string }
@@ -32,6 +71,8 @@ export type ChatThread = {
   choice: ModelChoice | null
   /** The choice that was last sent to each provider. */
   sent: Partial<Record<AdapterProvider, ModelChoice>>
+  /** The choice that the newest turn started with. */
+  turn: ModelChoice | null
   /** The agent that the host named for this thread. Null until then, and while no agent is ready. */
   hostAgent: ChatAgent | null
   /** Null until the user picks a mode or sends a message, so the default of the project applies. */
@@ -39,6 +80,9 @@ export type ChatThread = {
   /** Plan texts that go with the next message. */
   citations: string[]
 }
+
+/** What the next message of a thread goes to. `wanted` is tried in place of the thread's own choice. */
+export type PickChoice = (thread: Pick<ChatThread, 'state' | 'choice'>, wanted?: ModelChoice) => ModelChoice | null
 
 /** What the model picker knows about the next message. */
 export type ChatTarget = {
@@ -57,6 +101,8 @@ export type Chat = {
   choice: ModelChoice | null
   sent: ChatThread['sent']
   choose: (choice: ModelChoice) => void
+  /** The model picker puts its rules here. Without a choice, the host keeps the model of the thread or picks one. */
+  pick: { current: PickChoice }
   /** Tells every thread which agent the picker chose, so the modes on screen belong to that agent. */
   follow: (target: ChatTarget) => void
   /** The agent of the next message. Null until it is known, and while none is ready. */
@@ -69,10 +115,24 @@ export type Chat = {
   citations: string[]
   cite: (text: string) => void
   uncite: (index: number) => void
-  /** Without a choice, the host keeps the model of the thread or picks one. */
-  send: (text: string, choice?: ModelChoice) => void
-  /** Sends the text in this thread, and starts a new thread with it for each of the other models. */
-  sendToEach: (text: string, choice: ModelChoice, others: ModelChoice[]) => void
+  /** The project of the threads. It stays when that project is no longer open. */
+  root: string | null
+  /**
+   * Sends the draft in this thread, or hands it to the running turn as `followUp` says, and starts a new thread with it
+   * for each of the other models.
+   */
+  sendToEach: (draft: Draft, followUp: FollowUp, others: ModelChoice[]) => void
+  /** The running turn can take this message. */
+  canSteer: (draft: Draft) => boolean
+  /** The agent that would get a new goal with this draft supports goals, or is not known yet. */
+  takesGoal: (draft: Draft) => boolean
+  /** What the user must know about the mode in which the agent of this draft would run, or null. */
+  cautionFor: (draft: Draft) => string | null
+  sendNow: (id: string) => void
+  editQueued: (id: string | null) => void
+  saveQueued: (id: string, text: string) => void
+  removeQueued: (id: string) => void
+  resume: () => void
   stop: () => void
   /** Resolves true when the host took the answer. */
   answer: (ask: ChatAsk, reply: ChatReply) => Promise<boolean>
@@ -85,6 +145,30 @@ export type Chat = {
    * Without it, the last choice of the thread is sent, which the vendor may not offer any more.
    */
   retry: (choice?: ModelChoice) => void
+  compact: () => void
+  /**
+   * A null objective clears the goal. `paused` changes the current goal, and without it a new one is set. Returns true
+   * when that started a turn, which took the files and chips of the draft.
+   */
+  setGoal: (objective: string | null, paused?: boolean, draft?: Draft) => boolean
+  /** Replaces the thread with an empty one and returns the old conversation, which can still be mentioned. */
+  clear: (keepChoice?: boolean) => EarlierThread | null
+  note: (text: string) => void
+  /** Prompts from earlier in any thread, oldest first. */
+  history: () => Draft[]
+  /** The conversations that were cleared, newest first. */
+  earlier: EarlierThread[]
+  catalog: ChatCatalog
+  /** Null until the vendors answered. */
+  agents: AdapterDescriptor[] | null
+  /** Reads the project's files and skills again. They can change at any time. */
+  loadCatalog: () => void
+  /** Asks the vendors again. The user can sign in or out at any time. */
+  loadAgents: () => void
+  /** Chips from outside the composer that it has not taken yet. */
+  incoming: ContextChip[]
+  addChip: (chip: ContextChip) => void
+  takeIncoming: () => void
 }
 
 export type ChatOptions = {
@@ -123,14 +207,90 @@ export function modeCaution(agent: ChatAgent, mode: PermissionMode | null): stri
     : null
 }
 
-function quoted(citations: string[], text: string): string {
-  const quotes = citations.map((citation) =>
-    citation
-      .split('\n')
-      .map((line) => `> ${line}`)
-      .join('\n')
+/** Null when the agent can do it, or when no agent has been chosen yet. */
+function missing(state: ChatState, capability: 'compact' | 'goals', what: string): string | null {
+  return state.agent && !state.agent.capabilities[capability] ? `${state.agent.label} does not support ${what}.` : null
+}
+
+/** The model for a message. `refused` says why the one that the message names is not used. */
+function choiceOf(
+  thread: ChatThread,
+  draft: Draft,
+  pick: PickChoice
+): { choice: ModelChoice | null; refused: string | null } {
+  const picked = pick(thread)
+  const named = draftModel(draft)
+  if (!named) {
+    return { choice: picked, refused: null }
+  }
+  const { agent } = thread.state
+  const own = picked?.provider ?? agent?.provider
+  // A recalled, stashed, or queued message can carry a model that was named before this agent was chosen.
+  if (agent && own && named.provider !== own) {
+    const label = own === agent.provider ? agent.label : providerLabel(own)
+    return { choice: picked, refused: `${named.label} was not used, because this chat works with ${label}.` }
+  }
+  const wanted = { provider: named.provider, model: named.id }
+  const isNamed = (choice: ModelChoice | null): boolean =>
+    choice?.provider === wanted.provider && choice.model === wanted.model
+  if (isNamed(picked)) {
+    return { choice: picked, refused: null }
+  }
+  const fitted = pick(thread, wanted)
+  return { choice: isNamed(fitted) ? fitted : wanted, refused: null }
+}
+
+/**
+ * The message would run with the same choice as the running turn. A model takes effect with a new turn, so a message with
+ * another choice cannot join.
+ */
+function fitsTurn(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
+  const { choice, turn } = thread
+  const next = choiceOf(thread, draft, pick)
+  if (!turn && !choice && (!draftModel(draft) || next.refused)) {
+    // Nobody chose a model for the turn or for the message, and the host has not said yet which one it picked.
+    return true
+  }
+  const wanted = next.choice ?? choice
+  return wanted === turn || sameChoice(wanted, turn)
+}
+
+function takesSteer(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
+  const { status, changingGoal, turnId, agent } = thread.state
+  return (
+    status === 'running' &&
+    !changingGoal &&
+    turnId !== null &&
+    agent?.capabilities.steer === true &&
+    fitsTurn(thread, draft, pick)
   )
-  return [...quotes, text].join('\n\n')
+}
+
+/**
+ * It is known that the running turn cannot take this message. The host says which agent answers just before it names the
+ * turn, so until then the agent of a first turn, or of one for another provider, is not known.
+ */
+function cannotJoin(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
+  const { state, turn } = thread
+  const { turnId, agent } = state
+  if (!fitsTurn(thread, draft, pick)) {
+    return true
+  }
+  if (!agent || (turnId === null && turn && turn.provider !== agent.provider)) {
+    return false
+  }
+  const { steer, steerTextOnly, attachments } = agent.capabilities
+  return !steer || (steerTextOnly === true && attachments && draft.files.some(isSentAsImage))
+}
+
+function withoutModel(draft: Draft): Draft {
+  return { ...draft, chips: draft.chips.filter((chip) => !chip.model) }
+}
+
+/** How the transcript shows the message. A model that is not used is left out. */
+function sentItem(draft: Draft, refused: string | null): ChatText {
+  const { files, chips } = refused ? withoutModel(draft) : draft
+  return { kind: 'user', text: toMessage(draft).prompt, files, chips }
 }
 
 type Rail = { threads: ChatThread[]; active: ChatThread }
@@ -141,6 +301,7 @@ function newThread(choice: ModelChoice | null = null): ChatThread {
     state: EMPTY_CHAT,
     choice,
     sent: {},
+    turn: null,
     hostAgent: null,
     chosenMode: null,
     citations: []
@@ -167,25 +328,71 @@ function agentFor(
   return listed ?? (hostAgent?.provider === provider ? hostAgent : null)
 }
 
+/** Who gets a message that starts a turn now. `taker` is null while that agent is not known. */
+function recipientOf(
+  thread: ChatThread,
+  draft: Draft,
+  { agents, provider }: ChatTarget,
+  pick: PickChoice
+): ReturnType<typeof choiceOf> & { taker: ChatAgent | null } {
+  const chosen = choiceOf(thread, draft, pick)
+  return { ...chosen, taker: agentFor(thread, agents, chosen.choice?.provider ?? provider) }
+}
+
+/** Why a new goal cannot be set, or null. An agent that is not known yet gets it, and the host checks it. */
+function newGoalProblem(thread: ChatThread, draft: Draft, target: ChatTarget, pick: PickChoice): string | null {
+  const { turn, state } = thread
+  const { status, agent } = state
+  if (status !== 'idle') {
+    // The goal goes to the turn that runs, also when another agent was picked for the next message. While that turn
+    // starts with another agent than before, the host has not named it yet.
+    return turn && turn.provider !== agent?.provider ? null : missing(state, 'goals', 'goals')
+  }
+  const { choice, taker } = recipientOf(thread, draft, target, pick)
+  const provider = choice?.provider ?? taker?.provider ?? agent?.provider
+  if (!provider || provider === agent?.provider) {
+    return missing(state, 'goals', 'goals')
+  }
+  return taker?.goals === false ? `${taker.label} does not support goals.` : null
+}
+
 /**
  * The threads of the open project. Another project gets a new one, and events of the old ones are ignored. A project
  * that is no longer open keeps its threads, because its folder can come back.
  */
 export function useChat(api: ChatApi | undefined, root: string | null, options: ChatOptions = {}): Chat {
   const { defaultMode = 'supervised', folder = null, reopen } = options
-  const [{ threads, active }, setRail] = useState<Rail>(() => railOf([]))
-  const { id: activeId, state, choice, sent, citations } = active
+  const [rail, setRail] = useState<Rail>(() => railOf([]))
+  const { threads, active } = rail
+  const { id: activeId, state } = active
   const [chatRoot, setChatRoot] = useState(root)
   const [chatFolder, setChatFolder] = useState(folder)
   /** Counts how often another folder was found at the same path. */
   const [replaced, setReplaced] = useState(0)
   const [target, follow] = useState(NO_TARGET)
   const [reopenError, setReopenError] = useState<string | null>(null)
+  const [earlier, setEarlier] = useState<EarlierThread[]>([])
+  const [catalog, setCatalog] = useState<ChatCatalog>(EMPTY_CATALOG)
+  const [agents, setAgents] = useState<AdapterDescriptor[] | null>(null)
+  const [incoming, setIncoming] = useState<ContextChip[]>([])
   /** The threads that the host knows. */
   const used = useRef(new Set<string>())
   const reopening = useRef(false)
   /** The requests whose answer the host has not taken or refused yet, so a second click sends nothing. */
   const answering = useRef(new Set<string>())
+  /**
+   * The message of each thread that starts a turn but still waits for the skills. The host does not know that turn, so
+   * it cannot stop it.
+   */
+  const unsent = useRef(new Map<string, ChatItem>())
+  const history = useRef<Draft[]>([])
+  const pick = useRef<PickChoice>((thread, wanted) => wanted ?? thread.choice)
+  const loadingAgents = useRef(false)
+  /** Counts the reads of the catalog, so a slow one does not replace a newer one or reach another project. */
+  const catalogRead = useRef(0)
+  /** Counts the releases that emptied the catalog. */
+  const [releases, setReleases] = useState(0)
+
   if (root !== null && root !== chatRoot) {
     setChatRoot(root)
     setRail(railOf([]))
@@ -201,6 +408,21 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   const isLost = root === null && chatRoot !== null
   const agent = agentFor(active, target.agents, target.provider)
   const mode = effectiveMode(active.chosenMode ?? defaultMode, agent)
+
+  /** What the rail shows now, for messages that are sent without a click, such as those of the queue. */
+  const latest = useRef({ rail, target, mode, defaultMode, folder, skills: catalog.skills })
+  latest.current = { rail, target, mode, defaultMode, folder, skills: catalog.skills }
+
+  useEffect(() => {
+    setEarlier([])
+    setCatalog(EMPTY_CATALOG)
+    setIncoming([])
+    history.current = []
+    return () => {
+      // An open picker reads the new project's catalog before this effect runs again, but after every cleanup.
+      catalogRead.current += 1
+    }
+  }, [api, chatRoot, replaced])
 
   /** Does nothing when the user has left the thread. */
   const updateThread = useCallback((id: string, change: (thread: ChatThread) => Partial<ChatThread>) => {
@@ -238,17 +460,30 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   useEffect(() => {
     const known = new Set<string>()
     used.current = known
+    unsent.current = new Map()
     const unsubscribe = api?.onEvent(({ chatId, event }) => {
       if (event.type === 'chat.released') {
+        // The threads of a closed project are no longer in `known`, but the rail still shows them.
+        const shown = latest.current.rail.threads.some(({ id }) => id === chatId)
+        if (!known.delete(chatId) && !shown) {
+          return
+        }
         // The same path can lead to another folder now, so `root` does not show that the host forgot the thread.
-        known.delete(chatId)
         setRail((rail) => railOf(rail.threads.filter(({ id }) => id !== chatId), rail.active.id))
+        setEarlier([])
+        catalogRead.current += 1
+        setCatalog(EMPTY_CATALOG)
+        setReleases((count) => count + 1)
         return
       }
-      updateThread(chatId, (thread) => ({
-        state: applyChatEvent(thread.state, event),
-        choice: thread.choice ?? (event.type === 'session.started' ? { provider: event.provider } : null)
-      }))
+      updateThread(chatId, (thread) => {
+        const state = applyChatEvent(thread.state, event)
+        if (thread.choice || event.type !== 'session.started') {
+          return { state }
+        }
+        const choice = { provider: event.provider }
+        return { state, choice, turn: choice }
+      })
     })
     return () => {
       unsubscribe?.()
@@ -285,46 +520,208 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     [updateState]
   )
 
-  const sendTo = useCallback(
-    (thread: ChatThread, prompt: string, next?: ModelChoice, original: string | null = null) => {
+  const note = useCallback(
+    (text: string) =>
+      updateState(latest.current.rail.active.id, (current) => withItem(current, { kind: 'note', text })),
+    [updateState]
+  )
+
+  /** Skills are only loaded with the picker, so a draft that names another one waits until they are read. */
+  const deliver = useCallback(
+    async (id: string, draft: Draft, send: (message: ChatMessage) => Promise<ChatResult>): Promise<ChatResult> => {
+      const known = latest.current.skills
+      if (!api || !root || !namesUnknownSkill(draft.text, known)) {
+        return send(toMessage(draft, known))
+      }
+      // No skills is an answer too. Only a read that failed leaves the ones from before.
+      const found = await api.catalog(root).then(
+        (catalog) => catalog.skills,
+        () => known
+      )
+      // The user left this chat in the meantime, and nobody could stop a turn that starts now.
+      return used.current.has(id)
+        ? send(toMessage(draft, found))
+        : { ok: false, error: 'The chat was closed.' }
+    },
+    [api, root]
+  )
+
+  /**
+   * `exact` is sent as it is, in place of the thread's own choice. `queuedId` names the queued message that the draft
+   * comes from. It leaves the queue only when the host took it. `original` is the request that the draft goes on with.
+   */
+  const start = useCallback(
+    (
+      thread: ChatThread,
+      draft: Draft,
+      {
+        goal,
+        exact,
+        queuedId,
+        original = null
+      }: { goal?: string; exact?: ModelChoice; queuedId?: string; original?: string | null } = {}
+    ) => {
       if (!api || !root) {
         return
       }
       const { id } = thread
-      const taker = agentFor(thread, target.agents, next?.provider ?? target.provider)
-      const wanted = thread.chosenMode ?? defaultMode
-      const taken = effectiveMode(wanted, taker)
+      const { target, defaultMode, folder } = latest.current
       used.current.add(id)
-      updateThread(id, (current) => ({
-        state: startTurn(current.state, prompt, original),
-        choice: next ?? current.choice,
-        sent: next ? { ...current.sent, [next.provider]: next } : current.sent,
-        // A later change of the project's default is for new chats. While no agent is known, Supervised is only for
-        // this message, so the chat keeps the mode that the user wants.
-        chosenMode: taker && taken ? taken : wanted
-      }))
-      void request(
-        id,
-        api.send({
+      const { choice, refused, taker } = exact
+        ? { choice: exact, refused: null, taker: agentFor(thread, target.agents, exact.provider) }
+        : recipientOf(thread, draft, target, pick.current)
+      const wanted = thread.chosenMode ?? defaultMode
+      const mode = effectiveMode(wanted, taker)
+      const item = sentItem(draft, refused)
+      updateThread(id, (current) => {
+        const state = refused ? withItem(current.state, { kind: 'note', text: refused }) : current.state
+        return {
+          state: startTurn(state, item, { draft, original, goal }, queuedId),
+          choice: choice ?? current.choice,
+          turn: choice ?? current.choice,
+          sent: choice ? { ...current.sent, [choice.provider]: choice } : current.sent,
+          // A later change of the project's default is for new chats. While no agent is known, Supervised is only for
+          // this message, so the chat keeps the mode that the user wants.
+          chosenMode: taker && mode ? mode : wanted
+        }
+      })
+      unsent.current.set(id, item)
+      const sending = deliver(id, draft, async (message) => {
+        if (unsent.current.get(id) !== item) {
+          // Stop already ended this turn in the rail, and another one may run by now.
+          return { ok: false, error: 'The turn was stopped.' }
+        }
+        unsent.current.delete(id)
+        // The skills are in the text only now, and the host compares it when the user goes on with this request.
+        updateState(id, (current) =>
+          current.starting === item && current.request
+            ? { ...current, request: { ...current.request, text: wholeText(message) } }
+            : current
+        )
+        return api.send({
           chatId: id,
           root,
           folder,
-          prompt,
-          ...(original === null ? {} : { original }),
-          // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
-          permissionMode: taken ?? 'supervised',
+          ...message,
           // The user chose from the modes of this agent, so the turn must not go to another one.
-          ...(next ?? (taker ? { provider: taker.provider } : {}))
-        }),
-        refuseTurn
+          ...(choice ?? (taker ? { provider: taker.provider } : {})),
+          // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
+          permissionMode: mode ?? 'supervised',
+          ...(goal === undefined ? {} : { goal }),
+          ...(original === null ? {} : { original })
+        })
+      })
+      void request(
+        id,
+        sending,
+        (current, error) => refuseTurn(current, item, error, queuedId),
+        (current) => taken(current, item)
       ).then((ok) => {
         if (!ok || !taker) {
           findAgentOf(id)
         }
       })
     },
-    [api, defaultMode, findAgentOf, folder, request, root, target, updateThread]
+    [api, deliver, findAgentOf, request, root, updateState, updateThread]
   )
+
+  const select = useCallback((id: string) => setRail((rail) => railOf(rail.threads, id)), [])
+
+  const choose = useCallback(
+    (choice: ModelChoice) => updateThread(activeId, () => ({ choice })),
+    [activeId, updateThread]
+  )
+
+  const steer = useCallback(
+    (thread: ChatThread, entry: QueuedMessage) => {
+      const { id } = thread
+      const { turnId, queue } = thread.state
+      if (!api || turnId === null) {
+        return
+      }
+      const { draft } = entry
+      const { refused } = choiceOf(thread, draft, pick.current)
+      const item = sentItem(draft, refused)
+      const unused: ChatItem | null = refused ? { kind: 'note', text: refused } : null
+      const queued = queue.includes(entry)
+      updateState(id, (current) => ({
+        ...(queued ? markSending(current, entry.id, item) : current),
+        items: [...current.items, ...(unused ? [unused] : []), item],
+        split: true
+      }))
+      // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
+      const sending = deliver(id, draft, (message) => api.steer({ chatId: id, turnId, ...message }))
+      void request(
+        id,
+        sending,
+        (latest, error) => {
+          // The message did not join, so the note about its model comes with its next try.
+          const current = { ...latest, items: latest.items.filter((other) => other !== unused) }
+          const refusedBy = { ...current.refusedBy, [entry.id]: turnId }
+          if (queued) {
+            const next = current.urgent.includes(entry.id) ? 'is sent next' : 'stays in the queue'
+            return withItem(
+              { ...giveBack(current, item), refusedBy },
+              { kind: 'note', text: `${error} The message ${next}.` }
+            )
+          }
+          // The agent did not get it. The turn may have just ended, so it waits first in the queue, after the messages
+          // that were sent now.
+          const kept = { ...current, items: current.items.filter((other) => other !== item), refusedBy }
+          return {
+            ...withItem(kept, { kind: 'note', text: `${error} The message was queued.` }),
+            queue: urgentFirst([entry, ...current.queue], current.urgent)
+          }
+        },
+        (current) => taken(current, item)
+      )
+    },
+    [api, deliver, request, updateState]
+  )
+
+  const stopTurn = useCallback(
+    ({ id, state }: ChatThread, by: 'user' | 'urgent') => {
+      if (!api) {
+        return
+      }
+      // After a Stop from the user, the messages that were sent now wait for Resume like the rest of the queue.
+      const stopped = (current: ChatState): ChatState => ({
+        ...current,
+        status: 'stopping',
+        ...(by === 'user' ? { urgent: [], paused: true } : {})
+      })
+      const waiting = unsent.current.get(id)
+      if (waiting) {
+        unsent.current.delete(id)
+        updateState(id, (current) =>
+          applyChatEvent(stopped(giveBack(current, waiting)), {
+            type: 'session.ended',
+            sessionId: '',
+            reason: 'cancelled'
+          })
+        )
+        return
+      }
+      const { paused } = state
+      updateState(id, (current) =>
+        current.status === 'idle' ? current : stopped(current)
+      )
+      void request(id, api.stop(id), (current, error) =>
+        // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
+        // Only the pause of this Stop is undone, not one from before.
+        current.status === 'stopping'
+          ? {
+              ...withItem(current, { kind: 'error', text: error }),
+              status: 'running',
+              paused: current.paused && (by === 'urgent' || paused)
+            }
+          : current
+      )
+    },
+    [api, request, updateState]
+  )
+
+  const stop = useCallback(() => stopTurn(latest.current.rail.active, 'user'), [stopTurn])
 
   const setCitations = useCallback(
     (id: string, change: (citations: string[]) => string[]) =>
@@ -333,49 +730,114 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   )
 
   const sendToEach = useCallback(
-    (text: string, next: ModelChoice | undefined, others: ModelChoice[]) => {
-      if (!mode) {
+    (draft: Draft, followUp: FollowUp, others: ModelChoice[]) => {
+      const { rail, mode } = latest.current
+      const thread = rail.active
+      const { id, citations } = thread
+      const idle = thread.state.status === 'idle'
+      if (idle && !mode) {
         return
       }
-      const prompt = quoted(citations, text)
+      history.current = [...history.current, draft]
+      const cited = withCitations(draft, citations)
       // The mode on screen is for the agent of this thread, so the new ones start in the default of the project.
-      const added = others.map((other) => newThread(other))
+      const added = others.map((choice) => ({ choice, thread: newThread(choice) }))
       if (added.length > 0) {
-        setRail((rail) => railOf([...rail.threads, ...added], rail.active.id))
+        setRail((rail) => railOf([...rail.threads, ...added.map((entry) => entry.thread)], rail.active.id))
       }
-      sendTo(active, prompt, next)
-      setCitations(activeId, () => [])
-      for (const thread of added) {
-        sendTo(thread, prompt, thread.choice ?? undefined)
+      const entry = { id: crypto.randomUUID(), draft: cited }
+      if (idle) {
+        start(thread, cited)
+      } else if (followUp === 'steer' && takesSteer(thread, cited, pick.current)) {
+        steer(thread, entry)
+      } else {
+        updateState(id, (current) => ({ ...current, queue: [...current.queue, entry] }))
+      }
+      setCitations(id, () => [])
+      for (const { choice, thread } of added) {
+        // A model that the message names is for the thread on screen only.
+        start(thread, withoutModel(cited), { exact: choice })
       }
     },
-    [active, activeId, citations, mode, sendTo, setCitations]
+    [setCitations, start, steer, updateState]
   )
 
-  const send = useCallback((text: string, next?: ModelChoice) => sendToEach(text, next, []), [sendToEach])
-
-  const select = useCallback((id: string) => setRail((rail) => railOf(rail.threads, id)), [])
-
-  const choose = useCallback(
-    (next: ModelChoice) => updateThread(activeId, () => ({ choice: next })),
-    [activeId, updateThread]
+  const removeQueued = useCallback(
+    (id: string) =>
+      updateState(activeId, (current) => ({
+        ...current,
+        queue: current.queue.filter((entry) => entry.id !== id),
+        urgent: current.urgent.filter((other) => other !== id),
+        editing: current.editing === id ? null : current.editing
+      })),
+    [activeId, updateState]
   )
 
-  const stop = useCallback(() => {
-    if (!api) {
-      return
+  const sendNow = useCallback(
+    (id: string) => {
+      const thread = latest.current.rail.active
+      const { queue, status, sending, changingGoal, urgentTurn } = thread.state
+      const entry = queue.find((other) => other.id === id)
+      if (!entry || sending.some((sent) => sent.id === id)) {
+        return
+      }
+      updateState(thread.id, (current) => markUrgent(current, id))
+      // Only this click can stop a turn. A goal change ends by itself in a moment, and stopping it would undo what the
+      // user asked for.
+      if (status === 'running' && !changingGoal && !urgentTurn && cannotJoin(thread, entry.draft, pick.current)) {
+        stopTurn(thread, 'urgent')
+      }
+    },
+    [stopTurn, updateState]
+  )
+
+  // The queue of a thread goes on while the rail shows another one.
+  useEffect(() => {
+    for (const thread of threads) {
+      const { queue, sending, status, paused, urgent, editing, changingGoal, turnId, refusedBy } = thread.state
+      if (status === 'idle') {
+        const [next] = queue
+        // One that is still on its way can come back to its place, so the ones after it wait.
+        if (next && editing !== next.id && sending.length === 0 && (urgent.includes(next.id) || !paused)) {
+          start(thread, next.draft, { queuedId: next.id })
+        }
+      } else if (status === 'running' && turnId !== null && !changingGoal && !sendsUrgent(thread.state)) {
+        // A message that this turn cannot take waits for its end, and the ones after it can still join.
+        const next = queue.find(
+          ({ id, draft }) =>
+            urgent.includes(id) &&
+            editing !== id &&
+            refusedBy[id] !== turnId &&
+            !cannotJoin(thread, draft, pick.current)
+        )
+        if (next) {
+          steer(thread, next)
+        }
+      }
     }
-    updateState(activeId, (current) =>
-      current.status === 'running' ? { ...current, status: 'stopping' } : current
-    )
-    void request(activeId, api.stop(activeId), (current, error) =>
-      // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
-      current.status === 'stopping'
-        ? { ...withItem(current, { kind: 'error', text: error }), status: 'running' }
-        : current
-    )
-  }, [activeId, api, request, updateState])
+  }, [start, steer, threads])
 
+  const editQueued = useCallback(
+    (id: string | null) => updateState(activeId, (current) => ({ ...current, editing: id })),
+    [activeId, updateState]
+  )
+
+  const saveQueued = useCallback(
+    (id: string, text: string) =>
+      updateState(activeId, (current) => ({
+        ...current,
+        editing: null,
+        queue: current.queue.map((entry) => (entry.id === id ? { id, draft: { ...entry.draft, text } } : entry))
+      })),
+    [activeId, updateState]
+  )
+
+  const resume = useCallback(
+    () => updateState(activeId, (current) => ({ ...current, paused: false })),
+    [activeId, updateState]
+  )
+
+  const { citations } = active
   const answer = useCallback<Chat['answer']>(
     async (ask, reply) => {
       const { requestId } = ask
@@ -384,7 +846,10 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       if (!api || answering.current.has(key)) {
         return false
       }
-      const feedback = 'decision' in reply && reply.feedback ? quoted(citations, reply.feedback) : null
+      const feedback =
+        'decision' in reply && reply.feedback
+          ? withCitations({ ...EMPTY_DRAFT, text: reply.feedback }, citations).text
+          : null
       answering.current.add(key)
       updateState(activeId, (current) => ({ ...current, answering: [...current.answering, requestId] }))
       const settled = (current: ChatState): ChatState => ({
@@ -417,7 +882,15 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   const attach = useCallback<Chat['attach']>(
     ({ requestId }) => {
       api?.pickFiles().then(
-        (paths) => updateState(activeId, (current) => addFiles(current, requestId, paths)),
+        (paths) => {
+          const problems = [...new Set(paths.flatMap((path) => pathProblem(path) ?? []))]
+          updateState(activeId, (current) =>
+            problems.reduce(
+              (state, text) => withItem(state, { kind: 'error', text }),
+              addFiles(current, requestId, paths.filter((path) => pathProblem(path) === null))
+            )
+          )
+        },
         () =>
           updateState(activeId, (current) =>
             withItem(current, { kind: 'error', text: 'The files could not be chosen.' })
@@ -427,47 +900,227 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     [activeId, api, updateState]
   )
 
-  const retry = useCallback((next?: ModelChoice) => {
-    if (!isLost) {
-      if (state.recovery && state.status === 'idle' && mode) {
-        sendTo(active, state.recovery.prompt, next ?? choice ?? undefined, state.recovery.original)
+  const retry = useCallback<Chat['retry']>(
+    (next) => {
+      if (!isLost) {
+        const { rail, mode } = latest.current
+        const { recovery, status } = rail.active.state
+        if (recovery && status === 'idle' && mode) {
+          const { draft, original, goal } = recovery
+          // The picker shows the model that the message named, unless the user picked another one since then.
+          start(rail.active, withoutModel(draft), { exact: next, original, goal })
+        }
+        return
       }
+      if (!reopen || !chatRoot || reopening.current) {
+        return
+      }
+      reopening.current = true
+      void reopen(chatRoot)
+        .then(setReopenError, () => setReopenError('The project could not be opened.'))
+        .finally(() => {
+          reopening.current = false
+        })
+    },
+    [chatRoot, isLost, reopen, start]
+  )
+
+  const control = useCallback(
+    (
+      id: string,
+      change: ChatControl,
+      refused: (state: ChatState) => ChatState,
+      accepted?: (state: ChatState) => ChatState
+    ) => {
+      if (api) {
+        void request(
+          id,
+          api.control({ chatId: id, control: change }),
+          (current, error) => refused(withItem(current, { kind: 'error', text: error })),
+          accepted
+        )
+      }
+    },
+    [api, request]
+  )
+
+  const compact = useCallback(() => {
+    const { id, state } = latest.current.rail.active
+    const problem =
+      missing(state, 'compact', 'compacting') ??
+      (state.status === 'idle' ? null : 'Wait for the current turn to finish, or stop it first.')
+    if (problem) {
+      note(problem)
       return
     }
-    if (!reopen || !chatRoot || reopening.current) {
-      return
+    // The end arrives as `session.ended`, like the end of a turn.
+    updateState(id, (current) => startWork(current))
+    control(id, { type: 'compact' }, (current) => ({ ...current, status: 'idle', outcome: 'error' }))
+  }, [control, note, updateState])
+
+  const setGoal = useCallback<Chat['setGoal']>(
+    (objective, paused, draft = EMPTY_DRAFT) => {
+      if (objective && paused === undefined) {
+        // The composer is emptied now, so a goal that is refused can be recalled with its files and chips.
+        history.current = [...history.current, draft]
+      }
+      const thread = latest.current.rail.active
+      const { id, state } = thread
+      const holds = state.status === 'idle'
+      // A turn that starts for the goal goes to the picked agent. Any other change is for the conversation that has it.
+      const problem =
+        objective && !paused
+          ? newGoalProblem(thread, draft, latest.current.target, pick.current)
+          : missing(state, 'goals', 'goals')
+      if (problem) {
+        note(problem)
+        return false
+      }
+      if (objective && !paused && holds) {
+        if (!latest.current.mode) {
+          note('Choose a permission mode first.')
+          return false
+        }
+        // Only a turn makes the agent work, so a goal without one would just sit there.
+        const lead = paused === false ? 'Continue with this goal' : 'Work on this goal'
+        start(thread, { ...draft, text: `${lead}: ${objective}` }, { goal: objective })
+        return true
+      }
+      if (holds) {
+        // This is not the message of a turn, so its end must not offer the last message again.
+        updateState(id, (current) => ({ ...current, status: 'running', changingGoal: true, request: null }))
+      }
+      // The end of the session can arrive as an event first, and a queued message may have started by then.
+      const settled = (current: ChatState): ChatState =>
+        holds && current.changingGoal ? { ...current, status: 'idle', changingGoal: false } : current
+      const before = state.goal
+      const requested = objective ? { objective, status: paused ? 'paused' : 'active' } : null
+      control(id, { type: 'goal', objective, paused }, settled, (current) =>
+        withItem(
+          // What the agent reported in the meantime is newer than this request.
+          { ...settled(current), goal: current.goal === before ? requested : current.goal },
+          {
+            kind: 'note',
+            text: !objective ? 'The goal was cleared.' : paused ? 'The goal is paused.' : `Goal: ${objective}`
+          }
+        )
+      )
+      return false
+    },
+    [control, note, start, updateState]
+  )
+
+  const clear = useCallback<Chat['clear']>(
+    (keepChoice = false) => {
+      const { id, state, choice } = latest.current.rail.active
+      const said = state.items.flatMap((item) => (item.kind === 'tool' ? [] : [item]))
+      const conversation = root ? toThread(root, said) : null
+      if (conversation) {
+        setEarlier((current) => [conversation, ...current])
+      }
+      if (used.current.delete(id)) {
+        // Nothing in the rail could stop a turn that still runs.
+        api?.stop(id).catch(() => undefined)
+      }
+      const fresh = newThread(keepChoice ? choice : null)
+      setRail((rail) =>
+        railOf(
+          rail.threads.map((thread) => (thread.id === id ? fresh : thread)),
+          rail.active.id === id ? fresh.id : rail.active.id
+        )
+      )
+      return conversation
+    },
+    [api, root]
+  )
+
+  const loadCatalog = useCallback(() => {
+    if (api && root) {
+      catalogRead.current += 1
+      const read = catalogRead.current
+      api.catalog(root).then(
+        (found) => {
+          if (read === catalogRead.current) {
+            setCatalog(found)
+          }
+        },
+        () => undefined
+      )
     }
-    reopening.current = true
-    void reopen(chatRoot)
-      .then(setReopenError, () => setReopenError('The project could not be opened.'))
-      .finally(() => {
-        reopening.current = false
-      })
-  }, [active, chatRoot, choice, isLost, mode, reopen, sendTo, state.recovery, state.status])
+    // After a release or a new folder this is a new function, so an open picker reads the catalog again.
+  }, [api, releases, replaced, root])
+
+  const loadAgents = useCallback(() => {
+    if (api && !loadingAgents.current) {
+      loadingAgents.current = true
+      api
+        .agents()
+        // After a failure the earlier list stays, and the next load tries again.
+        .then(setAgents, () => undefined)
+        .finally(() => {
+          loadingAgents.current = false
+        })
+    }
+  }, [api])
+
+  const cite = useCallback(
+    (text: string) =>
+      setCitations(activeId, (current) => (current.includes(text) ? current : [...current, text])),
+    [activeId, setCitations]
+  )
+  const findAgent = useCallback(() => findAgentOf(activeId), [activeId, findAgentOf])
+  const addChip = useCallback((chip: ContextChip) => setIncoming((current) => [...current, chip]), [])
+  const takeIncoming = useCallback(() => setIncoming([]), [])
+  const readHistory = useCallback(() => history.current, [])
 
   return {
     threads,
     activeId,
     select,
     state,
-    choice,
-    sent,
+    choice: active.choice,
+    sent: active.sent,
     choose,
+    pick,
     follow,
     agent,
     mode,
     setMode: (next) => updateThread(activeId, () => ({ chosenMode: next })),
-    findAgent: () => findAgentOf(activeId),
+    findAgent,
     citations,
-    cite: (text) => setCitations(activeId, (current) => (current.includes(text) ? current : [...current, text])),
+    cite,
     uncite: (index) => setCitations(activeId, (current) => current.filter((_, position) => position !== index)),
-    send,
+    root: chatRoot,
     sendToEach,
+    canSteer: (draft) => takesSteer(active, draft, pick.current),
+    takesGoal: (draft) => newGoalProblem(active, draft, target, pick.current) === null,
+    cautionFor: (draft) => {
+      const { taker } = recipientOf(active, draft, target, pick.current)
+      return taker && modeCaution(taker, effectiveMode(active.chosenMode ?? defaultMode, taker))
+    },
+    sendNow,
+    editQueued,
+    saveQueued,
+    removeQueued,
+    resume,
     stop,
     answer,
     attach,
     detach: ({ requestId }, path) => updateState(activeId, (current) => removeFile(current, requestId, path)),
     lost: isLost ? { error: reopenError } : null,
-    retry
+    retry,
+    compact,
+    setGoal,
+    clear,
+    note,
+    history: readHistory,
+    earlier,
+    catalog,
+    agents,
+    loadCatalog,
+    loadAgents,
+    incoming,
+    addChip,
+    takeIncoming
   }
 }

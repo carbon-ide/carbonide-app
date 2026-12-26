@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useId, useState, type ReactElement, type ReactNode } from 'react'
 import type { ChatSubagent, ChatTool } from './chatState'
 import { callStatus, groupSummary, matches, type ChatEntry } from './chatView'
 import { Button, Dialog } from './ui'
@@ -127,12 +127,14 @@ export function ChatToolGroup({
   const [only] = calls
   if (only && calls.length === 1) {
     return (
-      <Call
-        call={only.item}
-        subagent={only.subagent}
-        found={only.found}
-        onOpenDiff={() => onOpenDiff(only.index)}
-      />
+      <div data-item={only.index}>
+        <Call
+          call={only.item}
+          subagent={only.subagent}
+          found={only.found}
+          onOpenDiff={() => onOpenDiff(only.index)}
+        />
+      </div>
     )
   }
   const items = calls.map(({ item }) => item)
@@ -141,7 +143,7 @@ export function ChatToolGroup({
     <Disclosure title={groupSummary(items)} active={active} className="chat-rail__group">
       <ul className="chat-rail__calls" aria-label="Tool calls">
         {calls.map(({ index, item, subagent, found }) => (
-          <li key={index}>
+          <li key={index} data-item={index}>
             <Call call={item} subagent={subagent} found={found} onOpenDiff={() => onOpenDiff(index)} />
           </li>
         ))}
@@ -150,44 +152,20 @@ export function ChatToolGroup({
   )
 }
 
-export function ChatReasoning({ text, active }: { text: string; active: boolean }): ReactElement {
+export function ChatReasoning({
+  text,
+  index,
+  active
+}: {
+  text: string
+  index: number
+  active: boolean
+}): ReactElement {
   return (
     <Disclosure title="Reasoning" active={active}>
-      <div className="chat-rail__reasoning">{text}</div>
-    </Disclosure>
-  )
-}
-
-/** The selected part of the plan, or all of it. */
-function selectionWithin(element: HTMLElement | null, text: string): string {
-  const selection = window.getSelection()
-  const selected = selection?.toString().trim()
-  return selected && element && selection?.anchorNode && selection.focusNode &&
-    element.contains(selection.anchorNode) &&
-    element.contains(selection.focusNode)
-    ? selected
-    : text
-}
-
-export function ChatPlan({ text, onCite }: { text: string; onCite: (text: string) => void }): ReactElement {
-  const plan = useRef<HTMLParagraphElement>(null)
-  return (
-    <section className="chat-rail__ask" aria-label="Plan from the agent">
-      <p ref={plan} className="chat-rail__item">
+      <div data-item={index} className="chat-rail__reasoning">
         {text}
-      </p>
-      <div className="chat-rail__actions">
-        <Button
-          size="small"
-          kind="secondary"
-          title="Quotes the selected part of the plan, or all of it, in your next message"
-          // Keeps the selection, which a press would clear.
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onCite(selectionWithin(plan.current, text))}
-        >
-          Cite
-        </Button>
       </div>
-    </section>
+    </Disclosure>
   )
 }

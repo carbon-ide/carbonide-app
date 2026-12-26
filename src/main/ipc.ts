@@ -3,16 +3,20 @@ import { isAbsolute } from 'node:path'
 import {
   IPC_CHANNELS,
   isChatAnswerRequest,
+  isChatControlRequest,
   isChatId,
   isChatSendRequest,
+  isChatSteerRequest,
   isLayoutPositions,
   isModelChoice,
   isSavedPermissionMode,
   isThemeName,
   parseChatPreferences,
+  parseChatSettings,
   readChatView,
   type CarbonideSettings,
   type ChatAgentResult,
+  type ChatCatalog,
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
@@ -20,10 +24,13 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
+import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
 import { APP_NAME } from '../shared/shell'
+import { describeFiles, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { readPreview } from './preview'
 
 export type IpcContext = {
   userDataDir: string
@@ -168,6 +175,7 @@ export function registerIpc(context: IpcContext): void {
     if (isThemeName(theme)) {
       nextPatch.theme = theme
     }
+    nextPatch.composer = parseChatSettings(raw.composer)
     const chat = parseChatPreferences(raw.chat)
     if (chat) {
       nextPatch.chat = chat
@@ -274,6 +282,77 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  ipcMain.handle(IPC_CHANNELS.chatSteer, (_event, request: unknown) =>
+    isChatSteerRequest(request)
+      ? chatRequest(() => context.host.steerChat(request))
+      : ({ ok: false, error: 'Write a message first.' } satisfies ChatResult)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatControl, (_event, request: unknown) =>
+    isChatControlRequest(request)
+      ? chatRequest(() => context.host.controlChat(request))
+      : ({ ok: false, error: 'That action is not valid.' } satisfies ChatResult)
+  )
+
+  // A failure of these two reaches the renderer, because an empty list would say that there are no skills or agents.
+  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> =>
+    typeof root === 'string' && root ? context.host.getChatCatalog(root) : { files: [], skills: [] }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())
+
+  ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
+    const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
+    return describeFiles(valid)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
+    if (typeof name !== 'string' || !(data instanceof Uint8Array)) {
+      return { files: [], errors: ['That file could not be attached.'] }
+    }
+    return saveAttachment(context.userDataDir, name, data)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesPick, async (_event, what: unknown): Promise<FilesResult> => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions =
+      what === 'folder'
+        ? { title: 'Attach a folder', properties: ['openDirectory'] }
+        : { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    return describeFiles(result.canceled ? [] : result.filePaths)
+  })
+
+  /** The folders of the runs. The host sends the list before the agent of a new run starts. */
+  let runFolders: string[] = []
+  context.host.onAgentRunsUpdated(({ runs }) => {
+    runFolders = runs.map((run) => run.cwd)
+  })
+
+  /**
+   * The ones of these folders that the user opened as a project, or that a run works in. A preview may follow links to
+   * another computer inside them, so the window can only choose among folders that are known here.
+   */
+  async function openedFolders(folders: string[]): Promise<string[]> {
+    const known = new Set([...runFolders, ...readSettings(context.userDataDir).recentProjects])
+    if (folders.some((folder) => !known.has(folder))) {
+      // The project is missing from the recent ones when the settings could not be saved.
+      const project = await context.host.getProject().catch(() => null)
+      if (project?.root) {
+        known.add(project.root)
+      }
+    }
+    return folders.filter((folder) => known.has(folder))
+  }
+
+  ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {
+    return isPreviewRequest(request)
+      ? readPreview({ path: request.path, bases: await openedFolders(request.bases) })
+      : { ok: false, error: 'That file could not be opened.' }
+  })
+
+  void removeOldAttachments(context.userDataDir)
 
   ipcMain.handle(IPC_CHANNELS.chatAgent, async (_event, chatId: unknown): Promise<ChatAgentResult> => {
     if (!isChatId(chatId)) {

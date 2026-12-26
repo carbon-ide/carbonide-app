@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import { App } from './App'
+import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { Galleries, shouldShowGalleries } from './Galleries'
 
 function stubApi(): void {
@@ -43,16 +44,8 @@ function stubApi(): void {
       discard: vi.fn(),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
-    chat: {
-      options: vi.fn().mockResolvedValue([]),
-      limits: vi.fn().mockResolvedValue([]),
-      send: vi.fn(),
-      stop: vi.fn(),
-      answer: vi.fn(),
-      agent: vi.fn().mockResolvedValue({ ok: false, error: 'No agent is ready.' }),
-      pickFiles: vi.fn(),
-      onEvent: vi.fn().mockReturnValue(() => undefined)
-    },
+    chat: stubChatApi().api,
+    files: stubFilesApi(),
     app: {
       about: vi.fn()
     }

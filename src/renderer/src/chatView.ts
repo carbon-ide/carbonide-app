@@ -1,10 +1,10 @@
 import type { ChatViewPreferences, ToolDisplay } from '../../shared/ipc'
-import type { ChatItem, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
+import type { ChatItem, ChatMedia, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
 
 type Activity = ChatTool | ChatSubagent
 
 export type ChatEntry =
-  | { kind: 'item'; index: number; item: ChatText }
+  | { kind: 'item'; index: number; item: ChatText | ChatMedia }
   /** Calls with nothing shown between them. */
   | { kind: 'group'; index: number; calls: Array<{ index: number; item: Activity }> }
 
@@ -15,7 +15,7 @@ export const TOOL_DISPLAY_LABELS: Record<ToolDisplay, string> = {
   zen: 'Zen'
 }
 
-function isActivity(item: ChatItem): item is Activity {
+export function isActivity(item: ChatItem): item is Activity {
   return item.kind === 'tool' || item.kind === 'subagent'
 }
 
@@ -42,7 +42,8 @@ function isShown(items: ChatItem[], index: number, display: ToolDisplay): boolea
 
 export function matches(item: ChatItem, query: string): boolean {
   const wanted = query.trim().toLowerCase()
-  if (!wanted) {
+  // An image or video shows no text that could be found.
+  if (!wanted || item.kind === 'media') {
     return false
   }
   const texts = item.kind === 'tool' ? [item.name, item.target, item.output, item.diff] : [item.text]
@@ -133,7 +134,8 @@ export function announcements(
   { announceMessages, announceSteps }: Pick<ChatViewPreferences, 'announceMessages' | 'announceSteps'>
 ): string[] {
   const said: string[] = []
-  if (before.status === 'idle' && after.status !== 'idle') {
+  // A goal change without a turn holds the chat for a moment, but the agent does no work then.
+  if (before.status === 'idle' && after.status !== 'idle' && !after.changingGoal) {
     said.push('The agent started.')
   }
   if (announceMessages) {
@@ -151,7 +153,7 @@ export function announcements(
         : `The agent asks: ${ask.prompt}`
     )
   }
-  if (before.status !== 'idle' && after.status === 'idle') {
+  if (before.status !== 'idle' && after.status === 'idle' && !before.changingGoal) {
     const error = after.items.findLast((item) => item.kind === 'error')
     said.push(
       after.outcome === 'completed'

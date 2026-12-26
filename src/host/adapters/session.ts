@@ -27,12 +27,13 @@ import {
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
-import type {
-  AdapterSessionContext,
-  AdapterSessionHandle,
-  AgentAdapter,
-  CommandRunner,
-  SteerResult
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type CommandRunner,
+  type SteerResult
 } from './types'
 
 /** Longer than an adapter's own cancel grace, and shorter than the time the app gives the host to stop. */
@@ -102,6 +103,7 @@ type SessionRecord = {
 type Turn = Pick<AdapterTurnOptions, 'attachments' | 'plan' | 'goal'> & {
   prompt: string
   compact?: boolean
+  reloaded?: boolean
 }
 
 type LiveSession = SessionRecord & {
@@ -451,6 +453,7 @@ export function createSessionHost(
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
+      reloaded: turn.reloaded,
       mcpServers: record.mcpServers,
       trustProject: record.trustProject,
       signal: live.controller.signal,
@@ -484,7 +487,8 @@ export function createSessionHost(
         return { ok: true, sessionId }
       }
       release(sessionId)
-      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      const pause = error instanceof UsageLimitError ? { usagePause: error.usagePause } : {}
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message, ...pause })
       return { ok: false, error: message }
     }
   }
@@ -527,7 +531,7 @@ export function createSessionHost(
         return { ok: false, error: 'Wait for the current turn to finish first.' }
       }
       try {
-        await running.handle.setGoal(control.objective)
+        await running.handle.setGoal(control.objective, control.paused)
         return { ok: true }
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The goal could not be changed.') }

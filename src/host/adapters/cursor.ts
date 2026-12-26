@@ -32,7 +32,13 @@ import {
   type CursorSdk,
   type CursorSdkFeatures
 } from './cursor-sdk'
-import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type SteerResult
+} from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
 const DISPOSE_TIMEOUT_MS = 5000
@@ -411,8 +417,8 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     context: AdapterSessionContext,
     turn: Turn,
     agent: CursorAgent,
+    run: CursorRun,
     conversation: StoredConversation,
-    message: SDKUserMessage,
     instructions: string
   ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string; usagePause?: AdapterUsagePause }> {
     const failed = (error: unknown, text: string): { reason: 'error'; error: string; usagePause?: AdapterUsagePause } => {
@@ -420,12 +426,11 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       return { reason: 'error', error: text, ...(usagePause ? { usagePause } : {}) }
     }
     try {
-      turn.run = await agent.send(message, { signal: turn.abort.signal })
       const read = createMessageReader(context)
-      for await (const update of turn.run.stream()) {
+      for await (const update of run.stream()) {
         read(update)
       }
-      const result = await turn.run.wait()
+      const result = await run.wait()
       if (turn.cancelled || result.status === 'cancelled') {
         return { reason: 'cancelled' }
       }
@@ -513,16 +518,29 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
           ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
           : context.prompt
 
-      void runTurn(
-        context,
-        turn,
-        agent,
-        conversation,
-        images.length > 0 ? { text, images } : { text },
-        instructions
-      ).then((ended) => {
+      // The start is confirmed only once Cursor has a run, because nothing can be steered before that. Without a run the
+      // start fails, so the message counts as not sent.
+      const message: SDKUserMessage = images.length > 0 ? { text, images } : { text }
+      signal?.addEventListener('abort', handle.cancel, { once: true })
+      let run: CursorRun
+      try {
+        run = await agent.send(message, { signal: turn.abort.signal })
+        if (turn.cancelled) {
+          // The cancel came before there was a run to stop.
+          await run.cancel()
+          signal?.throwIfAborted()
+        }
+      } catch (error) {
+        await closeAgent(agent)
+        const usagePause = cursorUsagePause(error)
+        throw usagePause ? new UsageLimitError(errorText(error), usagePause) : new Error(errorText(error))
+      } finally {
+        signal?.removeEventListener('abort', handle.cancel)
+      }
+      turn.run = run
+      void runTurn(context, turn, agent, run, conversation, instructions).then((ended) =>
         context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
-      })
+      )
       return handle
     } catch (error) {
       if (!signal?.aborted) {
@@ -541,6 +559,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       // Until the models are listed, `chooseModel` checks the level.
       effort: models.length === 0 || models.some((model) => parameterOf(model, EFFORT_PARAMETER)),
       steer: features.steer,
+      steerTextOnly: true,
       attachments: features.attachments,
       rewind: features.rewind,
       questions: false,

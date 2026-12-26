@@ -1,5 +1,6 @@
 import {
   isAbsoluteAttachmentPath,
+  isAdapterCapabilities,
   isAdapterEvent,
   isAdapterProvider,
   isPermissionDecision,
@@ -14,6 +15,34 @@ import {
   type PermissionMode
 } from './adapters'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+
+/** The longest message a user can type, in characters. */
+export const MESSAGE_LIMIT = 120_000
+/** Quoted files and conversations do not count as typed text, but they still need an end. */
+export const CONTEXT_LIMIT = 600_000
+/** A paste of this many bytes becomes a text attachment. */
+export const LARGE_PASTE_BYTES = 32 * 1024
+export const MAX_ATTACHMENTS = 100
+const MIB = 1024 * 1024
+export const MAX_IMAGE_BYTES = 10 * MIB
+export const MAX_IMAGES_BYTES = 80 * MIB
+export const MAX_FILE_BYTES = 50 * MIB
+
+const ATTACHMENT_KINDS = ['image', 'video', 'file', 'folder'] as const
+
+export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number]
+
+export type ChatAttachment = { kind: AttachmentKind; path: string }
+
+/** A file or folder on this computer that a message can take along. */
+export type ChatFile = ChatAttachment & { name: string; size: number }
+
+export type ChatMessage = {
+  prompt: string
+  attachments?: ChatAttachment[]
+  /** What the context chips stand for. The agent reads it after the prompt. */
+  context?: string
+}
 
 /**
  * In these modes the user still approves what goes beyond an edit in the run worktree. Auto lets the vendor approve
@@ -48,14 +77,13 @@ export type ChatPreferences = {
   effortKeys?: { increase?: string; decrease?: string }
 }
 
-export type ChatSendRequest = Partial<ModelChoice> & {
+export type ChatSendRequest = ChatMessage & Partial<ModelChoice> & {
   /** Made by the sender. Every event of the chat carries it, so a late event of another chat can be ignored. */
   chatId: string
   /** The project the user sees. The host refuses the turn when another one is open by then. */
   root: string
   /** The folder the user sees at `root`. The host refuses the turn when another one is there, or when this is null. */
   folder: FolderIdentity | null
-  prompt: string
   /** The request that `prompt` goes on with. The agent gets it too when its earlier session cannot be resumed. */
   original?: string
   /**
@@ -63,9 +91,23 @@ export type ChatSendRequest = Partial<ModelChoice> & {
    * and model, or takes the first vendor with a working login.
    */
   provider?: AdapterProvider
+  goal?: string
   /** For this turn. The host refuses a mode the agent does not enforce. Without it the turn is Supervised. */
   permissionMode?: PermissionMode
 }
+
+export type ChatSteerRequest = ChatMessage & {
+  chatId: string
+  /** The turn that the message was written for, from `chat.turn`. The host refuses it when another one runs by then. */
+  turnId: string
+}
+
+export type ChatControl =
+  | { type: 'compact' }
+  /** Null clears the goal. */
+  | { type: 'goal'; objective: string | null; paused?: boolean }
+
+export type ChatControlRequest = { chatId: string; control: ChatControl }
 
 export type ChatLimitsRequest = Pick<ModelChoice, 'provider' | 'model'>
 
@@ -88,6 +130,8 @@ export type ChatAgent = {
   permissionModes: PermissionMode[]
   /** Whether a turn that ended early can go on in the same conversation. */
   resume: boolean
+  /** Whether it can work on a goal. Absent when that is not known. */
+  goals?: boolean
 }
 
 export type ChatAgentResult = { ok: true; agent: ChatAgent } | { ok: false; error: string }
@@ -95,10 +139,31 @@ export type ChatAgentResult = { ok: true; agent: ChatAgent } | { ok: false; erro
 /** The host forgot the chat, because another folder was opened. It can be behind the same path. */
 export type ChatReleasedEvent = { type: 'chat.released' }
 
+/** Says which agent answers, before a turn starts. */
+export type ChatAgentEvent = {
+  type: 'chat.agent'
+  provider: AdapterProvider
+  label: string
+  capabilities: AdapterCapabilities
+}
+
+/** Names the turn that runs now. An agent that works on a goal can go on to another one in the same session. */
+export type ChatTurnEvent = { type: 'chat.turn'; turnId: string }
+
 export type ChatEvent = {
   chatId: string
-  event: AdapterEvent | ChatReleasedEvent
+  event: AdapterEvent | ChatReleasedEvent | ChatAgentEvent | ChatTurnEvent
 }
+
+export type ChatSkill = {
+  name: string
+  description: string
+  /** Relative to the project, or absolute when the skill belongs to the user. */
+  path: string
+}
+
+/** What the composer can mention. Paths are relative to the project, and a folder ends with a slash. */
+export type ChatCatalog = { files: string[]; skills: ChatSkill[] }
 
 export type ChatApi = {
   /** Every vendor with its models and login. Asks the vendors again each time, which can take some seconds. */
@@ -107,9 +172,16 @@ export type ChatApi = {
   limits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   /** Resolves when the turn has started. Its output and its end arrive as events. */
   send: (request: ChatSendRequest) => Promise<ChatResult>
+  /** Gives a message to the turn that runs. It is refused when the agent cannot take one now. */
+  steer: (request: ChatSteerRequest) => Promise<ChatResult>
+  /** Resolves when the work has started. Compacting ends with `session.ended`, like a turn. */
+  control: (request: ChatControlRequest) => Promise<ChatResult>
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
+  catalog: (root: string) => Promise<ChatCatalog>
+  /** The agents on this computer and their models. This asks each vendor, so it can take a few seconds. */
+  agents: () => Promise<AdapterDescriptor[]>
   agent: (chatId: string) => Promise<ChatAgentResult>
   /** Lets the user choose files for an answer. Resolves with their paths, or none when the user cancels. */
   pickFiles: () => Promise<string[]>
@@ -121,12 +193,121 @@ export const MAX_ANSWER_FILES = 100
 
 export const TOO_MANY_FILES = `One set of answers can include up to ${MAX_ANSWER_FILES} files.`
 
+export type PreviewRequest = {
+  /** Absolute, or relative to one of `bases`. */
+  path: string
+  /**
+   * The folders the conversation works in. A file outside all of them is marked. The main process leaves out every
+   * folder that it does not know as a project or a run.
+   */
+  bases: string[]
+}
+
+export type FilePreview = { path: string; name: string; outside: boolean } & (
+  | { kind: 'image' | 'video' | 'pdf'; mimeType: string; data: Uint8Array<ArrayBuffer> }
+  | { kind: 'markdown' | 'html' | 'csv' | 'text'; text: string; truncated: boolean }
+  | { kind: 'zip'; entries: Array<{ name: string; size: number }>; truncated: boolean }
+  | { kind: 'unsupported'; reason: string }
+)
+
+export type PreviewResult = { ok: true; preview: FilePreview } | { ok: false; error: string }
+export type FilesResult = { files: ChatFile[]; errors: string[] }
+
+export type FilesApi = {
+  /** The path of a pasted or dropped file, or an empty string when it exists only in memory. */
+  pathFor: (file: File) => string
+  describe: (paths: string[]) => Promise<FilesResult>
+  /** Saves contents that have no file yet, so the agent can open them by path. */
+  save: (name: string, data: Uint8Array) => Promise<FilesResult>
+  pick: (what: 'files' | 'folder') => Promise<FilesResult>
+  preview: (request: PreviewRequest) => Promise<PreviewResult>
+}
+
+export function maxBytes(kind: AttachmentKind): number {
+  return kind === 'image' ? MAX_IMAGE_BYTES : kind === 'folder' ? Infinity : MAX_FILE_BYTES
+}
+
+/** Line breaks, also the two that only Unicode knows, and every other control character. */
+const CONTROL_CHARACTER = /[\p{Cc}\u2028\u2029]/u
+
+/**
+ * Why the agent cannot be given this path, or null. The agent reads each path as a part of a line, so what comes after a
+ * line break could pass for words of the user.
+ */
+export function pathProblem(path: string): string | null {
+  if (!CONTROL_CHARACTER.test(path)) {
+    return null
+  }
+  const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+  const shown = name.replace(new RegExp(CONTROL_CHARACTER, 'gu'), '\uFFFD')
+  return `${shown} has a line break or another control character in its path. Rename the file or folder to use it.`
+}
+
+/** Why one file cannot be attached, or null. */
+export function fileProblem(file: Pick<ChatFile, 'kind' | 'name' | 'size'>): string | null {
+  const limit = maxBytes(file.kind)
+  return file.size > limit
+    ? `${file.name} is too large. ${file.kind === 'image' ? 'Images' : 'Files'} can be up to ${limit / MIB} MiB.`
+    : null
+}
+
+/** Why a message cannot carry these files, or null. */
+export function attachmentsProblem(files: ChatFile[]): string | null {
+  if (files.length > MAX_ATTACHMENTS) {
+    return `A message can have up to ${MAX_ATTACHMENTS} attachments.`
+  }
+  const single = files.map((file) => pathProblem(file.path) ?? fileProblem(file)).find((problem) => problem !== null)
+  if (single) {
+    return single
+  }
+  const images = files.reduce((sum, file) => sum + (file.kind === 'image' ? file.size : 0), 0)
+  return images > MAX_IMAGES_BYTES ? `The images of a message can be up to ${MAX_IMAGES_BYTES / MIB} MiB together.` : null
+}
+
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i
+const VIDEO_EXTENSIONS = /\.(mp4|m4v|webm|mov|ogv)$/i
+
+export function mediaKind(path: string): 'image' | 'video' | null {
+  return IMAGE_EXTENSIONS.test(path) ? 'image' : VIDEO_EXTENSIONS.test(path) ? 'video' : null
+}
+
+/** The image types that every vendor takes as an image. */
+const SENT_AS_IMAGE = /\.(png|jpe?g|gif|webp)$/i
+
+/**
+ * The host sends this file as an image to an agent that takes attachments. Any other file is a line with its path in the
+ * text, and the agent opens it itself.
+ */
+export function isSentAsImage({ kind, path }: ChatAttachment): boolean {
+  return kind === 'image' && SENT_AS_IMAGE.test(path)
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
 export function isChatId(value: unknown): value is string {
   return isNonEmptyString(value)
+}
+
+function isChatAttachment(value: unknown): value is ChatAttachment {
+  const attachment = value as ChatAttachment | null
+  return (
+    !!attachment &&
+    typeof attachment === 'object' &&
+    ATTACHMENT_KINDS.includes(attachment.kind) &&
+    isAbsoluteAttachmentPath(attachment.path)
+  )
+}
+
+function isChatMessage({ prompt, attachments, context }: ChatMessage): boolean {
+  return (
+    isNonEmptyString(prompt) &&
+    prompt.length <= MESSAGE_LIMIT &&
+    (attachments === undefined ||
+      (Array.isArray(attachments) && attachments.length <= MAX_ATTACHMENTS && attachments.every(isChatAttachment))) &&
+    (context === undefined || (typeof context === 'string' && context.length <= CONTEXT_LIMIT))
+  )
 }
 
 function isOptionalText(value: unknown): value is string | undefined {
@@ -155,13 +336,38 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isChatId(request.chatId) &&
     isNonEmptyString(request.root) &&
     (request.folder === null || isFolderIdentity(request.folder)) &&
-    isNonEmptyString(request.prompt) &&
+    isChatMessage(request) &&
+    isOptionalText(request.goal) &&
     isOptionalText(request.original) &&
     (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
     // A model means nothing without its provider.
     (request.provider === undefined
       ? request.model === undefined && request.effort === undefined && request.serviceTier === undefined
       : isModelChoice(request))
+  )
+}
+
+export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as ChatSteerRequest
+  return isChatId(request.chatId) && isNonEmptyString(request.turnId) && isChatMessage(request)
+}
+
+export function isChatControlRequest(value: unknown): value is ChatControlRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const { chatId, control } = value as Partial<ChatControlRequest>
+  if (!isChatId(chatId) || !control) {
+    return false
+  }
+  return (
+    control.type === 'compact' ||
+    (control.type === 'goal' &&
+      (control.objective === null || isNonEmptyString(control.objective)) &&
+      (control.paused === undefined || typeof control.paused === 'boolean'))
   )
 }
 
@@ -197,9 +403,8 @@ export function parseChatPreferences(value: unknown): ChatPreferences | undefine
   return Object.keys(preferences).length > 0 ? preferences : undefined
 }
 
-/** A line break in a path could pass for a line of the answer, so such a path is not taken. */
 function isAnswerFile(value: unknown): value is string {
-  return isAbsoluteAttachmentPath(value) && !/[\r\n]/.test(value)
+  return isAbsoluteAttachmentPath(value) && pathProblem(value) === null
 }
 
 export function isChatAnswerRequest(value: unknown): value is ChatAnswerRequest {
@@ -222,10 +427,30 @@ export function isChatAnswerRequest(value: unknown): value is ChatAnswerRequest 
   )
 }
 
+export function isPreviewRequest(value: unknown): value is PreviewRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as PreviewRequest
+  return isNonEmptyString(request.path) && Array.isArray(request.bases) && request.bases.every(isAbsoluteAttachmentPath)
+}
+
+function isChatAgentEvent(event: Partial<ChatAgentEvent>): boolean {
+  return isAdapterProvider(event.provider) && typeof event.label === 'string' && isAdapterCapabilities(event.capabilities)
+}
+
 export function isChatEvent(value: unknown): value is ChatEvent {
   if (!value || typeof value !== 'object') {
     return false
   }
   const { chatId, event } = value as { chatId?: unknown; event?: { type?: unknown } | null }
-  return isChatId(chatId) && (event?.type === 'chat.released' || isAdapterEvent(event))
+  if (!isChatId(chatId)) {
+    return false
+  }
+  if (event?.type === 'chat.turn') {
+    return isNonEmptyString((event as Partial<ChatTurnEvent>).turnId)
+  }
+  return event?.type === 'chat.agent'
+    ? isChatAgentEvent(event as Partial<ChatAgentEvent>)
+    : event?.type === 'chat.released' || isAdapterEvent(event)
 }

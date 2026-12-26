@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { PERMISSION_MODES } from '../../shared/adapters'
-import { TOO_MANY_FILES } from '../../shared/chat'
+import { memo, useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { TOO_MANY_FILES, type FilesApi } from '../../shared/chat'
 import { DEFAULT_CHAT_VIEW, TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
-import { modeCaution, permissionModeOptions, type Chat } from './chat'
-import { EMPTY_CHAT, type ChatAsk, type ChatText } from './chatState'
-import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
+import type { Chat } from './chat'
+import { ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
+import { ChatFind } from './ChatFind'
+import { EMPTY_CHAT, type ChatAsk, type ChatMedia, type ChatText } from './chatState'
 import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
+import { CommentForm } from './CommentForm'
+import { quoteChip } from './draft'
+import { InlineMedia } from './FilePreview'
 import type { ModelChoices } from './modelChoice'
-import { Button, Checkbox, Field, SearchField, Select, dialogJustClosed } from './ui'
+import { shownMedia, textParts } from './transcriptText'
+import { Button, Checkbox, Field, Select } from './ui'
 
 function fileName(path: string): string {
   return path.split(/[\\/]/).at(-1) || path
@@ -202,12 +206,134 @@ function ChatRecovery({ chat, models }: { chat: Chat; models?: ModelChoices }): 
   )
 }
 
+type PreviewProps = {
+  files?: FilesApi
+  /** The folders that a relative path in a reply can belong to. */
+  bases?: string[]
+  onPreview?: (path: string) => void
+}
+
+/** The text the user selected inside the message, or all of it. */
+function selectedIn(element: HTMLElement | null, text: string): string {
+  const selection = window.getSelection()
+  const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+  const inside = range && element?.contains(range.commonAncestorContainer)
+  return (inside ? selection?.toString().trim() : '') || text
+}
+
+const TranscriptItem = memo(function TranscriptItem({
+  item,
+  index,
+  files,
+  bases = [],
+  addChip,
+  cite,
+  onPreview
+}: PreviewProps & {
+  item: ChatText | ChatMedia
+  index: number
+  addChip: Chat['addChip']
+  cite: Chat['cite']
+}): ReactElement {
+  const [quote, setQuote] = useState<string | null>(null)
+  const line = useRef<HTMLParagraphElement>(null)
+  if (item.kind === 'media') {
+    return <InlineMedia files={files} path={item.text} bases={bases} onPreview={onPreview} />
+  }
+  const isPlan = item.kind === 'plan'
+  const fromAgent = item.kind === 'agent' || isPlan
+  const message = (
+    <>
+      <p ref={line} data-item={index} className={`chat-rail__item chat-rail__item--${item.kind}`}>
+        {fromAgent && onPreview
+          ? textParts(item.text).map(({ text, path }, part) =>
+              path ? (
+                <button key={part} type="button" className="chat-link" title={path} onClick={() => onPreview(path)}>
+                  {text}
+                </button>
+              ) : (
+                text
+              )
+            )
+          : item.text}
+      </p>
+      {item.files?.length || item.chips?.length ? (
+        <ul className="chat-composer__chips" aria-label="Sent with the message">
+          {item.files?.map((file) => (
+            <li key={file.path} className="chat-chip">
+              {file.kind === 'folder' || !onPreview ? (
+                <span className="chat-chip__label">{file.name}</span>
+              ) : (
+                <button type="button" className="chat-chip__label chat-link" onClick={() => onPreview(file.path)}>
+                  {file.name}
+                </button>
+              )}
+            </li>
+          ))}
+          {item.chips?.map((chip) => (
+            <li key={chip.id} className="chat-chip">
+              <span className="chat-chip__label">{chip.label}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {fromAgent
+        ? shownMedia(item.text).map((path) => (
+            <InlineMedia key={path} files={files} path={path} bases={bases} onPreview={onPreview} />
+          ))
+        : null}
+      {!fromAgent ? null : quote === null ? (
+        // A press would clear the selection before the click can read it.
+        <div className="chat-rail__actions" onMouseDown={(event) => event.preventDefault()}>
+          {isPlan ? (
+            <Button
+              size="small"
+              kind="secondary"
+              title="Quotes the selected part of the plan, or all of it, in your next message"
+              onClick={() => cite(selectedIn(line.current, item.text))}
+            >
+              Cite
+            </Button>
+          ) : null}
+          <Button size="small" kind="ghost" onClick={() => setQuote(selectedIn(line.current, item.text))}>
+            Quote
+          </Button>
+        </div>
+      ) : (
+        <>
+          <blockquote className="chat-rail__quoted">{quote}</blockquote>
+          <CommentForm
+            label="Comment (optional)"
+            confirmLabel="Add quote"
+            optional
+            onAdd={(comment) => {
+              addChip(quoteChip(isPlan ? 'plan' : 'reply', quote, comment))
+              setQuote(null)
+            }}
+            onCancel={() => setQuote(null)}
+          />
+        </>
+      )}
+    </>
+  )
+  return isPlan ? (
+    <section className="chat-rail__ask" aria-label="Plan from the agent">
+      {message}
+    </section>
+  ) : (
+    <div className="chat-rail__message">{message}</div>
+  )
+})
+
 export function ChatTranscript({
   chat,
   models,
   display = 'all',
-  onDisplayChange
-}: {
+  onDisplayChange,
+  files,
+  bases,
+  onPreview
+}: PreviewProps & {
   chat: Chat
   models?: ModelChoices
   display?: ToolDisplay
@@ -215,60 +341,67 @@ export function ChatTranscript({
 }): ReactElement {
   const { items, asks, answering, status } = chat.state
   const [query, setQuery] = useState('')
-  const [position, setPosition] = useState(0)
+  /** How often the user asked for the search since it was closed. Zero when it is closed. */
+  const [finding, setFinding] = useState(0)
   /** The index of the call whose diff is open. */
   const [diffIndex, setDiffIndex] = useState<number | null>(null)
   const diffCall = diffIndex === null ? undefined : items[diffIndex]
   const log = useRef<HTMLDivElement>(null)
-  const found = items.flatMap((item, index) => (matches(item, query) ? [index] : []))
-  const current = found.length > 0 ? found[position % found.length] : undefined
 
   useEffect(() => {
-    if (current !== undefined) {
-      log.current?.querySelector('.is-current')?.scrollIntoView?.({ block: 'nearest' })
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (document.querySelector('[aria-modal="true"]')) {
+        // The search is behind the dialog and would take the focus out of it.
+        return
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        setFinding((count) => count + 1)
+      }
     }
-  }, [current])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const closeFind = useCallback(() => {
+    setFinding(0)
+    setQuery('')
+  }, [])
 
   const subagentName = (id: string): string => {
     const subagent = items.find((item) => item.kind === 'subagent' && item.id === id)
     return subagent?.kind === 'subagent' ? subagent.text : 'a subagent'
   }
 
-  const renderText = (item: ChatText, index: number): ReactElement => {
-    if (item.kind === 'plan') {
-      return <ChatPlan text={item.text} onCite={chat.cite} />
-    }
+  const renderText = (item: ChatText | ChatMedia, index: number): ReactElement => {
     if (item.kind === 'reasoning') {
       const streams = status !== 'idle' && index === items.length - 1
-      return <ChatReasoning text={item.text} active={streams || matches(item, query)} />
+      return <ChatReasoning text={item.text} index={index} active={streams || matches(item, query)} />
     }
-    return <p className={`chat-rail__item chat-rail__item--${item.kind}`}>{item.text}</p>
+    return (
+      <TranscriptItem
+        item={item}
+        index={index}
+        files={files}
+        bases={bases}
+        addChip={chat.addChip}
+        cite={chat.cite}
+        onPreview={onPreview}
+      />
+    )
   }
 
   return (
     <>
       <div className="chat-rail__tools">
-        <SearchField
-          label="Find in chat"
-          placeholder="Find in chat"
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value)
-            setPosition(0)
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && found.length > 0) {
-              setPosition((position + (event.shiftKey ? found.length - 1 : 1)) % found.length)
-            } else if (event.key === 'Escape') {
-              setQuery('')
-            }
-          }}
+        <ChatFind
+          items={items}
+          log={log}
+          query={query}
+          onQueryChange={setQuery}
+          asked={finding}
+          onClose={closeFind}
         />
-        {query.trim() ? (
-          <span className="chat-rail__weak">
-            {found.length === 0 ? 'No matches' : `${(position % found.length) + 1} of ${found.length}`}
-          </span>
-        ) : null}
         <Select
           label="Tool calls"
           value={display}
@@ -278,24 +411,19 @@ export function ChatTranscript({
       </div>
       {/* The status region says what matters, so the text does not interrupt a screen reader while it streams. */}
       <div ref={log} className="chat-rail__transcript" role="log" aria-label="Conversation" aria-live="off">
-        {chatEntries(items, display, query).map((entry) => {
-          const indexes = entry.kind === 'group' ? entry.calls.map(({ index }) => index) : [entry.index]
-          const isCurrent = current !== undefined && indexes.includes(current)
-          return (
-            <div key={entry.index} className={isCurrent ? 'chat-rail__entry is-current' : 'chat-rail__entry'}>
-              {entry.kind === 'group' ? (
-                <ChatToolGroup
-                  group={entry}
-                  subagentName={subagentName}
-                  query={query}
-                  onOpenDiff={setDiffIndex}
-                />
-              ) : (
-                renderText(entry.item, entry.index)
-              )}
-            </div>
-          )
-        })}
+        {chatEntries(items, display, query).map((entry) => (
+          <div
+            key={entry.index}
+            className="chat-rail__entry"
+            data-items={entry.kind === 'group' ? entry.calls.map(({ index }) => index).join(' ') : entry.index}
+          >
+            {entry.kind === 'group' ? (
+              <ChatToolGroup group={entry} subagentName={subagentName} query={query} onOpenDiff={setDiffIndex} />
+            ) : (
+              renderText(entry.item, entry.index)
+            )}
+          </div>
+        ))}
         {asks.map((ask) =>
           ask.type === 'permission' ? (
             <PermissionCard
@@ -319,144 +447,6 @@ export function ChatTranscript({
         <DiffDialog tool={diffCall} onClose={() => setDiffIndex(null)} />
       ) : null}
     </>
-  )
-}
-
-const TEXT_INPUT =
-  'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
-
-/** Escape stops the turn, unless it could mean something else where the focus is. */
-function useEscapeToStop(running: boolean, stop: () => void): void {
-  useEffect(() => {
-    if (!running) {
-      return
-    }
-    const onKey = (event: KeyboardEvent): void => {
-      const typing = document.activeElement?.closest(TEXT_INPUT)
-      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
-      // A held key repeats, also after it closed a dialog.
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
-        return
-      }
-      event.preventDefault()
-      stop()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [running, stop])
-}
-
-export function ChatInput({
-  chat,
-  enabled,
-  models
-}: {
-  chat: Chat
-  enabled: boolean
-  models?: ModelChoices
-}): ReactElement {
-  const [text, setText] = useState('')
-  const choice = models?.choice ?? undefined
-  const others = choice ? (models?.extras ?? []) : []
-  const { agent, mode, citations } = chat
-  const { status, asks, answering } = chat.state
-  const approval = status === 'running' ? asks.find((ask) => ask.type === 'permission') : undefined
-  const declining = approval !== undefined && answering.includes(approval.requestId)
-  const written = enabled && text.trim().length > 0
-  const ready = written && (approval ? !declining : status === 'idle' && mode !== null && !models?.blocked)
-  const caution = enabled && agent ? modeCaution(agent, mode) : null
-  useEscapeToStop(status === 'running', chat.stop)
-
-  const submit = (): void => {
-    const message = text.trim()
-    if (!approval) {
-      if (choice && others.length > 0) {
-        chat.sendToEach(message, choice, others)
-        models?.setExtras([])
-      } else {
-        chat.send(message, choice)
-      }
-      setText('')
-      return
-    }
-    void chat.answer(approval, { decision: 'deny', feedback: message }).then((ok) => {
-      if (ok) {
-        // What the user typed since then stays.
-        setText((current) => (current.trim() === message ? '' : current))
-      }
-    })
-  }
-
-  return (
-    <div className="chat-rail__input">
-      {citations.length > 0 ? (
-        <ul className="chat-rail__files" aria-label="Cited in your message">
-          {citations.map((citation, index) => (
-            <li key={citation}>
-              <blockquote className="chat-rail__citation">{citation}</blockquote>
-              <Button size="small" kind="ghost" aria-label="Remove citation" onClick={() => chat.uncite(index)}>
-                Remove
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <form
-        className="chat-rail__form"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (ready) {
-            submit()
-          }
-        }}
-      >
-        <Field
-          label="Message"
-          placeholder={
-            !enabled ? 'Open a project to chat' : approval ? 'Decline and say what to do instead' : 'Ask anything'
-          }
-          autoComplete="off"
-          disabled={!enabled}
-          value={text}
-          onFocus={() => {
-            if (!agent) {
-              chat.findAgent()
-            }
-          }}
-          onChange={(event) => setText(event.target.value)}
-        />
-        {approval ? (
-          <Button type="submit" size="small" disabled={!ready}>
-            Decline and send
-          </Button>
-        ) : null}
-        {status === 'idle' ? (
-          <Button type="submit" size="small" disabled={!ready}>
-            {others.length > 0 ? `Send to ${others.length + 1} threads` : 'Send'}
-          </Button>
-        ) : (
-          <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>
-            {status === 'stopping' ? 'Stopping' : 'Stop turn'}
-          </Button>
-        )}
-      </form>
-      {enabled && agent ? (
-        <Select
-          label={`Permissions for ${agent.label}`}
-          disabled={status !== 'idle'}
-          value={mode ?? ''}
-          placeholder="Choose a permission mode"
-          options={permissionModeOptions(agent)}
-          onValueChange={(value) => {
-            const next = PERMISSION_MODES.find((entry) => entry === value)
-            if (next) {
-              chat.setMode(next)
-            }
-          }}
-        />
-      ) : null}
-      {caution ? <p className="chat-rail__weak">{caution}</p> : null}
-    </div>
   )
 }
 

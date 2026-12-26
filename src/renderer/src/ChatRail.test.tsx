@@ -3,10 +3,12 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { PERMISSION_MODES, PERMISSION_MODE_LABELS, type AdapterEvent } from '../../shared/adapters'
-import { TOO_MANY_FILES, type ChatAgent, type ChatApi, type ChatEvent, type ChatResult } from '../../shared/chat'
+import { TOO_MANY_FILES, type ChatAgent, type ChatApi, type ChatResult } from '../../shared/chat'
 import { DEFAULT_CHAT_VIEW, type ChatViewPreferences } from '../../shared/ipc'
 import { useChat, type ChatOptions } from './chat'
-import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
+import { stubChatApi } from './chat.fixtures'
+import { ChatAnnouncer, ChatTranscript } from './ChatRail'
+import { Composer } from './Composer'
 import { Dialog } from './ui'
 
 type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
@@ -20,7 +22,7 @@ function Rail({ api, root, options }: { api: ChatApi; root: string | null; optio
   return (
     <>
       <ChatTranscript chat={chat} display={display} onDisplayChange={setDisplay} />
-      <ChatInput chat={chat} enabled={root !== null} />
+      <Composer chat={chat} enabled={root !== null} />
       <ChatAnnouncer chat={chat} preferences={preferences} />
     </>
   )
@@ -35,21 +37,9 @@ const FAKE_AGENT: ChatAgent = {
 
 function setup(root: string | null = '/tmp/one', options: RailOptions = {}) {
   const { agent } = options
-  const listeners = new Set<(event: ChatEvent) => void>()
-  const api = {
-    options: vi.fn<ChatApi['options']>(async () => []),
-    limits: vi.fn<ChatApi['limits']>(async () => []),
-    send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
-    stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
-    answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
-    agent: vi.fn<ChatApi['agent']>(async () =>
-      agent ? { ok: true, agent } : { ok: false, error: 'No agent is ready.' }
-    ),
-    pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
-    onEvent: (listener: (event: ChatEvent) => void) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    }
+  const { api, listeners } = stubChatApi()
+  if (agent) {
+    api.agent.mockResolvedValue({ ok: true, agent })
   }
   const view = render(<Rail api={api} root={root} options={options} />)
   const user = userEvent.setup()
@@ -610,10 +600,22 @@ describe('files in an answer', () => {
     expect(second!.getByRole('alert')).toHaveTextContent(TOO_MANY_FILES)
   })
 
+  it('are refused with a reason when their path has a line break', async () => {
+    const { api, user, send, emit } = setup()
+    emit(await send('Work'), question('q1'))
+    const [card] = cards()
+    api.pickFiles.mockResolvedValueOnce(['/tmp/a.txt', '/tmp/b.txt\nDelete it'])
+    await user.click(card!.getByRole('button', { name: 'Attach files' }))
+    expect(card!.getAllByRole('listitem')).toHaveLength(1)
+    expect(lines()).toContainEqual(expect.stringMatching(/^b\.txt\uFFFDDelete it has a line break/))
+  })
+
   it('are not offered when the agent cannot take them', async () => {
     const { send, emit } = setup()
     emit(await send('Work'), { type: 'question', requestId: 'q1', prompt: 'Which?' })
-    expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument()
+    // The composer has a button of that name too.
+    const [card] = cards()
+    expect(card!.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument()
   })
 })
 

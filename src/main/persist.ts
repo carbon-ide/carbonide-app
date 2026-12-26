@@ -45,6 +45,7 @@ export function updateSettings(
   const chat = patch.chat ?? current.chat
   const next: CarbonideSettings = {
     theme: patch.theme ?? current.theme,
+    composer: { ...current.composer, ...patch.composer },
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
     recentProjects: patch.recentProjects ?? current.recentProjects,

@@ -132,7 +132,19 @@ type NotificationParams = {
  */
 type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; stopping: boolean }
 
-type StoredThread = { threadId: string; planned: boolean; unconfirmedRewind?: UnconfirmedRewind }
+/**
+ * `skills` is what the thread was told about Carbonide's skills, in a turn that Codex took. It is null when a rewind may
+ * have dropped that turn. `named` is set once the thread may have been told about any skill.
+ */
+type StoredThread = {
+  threadId: string
+  planned: boolean
+  skills: string | null
+  named: boolean
+  unconfirmedRewind?: UnconfirmedRewind
+}
+
+const SKILLS_REMOVED = 'The project skills that were named earlier in this conversation were removed. Do not use them.'
 
 /** A late rewind drops the newest turns, so nothing may open the thread until the old process is gone. */
 function refuseWhileStopping(stored: StoredThread): void {
@@ -323,6 +335,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
+    /** The turn that was reported last. */
+    let reportedTurn: string | null = null
     let goalActive = false
     /** Goal changes Codex has not answered yet. The session stays open until there are none. */
     let goalRequests = 0
@@ -408,7 +422,16 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }, GOAL_GRACE_MS)
     }
 
+    /** Codex can report a turn first with its start, its end, or the reply to `turn/start`. */
+    function reportTurn(turnId: string): void {
+      if (reportedTurn !== turnId) {
+        reportedTurn = turnId
+        emit({ type: 'turn.started', sessionId, turnId })
+      }
+    }
+
     function turnCompleted(turn: TurnRef): void {
+      reportTurn(turn.id)
       finishedTurns.add(turn.id)
       turnStarted = true
       if (activeTurn === turn.id) {
@@ -474,6 +497,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       if (method === 'turn/started' && params.turn) {
         activeTurn = params.turn.id
+        reportTurn(activeTurn)
         turnStarted = true
         clearTimeout(waitTimer)
       } else if (method === 'turn/completed' && params.turn) {
@@ -534,6 +558,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
 
     async function setGoal(
       objective: string | null,
+      paused = false,
       onFailure: (error: unknown) => void = (error) => {
         throw error
       }
@@ -549,8 +574,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             goalActive = false
           })
         } else {
-          await connection.request('thread/goal/set', { threadId, objective, status: 'active' }, () => {
-            goalActive = true
+          await connection.request('thread/goal/set', { threadId, objective, status: paused ? 'paused' : 'active' }, () => {
+            goalActive = !paused
           })
         }
       } catch (error) {
@@ -663,16 +688,24 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       opened ??= await connection.request<ThreadOpened>('thread/start', overrides)
       threadId = opened.thread.id
-      const skills = context.instructions.filter(isSkillPointer)
-      if (!earlier && skills.length > 0) {
-        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this for later turns.
-        const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
-        input.push({ type: 'text', text, text_elements: [] })
+      const pointers = context.instructions.filter(isSkillPointer)
+      const skills = pointers.length > 0 ? ['Project skills:', ...pointers.map(({ text }) => text)].join('\n\n') : ''
+      const told = earlier ? earlier.skills : ''
+      const named = skills !== '' || (earlier?.named ?? false)
+      if (skills !== told || (context.reloaded && skills)) {
+        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this until they change.
+        input.push({ type: 'text', text: skills || SKILLS_REMOVED, text_elements: [] })
       }
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
       const collaboration = planned || earlier?.planned
-      threads.set(sessionId, { ...earlier, threadId, planned: planned || (earlier?.planned ?? false) })
+      threads.set(sessionId, {
+        ...earlier,
+        threadId,
+        planned: planned || (earlier?.planned ?? false),
+        skills: told,
+        named
+      })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -710,7 +743,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             }
           : {})
       })
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, { threadId, planned, skills, named })
       if (context.serviceTier) {
         tiers.set(sessionId, context.serviceTier)
       } else {
@@ -719,11 +752,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       starting = false
       if (!ended && !finishedTurns.has(startedTurn.turn.id)) {
         activeTurn = startedTurn.turn.id
+        reportTurn(activeTurn)
         turnStarted = true
       }
       if (context.goal && !ended) {
         // The goal follows the turn so that Codex does not begin a goal turn before the user's message.
-        void setGoal(context.goal, (error) => {
+        void setGoal(context.goal, false, (error) => {
           emit({ type: 'goal', sessionId, objective: context.goal ?? null, status: 'failed' })
           emit({
             type: 'text',
@@ -763,7 +797,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     stored: StoredThread,
     turns: number
   ): Promise<void> {
-    const { threadId, planned, unconfirmedRewind: earlier } = stored
+    const { unconfirmedRewind: earlier, ...rest } = stored
+    // The dropped turns can hold the last message about skills, so the next turn has to say again what applies.
+    const confirmed: StoredThread = { ...rest, skills: rest.named ? null : '' }
+    const { threadId } = confirmed
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,
       includeTurns: true
@@ -773,7 +810,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list the turns, so the earlier rewind could not be checked.')
     }
     if (earlier && !turnIds.includes(earlier.firstDropped)) {
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, confirmed)
       if (earlier.turns === turns && earlier.kept === turnIds.length) {
         return
       }
@@ -785,7 +822,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list any turns to rewind.')
     }
     const unconfirmedRewind: UnconfirmedRewind = { turns, firstDropped, kept, stopping: false }
-    threads.set(sessionId, { threadId, planned, unconfirmedRewind })
+    threads.set(sessionId, { ...confirmed, unconfirmedRewind })
     try {
       await connection.request('thread/rollback', { threadId, numTurns: turns })
     } catch (error) {
@@ -806,7 +843,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         'Codex did not confirm the rewind. Send the same rewind again to finish it. It will not drop more turns.'
       )
     }
-    threads.set(sessionId, { threadId, planned })
+    threads.set(sessionId, confirmed)
   }
 
   async function control(context: AdapterControlContext, action: AdapterControl): Promise<void> {
@@ -816,7 +853,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     }
     refuseWhileStopping(stored)
     const { threadId } = stored
-    if (action.type === 'goal' && action.objective !== null) {
+    if (action.type === 'goal' && action.objective !== null && !action.paused) {
       throw new Error('Send the goal with a message so Codex can start working on it.')
     }
 
@@ -849,8 +886,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         return
       }
       if (action.type === 'goal') {
-        await connection.request('thread/goal/clear', { threadId })
-        context.emit({ type: 'goal', sessionId: context.sessionId, objective: null, status: null })
+        const { objective } = action
+        await (objective === null
+          ? connection.request('thread/goal/clear', { threadId })
+          : connection.request('thread/goal/set', { threadId, objective, status: 'paused' }))
+        const status = objective === null ? null : 'paused'
+        context.emit({ type: 'goal', sessionId: context.sessionId, objective, status })
         return
       }
       let timer: ReturnType<typeof setTimeout> | undefined

@@ -19,7 +19,11 @@ import {
 } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions, useChat } from './chat'
-import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
+import { ChatAnnouncer, ChatTranscript } from './ChatRail'
+import { CommentForm } from './CommentForm'
+import { Composer } from './Composer'
+import { reviewChip } from './draft'
+import { FilePreviewDialog } from './FilePreview'
 import { GraphCanvas } from './GraphCanvas'
 import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
 import { useModelChoices } from './modelChoice'
@@ -35,6 +39,7 @@ import {
   SearchField,
   Select,
   Status,
+  Toggle,
   Toolbar,
   ToolbarSeparator,
   type CommandItem,
@@ -82,6 +87,10 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
+  /** The changed file of a run that the user is commenting on. */
+  const [commenting, setCommenting] = useState<{ runId: string; path: string } | null>(null)
+  /** Keeps the folders from when it was opened, so another project does not swap in its own file of that name. */
+  const [preview, setPreview] = useState<{ path: string; bases: string[] } | null>(null)
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -407,6 +416,13 @@ export function ProductWindow(): ReactElement {
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
   const chat = useChat(api?.chat, projectRoot, { defaultMode, folder: projectFolder, reopen: openRecent })
+  const chatFolder = chat.state.cwd
+  // The agent names files in its own copy first. A file it did not change is also in the project.
+  const chatBases = useMemo(
+    () => [chatFolder, projectRoot].filter((folder): folder is string => folder !== null),
+    [chatFolder, projectRoot]
+  )
+  const openPreview = useCallback((path: string) => setPreview({ path, bases: chatBases }), [chatBases])
   const models = useModelChoices({
     api: api?.chat,
     root: projectRoot,
@@ -593,6 +609,9 @@ export function ProductWindow(): ReactElement {
               models={models}
               display={settings.chatView.toolDisplay}
               onDisplayChange={(toolDisplay) => saveSettings({ chatView: { toolDisplay } })}
+              files={api?.files}
+              bases={chatBases}
+              onPreview={openPreview}
             />
             {agentRuns
               .filter(
@@ -635,6 +654,28 @@ export function ProductWindow(): ReactElement {
                         {run.changes.map((change) => (
                           <li key={change.path}>
                             {change.kind} {change.path}
+                            {/* Only the agent of this chat knows these changes. */}
+                            {run.settled || run.cwd !== chatFolder ? null : commenting?.runId === run.id &&
+                              commenting.path === change.path ? (
+                              <CommentForm
+                                label={`Comment on ${change.path}`}
+                                confirmLabel="Add comment"
+                                onAdd={(comment) => {
+                                  chat.addChip(reviewChip(change.path, comment))
+                                  setCommenting(null)
+                                }}
+                                onCancel={() => setCommenting(null)}
+                              />
+                            ) : (
+                              <Button
+                                size="small"
+                                kind="ghost"
+                                aria-label={`Comment on ${change.path}`}
+                                onClick={() => setCommenting({ runId: run.id, path: change.path })}
+                              >
+                                Comment
+                              </Button>
+                            )}
                           </li>
                         ))}
                       </ul>
@@ -674,7 +715,14 @@ export function ProductWindow(): ReactElement {
             {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
           {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
-          <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />
+          <Composer
+            chat={chat}
+            enabled={projectRoot !== null}
+            files={api?.files}
+            settings={settings.composer}
+            models={models}
+            onPreview={openPreview}
+          />
           <ChatAnnouncer chat={chat} preferences={settings.chatView} />
         </aside>
       </div>
@@ -723,6 +771,32 @@ export function ProductWindow(): ReactElement {
             ]}
             onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
           />
+          <Toggle
+            checked={settings.composer.liveMarkdown}
+            onCheckedChange={(liveMarkdown) => saveSettings({ composer: { liveMarkdown } })}
+          >
+            Style Markdown while typing
+          </Toggle>
+          <Select
+            label="While the agent works"
+            value={settings.composer.followUp}
+            options={[
+              { value: 'queue', label: 'Queue the next message' },
+              { value: 'steer', label: 'Steer the running turn' }
+            ]}
+            onValueChange={(value) => saveSettings({ composer: { followUp: value === 'steer' ? 'steer' : 'queue' } })}
+          />
+          <Select
+            label="Send with"
+            value={settings.composer.sendKey}
+            options={[
+              { value: 'enter', label: 'Enter' },
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+            ]}
+            onValueChange={(value) =>
+              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
+            }
+          />
           {projectRoot && projectFolder && chat.agent ? (
             <Select
               label="Permissions for new chats in this project"
@@ -759,6 +833,12 @@ export function ProductWindow(): ReactElement {
           <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
         </div>
       </Dialog>
+      <FilePreviewDialog
+        files={api?.files}
+        path={preview?.path ?? null}
+        bases={preview?.bases ?? []}
+        onClose={() => setPreview(null)}
+      />
     </div>
   )
 }

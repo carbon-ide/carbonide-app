@@ -121,6 +121,7 @@ function windowByName(name: string): number {
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
 const CANCEL_GRACE_MS = 3000
+const SUGGESTION_WAIT_MS = 2500
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
 
@@ -229,12 +230,15 @@ export function createClaudeAdapter(
     loadSdk?: () => Promise<ClaudeSdk>
     resolveBinary?: (env: NodeJS.ProcessEnv) => ClaudeBinary | null
     cancelGraceMs?: number
+    /** How long a finished turn stays open for a suggested next prompt. Zero asks for none. */
+    suggestionWaitMs?: number
   } = {}
 ): AgentAdapter {
   const env = options.env ?? process.env
   const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
   const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
   const cancelGraceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
+  const suggestionWaitMs = options.suggestionWaitMs ?? SUGGESTION_WAIT_MS
   const conversations = new Map<string, Conversation>()
   let capabilities = EMPTY_CAPABILITIES
   let probing: Promise<void> | null = null
@@ -461,6 +465,9 @@ export function createClaudeAdapter(
     const runningTools = new Map<string, string>()
     const opensConversation = conversation.claudeSessionId === null
     const keep = conversation.resumeAt ?? conversation.lastEntry
+    // Claude suggests nothing after the first turn or while it plans, so those turns end without a wait.
+    const suggests = suggestionWaitMs > 0 && !opensConversation && !compacting && !context.plan
+    let suggestionTimer: ReturnType<typeof setTimeout> | undefined
     let pending: Ask | null = null
     let asking: Promise<unknown> = Promise.resolve()
     let cancelled = false
@@ -590,6 +597,7 @@ export function createClaudeAdapter(
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
         enableFileCheckpointing: true,
+        ...(suggests ? { promptSuggestions: true } : {}),
         extraArgs: { 'replay-user-messages': null },
         ...(context.model ? { model: context.model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
@@ -605,6 +613,8 @@ export function createClaudeAdapter(
       if (message.uuid) {
         unanswered.add(message.uuid)
       }
+      // A message that arrives during the wait for a suggestion gets its own turn.
+      clearTimeout(suggestionTimer)
       input.push(message)
     }
 
@@ -614,6 +624,7 @@ export function createClaudeAdapter(
       }
       ended = true
       clearTimeout(cancelTimer)
+      clearTimeout(suggestionTimer)
       pending?.settle(null)
       input.end()
       query.close()
@@ -764,7 +775,11 @@ export function createClaudeAdapter(
       }
       // A message sent while this turn was ending still gets its own turn.
       if (unanswered.size === 0 && !message.queued_turn_count) {
-        finish(null)
+        if (suggests) {
+          suggestionTimer = setTimeout(() => finish(null), suggestionWaitMs)
+        } else {
+          finish(null)
+        }
       }
     }
 
@@ -819,6 +834,12 @@ export function createClaudeAdapter(
         }
       } else if (message.type === 'result') {
         onResult(message)
+      } else if (message.type === 'prompt_suggestion' && !cancelled && unanswered.size === 0) {
+        const text = message.suggestion.trim()
+        if (text) {
+          emit({ type: 'suggestion', sessionId, text })
+        }
+        finish(null)
       }
     }
 
