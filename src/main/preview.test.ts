@@ -85,6 +85,22 @@ describe('readPreview', () => {
     await expect(preview('link.md')).resolves.toMatchObject({ outside: true })
   })
 
+  it('opens no link that leads to a network path, directly, through another link, or through a folder', async () => {
+    const { project, preview } = setup()
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+    writeFileSync(join(outside, 'shot.png'), 'content')
+    // Linux takes two slashes for one, so these would open here without the check.
+    symlinkSync(`/${join(outside, 'shot.png')}`, join(project, 'direct.png'))
+    symlinkSync('direct.png', join(project, 'chained.png'))
+    symlinkSync(`/${outside}`, join(project, 'folder'))
+    symlinkSync('loop.png', join(project, 'loop.png'))
+    for (const path of ['direct.png', 'chained.png', 'folder/shot.png', 'loop.png']) {
+      await expect(preview(path)).rejects.toThrow('could not be opened')
+    }
+    symlinkSync(outside, join(project, 'local'))
+    await expect(preview('local/shot.png')).resolves.toMatchObject({ kind: 'image', outside: true })
+  })
+
   it('shows no folder, missing file, network path, or unknown binary file', async () => {
     const { project, preview } = setup()
     mkdirSync(join(project, 'src'))

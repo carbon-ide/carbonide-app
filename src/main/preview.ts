@@ -1,10 +1,12 @@
 import { constants } from 'node:fs'
-import { open, realpath, type FileHandle } from 'node:fs/promises'
-import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { lstat, open, readlink, realpath, type FileHandle } from 'node:fs/promises'
+import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { MAX_FILE_BYTES, type FilePreview, type PreviewRequest, type PreviewResult } from '../shared/chat'
 
 const MAX_TEXT_BYTES = 1024 * 1024
 const MAX_ZIP_ENTRIES = 2000
+/** As many links as Linux follows for one path. */
+const MAX_LINKS = 40
 
 const BINARY_TYPES: Record<string, { kind: 'image' | 'video' | 'pdf'; mimeType: string }> = {
   '.png': { kind: 'image', mimeType: 'image/png' },
@@ -41,6 +43,54 @@ function isInside(folder: string, path: string): boolean {
 /** Opening a path on another computer sends the user's Windows login there, and the path can come from an agent. */
 function isNetworkPath(path: string): boolean {
   return /^[\\/]{2}/.test(path)
+}
+
+/** The first link on the way from `folder` to `path`, and where the whole path leads through it. */
+async function firstLink(folder: string, path: string): Promise<{ target: string; path: string } | null> {
+  const names = relative(folder, path).split(sep).filter(Boolean)
+  let at = folder
+  for (const [index, name] of names.entries()) {
+    at = join(at, name)
+    const stats = await lstat(at).catch(() => null)
+    if (!stats) {
+      return null
+    }
+    if (stats.isSymbolicLink()) {
+      const target = await readlink(at)
+      return { target, path: resolve(dirname(at), target, ...names.slice(index + 1)) }
+    }
+  }
+  return null
+}
+
+/**
+ * Follows the links of a path by hand, because opening it or asking for its real path would already reach the other
+ * computer. The user opened the folders in `bases`, so those may be on one.
+ */
+async function reachesNetwork(path: string, bases: string[]): Promise<boolean> {
+  const baseOf = (candidate: string): string | undefined => bases.find((base) => isInside(base, candidate))
+  const refused = (candidate: string): boolean => isNetworkPath(candidate) && !baseOf(candidate)
+  let current = path
+  for (let links = 0; links < MAX_LINKS; links += 1) {
+    if (refused(current)) {
+      return true
+    }
+    let link: Awaited<ReturnType<typeof firstLink>>
+    try {
+      link = await firstLink(baseOf(current) ?? parse(current).root, current)
+    } catch {
+      // Nobody can tell where a link leads that cannot be read.
+      return true
+    }
+    if (!link) {
+      return false
+    }
+    if (refused(link.target)) {
+      return true
+    }
+    current = link.path
+  }
+  return true
 }
 
 /** Reads the names in a ZIP file from its table of contents. Nothing is unpacked. */
@@ -84,8 +134,11 @@ async function readStart(file: FileHandle, bytes: number): Promise<Buffer<ArrayB
   return buffer.subarray(0, offset)
 }
 
-async function openFirst(paths: string[]): Promise<{ file: FileHandle; path: string } | null> {
+async function openFirst(paths: string[], bases: string[]): Promise<{ file: FileHandle; path: string } | null> {
   for (const path of paths) {
+    if (await reachesNetwork(path, bases)) {
+      continue
+    }
     try {
       // Without O_NONBLOCK, opening a named pipe would wait for a writer.
       const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
@@ -102,8 +155,7 @@ async function openFirst(paths: string[]): Promise<{ file: FileHandle; path: str
 
 export async function readPreview({ path, bases }: PreviewRequest): Promise<PreviewResult> {
   const candidates = isAbsolute(path) ? [path] : bases.map((base) => resolve(base, path))
-  const known = (candidate: string): boolean => bases.some((base) => isInside(base, candidate))
-  const opened = await openFirst(candidates.filter((candidate) => !isNetworkPath(candidate) || known(candidate)))
+  const opened = await openFirst(candidates, bases)
   if (!opened) {
     return { ok: false, error: `${basename(path) || path} could not be opened.` }
   }
