@@ -325,4 +325,33 @@ describe('the open thread', () => {
     expect(rail.api.send).toHaveBeenCalledTimes(2)
     expect(section('Working').getByText('Work')).toBeInTheDocument()
   })
+
+  it('offers to resume at the reset only while the provider that hit the limit is chosen', async () => {
+    const vendor = (provider: 'claude' | 'codex') => ({
+      provider,
+      available: true,
+      capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['accept-edits' as const] },
+      login: { provider, state: 'ready' as const, hint: null }
+    })
+    const rail = await setupRail('/tmp/one', memoryStore(), {
+      options: async () => [vendor('claude'), vendor('codex')],
+      preferences: { lastChoice: { provider: 'claude' } }
+    })
+    const pick = async (provider: string) => {
+      await rail.user.click(screen.getByRole('combobox', { name: 'Provider' }))
+      await rail.user.click(screen.getByRole('option', { name: provider }))
+    }
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usageLimit: { resetsAt } })
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    expect(limit.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+
+    await pick('Codex')
+    expect(limit.queryByRole('button', { name: 'Resume at reset' })).not.toBeInTheDocument()
+    expect(limit.getByRole('button', { name: 'Snooze until reset' })).toBeInTheDocument()
+
+    await pick('Claude')
+    expect(limit.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+  })
 })
