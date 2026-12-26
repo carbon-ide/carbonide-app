@@ -718,11 +718,19 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return stopped.includes(true) ? { ok: true } : failed('No turn is running.')
     },
     answer: (request) => {
+      const asking = chats.get(request.chatId)
       const delegated = delegation.answer(request)
       if (delegated) {
+        const noted = delegated.ok ? answerMessages(request, undefined) : []
+        if (asking && noted.length > 0) {
+          asking.history.push(...noted)
+          if (asking.turn) {
+            asking.turn.reply = null
+          }
+        }
         return delegated
       }
-      const turn = chats.get(request.chatId)?.turn
+      const turn = asking?.turn
       if (!turn?.sessionId) {
         return failed('No turn is running.')
       }

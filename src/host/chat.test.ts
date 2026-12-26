@@ -1892,6 +1892,19 @@ describe('a delegated child thread', () => {
     expect(rig.agent.turns).toHaveLength(1)
   })
 
+  it('hands over what the user wrote when denying it', async () => {
+    const codex = vendor('codex', 'ready')
+    const rig = await delegating({ others: [codex], onParent: (context) => say(context, 'I do it.') })
+    await rig.start()
+    await rig.allow('deny', 'Do not touch the API routes')
+    await rig.ended(CHAT)
+    await rig.send('Go on', { provider: 'codex' })
+    await until(() => codex.turns[0])
+    expect(codex.turns[0]?.context.prompt).toMatch(
+      /from="user">\nDo not touch the API routes\n[\s\S]*I do it\.[\s\S]*Go on$/
+    )
+  })
+
   it('needs no approval in Full access', async () => {
     const rig = await delegating()
     await rig.start({ permissionMode: 'full-access' })
