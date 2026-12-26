@@ -441,6 +441,38 @@ describe('ProductWindow', () => {
     expect(window.carbonide.skills.remove).not.toHaveBeenCalled()
   })
 
+  it('looks at the brief skills again when the palette opens', async () => {
+    stubApi()
+    const without = {
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'add' as const,
+      ask: false,
+      changes: [{ path: 'AGENTS.md', action: 'create' as const, text: 'Text' }],
+      paste: null,
+      agentsLocked: null,
+      present: [],
+      notices: []
+    }
+    const check = vi.fn().mockResolvedValue(without)
+    window.carbonide.skills.check = check
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByText('Add brief skills')).toBeInTheDocument()
+    expect(screen.queryByText('Remove brief skills')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    // A git pull brings the files in.
+    check.mockResolvedValue({ ...without, offer: 'none', changes: [], present: ['AGENTS.md'] })
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByText('Remove brief skills')).toBeInTheDocument()
+    expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument()
+  })
+
   it('closes the command palette after it was opened from Find a node', async () => {
     stubApi()
     const user = userEvent.setup()
