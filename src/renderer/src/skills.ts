@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  GIT_UNREADABLE,
   SKILLS_CHECK_FAILED,
   approvalsOf,
   type SkillsApi,
@@ -25,13 +26,14 @@ const PASTE_HINT = 'Choose "Add brief skills" in the command palette to see the 
 
 /**
  * The brief skills of the project whose map is showing. `root` is null until then. `report` writes to the console, and
- * `fail` shows an error, or clears it with null.
+ * `fail` shows an error, or clears it with null. `clear` clears only the given error, and leaves another one on screen.
  */
 export function useSkills(
   api: SkillsApi | undefined,
   root: string | null,
   report: (line: string) => void,
-  fail: (error: string | null) => void
+  fail: (error: string | null) => void,
+  clear: (error: string) => void
 ): Skills {
   const [state, setState] = useState<SkillsCheck | null>(null)
   const [asking, setAsking] = useState<Skills['asking']>(null)
@@ -51,9 +53,13 @@ export function useSkills(
     }
     if (!('error' in next)) {
       setState(next)
+      if (!next.gitError) {
+        // Git works again, and the command that showed its error may no longer be in the palette.
+        clear(GIT_UNREADABLE)
+      }
     }
     return next
-  }, [api, root])
+  }, [api, clear, root])
 
   useEffect(() => {
     shownRoot.current = root

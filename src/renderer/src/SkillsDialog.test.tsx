@@ -48,10 +48,11 @@ const api = {
 }
 const report = vi.fn<(line: string) => void>()
 const fail = vi.fn<(error: string | null) => void>()
+const clear = vi.fn<(error: string) => void>()
 let ask: (kind: SkillsDialogKind) => void
 
 function Window({ root }: { root: string | null }): React.ReactElement {
-  const skills = useSkills(api, root, report, fail)
+  const skills = useSkills(api, root, report, fail, clear)
   ask = skills.ask
   return <SkillsDialog skills={skills} hidden={false} />
 }
@@ -323,7 +324,7 @@ describe('SkillsDialog', () => {
     let answer: (state: SkillsCheck) => void = () => undefined
     api.check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     api.check.mockResolvedValue({ ...THERE, root: '/tmp/other' })
-    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, report, fail), {
+    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, report, fail, clear), {
       initialProps: { root: ROOT }
     })
     rerender({ root: '/tmp/other' })

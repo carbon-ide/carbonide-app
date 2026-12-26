@@ -15,6 +15,7 @@ import {
 } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import {
+  GIT_UNREADABLE,
   approvalsOf,
   type SkillApproval,
   type SkillFileChange,
@@ -80,8 +81,6 @@ type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & {
 
 const NEWER_PROJECT =
   'This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.'
-const GIT_UNREADABLE =
-  'Carbonide could not read git for this project, so it changes nothing. Check that git works here and try again.'
 
 /**
  * Tells when git records `AGENTS.md` as a link but has no links on disk here. The functions below need the answer.

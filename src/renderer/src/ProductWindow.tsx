@@ -106,8 +106,12 @@ export function ProductWindow(): ReactElement {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
 
+  const clearError = useCallback((text: string) => {
+    setError((current) => (current === text ? null : current))
+  }, [])
+
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
-  const skills = useSkills(api?.skills, mapShown ? projectRoot : null, pushLine, setError)
+  const skills = useSkills(api?.skills, mapShown ? projectRoot : null, pushLine, setError, clearError)
   const refreshSkills = skills.refresh
 
   // The commands depend on which files are there now.

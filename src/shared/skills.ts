@@ -60,6 +60,10 @@ export type SkillsState = {
   gitError?: string
 }
 
+/** The `gitError` of a check, and the error of Add and Remove, when git could not be read. */
+export const GIT_UNREADABLE =
+  'Carbonide could not read git for this project, so it changes nothing. Check that git works here and try again.'
+
 /** Why there is no answer about the files of the open project. */
 export type SkillsRefusal = { error: string }
 

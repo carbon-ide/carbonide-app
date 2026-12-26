@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
+import { GIT_UNREADABLE } from '../../shared/skills'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 
@@ -501,6 +502,49 @@ describe('ProductWindow', () => {
     await user.click(await screen.findByText(title))
     expect((await screen.findAllByText(gitError)).length).toBeGreaterThan(0)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['clears the git error', null],
+    ['keeps another error', 'That folder is not a Next.js app.']
+  ])('%s when the palette opens after git works again', async (_what, otherError) => {
+    stubApi()
+    // The project has the current skills, so without the git error there is nothing to add.
+    const current = {
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'none' as const,
+      ask: false,
+      changes: [],
+      paste: null,
+      agentsLocked: null,
+      removals: [{ path: 'AGENTS.md', action: 'edit' as const, hash: 'a1', differs: false }],
+      notices: []
+    }
+    const check = vi.fn().mockResolvedValue({ ...current, removals: [], gitError: GIT_UNREADABLE })
+    window.carbonide.skills.check = check
+    const shownError = (): string | null => document.querySelector('.product-shell__error')?.textContent ?? null
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText('Add brief skills'))
+    await waitFor(() => expect(shownError()).toBe(GIT_UNREADABLE))
+    expect(screen.getByText('Needs attention')).toBeInTheDocument()
+    if (otherError) {
+      window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: false, error: otherError })
+      await user.click(screen.getByRole('button', { name: 'Open folder' }))
+      await waitFor(() => expect(shownError()).toBe(otherError))
+    }
+
+    check.mockResolvedValue(current)
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument())
+    expect(screen.getByText('Remove brief skills')).toBeInTheDocument()
+    expect(shownError()).toBe(otherError)
+    expect(screen.queryAllByText('Needs attention')).toHaveLength(otherError ? 1 : 0)
   })
 
   it('closes the command palette after it was opened from Find a node', async () => {
