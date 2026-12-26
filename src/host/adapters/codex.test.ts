@@ -250,13 +250,16 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
-  it('says when the used up limit resets', async () => {
+  it.each([
+    ['says when the used up limit resets', 'limit', 1700000500],
+    ['gives no reset time when one of the used up limits has none', 'limit unknown reset', null]
+  ])('%s', async (_name, prompt, resetsAt) => {
     const codex = setup()
-    await codex.start('limit')
+    await codex.start(prompt)
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
       reason: 'error',
       error: 'Usage limit reached',
-      usageLimit: { resetsAt: 1700000500 }
+      usageLimit: { resetsAt }
     })
   })
 

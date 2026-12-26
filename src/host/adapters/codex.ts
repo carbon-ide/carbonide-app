@@ -229,10 +229,11 @@ async function defaultModel(connection: CodexConnection, cwd: string): Promise<s
   return (await listModels(connection))[0]?.id ?? null
 }
 
-/** Work can go on when the last of the used up windows resets. */
+/** Work can go on when the last of the used up windows resets. Null when one of them does not say when that is. */
 function limitReset(windows: AdapterUsageWindow[]): number | null {
-  const resets = windows.flatMap((window) => (window.usedPercent >= 100 ? (window.resetsAt ?? []) : []))
-  return resets.length > 0 ? Math.max(...resets) : null
+  const used = windows.filter((window) => window.usedPercent >= 100)
+  const resets = used.flatMap((window) => window.resetsAt ?? [])
+  return resets.length > 0 && resets.length === used.length ? Math.max(...resets) : null
 }
 
 function userInput(prompt: string, attachments: AdapterAttachment[] = []): unknown[] {
