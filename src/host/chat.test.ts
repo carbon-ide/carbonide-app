@@ -838,6 +838,38 @@ describe('switching the model of a thread', () => {
     expect(cursor.turns[0]?.context.prompt).not.toContain('Try cursor')
     expect(events('session.ended')).toHaveLength(4)
   })
+
+  it.each([
+    ['was stopped while the agent started', true],
+    ['failed to start', false]
+  ])('hands over no message of a resumed session that %s', async (_name, stopped) => {
+    const codex = reporting('codex', 1000)
+    const claude = reporting('claude', 1000)
+    let resuming = false
+    codex.resume = ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        resuming = true
+        if (stopped) {
+          signal?.addEventListener('abort', () => reject(new Error('The start was cancelled.')))
+        } else {
+          reject(new Error('The login expired.'))
+        }
+      })
+    const { chat, send, waitFor } = await openChat([codex, claude])
+    await send('Build the page', { provider: 'codex' })
+    await waitFor('session.ended')
+    const refused = send('Delete the old API routes', { provider: 'codex' })
+    await until(() => resuming)
+    if (stopped) {
+      await chat({ type: 'chat.stop', chatId: CHAT })
+    }
+    await expect(refused).resolves.toMatchObject({ ok: false })
+
+    await expect(send('Add a test', { provider: 'claude' })).resolves.toEqual({ ok: true })
+    const prompt = claude.turns[0]?.context.prompt
+    expect(prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Add a test$/)
+    expect(prompt).not.toContain('Delete the old API routes')
+  })
 })
 
 describe('the model options', () => {

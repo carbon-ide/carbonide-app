@@ -108,6 +108,8 @@ type Turn = {
   answered: boolean
   /** The session reported its start, so it also reports its end. */
   began: boolean
+  /** The message of this turn in the history of the chat. Null until a session gets it. */
+  request: HistoryMessage | null
   /** The message that the agent is writing. Null when its next text starts a new one. */
   reply: HistoryMessage | null
   /** The questions that the agent asked, by request id. */
@@ -120,7 +122,6 @@ type Started = {
   resuming: boolean
   setup: Setup
   provider: AdapterProvider
-  request: HistoryMessage
   /** What the chat goes back to when the session does not start. */
   previous: Pick<Chat, 'agent' | 'session'>
   starting: ReturnType<SessionHost['start']>
@@ -375,6 +376,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       setup: resuming ? previous.setup : setup
     }
     chat.history.push(visible)
+    turn.request = visible
     const note = (text: string): void =>
       publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: text } })
     if (handingOff) {
@@ -411,7 +413,6 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       resuming,
       setup,
       provider,
-      request: visible,
       previous: { agent: before, session: previous },
       starting
     }
@@ -465,9 +466,6 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const began = started.resuming || turn.answered
     const { previous } = started
-    if (!began) {
-      chat.history = chat.history.filter((message) => message !== started.request)
-    }
     if (!began && chat.session?.id === started.sessionId) {
       // After a failed switch the earlier session can still go on. Without one, the next turn checks the login again.
       chat.session = previous.session?.answered || previous.session?.handedOff ? previous.session : null
@@ -495,6 +493,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       cancelled: false,
       answered: false,
       began: false,
+      request: null,
       reply: null,
       questions: new Map()
     }
@@ -585,8 +584,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       } catch (error) {
         result = failed(error instanceof Error ? error.message : 'The turn could not be started.')
       }
-      if (!result.ok && chat.turn === turn) {
-        chat.turn = null
+      if (!result.ok) {
+        // The agent did not get the message, so no later session may hear of it.
+        chat.history = chat.history.filter((message) => message !== turn.request)
+        if (chat.turn === turn) {
+          chat.turn = null
+        }
       }
       return result
     },
