@@ -21,6 +21,8 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
   if (kind === 'remove') {
     return (
       <Dialog
+        // A dialog takes the focus only when it opens, so this one must not reuse the offer.
+        key="remove"
         open
         kind="form"
         className="skills-dialog"
@@ -47,6 +49,7 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
   const pasteOnly = state.changes.length === 0
   return (
     <Dialog
+      key="offer"
       open
       kind="form"
       className="skills-dialog"

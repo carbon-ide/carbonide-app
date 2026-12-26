@@ -129,6 +129,18 @@ describe('SkillsDialog', () => {
     ])
   })
 
+  it('moves the focus to the Remove question when it takes the place of the offer', async () => {
+    api.check.mockResolvedValue({ ...THERE, ask: true, offer: 'update', changes: MISSING.changes })
+    render(<Window root={ROOT} />)
+    await screen.findByRole('button', { name: 'Update files' })
+    act(() => ask('remove'))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
+    expect(dialog).toContainElement(document.activeElement as HTMLElement)
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(api.remove).not.toHaveBeenCalled()
+  })
+
   it('shows the text to paste when AGENTS.md is left alone', async () => {
     const paste = { path: 'AGENTS.md', reason: 'it is a link to a file outside the project', text: TEXT }
     api.check.mockResolvedValue({ ...THERE, paste, agentsLocked: paste.reason })
