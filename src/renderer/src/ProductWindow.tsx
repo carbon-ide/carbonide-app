@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { PERMISSION_MODES } from '../../shared/adapters'
+import { pathProblem } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   DEFAULT_SETTINGS,
@@ -671,6 +672,8 @@ export function ProductWindow(): ReactElement {
                                 size="small"
                                 kind="ghost"
                                 aria-label={`Comment on ${change.path}`}
+                                disabled={pathProblem(change.path) !== null}
+                                title={pathProblem(change.path) ?? undefined}
                                 onClick={() => setCommenting({ runId: run.id, path: change.path })}
                               >
                                 Comment

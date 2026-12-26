@@ -144,11 +144,7 @@ export function Composer({
 
   useEffect(() => {
     if (incoming.length > 0) {
-      setDraft((current) => incoming.filter((chip) => chipProblem(chip) === null).reduce(withChip, current))
-      const refused = incoming.map(chipProblem).find((reason) => reason !== null)
-      if (refused) {
-        setProblem(refused)
-      }
+      setDraft((current) => incoming.reduce(withChip, current))
       takeIncoming()
       input.current?.focus()
     }
