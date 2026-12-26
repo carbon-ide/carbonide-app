@@ -448,6 +448,27 @@ describe('a failed write', () => {
     expect(tree(root)).toEqual(before)
   })
 
+  it('still adds, updates and removes on a disk that refuses the mode', async () => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    let refusals = 0
+    disk.before = (_path, operation) => {
+      if (operation === 'chmodSync') {
+        refusals += 1
+        throw new Error('EPERM: operation not permitted')
+      }
+    }
+    expect(await add(root)).toEqual({ ok: true, changed: ALL })
+    expect(refusals).toBe(1)
+    expect(read(root, AGENTS)).toBe(`# Mine\n\n${POINTER_BLOCK}\n`)
+
+    putVersion(root, SKILLS_VERSION - 1)
+    expect(await add(root)).toEqual({ ok: true, changed: ALL })
+    expect(read(root, UPDATE)).toContain(`version: "${SKILLS_VERSION}"`)
+
+    expect(removeSkills(root)).toEqual({ ok: true, changed: [...ALL].reverse() })
+    expect(read(root, AGENTS)).toBe('# Mine\n')
+  })
+
   it('says what was removed when a removal fails', async () => {
     const root = project()
     await add(root)

@@ -277,7 +277,11 @@ function replaceFile(root: string, path: string, content: string | Buffer): void
     }
     writeFileSync(temp, content, { flag: 'wx' })
     if (old) {
-      chmodSync(temp, old.mode)
+      try {
+        chmodSync(temp, old.mode)
+      } catch {
+        // Keep the content even if this disk cannot store the mode.
+      }
     }
     renameSync(temp, full)
   } catch (error) {
