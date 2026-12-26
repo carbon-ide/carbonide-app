@@ -54,7 +54,7 @@ let refresh: () => void
 let shown: () => SkillsCheck | null
 
 function Window({ root }: { root: string | null }): React.ReactElement {
-  const skills = useSkills(api, root, report, fail, clearGitCheckError)
+  const skills = useSkills(api, root, root, report, fail, clearGitCheckError)
   ask = skills.ask
   refresh = skills.refresh
   shown = () => skills.state
@@ -388,7 +388,7 @@ describe('SkillsDialog', () => {
     let answer: (state: SkillsCheck) => void = () => undefined
     api.check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     api.check.mockResolvedValue({ ...THERE, root: '/tmp/other' })
-    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, report, fail, clearGitCheckError), {
+    const { result, rerender } = renderHook(({ root }) => useSkills(api, root, root, report, fail, clearGitCheckError), {
       initialProps: { root: ROOT }
     })
     rerender({ root: '/tmp/other' })

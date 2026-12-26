@@ -117,7 +117,8 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
-  const skills = useSkills(api?.skills, mapShown ? projectRoot : null, pushLine, setError, clearGitCheckError)
+  const skillsRoot = mapShown ? projectRoot : null
+  const skills = useSkills(api?.skills, skillsRoot, projectRoot, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
 
   // The commands depend on which files are there now.
