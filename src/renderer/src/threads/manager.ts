@@ -488,6 +488,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const isCovered = ({ threadId }: LeftOutContext): boolean => linkedThreads.some((entry) => entry.id === threadId)
     /** What did not fit before and goes with this message. */
     const rest = thread.leftOut?.send ? thread.leftOut.items.filter((entry) => !isCovered(entry)) : []
+    /** All that goes with this message of what did not fit before. */
+    const resent = (thread.leftOut?.items ?? []).filter((entry) => rest.includes(entry) || isCovered(entry))
     const linked = linkedThreads.flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
     const history = historyOf(
@@ -570,7 +572,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         changeLimit(() => null)
         update(id, (current) => {
           const known = current.leftOut?.items ?? []
-          const kept = known.filter((entry) => !rest.includes(entry) && !isCovered(entry))
+          const kept = known.filter((entry) => !resent.includes(entry))
           const items = [...kept, ...leftOut]
           const changed = kept.length < known.length || leftOut.length > 0
           // The turn can end before the agent does anything, also before this answer.
@@ -578,7 +580,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
             ...current,
             undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
             ...(changed ? { leftOut: items.length > 0 ? { items, send: false } : undefined } : {}),
-            ...(rest.length > 0 && turns.get(id) === turn ? { sentRest: rest } : {})
+            ...(resent.length > 0 && turns.get(id) === turn
+              ? { sentRest: { items: resent, send: thread.leftOut?.send === true } }
+              : {})
           }
           return settleRest(accepted, state.live[id]?.began ?? false)
         })

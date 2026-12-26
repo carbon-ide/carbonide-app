@@ -622,6 +622,7 @@ describe('sending', () => {
       rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
       await sendText(rail, id, 'Look again')
       expect(rail.get(id).leftOut?.items).toEqual([namesake, result])
+      rail.emit(id, { type: 'text', text: 'Blue it is.' })
       rail.emit(id, { type: 'session.ended', reason: 'completed' })
       rail.manager.rename(namesake.threadId, 'Red')
       rail.manager.setDraft(id, { threads: [{ id: namesake.threadId, title: 'Red' }] })
@@ -686,6 +687,21 @@ describe('sending', () => {
       // The app closed while the question was open.
       const after = await setup({ store: memoryStore(rail.store.saved) })
       expect(after.get(id).leftOut).toBeUndefined()
+    })
+
+    it.each([true, false])('is offered as before when the whole of its thread did not arrive, with send %s', async (send) => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const part = { ...lost, threadId: other }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, send)
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      // The agent got neither the thread nor this message, so only the earlier part counts.
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [{ ...part, whole: true }] })
+      await sendText(rail, id, 'Look again')
+      rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+      expect(rail.get(id).leftOut).toEqual({ items: [part], send })
     })
 
     it('does not go along with the whole of its thread', async () => {

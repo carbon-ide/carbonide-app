@@ -3,6 +3,7 @@ import {
   PROVIDER_LABELS,
   linkedThreadIntro,
   type ChatMessage,
+  type LeftOutContext,
   type ModelChoice
 } from '../../../shared/chat'
 import {
@@ -116,8 +117,8 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
 }
 
 /**
- * Once the agent began to work in the turn, `sentRest` is done. When the turn ends before that, it goes with the next
- * message instead, in place of the parts of it that did not fit. The items alone do not show `began`, because a question
+ * Once the agent began to work in the turn, `sentRest` is done. When the turn ends before that, it is offered as before
+ * the message again, in place of the parts of it that did not fit. The items alone do not show `began`, because a question
  * or a step of a plan adds none.
  */
 export function settleRest(thread: Thread, began: boolean): Thread {
@@ -129,8 +130,11 @@ export function settleRest(thread: Thread, began: boolean): Thread {
   if (began) {
     return settled
   }
-  const others = (leftOut?.items ?? []).filter(({ again }) => !again)
-  return { ...settled, leftOut: { items: [...sentRest, ...others], send: true } }
+  const { items, send } = sentRest
+  const isPartOfIt = ({ again, threadId }: LeftOutContext): boolean =>
+    again === true || (threadId !== undefined && items.some((entry) => entry.threadId === threadId))
+  const others = (leftOut?.items ?? []).filter((entry) => !isPartOfIt(entry))
+  return { ...settled, leftOut: { items: [...items, ...others], send: send || leftOut?.send === true } }
 }
 
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
