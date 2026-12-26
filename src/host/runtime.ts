@@ -878,9 +878,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       const state = moved ? { error: movedError } : open ? await checkSkills(request.root) : null
       return { id, type: 'skills.state', state }
     }
+    const refuse = (error: string): HostResponse => ({ id, type: 'skills.done', result: { ok: false, changed: [], error } })
     if (!open || moved) {
-      const error = moved ? movedError : 'That project is no longer open.'
-      return { id, type: 'skills.done', result: { ok: false, changed: [], error } }
+      return refuse(moved ? movedError : 'That project is no longer open.')
+    }
+    if (request.folder !== canonicalCurrentRoot) {
+      // The link was changed and the project was opened again while the question was on screen.
+      return refuse('The question was about another folder, so nothing was changed. Choose the command again.')
     }
     const result = request.type === 'skills.add' ? addSkills(request.root, request.paths) : removeSkills(request.root)
     return { id, type: 'skills.done', result }

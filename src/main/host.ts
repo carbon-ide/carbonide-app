@@ -53,8 +53,10 @@ export type HostRuntime = {
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
   /** Null when that project is not open. */
   checkSkills: (root: string) => Promise<SkillsState | SkillsRefusal | null>
-  addSkills: (root: string, paths: string[]) => Promise<SkillsResult>
-  removeSkills: (root: string) => Promise<SkillsResult>
+  /** Refused when `folder` is not the folder that is open. */
+  addSkills: (root: string, folder: string, paths: string[]) => Promise<SkillsResult>
+  /** Refused when `folder` is not the folder that is open. */
+  removeSkills: (root: string, folder: string) => Promise<SkillsResult>
   startAgentRun: () => Promise<AgentRunStartResult>
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
@@ -504,8 +506,8 @@ export function createHostRuntime(options: {
       const response = await request({ id: randomUUID(), type: 'skills.check', root })
       return response.type === 'skills.state' ? response.state : null
     },
-    addSkills: (root, paths) => changeSkills({ type: 'skills.add', root, paths }),
-    removeSkills: (root) => changeSkills({ type: 'skills.remove', root }),
+    addSkills: (root, folder, paths) => changeSkills({ type: 'skills.add', root, folder, paths }),
+    removeSkills: (root, folder) => changeSkills({ type: 'skills.remove', root, folder }),
     startAgentRun: async () => {
       const response = await request({ id: randomUUID(), type: 'agent-run.start' })
       if (response.type === 'agent-run.started') {

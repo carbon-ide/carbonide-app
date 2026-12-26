@@ -123,8 +123,8 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  /** The folder that the host last checked for each project path. An answer is about that folder, wherever a link leads now. */
-  const checkedFolders = new Map<string, string>()
+  /** Every folder that the host checked. "Not now" names one of them, wherever the project path leads by then. */
+  const checkedFolders = new Set<string>()
 
   ipcMain.handle(IPC_CHANNELS.skillsCheck, async (_event, root: unknown): Promise<SkillsCheck | SkillsRefusal | null> => {
     if (typeof root !== 'string') {
@@ -135,33 +135,37 @@ export function registerIpc(context: IpcContext): void {
       if (!state || 'error' in state) {
         return state
       }
-      checkedFolders.set(root, state.folder)
+      checkedFolders.add(state.folder)
       return { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, state.folder)) }
     } catch {
       return null
     }
   })
 
-  const changeSkills = async (root: unknown, work: (root: string) => Promise<SkillsResult>): Promise<SkillsResult> => {
-    if (typeof root !== 'string') {
+  const changeSkills = async (
+    root: unknown,
+    folder: unknown,
+    work: (root: string, folder: string) => Promise<SkillsResult>
+  ): Promise<SkillsResult> => {
+    if (typeof root !== 'string' || typeof folder !== 'string') {
       return { ok: false, changed: [], error: 'Open a project first.' }
     }
     try {
-      return await work(root)
+      return await work(root, folder)
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'The host did not answer.'
       return { ok: false, changed: [], error: `It is not known which files were changed: ${reason}` }
     }
   }
 
-  ipcMain.handle(IPC_CHANNELS.skillsAdd, (_event, root: unknown, paths: unknown) =>
-    changeSkills(root, (open) => context.host.addSkills(open, isSkillPaths(paths) ? paths : []))
+  ipcMain.handle(IPC_CHANNELS.skillsAdd, (_event, root: unknown, folder: unknown, paths: unknown) =>
+    changeSkills(root, folder, (open, asked) => context.host.addSkills(open, asked, isSkillPaths(paths) ? paths : []))
   )
 
-  ipcMain.handle(IPC_CHANNELS.skillsRemove, async (_event, root: unknown) => {
-    const folder = typeof root === 'string' ? checkedFolders.get(root) : undefined
-    const result = await changeSkills(root, (open) => context.host.removeSkills(open))
-    if (folder !== undefined && result.ok) {
+  ipcMain.handle(IPC_CHANNELS.skillsRemove, async (_event, root: unknown, folder: unknown) => {
+    const result = await changeSkills(root, folder, (open, asked) => context.host.removeSkills(open, asked))
+    // The host refuses any other folder than the open one, so this is the folder that the files were in.
+    if (typeof folder === 'string' && result.ok) {
       // Removing the files says no to adding them. If a teammate adds them again, a later update is still offered.
       try {
         declineSkills(context.userDataDir, folder, 0)
@@ -172,10 +176,9 @@ export function registerIpc(context: IpcContext): void {
     return result
   })
 
-  ipcMain.handle(IPC_CHANNELS.skillsNotNow, async (_event, root: unknown, version: unknown): Promise<void> => {
+  ipcMain.handle(IPC_CHANNELS.skillsNotNow, async (_event, folder: unknown, version: unknown): Promise<void> => {
     // Only a project that was open has a checked folder.
-    const folder = typeof root === 'string' ? checkedFolders.get(root) : undefined
-    if (folder !== undefined && typeof version === 'number') {
+    if (typeof folder === 'string' && checkedFolders.has(folder) && typeof version === 'number') {
       declineSkills(context.userDataDir, folder, version)
     }
   })

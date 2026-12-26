@@ -6,10 +6,12 @@ import { SkillsDialog } from './SkillsDialog'
 import { useSkills, type SkillsDialogKind } from './skills'
 
 const ROOT = '/tmp/mini-next'
+/** Where the project path leads. */
+const FOLDER = '/work/mini-next'
 const TEXT = 'Follow the `update` skill.'
 const MISSING: SkillsCheck = {
   root: ROOT,
-  folder: ROOT,
+  folder: FOLDER,
   version: 2,
   offer: 'add',
   ask: true,
@@ -67,7 +69,7 @@ describe('SkillsDialog', () => {
   it('adds the files it showed after a yes', async () => {
     render(<Window root={ROOT} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
-    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, ['.carbon/skills/update/SKILL.md', 'AGENTS.md'])
+    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, ['.carbon/skills/update/SKILL.md', 'AGENTS.md'])
     await waitFor(() => expect(report).toHaveBeenCalledWith('Added AGENTS.md'))
     expect(api.notNow).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -77,7 +79,7 @@ describe('SkillsDialog', () => {
     render(<Window root={ROOT} />)
     const button = await screen.findByRole('button', { name: 'Not now' })
     await (answer === 'Escape' ? userEvent.keyboard('{Escape}') : userEvent.click(button))
-    expect(api.notNow).toHaveBeenCalledExactlyOnceWith(ROOT, 2)
+    expect(api.notNow).toHaveBeenCalledExactlyOnceWith(FOLDER, 2)
     expect(api.add).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
@@ -127,7 +129,7 @@ describe('SkillsDialog', () => {
     expect(dialog).toHaveTextContent('AGENTS.md (only the Carbonide block)')
     expect(api.remove).not.toHaveBeenCalled()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove files' }))
-    expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT)
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER)
   })
 
   it('says that only the block leaves the file that a linked AGENTS.md leads to', async () => {

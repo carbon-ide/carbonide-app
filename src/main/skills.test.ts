@@ -93,9 +93,9 @@ describe('skills IPC', () => {
   })
 
   it.each([
-    ['"Not now"', IPC_CHANNELS.skillsNotNow, 2],
-    ['a removal', IPC_CHANNELS.skillsRemove, 0]
-  ])('saves %s for the folder that was checked when the project link moves', async (_what, channel, saved) => {
+    ['"Not now"', 2, (asked: string) => call(IPC_CHANNELS.skillsNotNow, asked, 2)],
+    ['a removal', 0, (asked: string, link: string) => call(IPC_CHANNELS.skillsRemove, link, asked)]
+  ])('saves %s for the folder of the question, also when the link moved and was checked again', async (_what, saved, answer) => {
     const other = folder()
     const link = join(folder(), 'link')
     symlinkSync(root, link)
@@ -103,14 +103,16 @@ describe('skills IPC', () => {
     await call(IPC_CHANNELS.skillsCheck, link)
     unlinkSync(link)
     symlinkSync(other, link)
-    await call(channel, link, 2)
+    host.checkSkills.mockResolvedValue(stateOf(link, { folder: other }))
+    await call(IPC_CHANNELS.skillsCheck, link)
+    await answer(root, link)
     expect(declinedSkills(person, root)).toBe(saved)
     expect(declinedSkills(person, other)).toBeNull()
   })
 
   it('does not ask again after a removal', async () => {
     await call(IPC_CHANNELS.skillsCheck, root)
-    expect(await call(IPC_CHANNELS.skillsRemove, root)).toEqual({ ok: true, changed: ['AGENTS.md'] })
+    expect(await call(IPC_CHANNELS.skillsRemove, root, root)).toEqual({ ok: true, changed: ['AGENTS.md'] })
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toMatchObject({ ask: false })
   })
 
@@ -118,8 +120,8 @@ describe('skills IPC', () => {
     host.checkSkills.mockRejectedValue(new Error('Host process exited'))
     host.removeSkills.mockRejectedValue(new Error('Host process exited'))
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toBeNull()
-    expect(await call(IPC_CHANNELS.skillsRemove, root)).toMatchObject({ ok: false, error: expect.stringContaining('exited') })
-    await call(IPC_CHANNELS.skillsAdd, root, [1])
-    expect(host.addSkills).toHaveBeenCalledWith(root, [])
+    expect(await call(IPC_CHANNELS.skillsRemove, root, root)).toMatchObject({ ok: false, error: expect.stringContaining('exited') })
+    await call(IPC_CHANNELS.skillsAdd, root, root, [1])
+    expect(host.addSkills).toHaveBeenCalledWith(root, root, [])
   })
 })

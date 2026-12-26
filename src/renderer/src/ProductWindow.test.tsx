@@ -372,6 +372,7 @@ describe('ProductWindow', () => {
     stubApi()
     const state = {
       root: '/tmp/mini-next',
+      folder: '/work/mini-next',
       version: 1,
       offer: 'add' as const,
       ask: true,
@@ -400,7 +401,7 @@ describe('ProductWindow', () => {
     await user.keyboard('{Control>}k{/Control}')
     await user.click(await screen.findByText('Add brief skills'))
     await user.click(await screen.findByRole('button', { name: 'Add files' }))
-    expect(window.carbonide.skills.add).toHaveBeenCalledWith('/tmp/mini-next', ['AGENTS.md'])
+    expect(window.carbonide.skills.add).toHaveBeenCalledWith('/tmp/mini-next', '/work/mini-next', ['AGENTS.md'])
     expect(window.carbonide.skills.remove).not.toHaveBeenCalled()
   })
 

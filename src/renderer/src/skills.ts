@@ -95,7 +95,8 @@ export function useSkills(
     }
     const { kind, state: seen } = asking
     const paths = seen.changes.map(({ path }) => path)
-    const work: Promise<SkillsResult> = kind === 'remove' ? api.remove(seen.root) : api.add(seen.root, paths)
+    const work: Promise<SkillsResult> =
+      kind === 'remove' ? api.remove(seen.root, seen.folder) : api.add(seen.root, seen.folder, paths)
     void work
       .catch((): SkillsResult => ({ ok: false, changed: [], error: 'The host did not answer.' }))
       .then((result) => {
@@ -116,7 +117,7 @@ export function useSkills(
   const cancel = (): void => {
     setAsking(null)
     if (asking?.kind === 'offer' && asking.state.offer !== 'none') {
-      api?.notNow(asking.state.root, asking.state.version).catch(() => {
+      api?.notNow(asking.state.folder, asking.state.version).catch(() => {
         report('Your answer could not be saved, so Carbonide will ask again.')
       })
     }

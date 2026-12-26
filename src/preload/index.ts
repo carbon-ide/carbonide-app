@@ -51,9 +51,10 @@ export function createCarbonideApi(): CarbonideApi {
     },
     skills: {
       check: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.skillsCheck, root),
-      add: (root: string, paths: string[]) => ipcRenderer.invoke(IPC_CHANNELS.skillsAdd, root, paths),
-      remove: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.skillsRemove, root),
-      notNow: (root: string, version: number) => ipcRenderer.invoke(IPC_CHANNELS.skillsNotNow, root, version)
+      add: (root: string, folder: string, paths: string[]) =>
+        ipcRenderer.invoke(IPC_CHANNELS.skillsAdd, root, folder, paths),
+      remove: (root: string, folder: string) => ipcRenderer.invoke(IPC_CHANNELS.skillsRemove, root, folder),
+      notNow: (folder: string, version: number) => ipcRenderer.invoke(IPC_CHANNELS.skillsNotNow, folder, version)
     },
     layout: {
       get: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutGet, root),

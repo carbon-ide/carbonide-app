@@ -52,17 +52,18 @@ export type SkillsResult = { ok: true; changed: string[] } | { ok: false; change
 export type SkillsApi = {
   /** Null when that project is not open, or when the host did not answer. */
   check: (root: string) => Promise<SkillsCheck | SkillsRefusal | null>
-  /** Writes only the changes whose paths the user saw. */
-  add: (root: string, paths: string[]) => Promise<SkillsResult>
-  remove: (root: string) => Promise<SkillsResult>
-  /** Remembers the answer for this version of the skills. */
-  notNow: (root: string, version: number) => Promise<void>
+  /** Writes only the changes whose paths the user saw, and only in the `folder` the user was asked about. */
+  add: (root: string, folder: string, paths: string[]) => Promise<SkillsResult>
+  /** Changes only the `folder` the user was asked about. */
+  remove: (root: string, folder: string) => Promise<SkillsResult>
+  /** Remembers the answer for the `folder` the user was asked about, and for this version of the skills. */
+  notNow: (folder: string, version: number) => Promise<void>
 }
 
 export type SkillsHostRequest =
   | { type: 'skills.check'; root: string }
-  | { type: 'skills.add'; root: string; paths: string[] }
-  | { type: 'skills.remove'; root: string }
+  | { type: 'skills.add'; root: string; folder: string; paths: string[] }
+  | { type: 'skills.remove'; root: string; folder: string }
 
 export function isSkillPaths(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((path) => typeof path === 'string')
@@ -77,7 +78,7 @@ export function isSkillsHostRequest(value: unknown): value is SkillsHostRequest 
     typeof request.root === 'string' &&
     request.root.length > 0 &&
     (request.type === 'skills.check' ||
-      request.type === 'skills.remove' ||
-      (request.type === 'skills.add' && isSkillPaths(request.paths)))
+      (typeof request.folder === 'string' &&
+        (request.type === 'skills.remove' || (request.type === 'skills.add' && isSkillPaths(request.paths)))))
   )
 }

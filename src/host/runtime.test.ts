@@ -256,13 +256,14 @@ describe('brief skills', () => {
     expect(await ask({ id: 'first', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
 
     expect(await ask({ id: 'a', type: 'skills.check', root: other })).toEqual({ id: 'a', type: 'skills.state', state: null })
-    expect(await ask({ id: 'b', type: 'skills.add', root: other, paths })).toMatchObject({ result: { ok: false } })
+    expect(await ask({ id: 'b', type: 'skills.add', root: other, folder: realpathSync(other), paths })).toMatchObject({ result: { ok: false } })
     expect(existsSync(join(other, 'AGENTS.md'))).toBe(false)
 
     expect(await ask({ id: 'c', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
-    expect(await ask({ id: 'd', type: 'skills.add', root, paths })).toMatchObject({ result: { ok: true, changed: paths } })
+    const folder = realpathSync(root)
+    expect(await ask({ id: 'd', type: 'skills.add', root, folder, paths })).toMatchObject({ result: { ok: true, changed: paths } })
     expect(existsSync(join(root, 'AGENTS.md'))).toBe(true)
-    expect(await ask({ id: 'e', type: 'skills.remove', root })).toMatchObject({ result: { ok: true } })
+    expect(await ask({ id: 'e', type: 'skills.remove', root, folder })).toMatchObject({ result: { ok: true } })
     expect(existsSync(join(root, '.carbon'))).toBe(false)
   })
 
@@ -275,23 +276,30 @@ describe('brief skills', () => {
     host.attachPort(recorder.port)
     const ask = askThroughPort(recorder)
     await ask({ id: 'open', type: 'project.open', path: withSkills })
-    expect(await ask({ id: 'add', type: 'skills.add', root: withSkills, paths })).toMatchObject({ result: { ok: true } })
+    const added = await ask({ id: 'add', type: 'skills.add', root: withSkills, folder: realpathSync(withSkills), paths })
+    expect(added).toMatchObject({ result: { ok: true } })
     symlinkSync(opened, link)
     await ask({ id: 'open-link', type: 'project.open', path: link })
     expect(await ask({ id: 'check', type: 'skills.check', root: link })).toMatchObject({
       state: { root: link, folder: realpathSync(opened), offer: 'add' }
     })
+    const folder = realpathSync(opened)
 
     const refused = { result: { ok: false, changed: [], error: expect.stringContaining('another folder') } }
     unlinkSync(link)
     symlinkSync(without, link)
     const movedCheck = await ask({ id: 'moved-check', type: 'skills.check', root: link })
     expect(movedCheck).toMatchObject({ state: { error: expect.stringContaining('Open the project again') } })
-    expect(await ask({ id: 'moved-add', type: 'skills.add', root: link, paths })).toMatchObject(refused)
+    expect(await ask({ id: 'moved-add', type: 'skills.add', root: link, folder, paths })).toMatchObject(refused)
     expect(existsSync(join(without, 'AGENTS.md'))).toBe(false)
     unlinkSync(link)
     symlinkSync(withSkills, link)
-    expect(await ask({ id: 'moved-remove', type: 'skills.remove', root: link })).toMatchObject(refused)
+    expect(await ask({ id: 'moved-remove', type: 'skills.remove', root: link, folder })).toMatchObject(refused)
+
+    // Opened again, the path is the other project, but the question on screen was about the first one.
+    await ask({ id: 'open-moved', type: 'project.open', path: link })
+    expect(await ask({ id: 'late-remove', type: 'skills.remove', root: link, folder })).toMatchObject(refused)
+    expect(await ask({ id: 'late-add', type: 'skills.add', root: link, folder, paths })).toMatchObject(refused)
     expect(paths.filter((path) => !existsSync(join(withSkills, path)))).toEqual([])
   })
 })
