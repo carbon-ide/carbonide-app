@@ -947,6 +947,25 @@ describe('moving briefs', () => {
     expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words' })
   })
 
+  it("keeps a person's later line at a name whose earlier line moved away, when its code goes too", async () => {
+    const root = makePersonProject()
+    const index = await open(root, 0)
+    renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
+    await index.reload()
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+
+    put(root, GREET_PATH, CHANGED)
+    writeBriefs(root, GREET_PATH, { symbols: { greet: { line: 'Says hello' } } })
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hello', 'My later words'))
+    await index.reload()
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My later words' })
+    rmSync(join(root, GREET_PATH))
+    await index.reload()
+    await index.refresh()
+    expect(read(root, briefFile(GREET_PATH))).toContain('My later words')
+    expect(read(root, briefFile('lib/hello.ts'))).toContain('My own words')
+  })
+
   for (const newPlaceGoes of [false, true]) {
     it(`${newPlaceGoes ? 'keeps' : 'removes'} the old entry of a person's line that could not be removed after its move${newPlaceGoes ? ' when the new place goes too' : ''}`, async (context) => {
       if (process.platform === 'win32' || process.getuid?.() === 0) {
