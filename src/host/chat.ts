@@ -138,10 +138,14 @@ function transcript(messages: ChatMessage[]): string {
     const block = renderMessage(from, text)
     length += block.length
     if (length > MAX_HISTORY_LENGTH) {
-      // The text is cut before it is wrapped, so the block stays whole.
-      blocks.push(
-        blocks.length === 0 ? renderMessage(from, text.slice(-MAX_HISTORY_LENGTH)) : '(Earlier messages were left out.)'
-      )
+      const cut = blocks.length === 0
+      if (cut) {
+        // The text is cut before it is wrapped, so the block stays whole.
+        blocks.push(renderMessage(from, `(The start of this message was left out.)\n${text.slice(-MAX_HISTORY_LENGTH)}`))
+      }
+      if (!cut || messages.length > 1) {
+        blocks.push('(Earlier messages were left out.)')
+      }
       break
     }
     blocks.push(block)

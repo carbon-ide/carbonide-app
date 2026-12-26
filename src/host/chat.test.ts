@@ -717,11 +717,21 @@ describe('several threads', () => {
   it('keeps the block of a single message whole when it is too long', async () => {
     const agent = scripted((context) => say(context, 'Hi'))
     const { send, waitFor } = await openChat([agent])
-    await send('Go on', { history: [{ from: 'agent', text: `start${'x'.repeat(210_000)}end` }] })
+    const long = { from: 'agent' as const, text: `start${'x'.repeat(210_000)}end` }
+    await send('Go on', { history: [long] })
     await waitFor('session.ended')
     const prompt = agent.turns[0]?.context.prompt ?? ''
-    expect(prompt.includes('<message from="agent">\nxxx')).toBe(true)
+    const cut = '<message from="agent">\n(The start of this message was left out.)\nxxx'
+    expect(prompt.includes(cut)).toBe(true)
+    expect(prompt.includes('(Earlier messages were left out.)')).toBe(false)
     expect(prompt.endsWith('xend\n</message>\n</earlier_messages>\n\nGo on')).toBe(true)
+
+    // The messages before it are left out too, and the agent is told so.
+    await send('Go on', { chatId: 'chat-2', history: [{ from: 'user', text: 'Oldest' }, long] })
+    await waitFor('session.ended', 1)
+    const second = agent.turns[1]?.context.prompt ?? ''
+    expect(second.includes(`(Earlier messages were left out.)\n\n${cut}`)).toBe(true)
+    expect(second.includes('Oldest')).toBe(false)
   })
 
   it('lets no earlier or added message close its block or pass as a message of the user', async () => {
