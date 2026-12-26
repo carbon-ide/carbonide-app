@@ -540,7 +540,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   function endTurn(runId: string, { chat, sessionId, checkpointId }: Turn): void {
     const run = agentRuns.workspace(runId)
     if (run && !run.locked && checkpointId) {
-      // Without this, the diff of the turn compares with the files as they are now.
+      // Without this, the diff of the turn compares with the start of the next one, or with the files as they are now.
       checkpoints.save(run, endOf(checkpointId))
     }
     const paths = workspace.turnEnded(runId).map(({ path }) => path)
