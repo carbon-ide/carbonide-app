@@ -282,6 +282,7 @@ export function Composer({
         next = state.model ? withChip(next, modelChip(state.model)) : next
       }
     }
+    setRecalled(null)
     replaceDraft(next)
     return true
   }

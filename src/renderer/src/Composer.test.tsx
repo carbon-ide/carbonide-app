@@ -719,6 +719,24 @@ describe('commands', () => {
     expect(message()).toHaveValue('')
   })
 
+  it('recalls a refused goal with its files, each time it is refused', async () => {
+    const { api, files, user } = setup()
+    api.send.mockResolvedValue({ ok: false, error: 'This adapter cannot follow a goal.' })
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('a.txt')
+    await user.type(message(), '/goal All tests pass{Enter}')
+    for (const count of [1, 2]) {
+      expect(api.send).toHaveBeenCalledTimes(count)
+      expect(message()).toHaveValue('')
+      expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+      await user.keyboard('{ArrowUp}')
+      expect(message()).toHaveValue('/goal All tests pass')
+      await attached('a.txt')
+      await user.keyboard('{Enter}')
+    }
+  })
+
   it('starts a turn for a new goal, and pauses only a goal that the agent confirmed', async () => {
     const { api, user, begin, end } = setup({ capabilities: { goals: true } })
     await begin()
