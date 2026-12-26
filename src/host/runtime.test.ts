@@ -238,7 +238,8 @@ describe('brief skills', () => {
     return async (request: HostRequest): Promise<HostResponse | undefined> => {
       recorder.post(request)
       const answer = (): HostResponse | undefined => recorder.responses.find(({ id }) => id === request.id)
-      await waitFor(() => answer() !== undefined)
+      // The answer can wait for a project open and a git process, which are slow on a busy computer.
+      await waitFor(() => answer() !== undefined, 15_000)
       return answer()
     }
   }
