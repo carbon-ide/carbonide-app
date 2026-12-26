@@ -68,7 +68,10 @@ export type ChatAgent = {
 }
 
 export type ChatApi = {
-  /** Resolves when the turn has started. Its output and its end arrive as events. */
+  /**
+   * Resolves when the turn has started. Its output and its end arrive as events. When it is refused, the agent did not
+   * get the message, and `session.ended` may already have said why.
+   */
   send: (request: ChatSendRequest) => Promise<ChatResult>
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>

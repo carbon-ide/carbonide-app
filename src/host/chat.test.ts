@@ -323,7 +323,7 @@ describe('a chat turn', () => {
       }
     }
     const { send, events, runs } = await openChat([broken])
-    await expect(send('Work')).resolves.toEqual({ ok: true })
+    await expect(send('Work')).resolves.toEqual({ ok: false, error: 'The agent crashed.' })
     expect(events('session.ended')).toEqual([expect.objectContaining({ reason: 'error', error: 'The agent crashed.' })])
     expect(await runs()).toEqual([])
     await send('Again')
@@ -430,6 +430,23 @@ describe('a chat turn', () => {
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
     expect(events('warning')).toEqual([])
     expect(await runs()).toHaveLength(1)
+  })
+
+  it('is refused when a session cannot go on, so the sender knows that the agent did not get the message', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { resume } = agent
+    agent.resume = async () => {
+      agent.resume = resume
+      throw new Error('Remove notes.md.')
+    }
+    const { send, events, waitFor } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    await expect(send('Second')).resolves.toEqual({ ok: false, error: 'Remove notes.md.' })
+    expect(events('session.ended')).toHaveLength(2)
+    await expect(send('Second')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
   })
 
   it.skipIf(!canCreateSymlink())('is refused when the path leads to another folder, until that one is opened', async () => {
@@ -639,6 +656,18 @@ describe('choosing the agent', () => {
       expect(refused).toMatchObject({ error: expect.stringContaining(`Sign in to ${provider}.`) })
     }
     expect(await runs()).toEqual([])
+  })
+
+  it('can go to another vendor after the first turn was refused', async () => {
+    const agents = [vendor('claude', 'ready'), vendor('codex', 'ready')]
+    const agentRuns = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')) })
+    const { root, chat, waitFor } = await openChat(agents, { agentRuns })
+    const send = (provider: VendorProvider) => chat({ type: 'chat.send', chatId: CHAT, root, prompt: 'Hello', provider })
+    vi.spyOn(agentRuns, 'start').mockReturnValueOnce({ ok: false, error: 'No worktree.' })
+    await expect(send('claude')).resolves.toEqual({ ok: false, error: 'No worktree.' })
+    await expect(send('codex')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    expect(agents.map((agent) => agent.turns.length)).toEqual([0, 1])
   })
 
   it.each(['auto', 'full-access'] as const)('never chooses %s for the user', async (mode) => {

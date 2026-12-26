@@ -297,10 +297,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       // The vendor may be signed out by now, so the next turn checks again.
       chat.agent = null
     }
-    // A session that ended with an event already told the user why.
-    const reported = !turns.delete(started.sessionId)
+    turns.delete(started.sessionId)
     void reviewRun(started.runId, !began)
-    return reported ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
+    // An agent that did something has the prompt. Otherwise the sender must know that nothing was received.
+    return turn.answered ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
   }
 
   return {
@@ -322,6 +322,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       if (!result.ok && chat.turn === turn) {
         chat.turn = null
+      }
+      if (!result.ok && !chat.session && !chat.turn) {
+        // Nothing started, so the next turn can go to another vendor.
+        chat.agent = null
       }
       return result
     },
