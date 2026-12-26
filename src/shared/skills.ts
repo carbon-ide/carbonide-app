@@ -21,8 +21,11 @@ export type SkillFileChange = {
   text: string
 }
 
-/** A file that Carbonide does not change, with the text that the user can paste. */
+/** The text that the user can paste into the file at `path`, and why Carbonide does not change `AGENTS.md`. */
 export type SkillPaste = { path: string; reason: string; text: string }
+
+/** `textIn` is the file that has or can get the text. Null when there is none in the project. */
+export type AgentsLocked = { reason: string; textIn: string | null }
 
 export type SkillsState = {
   root: string
@@ -34,7 +37,7 @@ export type SkillsState = {
   changes: SkillFileChange[]
   paste: SkillPaste | null
   /** Why `AGENTS.md` is left alone, also when its text is up to date. */
-  agentsLocked: string | null
+  agentsLocked: AgentsLocked | null
   /** The files that Remove deletes or takes the block out of. */
   present: string[]
   /** What keeps an agent from seeing the text, and what Carbonide leaves alone. */

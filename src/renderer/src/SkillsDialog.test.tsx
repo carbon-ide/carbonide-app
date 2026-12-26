@@ -211,7 +211,7 @@ describe('SkillsDialog', () => {
 
   it('shows the text to paste when AGENTS.md is left alone', async () => {
     const paste = { path: 'AGENTS.md', reason: 'it is a link to a file outside the project', text: TEXT }
-    api.check.mockResolvedValue({ ...THERE, paste, agentsLocked: paste.reason })
+    api.check.mockResolvedValue({ ...THERE, paste, agentsLocked: { reason: paste.reason, textIn: 'AGENTS.md' } })
     render(<Window root={ROOT} />)
     await waitFor(() => expect(report).toHaveBeenCalled())
     act(() => ask('offer'))
@@ -220,6 +220,38 @@ describe('SkillsDialog', () => {
     expect(within(dialog).getByText(TEXT)).toBeVisible()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
     expect(api.add).not.toHaveBeenCalled()
+  })
+
+  it('names the file that a link in git leads to, and not AGENTS.md, as the place to paste', async () => {
+    const reason = 'git records it as a link to CLAUDE.md'
+    const paste = { path: 'CLAUDE.md', reason, text: TEXT }
+    api.check.mockResolvedValue({ ...THERE, paste, agentsLocked: { reason, textIn: 'CLAUDE.md' } })
+    render(<Window root={ROOT} />)
+    await waitFor(() => expect(report).toHaveBeenCalled())
+    act(() => ask('offer'))
+    const dialog = await screen.findByRole('dialog', { name: 'Add the text to CLAUDE.md yourself' })
+    expect(dialog).toHaveTextContent(
+      `Carbonide does not change AGENTS.md, because ${reason}. You can paste this text into CLAUDE.md:`
+    )
+    act(() => ask('remove'))
+    expect(await screen.findByRole('dialog', { name: 'Remove the brief skills?' })).toHaveTextContent(
+      `AGENTS.md is left alone, because ${reason}. If CLAUDE.md has the Carbonide text, take it out yourself.`
+    )
+  })
+
+  it('only says why AGENTS.md is left alone when there is no file to paste into', async () => {
+    const agentsLocked = { reason: 'git records it as a link', textIn: null }
+    const notice = 'Carbonide leaves AGENTS.md alone, because git records it as a link.'
+    api.check.mockResolvedValue({ ...MISSING, changes: MISSING.changes.slice(0, 1), notices: [notice], agentsLocked })
+    render(<Window root={ROOT} />)
+    const dialog = await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })
+    expect(dialog).toHaveTextContent(notice)
+    expect(dialog).not.toHaveTextContent('paste')
+    api.check.mockResolvedValue({ ...THERE, agentsLocked })
+    act(() => ask('remove'))
+    const remove = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
+    expect(remove).toHaveTextContent('AGENTS.md is left alone, because git records it as a link.')
+    expect(remove).not.toHaveTextContent('take it out yourself')
   })
 
   it('closes when the project changes, and ignores a late answer about the old one', async () => {

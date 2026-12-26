@@ -122,7 +122,7 @@ export function useSkills(
           report(result.error)
         }
         if (kind === 'offer' && seen.paste) {
-          report(`${seen.paste.path} was left alone, because ${seen.paste.reason}. ${PASTE_HINT}`)
+          report(`AGENTS.md was left alone, because ${seen.paste.reason}. ${PASTE_HINT}`)
         }
         refresh()
       })

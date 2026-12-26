@@ -269,10 +269,12 @@ describe('brief skills', () => {
 
   it.skipIf(!canCreateSymlink())('leave an AGENTS.md alone that is a link in git and a plain file on disk', async () => {
     const root = writeNextApp('one')
+    writeFileSync(join(root, 'CLAUDE.md'), '# Claude\n')
     symlinkSync('CLAUDE.md', join(root, 'AGENTS.md'))
     commitAll(root)
     unlinkSync(join(root, 'AGENTS.md'))
-    execFileSync('git', ['-c', 'core.symlinks=false', 'checkout', '--', 'AGENTS.md'], { cwd: root })
+    execFileSync('git', ['config', 'core.symlinks', 'false'], { cwd: root })
+    execFileSync('git', ['checkout', '--', 'AGENTS.md'], { cwd: root })
     const host = createHostRuntime({ watch: () => silentWatch() })
     hosts.push(host)
     const recorder = createRecorder()
@@ -281,7 +283,7 @@ describe('brief skills', () => {
     await ask({ id: 'open', type: 'project.open', path: root })
     const text = (): string => readFileSync(join(root, 'AGENTS.md'), 'utf8')
     expect(text()).toBe('CLAUDE.md')
-    expect(await ask({ id: 'check', type: 'skills.check', root })).toMatchObject({ state: { paste: { path: 'AGENTS.md' } } })
+    expect(await ask({ id: 'check', type: 'skills.check', root })).toMatchObject({ state: { paste: { path: 'CLAUDE.md' } } })
 
     const folder = realpathSync(root)
     const files = paths.slice(0, -1)

@@ -41,7 +41,10 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
         </ul>
         {state.agentsLocked ? (
           <p className="skills-dialog__note">
-            AGENTS.md is left alone, because {state.agentsLocked}. If it has the Carbonide text, take it out yourself.
+            AGENTS.md is left alone, because {state.agentsLocked.reason}.
+            {state.agentsLocked.textIn
+              ? ` If ${state.agentsLocked.textIn} has the Carbonide text, take it out yourself.`
+              : null}
           </p>
         ) : null}
       </Dialog>
@@ -56,7 +59,7 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
       className="skills-dialog"
       title={
         pasteOnly
-          ? 'Add the text to AGENTS.md yourself'
+          ? `Add the text to ${state.paste?.path ?? 'AGENTS.md'} yourself`
           : state.offer === 'update'
             ? 'Update the brief skills in this project?'
             : 'Add the brief skills to this project?'
@@ -87,7 +90,8 @@ function Offer({ state }: { state: SkillsCheck }): ReactElement {
       {state.paste ? (
         <div className="skills-dialog__file">
           <p className="skills-dialog__note">
-            Carbonide does not change {state.paste.path}, because {state.paste.reason}. You can paste this text into it:
+            Carbonide does not change AGENTS.md, because {state.paste.reason}. You can paste this text into{' '}
+            {state.paste.path}:
           </p>
           <pre>{state.paste.text}</pre>
         </div>

@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadProjectInstructions } from '../adapters/instructions'
+import type { GitLink } from '../briefs/git'
 import { commitAll, git, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
 import { OWNED_FILES, POINTER_BLOCK, RULE_FILE, SKILLS_VERSION, skillVersion } from './content'
@@ -71,11 +72,11 @@ async function checkSkills(root: string): ReturnType<typeof skills.checkSkills> 
 }
 
 // Git records no link in most projects here, so these two take that as given.
-function addSkills(root: string, approved: string[], linkInGit = false): ReturnType<typeof skills.addSkills> {
+function addSkills(root: string, approved: string[], linkInGit: GitLink | null = null): ReturnType<typeof skills.addSkills> {
   return skills.addSkills(root, approved, linkInGit)
 }
 
-function removeSkills(root: string, linkInGit = false): ReturnType<typeof skills.removeSkills> {
+function removeSkills(root: string, linkInGit: GitLink | null = null): ReturnType<typeof skills.removeSkills> {
   return skills.removeSkills(root, linkInGit)
 }
 
@@ -268,24 +269,96 @@ describe('AGENTS.md that is left alone', () => {
     return realpathSync(join(clone, 'app'))
   }
 
-  it('is a link in git, but a plain file on disk', async () => {
+  /** Adds and removes everything else, and expects that `AGENTS.md` stays as it is. */
+  async function expectLocked(root: string): Promise<void> {
+    const before = tree(root)
+    const link = await skills.agentsLinkInGit(root)
+    const paths = (await checkSkills(root)).changes.map(({ path }) => path)
+    expect(paths).toEqual(ALL.slice(0, -1))
+    expect(addSkills(root, ALL, link)).toEqual({ ok: true, changed: paths })
+    expect(tree(root)).toMatchObject(before)
+    expect(existsSync(join(root, AGENTS))).toBe(AGENTS in before)
+    expect(removeSkills(root, link)).toEqual({ ok: true, changed: [...paths].reverse() })
+    expect(tree(root)).toEqual(before)
+  }
+
+  it.each([
+    ['a plain file on disk', false],
+    ['missing on disk', true]
+  ])('is a link in git without links, and %s', async (_name, missing) => {
     const source = project({ 'CLAUDE.md': '# Claude\n' })
     symlinkSync('CLAUDE.md', join(source, AGENTS))
     const root = cloneWithoutLinks(source)
     expect(lstatSync(join(root, AGENTS)).isFile()).toBe(true)
-    const before = tree(root)
-    const state = await checkSkills(root)
-    expect(state.paste).toEqual({ path: AGENTS, text: POINTER_BLOCK, reason: expect.stringContaining('git records it as a link') })
-    const paths = state.changes.map(({ path }) => path)
-    expect(paths).toEqual(ALL.slice(0, -1))
-    expect(addSkills(root, paths, true)).toEqual({ ok: true, changed: paths })
-    expect(tree(root)).toMatchObject(before)
-    expect(removeSkills(root, true).ok).toBe(true)
-    expect(tree(root)).toEqual(before)
+    if (missing) {
+      rmSync(join(root, AGENTS))
+    }
+    const reason = expect.stringContaining('git records it as a link to CLAUDE.md')
+    expect(await checkSkills(root)).toMatchObject({
+      paste: { path: 'CLAUDE.md', text: POINTER_BLOCK, reason },
+      agentsLocked: { reason, textIn: 'CLAUDE.md' }
+    })
+    await expectLocked(root)
+
+    // Only the file that the link leads to counts, not AGENTS.md.
+    writeFileSync(join(root, AGENTS), `${POINTER_BLOCK}\n`)
+    expect((await checkSkills(root)).paste).toMatchObject({ path: 'CLAUDE.md' })
+    writeFileSync(join(root, 'CLAUDE.md'), `# Claude\n\n${START}\n`)
+    expect((await checkSkills(root)).paste?.reason).toContain('markers in CLAUDE.md are damaged')
+    writeFileSync(join(root, 'CLAUDE.md'), `# Claude\n\n${POINTER_BLOCK}\n`)
+    expect(await checkSkills(root)).toMatchObject({ paste: null, notices: [], present: [] })
 
     // Without git, only the disk counts.
     rmSync(join(root, '.git'), { recursive: true })
     expect(await checkSkills(root)).toMatchObject({ paste: null, agentsLocked: null })
+  })
+
+  it('names the last file when a link in git leads to another link, also below the top of the repository', async () => {
+    const source = project({ 'web/docs/agents.md': '# Shared\n' })
+    symlinkSync('docs/link.md', join(source, 'web', AGENTS))
+    symlinkSync('agents.md', join(source, 'web/docs/link.md'))
+    const root = join(cloneWithoutLinks(source), 'web')
+    expect((await checkSkills(root)).paste).toMatchObject({ path: 'docs/agents.md' })
+    await expectLocked(root)
+  })
+
+  it.each([
+    ['out of the project', '../shared.md'],
+    ['to nothing', 'missing.md'],
+    ['to a folder', 'lib'],
+    ['to itself', AGENTS]
+  ])('is a link in git that leads %s, so there is no text to paste', async (_name, target) => {
+    const source = project()
+    symlinkSync(target, join(source, AGENTS))
+    const root = cloneWithoutLinks(source)
+    writeFileSync(join(root, '../shared.md'), '# Shared\n')
+    expect(await checkSkills(root)).toMatchObject({
+      offer: 'add',
+      paste: null,
+      agentsLocked: { textIn: null },
+      notices: [expect.stringContaining('leaves AGENTS.md alone, because git records it as a link')]
+    })
+    await expectLocked(root)
+  })
+
+  it.each([
+    ['a file that replaced it', '# Mine\n'],
+    ['nothing in its place', null]
+  ])('is not a link in git where links work, with %s', async (_name, text) => {
+    const root = project({ 'CLAUDE.md': '# Claude\n' })
+    symlinkSync('CLAUDE.md', join(root, AGENTS))
+    commitAll(root)
+    rmSync(join(root, AGENTS))
+    if (text !== null) {
+      writeFileSync(join(root, AGENTS), text)
+    }
+    const before = tree(root)
+    expect(await checkSkills(root)).toMatchObject({ paste: null, agentsLocked: null })
+    const link = await skills.agentsLinkInGit(root)
+    expect(addSkills(root, ALL, link)).toEqual({ ok: true, changed: ALL })
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', present: ALL })
+    expect(removeSkills(root, link)).toEqual({ ok: true, changed: [...ALL].reverse() })
+    expect(tree(root)).toEqual(before)
   })
 
   it('is not AGENTS.md when only CLAUDE.md is a link in git', async () => {

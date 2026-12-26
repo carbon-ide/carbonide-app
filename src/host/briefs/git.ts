@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR, fileInputHash } from './format'
 import { readSmallFile } from './store'
@@ -11,6 +11,8 @@ const PATHS_PER_COMMAND = 100
 const BLOBS_PER_READ = 100
 const LOCK_WAIT_MS = 50
 const LOCK_WAITS = 6
+/** A link can lead to other links, and also back to itself. */
+const MAX_LINKS = 10
 
 /** These would point git at another repository than the folder it runs in. Git sets some of them for hooks. */
 export const REPOSITORY_VARIABLES = [
@@ -299,15 +301,45 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   return code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
 }
 
+/** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */
+export type GitLink = { target: string | null }
+
 /**
- * Whether git records the path as a link. With `core.symlinks=false` it is a plain file on disk. False when git could
- * not tell.
+ * The path as a link, when git records it as one but `core.symlinks` is false. Git then keeps a plain file on disk, and
+ * commits all text in it as the target of the link. Null for every other path, and when git could not tell.
  */
-export async function gitRecordsLink(root: string, path: string): Promise<boolean> {
+export async function gitLinkAsFile(root: string, path: string): Promise<GitLink | null> {
+  let link = await recordedLink(root, path)
+  // Without the setting git prints nothing, and then links work.
+  if (!link || firstLine(await runGit(root, ['config', '--type=bool', 'core.symlinks'])) !== 'false') {
+    return null
+  }
+  for (let turn = 0; turn < MAX_LINKS && link.target !== null; turn += 1) {
+    const next = await recordedLink(root, link.target)
+    if (!next) {
+      return link
+    }
+    link = next
+  }
+  return { target: null }
+}
+
+/** Where git's index says that the path leads. Null when it records no link there. */
+async function recordedLink(root: string, path: string): Promise<GitLink | null> {
   const { code, output } = await runGit(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path])
   // `<mode> <id> <stage>\t<path>`, more than once during a conflict.
-  const entries = output.toString('utf8').split('\0')
-  return code === 0 && entries.some((entry) => entry.startsWith('120000 ') && entry.endsWith(`\t${path}`))
+  const entries = output.toString('utf8').split('\0').filter((entry) => entry.endsWith(`\t${path}`))
+  const [id, ...others] = new Set(entries.flatMap((entry) => /^120000 ([0-9a-f]+) /.exec(entry)?.[1] ?? []))
+  if (code !== 0 || !id) {
+    return null
+  }
+  const text = others.length === 0 ? (await readBlobs(root, [id])).blobs.get(id)?.toString('utf8') : undefined
+  if (!text || text.includes('\0')) {
+    return { target: null }
+  }
+  const target = relative(root, resolvePath(root, dirname(path), text)).replaceAll(sep, '/')
+  const outside = target === '' || target === '..' || target.startsWith('../') || isAbsolute(target)
+  return { target: outside ? null : target }
 }
 
 /**

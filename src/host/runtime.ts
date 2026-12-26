@@ -885,7 +885,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
     // Git answers first, so nothing comes between the checks below and the work.
     const linkInGit =
-      request.root === currentRoot && canonicalCurrentRoot ? await agentsLinkInGit(canonicalCurrentRoot) : false
+      request.root === currentRoot && canonicalCurrentRoot ? await agentsLinkInGit(canonicalCurrentRoot) : null
     const open = request.root === currentRoot
     // The path can be a link that leads to another folder by now, and the user did not open that one.
     const moved = open && canonicalRoot(request.root) !== canonicalCurrentRoot

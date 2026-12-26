@@ -15,7 +15,7 @@ import {
 } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import type { SkillFileChange, SkillPaste, SkillsResult, SkillsState } from '../../shared/skills'
-import { gitIgnoredPaths, gitRecordsLink } from '../briefs/git'
+import { gitIgnoredPaths, gitLinkAsFile, type GitLink } from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
 import { canonicalRoot } from '../project-teardown'
@@ -42,11 +42,13 @@ const NEVER_EDITED = ['claude.md', 'claude.local.md']
 type Agents = {
   /** Below the project root. For a link this is the file it leads to. */
   path: string
-  /** Every byte as one character. Null when there is no file, or when it was not read. */
+  /** Every byte as one character. Null when there is no file, or when it was not read. Always the text of `textIn`. */
   text: string | null
   linked: boolean
   /** Why Carbonide leaves the file alone. */
   locked: string | null
+  /** The file that has or can get the block. Null when there is none in the project. */
+  textIn: string | null
 }
 
 type Owned = {
@@ -62,14 +64,14 @@ type Owned = {
 type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & { agents: Agents }
 
 /**
- * Whether git records `AGENTS.md` as a link, which can be a plain file on disk. The functions below need the answer.
+ * Tells when git records `AGENTS.md` as a link but has no links on disk here. The functions below need the answer.
  * They do not ask git themselves, so nothing can change between the caller's checks of the folder and their own work.
  */
-export function agentsLinkInGit(folder: string): Promise<boolean> {
-  return gitRecordsLink(folder, AGENTS_FILE)
+export function agentsLinkInGit(folder: string): Promise<GitLink | null> {
+  return gitLinkAsFile(folder, AGENTS_FILE)
 }
 
-export async function checkSkills(root: string, linkInGit: boolean): Promise<SkillsState> {
+export async function checkSkills(root: string, linkInGit: GitLink | null): Promise<SkillsState> {
   // Read before git runs, because the link can be changed in the meantime.
   const folder = canonicalRoot(root)
   const { agents, notices, ...state } = inspect(root, linkInGit)
@@ -82,7 +84,7 @@ export async function checkSkills(root: string, linkInGit: boolean): Promise<Ski
 }
 
 /** Writes what is missing or older, but nothing whose path is not in `approved`. */
-export function addSkills(root: string, approved: readonly string[], linkInGit: boolean): SkillsResult {
+export function addSkills(root: string, approved: readonly string[], linkInGit: GitLink | null): SkillsResult {
   const { agents, changes } = inspect(root, linkInGit)
   const changed: string[] = []
   if (changes.some(({ path }) => !approved.includes(path))) {
@@ -105,7 +107,7 @@ export function addSkills(root: string, approved: readonly string[], linkInGit: 
 }
 
 /** Takes out the block and the files that belong to Carbonide. The briefs stay. */
-export function removeSkills(root: string, linkInGit: boolean): SkillsResult {
+export function removeSkills(root: string, linkInGit: GitLink | null): SkillsResult {
   const { agents, present } = inspect(root, linkInGit)
   const changed: string[] = []
   // The pointers go first, so none is left that leads to a skill that is gone.
@@ -129,11 +131,12 @@ export function removeSkills(root: string, linkInGit: boolean): SkillsResult {
 
 // What is there
 
-function inspect(root: string, linkInGit: boolean): Inspection {
+function inspect(root: string, linkInGit: GitLink | null): Inspection {
   const agents = readAgents(root, linkInGit)
   const block = findBlock(agents.text ?? '')
   const damaged = block.status === 'damaged' ? 'its Carbonide markers are damaged, so delete what is left of them first' : null
-  const agentsLocked = agents.locked ?? damaged
+  const reason = agents.locked ?? damaged
+  const agentsLocked = reason === null ? null : { reason, textIn: agents.textIn }
   const owned = readAllOwned(root)
   const present = owned.filter(({ found }) => found === 'present').map(({ file }) => file.path)
   if (block.status === 'found' && !agents.locked) {
@@ -160,8 +163,10 @@ function inspect(root: string, linkInGit: boolean): Inspection {
 
   const upToDate = block.status === 'found' && block.version === SKILLS_VERSION
   let paste: SkillPaste | null = null
-  if (!upToDate && agentsLocked) {
-    paste = { path: AGENTS_FILE, reason: agentsLocked, text: POINTER_BLOCK }
+  if (!upToDate && agentsLocked?.textIn) {
+    paste = { path: agentsLocked.textIn, reason: agentsLocked.reason, text: POINTER_BLOCK }
+  } else if (!upToDate && agentsLocked) {
+    notices.push(`Carbonide leaves ${AGENTS_FILE} alone, because ${agentsLocked.reason}.`)
   } else if (!upToDate) {
     const action = agents.text === null ? 'create' : block.status === 'found' ? 'replace' : 'append'
     changes.push({ path: agents.path, action, text: POINTER_BLOCK })
@@ -229,9 +234,13 @@ function readOwned(root: string, file: OwnedFile): Owned {
     : { file, found: 'present', text: read.text, version: file.versionOf?.(read.text) ?? null, error: '' }
 }
 
-function readAgents(root: string, linkInGit: boolean): Agents {
+function readAgents(root: string, linkInGit: GitLink | null): Agents {
   const full = join(root, AGENTS_FILE)
-  const locked = (reason: string, linked = false): Agents => ({ path: AGENTS_FILE, text: null, linked, locked: reason })
+  if (linkInGit && !lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return lockedByGit(root, linkInGit)
+  }
+  const textIn = AGENTS_FILE
+  const locked = (reason: string, linked = false): Agents => ({ path: AGENTS_FILE, text: null, linked, locked: reason, textIn })
   let path = AGENTS_FILE
   let linked = false
   try {
@@ -245,7 +254,7 @@ function readAgents(root: string, linkInGit: boolean): Agents {
     }
   } catch (error) {
     if (!linked && isMissing(error)) {
-      return { path, text: null, linked, locked: null }
+      return { path, text: null, linked, locked: null, textIn }
     }
     return locked(linked ? 'it is a link to a file that cannot be found' : 'it could not be read', linked)
   }
@@ -256,15 +265,25 @@ function readAgents(root: string, linkInGit: boolean): Agents {
   if (read.text.includes('\0')) {
     return locked('it is not plain text', linked)
   }
-  if (!linked && linkInGit) {
-    // Git would commit the whole text as the target of the link.
-    return { path, text: read.text, linked, locked: 'git records it as a link, although it is a plain file here' }
-  }
   const names = path.toLowerCase().split('/')
   if (NEVER_EDITED.includes(names.at(-1) ?? '') || names.includes('.git') || names.includes('node_modules')) {
-    return { path, text: read.text, linked, locked: `it is a link to ${path}, which Carbonide never changes` }
+    return { path, text: read.text, linked, locked: `it is a link to ${path}, which Carbonide never changes`, textIn }
   }
-  return { path, text: read.text, linked, locked: null }
+  return { path, text: read.text, linked, locked: null, textIn }
+}
+
+/** Git would commit any text in `AGENTS.md` as the target of the link, so the block belongs where the link leads. */
+function lockedByGit(root: string, { target }: GitLink): Agents {
+  const read =
+    target === null ? null : readContainedFile(root, join(root, target), { maxBytes: MAX_AGENTS_BYTES, encoding: 'latin1' })
+  const textIn = read?.status === 'ok' || read?.status === 'too-large' ? target : null
+  const text = read?.status === 'ok' ? read.text : null
+  const link = textIn === null ? 'a link' : `a link to ${textIn}`
+  let locked = `git records it as ${link}, and in this checkout any text in it would become the target of that link`
+  if (findBlock(text ?? '').status === 'damaged') {
+    locked += `. The Carbonide markers in ${textIn} are damaged, so delete what is left of them first`
+  }
+  return { path: AGENTS_FILE, text, linked: false, locked, textIn }
 }
 
 /** Where the block ends in AGENTS.md, in bytes, once it is added. */
