@@ -404,7 +404,8 @@ function localGitFilters(gitRoot: string): string[] {
     .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)$/.test(line))
 }
 
-function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
+/** Runs use a plain copy of such a folder. */
+export function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
   const relativePath = relative(gitRoot, projectRoot).split(sep).join('/')
   if (!relativePath || relativePath.startsWith('..')) {
     return false

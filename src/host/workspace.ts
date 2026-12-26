@@ -23,7 +23,7 @@ import type {
   WorkspaceRequest,
   WorkspaceResult
 } from '../shared/workspace'
-import type { AgentRunHost, RunWorkspace } from './agent-runs'
+import { folderIgnoredByGit, type AgentRunHost, type RunWorkspace } from './agent-runs'
 import type { Checkpoints } from './checkpoints'
 import { canMergeLines, mergeLines } from './merge'
 import { readDiff, readHistory } from './run-diffs'
@@ -149,10 +149,16 @@ function keepsUserEdit({ before, mine }: UserEdit, agent: string): boolean {
   return !merged.replaced && merged.content.equals(texts[1])
 }
 
-/** Lists what git would add, or every file of a folder without git. */
+/** The repository around a folder can ignore it. Git then lists nothing, and a run works in a plain copy. */
+function isIgnoredFolder(root: string): boolean {
+  const top = git(root, ['rev-parse', '--show-toplevel'])
+  return top.ok && top.stdout !== '' && folderIgnoredByGit(canonicalPath(top.stdout), canonicalPath(root))
+}
+
+/** Lists what git would add, or every file of a folder that git does not manage. */
 function listFiles(root: string): string[] {
   const listed = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], LIST_TIMEOUT_MS)
-  if (listed.ok) {
+  if (listed.ok && !isIgnoredFolder(root)) {
     return [...new Set(listed.stdout.split('\0').filter(Boolean))]
       .filter((path) => !path.split('/').some((part) => RUN_SKIP_DIRS.has(part)))
       .filter((path) => lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile())

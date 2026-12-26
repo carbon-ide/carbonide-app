@@ -1,8 +1,8 @@
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { WorkspaceCall, WorkspaceMethod, WorkspaceRequest, WorkspaceResult } from '../shared/workspace'
-import { initGitProject } from './agent-runs.fixtures'
+import { initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { ignoresFolderPermissions, openCheckpoints } from './checkpoints.fixtures'
 import { createWorkspaceHost } from './workspace'
 
@@ -35,6 +35,21 @@ function openConflict() {
   expect(workspace.turnEnded(runId)).toMatchObject([{ path: PAGE, mine: 'user\n', agent: 'agent\n' }])
   return opened
 }
+
+describe('the list of files', () => {
+  it('has the files of an opened folder that the repository around it ignores', () => {
+    const repository = initGitProject('one')
+    writeFileSync(join(repository, '.gitignore'), 'playground/\n')
+    const project = join(repository, 'playground')
+    writeNextFiles(project, 'two')
+    mkdirSync(join(project, 'node_modules'))
+    writeFileSync(join(project, 'node_modules/x.js'), 'x\n')
+    const { runId, call } = openWorkspace(project)
+    const listed = { ok: true, paths: [PAGE, 'package.json'] }
+    expect(call('files', { runId: null })).toEqual(listed)
+    expect(call('files', { runId })).toEqual(listed)
+  })
+})
 
 describe('a file that the user and the agent both changed', () => {
   it.skipIf(ignoresFolderPermissions)('keeps the text of the user when it cannot be written', () => {
