@@ -20,7 +20,7 @@ export function dialogJustClosed(): boolean {
   return Date.now() - closedAt < JUST_CLOSED_MS
 }
 
-export type DialogKind ='confirm' | 'form'
+export type DialogKind = 'confirm' | 'form'
 
 export type DialogProps = {
   open: boolean
