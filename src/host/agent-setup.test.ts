@@ -18,6 +18,16 @@ const server = (command: string): string => `[mcp_servers.docs]\ncommand = "${co
 const trusted = (root: string, level = 'trusted'): string => 
   `[projects.${JSON.stringify(root)}]\ntrust_level = "${level}"\n`
 
+function onPlatform<T>(value: NodeJS.Platform, run: () => T): T {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+  Object.defineProperty(process, 'platform', { ...platform, value })
+  try {
+    return run()
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+}
+
 describe('projectSetup', () => {
   it('changes with an MCP server of Codex, also behind a link out of the project, and with nothing else there', () => {
     const root = folder()
@@ -64,6 +74,14 @@ describe('loadsProjectServers', () => {
     expect(loadsProjectServers('codex', root, home)).toBe(false)
   })
 
+  it('ignores the case of a trusted path on Windows only', () => {
+    const [root, home] = [join(folder(), 'App'), folder()]
+    mkdirSync(root)
+    write(home, CONFIG, trusted(root.toLowerCase()))
+    expect(onPlatform('win32', () => loadsProjectServers('codex', root, home))).toBe(true)
+    expect(onPlatform('linux', () => loadsProjectServers('codex', root, home))).toBe(false)
+  })
+
   it.skipIf(process.platform === 'win32')('takes the trust of the main checkout for a git worktree', () => {
     const [root, home, tree] = [realpathSync(initGitProject('trust')), folder(), join(folder(), 'tree')]
     execFileSync('git', ['worktree', 'add', '--detach', tree], { cwd: root, stdio: 'ignore' })
@@ -77,9 +95,7 @@ describe('loadsProjectServers', () => {
     for (const path of [tree, other]) {
       execFileSync('git', ['worktree', 'add', '--detach', path], { cwd: root, stdio: 'ignore' })
     }
-    const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
-    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
-    try {
+    onPlatform('win32', () => {
       write(home, CONFIG, trusted(root))
       expect(loadsProjectServers('codex', tree, home, root)).toBe(true)
       expect(loadsProjectServers('claude', tree, home, root)).toBe(false)
@@ -90,9 +106,7 @@ describe('loadsProjectServers', () => {
       // Codex asks for the trust of the main checkout, which is not looked up here.
       write(home, CONFIG, trusted(other))
       expect(loadsProjectServers('codex', tree, home, other)).toBe(false)
-    } finally {
-      Object.defineProperty(process, 'platform', platform)
-    }
+    })
   })
 })
 

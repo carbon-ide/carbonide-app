@@ -133,6 +133,12 @@ function projectCheckout(checkout: string, project: string): string | null {
   return root && isWorktree && lstatSync(join(root, '.git')).isDirectory() ? root : null
 }
 
+/** What the Codex config says about the trust of this folder. On Windows, the case of a path does not matter. */
+function trustLevel(projects: Record<string, { trust_level?: unknown } | undefined>, path: string): unknown {
+  const keyOf = (key: string): string => (process.platform === 'win32' ? key.toLowerCase() : key)
+  return Object.entries(projects).find(([key]) => keyOf(key) === keyOf(path))?.[1]?.trust_level
+}
+
 /** Whether an agent that works in `cwd`, a run of `project`, loads the MCP servers of the project. */
 export function loadsProjectServers(
   provider: AdapterProvider,
@@ -145,14 +151,14 @@ export function loadsProjectServers(
   }
   try {
     const { projects } = parse(readText(join(home, CODEX_CONFIG)), { integersAsBigInt: 'asNeeded' })
-    const trust = projects as Record<string, { trust_level?: unknown } | undefined> | undefined
+    const trust = (projects ?? {}) as Record<string, { trust_level?: unknown } | undefined>
     const folder = realpathSync(cwd)
     const checkout = checkoutRoot(folder)
     // A git worktree has the trust of its main checkout. A `.git` file is not followed on Windows, because it can name a
     // network share.
     const main = checkout && process.platform !== 'win32' ? mainCheckoutRoot(checkout) : null
     const own = checkout && projectCheckout(checkout, project)
-    const levels = [folder, checkout, main, own].flatMap((path) => (path && trust?.[path]?.trust_level) || [])
+    const levels = [folder, checkout, main, own].flatMap((path) => (path && trustLevel(trust, path)) || [])
     return levels[0] === 'trusted'
   } catch {
     return false
