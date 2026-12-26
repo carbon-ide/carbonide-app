@@ -394,6 +394,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         )
         return
       }
+      const { paused } = latest.current
       setState((current) =>
         current.status === 'idle'
           ? current
@@ -401,8 +402,14 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       )
       request(api.stop(chatId.current), (current, error) =>
         // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
+        // Only the pause of this Stop is undone, not one from before.
         current.status === 'stopping'
-          ? { ...withItem(current, 'error', error), status: 'running', urgent: null, paused: urgent ? current.paused : false }
+          ? {
+              ...withItem(current, 'error', error),
+              status: 'running',
+              urgent: null,
+              paused: current.paused && (urgent !== null || paused)
+            }
           : current
       )
     },

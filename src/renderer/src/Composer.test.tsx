@@ -354,6 +354,26 @@ describe('follow-ups', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Next' }))
   })
 
+  it.each([
+    ['keeps an earlier pause', true],
+    ['leaves the queue running', false]
+  ])('%s when Stop is refused', async (_name, pausedBefore) => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    await user.type(message(), 'Next{Enter}')
+    if (pausedBefore) {
+      await user.click(button('Stop turn'))
+      end('cancelled')
+      await user.type(message(), 'Something else{Enter}')
+    }
+    const sent = api.send.mock.calls.length
+    api.stop.mockResolvedValueOnce({ ok: false, error: 'The host did not answer.' })
+    await user.click(button('Stop turn'))
+    expect(lines().at(-1)).toBe('The host did not answer.')
+    end()
+    expect(api.send).toHaveBeenCalledTimes(pausedBefore ? sent : sent + 1)
+  })
+
   it('pauses after a failed turn', async () => {
     const { api, user, begin, emit } = setup()
     await begin()
