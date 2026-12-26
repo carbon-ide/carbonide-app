@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   isAdapterDescriptor,
@@ -307,6 +307,20 @@ describe('createCodexAdapter capabilities', () => {
     })
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'says how to install Codex when a folder in PATH may not be read',
+    async () => {
+      const locked = mkdtempSync(join(tmpdir(), 'carbonide-locked-'))
+      chmodSync(locked, 0o000)
+      const codex = setup(
+        { PATH: [locked, process.env.PATH].join(delimiter) },
+        { command: 'carbonide-no-such-codex' }
+      )
+      const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+      expect(descriptor?.login?.hint).toBe('Install Codex and run `codex login`, then try again.')
+    }
+  )
 
   it('never opens a thread with a writable sandbox, which would edit the Codex config', async () => {
     const codex = setup()

@@ -59,6 +59,11 @@ export function windowsShimCommand(resolved: string, args: string[]): string {
   return `"${quoted.join(' ')}"`
 }
 
+/** Linux reports EACCES for a command that is nowhere when it may not look into one of the PATH folders. */
+export function isMissingCommand(error: NodeJS.ErrnoException): boolean {
+  return error.code === 'ENOENT' || error.code === 'EACCES'
+}
+
 export function runVendorCommand(
   command: string,
   args: string[],
@@ -107,7 +112,7 @@ export function runVendorCommand(
         stdout,
         stderr,
         timedOut: false,
-        missing: error.code === 'ENOENT'
+        missing: isMissingCommand(error)
       })
     })
     child.on('close', (code) => {
