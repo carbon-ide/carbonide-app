@@ -64,9 +64,12 @@ function collectRuleFiles(root: string, relativeDir: string, budget: number): In
 
 /** The name and description at the top of a skill file, or null when one is missing. */
 export function skillHeader(text: string): { name: string; description: string } | null {
-  const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1]
-  const name = header && /^name:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
-  const description = header && /^description:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
+  const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? ''
+  // YAML allows quotes around a value, and they are not part of it.
+  const value = (line: RegExp): string | undefined =>
+    line.exec(header)?.[1]?.trim().replace(/^(["'])(.*)\1$/, '$2').trim()
+  const name = value(/^name:[ \t]*(\S.*)$/m)
+  const description = value(/^description:[ \t]*(\S.*)$/m)
   return name && description ? { name, description } : null
 }
 

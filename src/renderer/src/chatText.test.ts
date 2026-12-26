@@ -81,7 +81,7 @@ describe('the picker trigger', () => {
     expect(triggerAt(text, text.length)).toMatchObject({ kind, query })
   })
 
-  it.each(['say /clear', 'me@example.com', 'note: ', 'a :', '@file done'])('stays closed for %s', (text) => {
+  it.each(['say /clear', 'me@example.com', 'note: ', 'a :', 'Looks good :D', '@file done'])('stays closed for %s', (text) => {
     expect(triggerAt(text, text.length)).toBeNull()
   })
 })
@@ -89,6 +89,15 @@ describe('the picker trigger', () => {
 describe('messages', () => {
   it('keeps the indentation of the first line', () => {
     expect(toMessage({ ...EMPTY_DRAFT, text: '\n  \n    code\n\n' }).prompt).toBe('    code')
+  })
+
+  it('finds skills whose names have spaces or signs, and takes the longest that fits', () => {
+    const skills = ['Code', 'Code Review', 'c++ (new)', 'update'].map((name) => ({ name, description: '', path: name }))
+    const used = (text: string): string[] =>
+      [...(toMessage({ ...EMPTY_DRAFT, text }, skills).context ?? '').matchAll(/skill "([^"]+)"/g)].map((match) => match[1] ?? '')
+    expect(used('$Code Review the page, then $c++ (new)')).toEqual(['Code Review', 'c++ (new)'])
+    expect(used('$Code, $update.')).toEqual(['Code', 'update'])
+    expect(used('$updates cost$update $Codes')).toEqual([])
   })
 
   it('keeps the end of a very long conversation', () => {

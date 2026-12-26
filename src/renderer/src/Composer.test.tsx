@@ -469,6 +469,27 @@ describe('pickers', () => {
     )
   })
 
+  it('uses a skill that was named without the picker, in a message and in a steered one', async () => {
+    const { api, user, begin } = setup()
+    api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
+    const context = 'Use the skill "update". Read .carbon/skills/update/SKILL.md and follow it.'
+    fireEvent.change(message(), { target: { value: '$update the briefs' } })
+    await user.click(button('Send'))
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ context })))
+    await begin('Later')
+    fireEvent.change(message(), { target: { value: '$update again' } })
+    fireEvent.keyDown(message(), { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ context })))
+  })
+
+  it('still sends when the skills cannot be read', async () => {
+    const { api, user } = setup()
+    api.catalog.mockRejectedValue(new Error('The host exited'))
+    fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
+    await user.click(button('Send'))
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Print $HOME here' })))
+  })
+
   it('adds files, the project, and a model as chips', async () => {
     const { api, user } = setup()
     api.catalog.mockResolvedValue({ files: ['app/', 'app/page.tsx'], skills: [] })

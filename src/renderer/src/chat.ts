@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdapterDescriptor, AdapterEvent, AdapterUsageWindow } from '../../shared/adapters'
-import type { ChatAgentEvent, ChatApi, ChatCatalog, ChatControl, ChatFile, ChatResult } from '../../shared/chat'
+import type {
+  ChatAgentEvent,
+  ChatApi,
+  ChatCatalog,
+  ChatControl,
+  ChatFile,
+  ChatMessage,
+  ChatResult
+} from '../../shared/chat'
 import {
   EMPTY_DRAFT,
   draftModel,
+  namesUnknownSkill,
   toMessage,
   toThread,
   type ChatThread,
@@ -260,6 +269,26 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
 
   const note = useCallback((text: string) => setState((current) => withItem(current, 'note', text)), [])
 
+  /** Skills are only loaded with the picker, so a draft that names another one waits until they are read. */
+  const deliver = useCallback(
+    async (draft: Draft, send: (message: ChatMessage) => Promise<ChatResult>): Promise<ChatResult> => {
+      const known = skills.current
+      if (!api || !root || !namesUnknownSkill(draft.text, known)) {
+        return send(toMessage(draft, known))
+      }
+      const id = chatId.current
+      const found = await api.catalog(root).then(
+        (catalog) => catalog.skills,
+        () => []
+      )
+      // The user left this chat in the meantime, and nobody could stop a turn that starts now.
+      return id === chatId.current
+        ? send(toMessage(draft, found.length > 0 ? found : known))
+        : { ok: false, error: 'The chat was closed.' }
+    },
+    [api, root]
+  )
+
   const start = useCallback(
     (draft: Draft, goal?: string) => {
       if (!api || !root) {
@@ -274,10 +303,10 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
           ? `${picked.label} was not used, because this chat works with ${agent.label}.`
           : null
       const chips = unusable ? draft.chips.filter((chip) => !chip.model) : draft.chips
-      const message = toMessage(draft, skills.current)
+      const { prompt } = toMessage(draft)
       const model = (unusable ? null : picked) ?? latest.current.model
       setState((current) => ({
-        ...withItem(unusable ? withItem(current, 'note', unusable) : current, 'user', message.prompt, {
+        ...withItem(unusable ? withItem(current, 'note', unusable) : current, 'user', prompt, {
           files: draft.files,
           chips
         }),
@@ -288,7 +317,10 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         model
       }))
       const chosen = model ? { provider: model.provider, model: model.id } : {}
-      request(api.send({ chatId: chatId.current, root, ...message, ...chosen, goal }), (current, error) =>
+      const sending = deliver(draft, (message) =>
+        api.send({ chatId: chatId.current, root, ...message, ...chosen, goal })
+      )
+      request(sending, (current, error) =>
         // The end of the turn can arrive as an event first. It already said why.
         current.status === 'idle'
           ? current
@@ -302,7 +334,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
             }
       )
     },
-    [api, request, root]
+    [api, deliver, request, root]
   )
 
   const steer = useCallback(
@@ -311,16 +343,16 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         return
       }
       const { draft } = entry
-      const message = toMessage(draft, skills.current)
-      const item: ChatItem = { kind: 'user', text: message.prompt, files: draft.files, chips: draft.chips }
+      const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips: draft.chips }
       setState((current) => ({ ...current, items: [...current.items, item], split: true }))
-      request(api.steer({ chatId: chatId.current, ...message }), (current, error) => {
+      const sending = deliver(draft, (message) => api.steer({ chatId: chatId.current, ...message }))
+      request(sending, (current, error) => {
         // The agent did not get it. The turn may have just ended, so it waits first in the queue.
         const kept = { ...current, items: current.items.filter((other) => other !== item) }
         return { ...withItem(kept, 'note', `${error} The message was queued.`), queue: [entry, ...current.queue] }
       })
     },
-    [api, request]
+    [api, deliver, request]
   )
 
   const stopTurn = useCallback(

@@ -299,6 +299,11 @@ describe('the catalog', () => {
     skill(root, '.carbon/skills', 'update', 'Update briefs.')
     skill(home, '.claude/skills', 'update', 'Another update.')
     skill(home, '.claude/skills', 'review', 'Review code.')
+    // YAML allows quotes around a value.
+    writeFileSync(
+      join(home, '.claude/skills/review/SKILL.md'),
+      `---\nname: "Code Review"\ndescription: 'Review code.'\n---\n`
+    )
     mkdirSync(join(root, 'node_modules/pkg'), { recursive: true })
 
     const response = await request({ type: 'chat.catalog', root })
@@ -308,7 +313,7 @@ describe('the catalog', () => {
     expect(catalog?.skills).toEqual([
       { name: 'initialize', description: 'Write briefs.', path: '.carbon/skills/initialize/SKILL.md' },
       { name: 'update', description: 'Update briefs.', path: '.carbon/skills/update/SKILL.md' },
-      { name: 'review', description: 'Review code.', path: join(home, '.claude/skills/review/SKILL.md') }
+      { name: 'Code Review', description: 'Review code.', path: join(home, '.claude/skills/review/SKILL.md') }
     ])
     await expect(request({ type: 'chat.catalog', root: '/etc' })).resolves.toMatchObject({
       catalog: { files: [], skills: [] }

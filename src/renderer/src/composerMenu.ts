@@ -24,7 +24,8 @@ export function triggerAt(text: string, caret: number): MenuTrigger | null {
     return null
   }
   const query = word[2] ?? ''
-  if (word[1] === ':' && !query) {
+  // One letter after a colon is more often an emoticon such as `:D` than a skill.
+  if (word[1] === ':' && query.length < 2) {
     return null
   }
   return { kind: word[1] === '@' ? '@' : '$', query, start: caret - query.length - 1 }

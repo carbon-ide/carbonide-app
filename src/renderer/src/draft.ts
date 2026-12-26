@@ -44,8 +44,25 @@ export function withChip(draft: Draft, chip: ContextChip): Draft {
   return { ...draft, chips: [...others, chip] }
 }
 
+/** The names after a `$`. A name can have spaces, so the longest skill that fits is the one that is meant. */
+function skillNames(text: string, skills: ChatSkill[]): string[] {
+  if (skills.length === 0) {
+    return []
+  }
+  const names = skills
+    .map((skill) => skill.name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
+    .sort((left, right) => right.length - left.length)
+  const pattern = new RegExp(`(?:^|\\s)\\$(${names.join('|')})(?![\\p{L}\\p{N}_-])`, 'gu')
+  return [...text.matchAll(pattern)].map((match) => match[1] ?? '')
+}
+
+/** The text has a `$` word that is none of these skills. It can be a skill that was not loaded yet. */
+export function namesUnknownSkill(text: string, skills: ChatSkill[]): boolean {
+  return [...text.matchAll(/(?:^|\s)\$(?=\S)/g)].length > skillNames(text, skills).length
+}
+
 function skillsIn(text: string, skills: ChatSkill[]): string[] {
-  const named = new Set([...text.matchAll(/(?:^|\s)\$([\w-]+)/g)].map((match) => match[1]))
+  const named = new Set(skillNames(text, skills))
   return skills
     .filter((skill) => named.has(skill.name))
     .map((skill) => `Use the skill "${skill.name}". Read ${skill.path} and follow it.`)
