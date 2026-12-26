@@ -111,8 +111,7 @@ export function addSkills(root: string, approved: readonly string[], linkInGit: 
 export function removeSkills(root: string, linkInGit: GitLink | null): SkillsResult {
   const { agents, present } = inspect(root, linkInGit)
   const changed: string[] = []
-  // The pointers go first, so none is left that leads to a skill that is gone.
-  for (const path of [...present].reverse()) {
+  for (const path of removalOrder(present)) {
     try {
       const rest = path === agents.path ? removeBlock(agents.text ?? '') : null
       if (rest !== null || (path === agents.path && agents.linked)) {
@@ -128,6 +127,15 @@ export function removeSkills(root: string, linkInGit: GitLink | null): SkillsRes
     }
   }
   return { ok: true, changed }
+}
+
+/**
+ * The pointers go first, so none is left that leads to a skill that is gone. The update skill goes last, because its
+ * version tells that the script is Carbonide's own. So a removal that failed at the script can be done again.
+ */
+function removalOrder(present: readonly string[]): string[] {
+  const others = present.filter((path) => path !== UPDATE_SKILL).reverse()
+  return present.includes(UPDATE_SKILL) ? [...others, UPDATE_SKILL] : others
 }
 
 // What is there
@@ -189,8 +197,8 @@ function isUpdate({ action }: SkillFileChange): boolean {
 }
 
 function ownedChanges(owned: readonly Owned[]): SkillFileChange[] {
-  // The script has no version of its own. It belongs to the update skill.
-  const skillIsOlder = owned.some(({ file, version }) => file.path.startsWith('.carbon/') && isOlder(version))
+  // The script has no version of its own. It belongs to the update skill, whatever the other files say.
+  const skillIsOlder = owned.some(({ file, version }) => file.path === UPDATE_SKILL && isOlder(version))
   return owned.flatMap(({ file, found, version }): SkillFileChange[] => {
     if (found === 'missing') {
       return [{ path: file.path, action: 'create', text: file.text }]

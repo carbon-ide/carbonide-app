@@ -294,7 +294,7 @@ describe('brief skills', () => {
     const pasted = readFileSync(join(root, '.claude/rules/carbonide-briefs.md'), 'utf8')
     writeFileSync(join(root, 'AGENTS.md'), pasted)
     expect(await ask({ id: 'remove', type: 'skills.remove', root, folder })).toMatchObject({
-      result: { ok: true, changed: [...files].reverse() }
+      result: { ok: true, changed: [files[3], files[2], files[0], files[1]] }
     })
     expect(text()).toBe(pasted)
   })

@@ -32,6 +32,8 @@ const UPDATE = '.carbon/skills/update/SKILL.md'
 const INITIALIZE = '.carbon/skills/initialize/SKILL.md'
 const SCRIPT = '.carbon/skills/update/scripts/briefs.mjs'
 const ALL = [SCRIPT, UPDATE, INITIALIZE, RULE_FILE, AGENTS]
+/** The order in which Remove goes through them. */
+const REMOVED = [AGENTS, RULE_FILE, INITIALIZE, SCRIPT, UPDATE]
 const folders: string[] = []
 
 afterEach(() => {
@@ -149,6 +151,8 @@ describe('adding and removing', () => {
     ['Windows line endings', '# Rules\r\n\r\nBe kind.\r\n'],
     ['Windows line endings without a last one', '# Rules\r\nBe kind.'],
     ['mixed line endings', '# Rules\r\nBe kind.\n'],
+    ['a carriage return at the end', '# Rules\r'],
+    ['a carriage return at the end after plain line endings', '# Rules\nBe kind.\r'],
     ['bytes that are not UTF-8', '# R\xe8gles\n']
   ])('with %s keeps the rest, changes nothing the second time, and can be undone', async (_name, text) => {
     const root = project()
@@ -169,7 +173,7 @@ describe('adding and removing', () => {
     expect(await add(root)).toEqual({ ok: true, changed: [] })
     expect(tree(root)).toEqual(once)
 
-    expect(removeSkills(root)).toMatchObject({ ok: true, changed: [...ALL].reverse() })
+    expect(removeSkills(root)).toMatchObject({ ok: true, changed: REMOVED })
     expect(tree(root)).toEqual(before)
   })
 
@@ -278,7 +282,7 @@ describe('AGENTS.md that is left alone', () => {
     expect(addSkills(root, ALL, link)).toEqual({ ok: true, changed: paths })
     expect(tree(root)).toMatchObject(before)
     expect(existsSync(join(root, AGENTS))).toBe(AGENTS in before)
-    expect(removeSkills(root, link)).toEqual({ ok: true, changed: [...paths].reverse() })
+    expect(removeSkills(root, link)).toEqual({ ok: true, changed: REMOVED.slice(1) })
     expect(tree(root)).toEqual(before)
   }
 
@@ -354,7 +358,7 @@ describe('AGENTS.md that is left alone', () => {
     const changed = [...ALL.slice(0, -1), 'docs/agents.md']
     expect(addSkills(root, changed, link)).toEqual({ ok: true, changed })
     expect(read(root, 'docs/agents.md')).toBe(`# Shared\n\n${POINTER_BLOCK}\n`)
-    expect(removeSkills(root, link)).toEqual({ ok: true, changed: [...changed].reverse() })
+    expect(removeSkills(root, link)).toEqual({ ok: true, changed: ['docs/agents.md', ...REMOVED.slice(1)] })
     expect(tree(root)).toEqual(before)
   })
 
@@ -391,7 +395,7 @@ describe('AGENTS.md that is left alone', () => {
     const link = await skills.agentsLinkInGit(root)
     expect(addSkills(root, ALL, link)).toEqual({ ok: true, changed: ALL })
     expect(await checkSkills(root)).toMatchObject({ offer: 'none', present: ALL })
-    expect(removeSkills(root, link)).toEqual({ ok: true, changed: [...ALL].reverse() })
+    expect(removeSkills(root, link)).toEqual({ ok: true, changed: REMOVED })
     expect(tree(root)).toEqual(before)
   })
 
@@ -492,6 +496,17 @@ describe('versions', () => {
     put(root, UPDATE, '---\nname: update\n---\n')
     const state = await checkSkills(root)
     expect(state).toMatchObject({ offer: 'update', changes: [{ path: SCRIPT }, { path: UPDATE }] })
+  })
+
+  it('leaves an edited script alone when only the initialize skill is older', async () => {
+    const root = project()
+    await add(root)
+    put(root, SCRIPT, '// edited script\n')
+    const { text } = OWNED_FILES.find(({ path }) => path === INITIALIZE) ?? { text: '' }
+    put(root, INITIALIZE, withVersion(text, SKILLS_VERSION - 1))
+    expect((await checkSkills(root)).changes.map(({ path }) => path)).toEqual([INITIALIZE])
+    await add(root)
+    expect(read(root, SCRIPT)).toBe('// edited script\n')
   })
 
   it.each<[string, string[]]>([
@@ -674,8 +689,25 @@ describe('a failed write', () => {
     expect(await add(root)).toEqual({ ok: true, changed: ALL })
     expect(read(root, UPDATE)).toContain(`version: "${SKILLS_VERSION}"`)
 
-    expect(removeSkills(root)).toEqual({ ok: true, changed: [...ALL].reverse() })
+    expect(removeSkills(root)).toEqual({ ok: true, changed: REMOVED })
     expect(read(root, AGENTS)).toBe('# Mine\n')
+  })
+
+  it('can remove the script again after that failed, because the update skill is still there', async () => {
+    const root = project()
+    const before = tree(root)
+    await add(root)
+    // Without the update skill, nothing would tell that a script with another text is Carbonide's own.
+    put(root, SCRIPT, '// older script\n')
+    disk.before = (path, operation) => {
+      if (operation === 'rmSync' && path.endsWith('briefs.mjs')) {
+        throw new Error('EACCES: permission denied')
+      }
+    }
+    expect(removeSkills(root)).toMatchObject({ ok: false, changed: REMOVED.slice(0, -2) })
+    disk.before = null
+    expect(removeSkills(root)).toEqual({ ok: true, changed: [SCRIPT, UPDATE] })
+    expect(tree(root)).toEqual(before)
   })
 
   it('says what was removed when a removal fails', async () => {
