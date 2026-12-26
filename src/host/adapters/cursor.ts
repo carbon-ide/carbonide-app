@@ -5,7 +5,6 @@ import type {
   AgentOptions,
   ModelParameterDefinition,
   ModelSelection,
-  RateLimitError,
   SDKMessage,
   SDKModel,
   SDKToolUseMessage,
@@ -19,11 +18,12 @@ import {
   type AdapterAttachment,
   type AdapterLoginStatus,
   type AdapterModel,
-  type AdapterUsageLimit,
+  type AdapterUsagePause,
   type InstructionFile,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
+import { cursorToolResult, cursorUsagePause } from './cursor-results'
 import {
   CURSOR_SDK_FEATURES,
   loadCursorSdk,
@@ -118,6 +118,8 @@ type Turn = {
   abort: AbortController
   run: CursorRun | null
   permission: { requestId: string; resolve: (decision: PermissionDecision) => void } | null
+  /** What the user wrote with the last denial. */
+  feedback: string | undefined
 }
 
 export type CursorAdapterOptions = {
@@ -176,15 +178,6 @@ function errorText(error: unknown): string {
     return error.name === 'AuthenticationError' ? `${error.message} ${CURSOR_LOGIN_HINT}` : error.message
   }
   return 'The Cursor adapter failed.'
-}
-
-/** Compared by name, because the SDK is loaded only when it is needed. */
-function usageLimitOf(error: unknown): { usageLimit?: AdapterUsageLimit } {
-  if (!(error instanceof Error) || error.name !== 'RateLimitError') {
-    return {}
-  }
-  const { rateLimit } = error as Error & Pick<RateLimitError, 'rateLimit'>
-  return { usageLimit: { resetsAt: rateLimit?.reset ?? null } }
 }
 
 function instructionText(files: InstructionFile[]): string {
@@ -256,9 +249,13 @@ function createApprovalHandler(context: AdapterSessionContext, turn: Turn): Tool
     if (decision === null) {
       return cancelled
     }
-    return decision === 'allow'
-      ? { kind: 'approved' }
-      : { kind: 'rejected', reason: 'The user denied this operation.' }
+    if (decision === 'allow') {
+      return { kind: 'approved' }
+    }
+    const reason = turn.feedback
+      ? `The user denied this operation and wrote: ${turn.feedback}`
+      : 'The user denied this operation.'
+    return { kind: 'rejected', reason }
   }
 
   return (request, { signal }) => {
@@ -309,6 +306,12 @@ function createMessageReader(context: AdapterSessionContext): (message: SDKMessa
       }
       return
     }
+    if (message.type === 'thinking') {
+      if (message.text) {
+        context.emit({ type: 'reasoning', sessionId, text: message.text })
+      }
+      return
+    }
     if (message.type !== 'tool_call') {
       return
     }
@@ -326,6 +329,9 @@ function createMessageReader(context: AdapterSessionContext): (message: SDKMessa
     }
     if (relabelled) {
       context.emit({ type: 'tool', sessionId, callId, name, target: label })
+    }
+    if (status !== 'running' && previous?.status !== status) {
+      context.emit({ type: 'tool.ended', sessionId, callId, ...cursorToolResult(message) })
     }
   }
 }
@@ -408,7 +414,11 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     conversation: StoredConversation,
     message: SDKUserMessage,
     instructions: string
-  ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string; usageLimit?: AdapterUsageLimit }> {
+  ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string; usagePause?: AdapterUsagePause }> {
+    const failed = (error: unknown, text: string): { reason: 'error'; error: string; usagePause?: AdapterUsagePause } => {
+      const usagePause = cursorUsagePause(error)
+      return { reason: 'error', error: text, ...(usagePause ? { usagePause } : {}) }
+    }
     try {
       turn.run = await agent.send(message, { signal: turn.abort.signal })
       const read = createMessageReader(context)
@@ -420,14 +430,12 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         return { reason: 'cancelled' }
       }
       if (result.status === 'error') {
-        return { reason: 'error', error: result.error?.message ?? 'The Cursor run failed.' }
+        return failed(result.error, result.error?.message ?? 'The Cursor run failed.')
       }
       conversation.instructions = instructions
       return { reason: 'completed' }
     } catch (error) {
-      return turn.cancelled
-        ? { reason: 'cancelled' }
-        : { reason: 'error', error: errorText(error), ...usageLimitOf(error) }
+      return turn.cancelled ? { reason: 'cancelled' } : failed(error, errorText(error))
     } finally {
       // Stops the commands the agent left running, so none outlives the run in its worktree.
       await closeAgent(agent)
@@ -439,12 +447,19 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     previous: StoredConversation | undefined
   ): Promise<AdapterSessionHandle> {
     const { signal } = context
-    const turn: Turn = { cancelled: false, abort: new AbortController(), run: null, permission: null }
+    const turn: Turn = {
+      cancelled: false,
+      abort: new AbortController(),
+      run: null,
+      permission: null,
+      feedback: undefined
+    }
     const handle: AdapterSessionHandle = {
       sessionId: context.sessionId,
       cwd: context.cwd,
-      answerPermission: (requestId, decision) => {
+      answerPermission: (requestId, decision, feedback) => {
         if (turn.permission?.requestId === requestId) {
+          turn.feedback = feedback
           turn.permission.resolve(decision)
         }
       },

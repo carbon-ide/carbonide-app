@@ -1,32 +1,27 @@
-import type { AdapterEvent } from '../../shared/adapters'
-import type { ModelChoice } from '../../shared/chat'
-import type { Thread, ThreadItem } from '../../shared/threads'
+import {
+  PERMISSION_MODES,
+  PERMISSION_MODE_LABELS,
+  type AdapterProvider,
+  type PermissionDecision,
+  type PermissionMode
+} from '../../shared/adapters'
+import type { ChatAgent, ModelChoice } from '../../shared/chat'
+import type { Thread } from '../../shared/threads'
+import type { ChatState } from './chatState'
 
-export type ChatAsk = Extract<AdapterEvent, { type: 'permission' | 'question' }>
+export type ChatReply =
+  | { decision: PermissionDecision; feedback?: string }
+  | { answer: string; files?: string[] }
 
-export type ChatAnswer = { decision: 'allow' | 'deny' } | { answer: string }
-
-export type ChatState = {
-  items: ThreadItem[]
-  /** Requests that wait for an answer from the user. */
-  asks: ChatAsk[]
-  /** The ids of the requests whose answer is on its way to the host. */
-  answering: string[]
-  status: 'idle' | 'running' | 'stopping'
-  /** The agent did something between two texts, so the next text is a new message. */
-  split: boolean
-  /** How full the context window was when the vendor last reported it. */
-  context: Extract<AdapterEvent, { type: 'context-usage' }> | null
+/** What the model picker knows about the next message. */
+export type ChatTarget = {
+  /** Null while no provider is picked, so the host decides. */
+  provider: AdapterProvider | null
+  /** The agents that can take a message. */
+  agents: ChatAgent[]
 }
 
-export const EMPTY_CHAT: ChatState = {
-  items: [],
-  asks: [],
-  answering: [],
-  status: 'idle',
-  split: true,
-  context: null
-}
+export const NO_TARGET: ChatTarget = { provider: null, agents: [] }
 
 /** What the model picker needs to know about the open thread. */
 export type Chat = {
@@ -38,50 +33,57 @@ export type Chat = {
   /** The choice that was last sent to each provider. */
   sent: NonNullable<Thread['sent']>
   choose: (choice: ModelChoice) => void
+  /** Tells the threads which agent the picker chose, so the modes on screen belong to that agent. */
+  follow: (target: ChatTarget) => void
 }
 
-export function withItem(state: ChatState, kind: ThreadItem['kind'], text: string): ChatState {
-  return { ...state, items: [...state.items, { kind, text }], split: true }
+/** The agent of a provider, or without a provider the one that the host named. Null while it is not known. */
+export function agentFor(
+  hostAgent: ChatAgent | null,
+  agents: ChatAgent[],
+  provider: AdapterProvider | null
+): ChatAgent | null {
+  if (!provider) {
+    return hostAgent
+  }
+  const listed = agents.find((agent) => agent.provider === provider)
+  return listed ?? (hostAgent?.provider === provider ? hostAgent : null)
 }
 
-export function applyChatEvent(state: ChatState, event: AdapterEvent): ChatState {
-  if (event.type === 'text') {
-    const last = state.items.at(-1)
-    return !state.split && last?.kind === 'agent'
-      ? { ...state, items: [...state.items.slice(0, -1), { kind: 'agent', text: last.text + event.text }] }
-      : { ...withItem(state, 'agent', event.text), split: false }
+/** Supervised while no agent is known, because the rail cannot show a mode then. */
+export function effectiveMode(wanted: PermissionMode, agent: ChatAgent | null): PermissionMode | null {
+  if (!agent) {
+    return 'supervised'
   }
-  if (event.type === 'plan') {
-    // A plan with steps is a progress update that comes again and again. Without steps, it is the answer itself.
-    return event.explanation && event.steps.length === 0
-      ? withItem(state, 'agent', event.explanation)
-      : { ...state, split: true }
+  if (agent.permissionModes.includes(wanted)) {
+    return wanted
   }
-  if (event.type === 'warning') {
-    return withItem(state, 'note', event.message)
-  }
-  if (event.type === 'permission' || event.type === 'question') {
-    return { ...state, asks: [...state.asks, event], split: true }
-  }
-  if (event.type === 'request.resolved') {
-    return { ...state, asks: state.asks.filter((ask) => ask.requestId !== event.requestId) }
-  }
-  if (event.type === 'tool') {
-    return { ...state, split: true }
-  }
-  if (event.type === 'context-usage') {
-    return { ...state, context: event }
-  }
-  if (event.type === 'session.started') {
-    // A new session starts with an empty window.
-    return state.context && state.context.sessionId !== event.sessionId ? { ...state, context: null } : state
-  }
-  if (event.type === 'session.ended') {
-    const ended: ChatState = { ...state, asks: [], status: 'idle', split: true }
-    if (event.reason === 'error') {
-      return withItem(ended, 'error', event.error ?? 'The agent stopped with an error.')
-    }
-    return event.reason === 'cancelled' ? withItem(ended, 'note', 'Stopped.') : ended
-  }
-  return state
+  return agent.permissionModes.includes('supervised') ? 'supervised' : null
+}
+
+/** Only the modes that the agent enforces. */
+export function permissionModeOptions(agent: ChatAgent): Array<{ value: PermissionMode; label: string }> {
+  return PERMISSION_MODES.filter((mode) => agent.permissionModes.includes(mode)).map((mode) => ({
+    value: mode,
+    label: PERMISSION_MODE_LABELS[mode]
+  }))
+}
+
+/** What the user must know before choosing a mode that the agent's own service can weaken. */
+export function modeCaution(agent: ChatAgent, mode: PermissionMode | null): string | null {
+  // The Cursor SDK does not report the team's setting, so the rail cannot know whether it applies.
+  return agent.provider === 'cursor' && mode === 'auto'
+    ? 'If your Cursor team turned Auto-review off, Auto can run everything without review or a prompt. Choose Supervised if you need to be asked.'
+    : null
+}
+
+/** A text after the passages that it is about. */
+export function quoted(citations: string[], text: string): string {
+  const quotes = citations.map((citation) =>
+    citation
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n')
+  )
+  return [...quotes, text].join('\n\n')
 }

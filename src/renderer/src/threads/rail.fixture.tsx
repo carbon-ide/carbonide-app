@@ -3,8 +3,8 @@ import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import type { AdapterEvent } from '../../../shared/adapters'
-import type { ChatApi, ChatEvent } from '../../../shared/chat'
-import type { CarbonideApi } from '../../../shared/ipc'
+import type { ChatAgent, ChatApi, ChatEvent } from '../../../shared/chat'
+import { DEFAULT_CHAT_VIEW, type CarbonideApi, type ChatViewPreferences } from '../../../shared/ipc'
 import {
   DEFAULT_CHAT_PREFERENCES,
   EMPTY_THREAD_STORE,
@@ -15,9 +15,9 @@ import {
 } from '../../../shared/threads'
 import { EffortKeyFields } from '../ModelPicker'
 import { ThreadRail } from './ThreadRail'
-import { useThreads } from './useThreads'
+import { useThreads, type ThreadsOptions } from './useThreads'
 
-type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
+export type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
 /** Saves like the main process does: as JSON, and only what it can read back. */
 export function memoryStore(saved: Record<string, ThreadStore> = {}) {
@@ -45,7 +45,7 @@ export function memoryStore(saved: Record<string, ThreadStore> = {}) {
   }
 }
 
-export function fakeChat(options: ChatApi['options'] = async () => []) {
+export function fakeChat(options: ChatApi['options'] = async () => [], agent?: ChatAgent) {
   const listeners = new Set<(event: ChatEvent) => void>()
   const publish = (event: ChatEvent): void => {
     for (const listener of [...listeners]) {
@@ -60,6 +60,10 @@ export function fakeChat(options: ChatApi['options'] = async () => []) {
       /** An empty list means that the vendors could not be asked, so a message names none. */
       options: vi.fn<ChatApi['options']>(options),
       limits: vi.fn<ChatApi['limits']>(async () => []),
+      agent: vi.fn<ChatApi['agent']>(async () =>
+        agent ? { ok: true, agent } : { ok: false, error: 'No agent is ready.' }
+      ),
+      pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
       onEvent: (listener: (event: ChatEvent) => void) => {
         listeners.add(listener)
         return () => listeners.delete(listener)
@@ -78,16 +82,21 @@ function Rail({
   root,
   notice,
   initial,
+  initialView,
+  options,
   onSave
 }: {
   api: RailApi
   root: string | null
   notice: (text: string) => void
   initial: ChatPreferences
+  initialView: ChatViewPreferences
+  options: ThreadsOptions
   onSave: (preferences: ChatPreferences) => void
 }) {
   const [preferences, setPreferences] = useState(initial)
-  const open = useThreads(api, root, preferences, notice)
+  const [view, setView] = useState(initialView)
+  const open = useThreads(api, root, preferences, notice, options)
   onSave(preferences)
   return (
     <>
@@ -97,6 +106,8 @@ function Rail({
         open={open}
         preferences={preferences}
         savePreferences={setPreferences}
+        view={view}
+        onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
         runs={[]}
         busyRunIds={[]}
         runError={null}
@@ -109,13 +120,22 @@ function Rail({
   )
 }
 
+export type RailOptions = ThreadsOptions & {
+  /** The vendors with their models. */
+  options?: ChatApi['options']
+  preferences?: Partial<ChatPreferences>
+  /** The agent that the host names. */
+  agent?: ChatAgent
+  view?: Partial<ChatViewPreferences>
+}
+
 export async function setupRail(
   root: string | null = '/tmp/one',
   store = memoryStore(),
-  { options, preferences }: { options?: ChatApi['options']; preferences?: Partial<ChatPreferences> } = {}
+  { options, preferences, agent, view: viewPreferences, ...threadsOptions }: RailOptions = {}
 ) {
   const user = userEvent.setup()
-  const chat = fakeChat(options)
+  const chat = fakeChat(options, agent)
   const notice = vi.fn()
   const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
   let saved = initial
@@ -130,6 +150,8 @@ export async function setupRail(
       root={shown}
       notice={notice}
       initial={initial}
+      initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
+      options={threadsOptions}
       onSave={(next) => {
         saved = next
       }}

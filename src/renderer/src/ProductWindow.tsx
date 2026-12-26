@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import type {
-  BriefSnapshot,
-  AgentRunSnapshot,
-  CarbonideSettings,
-  GraphFailedEvent,
-  GraphSnapshot,
-  HeartbeatPayload,
-  LayoutLoad,
-  LayoutPositions,
-  ProjectChangedEvent,
-  ThemeName
-} from '../../shared/ipc'
+import { PERMISSION_MODES } from '../../shared/adapters'
+import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
-  DEFAULT_CHAT_PREFERENCES,
-  ON_LIMIT,
-  type ChatPreferences,
-  type TitlePreferences
-} from '../../shared/threads'
+  DEFAULT_SETTINGS,
+  type AgentRunSnapshot,
+  type BriefSnapshot,
+  type CarbonideSettings,
+  type GraphFailedEvent,
+  type GraphSnapshot,
+  type HeartbeatPayload,
+  type LayoutLoad,
+  type LayoutPositions,
+  type ProjectChangedEvent,
+  type ProjectOpenResult,
+  type SettingsPatch,
+  type ThemeName
+} from '../../shared/ipc'
+import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import logoMark from './assets/logo-mark.svg'
+import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import { threadSections } from './threads/manager'
@@ -25,6 +26,7 @@ import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
 import { useThreads } from './threads/useThreads'
 import {
+  Checkbox,
   CommandPalette,
   Console,
   Dialog,
@@ -50,14 +52,6 @@ import {
   StopIcon
 } from './ui/icons/Icon'
 
-const EMPTY_SETTINGS: CarbonideSettings = {
-  theme: 'graphite',
-  lastProjectPath: null,
-  recentProjects: [],
-  windowBounds: null,
-  chat: DEFAULT_CHAT_PREFERENCES
-}
-
 const TITLE_FIELDS: Array<{ name: keyof TitlePreferences; label: string; placeholder: string }> = [
   { name: 'endpoint', label: 'Title endpoint', placeholder: 'http://localhost:11434/v1' },
   { name: 'model', label: 'Title model', placeholder: 'A small, cheap model' },
@@ -76,8 +70,9 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
 
 export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
-  const [settings, setSettings] = useState<CarbonideSettings>(EMPTY_SETTINGS)
+  const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
+  const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
@@ -114,8 +109,6 @@ export function ProductWindow(): ReactElement {
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
-
-  const threads = useThreads(api, projectRoot, settings.chat, pushLine)
 
   const saving = useRef(Promise.resolve())
   /** Shows the change at once. The saved copy does not come back into the state, because it can be older than a later change. */
@@ -262,6 +255,7 @@ export function ProductWindow(): ReactElement {
     const snapshot = await api.project.get()
     if (!snapshot.unknown) {
       setProjectRoot(snapshot.root)
+      setProjectFolder(snapshot.folder ?? null)
     }
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
@@ -384,47 +378,54 @@ export function ProductWindow(): ReactElement {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const openProject = useCallback(async () => {
-    if (!api) {
-      return
-    }
-    const result = await api.project.open()
-    if (!result.ok && 'canceled' in result && result.canceled) {
-      return
-    }
-    if (!result.ok) {
-      setError(result.error)
-      pushLine(result.error)
-      return
-    }
-    setError(null)
-    setProjectRoot(result.root)
-    pushLine(`Opened ${result.root}`)
-    setRecents(await api.project.recents())
-    await loadGraph()
-  }, [api, loadGraph, pushLine])
-
-  const openRecent = useCallback(
-    async (path: string) => {
-      if (!api) {
-        return
-      }
-      const result = await api.project.openPath(path)
+  /** Shows the project that was opened. Returns the reason when none was. */
+  const showOpened = useCallback(
+    async (result: ProjectOpenResult): Promise<string | null> => {
       if (!result.ok) {
-        if (!result.canceled) {
-          setError(result.error)
-          pushLine(result.error)
+        if (result.canceled) {
+          return null
         }
-        return
+        setError(result.error)
+        pushLine(result.error)
+        return result.error
       }
       setError(null)
       setProjectRoot(result.root)
+      setProjectFolder(result.folder ?? null)
       pushLine(`Opened ${result.root}`)
-      setRecents(await api.project.recents())
+      setRecents((await api?.project.recents()) ?? [])
       await loadGraph()
+      return null
     },
     [api, loadGraph, pushLine]
   )
+
+  const openProject = useCallback(async () => {
+    if (api) {
+      await showOpened(await api.project.open())
+    }
+  }, [api, showOpened])
+
+  const openRecent = useCallback(
+    async (path: string) => (api ? showOpened(await api.project.openPath(path)) : null),
+    [api, showOpened]
+  )
+
+  const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
+  // Another folder can be at the path that the mode was saved for.
+  const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
+  const threads = useThreads(api, projectRoot, settings.chat, pushLine, {
+    defaultMode,
+    folder: projectFolder,
+    reopen: openRecent
+  })
+  const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
+  const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
+
+  const saveSettings = (patch: SettingsPatch): void => {
+    // Changed chat preferences can still wait to be saved, so the answer may not have them yet.
+    void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat })))
+  }
 
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
@@ -483,7 +484,7 @@ export function ProductWindow(): ReactElement {
   // Built only for an open palette, because every part of a reply changes the threads.
   const threadCommands = useMemo<CommandItem[]>(
     () =>
-      !paletteOpen || !threads
+      !paletteOpen || !threads?.manager
         ? []
         : threadSections(threads.state).flatMap(({ section, threads: listed }) =>
             listed.map((thread) => ({
@@ -494,16 +495,16 @@ export function ProductWindow(): ReactElement {
               group: 'Threads'
             }))
           ),
-    [paletteOpen, threads?.state]
+    [paletteOpen, threads?.manager, threads?.state]
   )
 
   const onCommand = (id: string): void => {
     if (id.startsWith('thread:')) {
-      threads?.manager.open(id.slice('thread:'.length))
+      threads?.manager?.open(id.slice('thread:'.length))
       return
     }
     if (id === 'new-thread') {
-      threads?.manager.newThread()
+      threads?.manager?.newThread()
       return
     }
     if (id === 'open') {
@@ -617,6 +618,8 @@ export function ProductWindow(): ReactElement {
           open={threads}
           preferences={settings.chat}
           savePreferences={savePreferences}
+          view={settings.chatView}
+          onViewChange={(chatView) => saveSettings({ chatView })}
           runs={agentRuns.filter(
             (run) =>
               !projectRoot ||
@@ -652,7 +655,7 @@ export function ProductWindow(): ReactElement {
       <CommandPalette
         open={paletteOpen}
         items={
-          threads
+          threads?.manager
             ? [...commands, { id: 'new-thread', title: 'New thread', group: 'Threads' }, ...threadCommands]
             : commands
         }
@@ -663,58 +666,87 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Saved on this machine. Clear a shortcut with Backspace."
+        description="Settings are saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
         onOpenChange={setSettingsOpen}
         onConfirm={() => setSettingsOpen(false)}
       >
-        <Select
-          label="Theme"
-          value={settings.theme}
-          options={[
-            { value: 'graphite', label: 'Graphite' },
-            { value: 'docs', label: 'Docs' }
-          ]}
-          onValueChange={(value) => {
-            const theme = value === 'docs' ? 'docs' : 'graphite'
-            void api?.settings.set({ theme }).then((next) => {
-              setSettings((current) => ({ ...current, theme: next.theme }))
-              applyTheme(next.theme)
-            })
-          }}
-        />
-        <Select
-          label="When a usage limit stops a thread"
-          value={settings.chat.onLimit}
-          options={[
-            { value: 'ask', label: 'Ask me' },
-            { value: 'resume', label: 'Resume at reset' },
-            { value: 'snooze', label: 'Snooze until reset' }
-          ]}
-          onValueChange={(value) =>
-            savePreferences((saved) => ({ ...saved, onLimit: ON_LIMIT.find((entry) => entry === value) ?? 'ask' }))
-          }
-        />
-        <p className="ui-dialog__description">
-          Thread titles come from the first prompt. To have a model write them, enter a local endpoint, or an https
-          endpoint with the environment variable that holds your own key.
-        </p>
-        {TITLE_FIELDS.map(({ name, label, placeholder }) => (
-          <Field
-            key={name}
-            label={label}
-            placeholder={placeholder}
-            autoComplete="off"
-            value={settings.chat.titles[name]}
-            onChange={(event) => {
-              const { value } = event.target
-              savePreferences((saved) => ({ ...saved, titles: { ...saved.titles, [name]: value } }))
-            }}
+        <div className="product-shell__preferences">
+          <Select
+            label="Theme"
+            value={settings.theme}
+            options={[
+              { value: 'graphite', label: 'Graphite' },
+              { value: 'docs', label: 'Docs' }
+            ]}
+            onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
           />
-        ))}
-        <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
+          {projectRoot && projectFolder && agent ? (
+            <Select
+              label="Permissions for new chats in this project"
+              value={effectiveMode(defaultMode, agent) ?? ''}
+              placeholder="Choose a permission mode"
+              options={permissionModeOptions(agent)}
+              onValueChange={(value) => {
+                const mode = PERMISSION_MODES.find((entry) => entry === value)
+                if (mode) {
+                  saveSettings({ permissionMode: { root: projectRoot, mode, folder: projectFolder } })
+                }
+              }}
+            />
+          ) : null}
+          {defaultCaution ? <p className="chat-rail__weak">{defaultCaution}</p> : null}
+          <Checkbox
+            checked={settings.chatView.announceMessages}
+            onChange={(event) => saveSettings({ chatView: { announceMessages: event.target.checked } })}
+          >
+            Read agent messages to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chatView.announceSteps}
+            onChange={(event) => saveSettings({ chatView: { announceSteps: event.target.checked } })}
+          >
+            Read the current step to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chatView.titleStatus}
+            onChange={(event) => saveSettings({ chatView: { titleStatus: event.target.checked } })}
+          >
+            Show the chat status in the window title
+          </Checkbox>
+          <Select
+            label="When a usage limit stops a thread"
+            value={settings.chat.onLimit}
+            options={[
+              { value: 'ask', label: 'Ask me' },
+              { value: 'resume', label: 'Resume at reset' },
+              { value: 'snooze', label: 'Snooze until reset' }
+            ]}
+            onValueChange={(value) =>
+              savePreferences((saved) => ({ ...saved, onLimit: ON_LIMIT.find((entry) => entry === value) ?? 'ask' }))
+            }
+          />
+          <p className="ui-dialog__description">
+            Thread titles come from the first prompt. To have a model write them, enter a local endpoint, or an https
+            endpoint with the environment variable that holds your own key.
+          </p>
+          {TITLE_FIELDS.map(({ name, label, placeholder }) => (
+            <Field
+              key={name}
+              label={label}
+              placeholder={placeholder}
+              autoComplete="off"
+              value={settings.chat.titles[name]}
+              onChange={(event) => {
+                const { value } = event.target
+                savePreferences((saved) => ({ ...saved, titles: { ...saved.titles, [name]: value } }))
+              }}
+            />
+          ))}
+          <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
+        </div>
       </Dialog>
     </div>
   )

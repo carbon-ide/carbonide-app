@@ -76,6 +76,9 @@ const listed = (section: string) =>
     .getAllByRole('button', { name: /^Compare/ })
     .map((row) => row.textContent)
 
+/** What every message has while no folder is known and no other mode is chosen. */
+const COMMON = { root: ROOT, folder: null, permissionMode: 'supervised' }
+
 const value = async (label: string) => (await screen.findByRole('combobox', { name: label })).textContent
 
 describe('the model picker', () => {
@@ -92,7 +95,7 @@ describe('the model picker', () => {
     expect(await value('Model')).toBe('Set in Codex')
     expect(screen.queryByRole('combobox', { name: 'Effort' })).not.toBeInTheDocument()
     const { chatId = '' } = (await send('First')) ?? {}
-    expect(api.send).toHaveBeenLastCalledWith({ chatId, root: ROOT, prompt: 'First', provider: 'codex' })
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'First', provider: 'codex' })
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
 
     await pick('Model', 'GPT')
@@ -102,7 +105,7 @@ describe('the model picker', () => {
     await pick('Model', 'Set in Codex')
     await send('Third')
     const history = ['First', 'Second'].map((text) => ({ from: 'user', text }))
-    expect(api.send).toHaveBeenLastCalledWith({ chatId, root: ROOT, prompt: 'Third', provider: 'codex', history })
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Third', provider: 'codex', history })
   })
 
   it('goes back to the model that the thread last used when the provider is changed back', async () => {
@@ -130,8 +133,8 @@ describe('the model picker', () => {
     await send('Second')
     const history = [{ from: 'user', text: 'First' }]
     expect(api.send).toHaveBeenLastCalledWith({
+      ...COMMON,
       chatId,
-      root: ROOT,
       prompt: 'Second',
       provider: 'claude',
       runId: 'run',
@@ -185,7 +188,7 @@ describe('the model picker', () => {
     await pick('Speed', 'Fast')
     const first = await send('Build it')
     const chatId = first?.chatId ?? ''
-    expect(first).toEqual({ chatId, root: ROOT, prompt: 'Build it', provider: 'claude', model: 'opus', effort: 'high', serviceTier: 'fast' })
+    expect(first).toEqual({ ...COMMON, chatId, prompt: 'Build it', provider: 'claude', model: 'opus', effort: 'high', serviceTier: 'fast' })
     emit(chatId, { type: 'session.started', sessionId: 'a', provider: 'claude', cwd: '/tmp' })
     emit(chatId, { type: 'text', sessionId: 'a', text: 'Built.' })
     emit(chatId, { type: 'context-usage', sessionId: 'a', usedTokens: 50_000, maxTokens: 200_000 })
@@ -198,7 +201,7 @@ describe('the model picker', () => {
       { from: 'user', text: 'Build it' },
       { from: 'agent', text: 'Built.' }
     ]
-    const second = { chatId, root: ROOT, prompt: 'Test it', provider: 'codex', model: 'gpt', effort: 'medium', history }
+    const second = { ...COMMON, chatId, prompt: 'Test it', provider: 'codex', model: 'gpt', effort: 'medium', history }
     expect(await send('Test it')).toEqual(second)
     expect(api.send).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('log')).toHaveTextContent(/Build it.*Built\..*Test it/)
@@ -296,6 +299,119 @@ describe('the model picker', () => {
     expect(third).toMatchObject({ prompt: 'Add tests', provider: 'codex' })
     expect(third?.chatId).not.toBe(chatId)
     expect(screen.getByRole('log')).toHaveTextContent('Build itAdd tests')
+  })
+
+  it('offers the permission modes of the picked provider, and falls back when it lacks the chosen one', async () => {
+    const listed = vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => {
+      const other = adapter.provider === 'claude' ? ('full-access' as const) : ('auto' as const)
+      return { ...adapter, capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, other] } }
+    })
+    const { user, pick, send, emit } = await setup({}, {}, async () => listed)
+    await pick('Permissions for Claude', 'Full access')
+    const first = await send('First')
+    expect(first).toMatchObject({ provider: 'claude', permissionMode: 'full-access' })
+    emit(first?.chatId ?? '', { type: 'session.ended', sessionId: 'a', reason: 'completed' })
+
+    await pick('Provider', 'Codex')
+    expect(screen.queryByRole('combobox', { name: 'Permissions for Claude' })).not.toBeInTheDocument()
+    expect(await value('Permissions for Codex')).toBe('Supervised')
+    await user.click(screen.getByRole('combobox', { name: 'Permissions for Codex' }))
+    expect(screen.getByRole('option', { name: 'Auto' })).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: 'Supervised' }))
+    expect(await send('Second')).toMatchObject({ provider: 'codex', permissionMode: 'supervised' })
+  })
+
+  it('keeps the mode, requests and citations of each thread apart, and announces the others', async () => {
+    const listed = vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, 'full-access' as const] }
+    }))
+    const { api, user, pick, send, emit } = await setup({}, {}, async () => listed)
+    await pick('Permissions for Claude', 'Full access')
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
+    await send('Plan it', 'Send to 2 threads')
+    const [first, second] = api.send.mock.calls.map(([request]) => request)
+    expect(first).toMatchObject({ provider: 'claude', permissionMode: 'full-access' })
+    // Full access was chosen for Claude only.
+    expect(second).toMatchObject({ provider: 'codex', permissionMode: 'supervised' })
+
+    emit(first?.chatId ?? '', { type: 'plan', sessionId: 'a', explanation: 'The plan', steps: [] })
+    await user.click(screen.getByRole('button', { name: 'Cite' }))
+    emit(second?.chatId ?? '', { type: 'permission', sessionId: 'b', requestId: 'p1', tool: 'Run', detail: 'ls' })
+    expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Chat status' })).toHaveTextContent('Plan it: Approval needed.')
+
+    await user.click(screen.getByRole('button', { name: /^Plan it.*Codex · gpt/ }))
+    expect(screen.queryByRole('list', { name: 'Cited in your message' })).not.toBeInTheDocument()
+    expect(await value('Permissions for Codex')).toBe('Supervised')
+    await user.type(screen.getByLabelText('Message'), 'Not this{Enter}')
+    expect(api.answer).toHaveBeenLastCalledWith({
+      chatId: second?.chatId,
+      requestId: 'p1',
+      decision: 'deny',
+      feedback: 'Not this'
+    })
+  })
+
+  it('goes on with the picked provider after a usage limit', async () => {
+    const listed = vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, resume: true }
+    }))
+    const { api, user, pick, send, emit } = await setup({}, {}, async () => listed)
+    await screen.findByRole('combobox', { name: 'Provider' })
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, { type: 'text', sessionId: 'a', text: 'Half' })
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+    await pick('Provider', 'Codex')
+    await pick('Model', 'GPT')
+    await user.click(screen.getByRole('button', { name: 'Resume' }))
+    expect(api.send).toHaveBeenLastCalledWith({
+      ...COMMON,
+      chatId,
+      prompt: 'Continue where you stopped.',
+      original: 'Work',
+      provider: 'codex',
+      model: 'gpt',
+      effort: 'medium',
+      history: [
+        { from: 'user', text: 'Work' },
+        { from: 'agent', text: 'Half' }
+      ]
+    })
+  })
+
+  it('retries with the choice that the picker shows after the failed model was removed', async () => {
+    const custom = { provider: 'claude' as const, id: 'claude-wrong', label: 'Wrong' }
+    const { api, user, pick, send, emit } = await setup({ claude: 'ready' }, { customModels: [custom] })
+    await pick('Model', 'Wrong')
+    const { chatId = '', model } = (await send('Work')) ?? {}
+    expect(model).toBe('claude-wrong')
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'No such model' })
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('button', { name: 'Remove this model' }))
+    expect(await value('Model')).toBe('Set in Claude')
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Work', provider: 'claude' })
+  })
+
+  it('retries without a model that the vendor no longer lists', async () => {
+    let listed = vendors({ claude: 'ready' })
+    const { api, user, pick, send, emit } = await setup({}, {}, async () => listed)
+    await pick('Model', 'Haiku')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'No such model' })
+    listed = listed.map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, models: adapter.capabilities.models.filter(({ id }) => id !== 'haiku') }
+    }))
+    fireEvent.click(screen.getByText('More model options'))
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(async () => expect(await value('Model')).toBe('Set in Claude'))
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Work', provider: 'claude' })
   })
 
   it('shows the usage limits of the model, and asks again after a turn', async () => {

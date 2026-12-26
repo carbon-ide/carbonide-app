@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { OnLimit, Thread } from '../../../shared/threads'
+import type { FolderIdentity } from '../../../shared/folder'
+import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
 import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
 import { fakeChat, memoryStore } from './rail.fixture'
 
@@ -7,11 +8,17 @@ const HOUR = 3_600_000
 
 let made: ThreadManager[] = []
 
-async function setup({ store = memoryStore(), onLimit = 'ask' as OnLimit, titleModel = false } = {}) {
+const FOLDER: FolderIdentity = { ino: '1', birthtime: '1' }
+
+const texts = (items: ThreadItem[]) => items.map((item) => (item.kind === 'tool' ? item.name : item.text))
+
+async function setup({ store = memoryStore(), onLimit = 'ask' as OnLimit, titleModel = false, folder = FOLDER } = {}) {
   const chat = fakeChat()
   const notice = vi.fn()
   const manager = createThreadManager({
     root: '/project',
+    folder: () => folder,
+    defaultMode: () => 'supervised',
     chat: chat.api,
     store,
     onLimit: () => onLimit,
@@ -201,11 +208,62 @@ describe('a restart', () => {
     expect(after.api.send).toHaveBeenCalledWith({
       chatId: open,
       root: '/project',
+      folder: FOLDER,
       prompt: 'Go on',
+      permissionMode: 'supervised',
       provider: 'codex',
       runId: 'run-1',
       history: [{ from: 'user', text: 'Open one' }]
     })
+  })
+
+  it('ends the calls of a turn that was cut off, and saves only a part of a long output', async () => {
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    before.emit(id, { type: 'tool', callId: 'a', name: 'Bash', target: 'npm test' })
+    before.emit(id, { type: 'tool.ended', callId: 'a', status: 'completed', output: `${'x'.repeat(50_000)}end`, exitCode: 0 })
+    before.emit(id, { type: 'tool', callId: 'b', name: 'Bash', target: 'npm run build' })
+    before.manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    const [, done, cut] = after.get(id).items
+    expect(done).toMatchObject({ kind: 'tool', status: 'completed', output: expect.stringMatching(/^…x{9997}end$/) })
+    expect(cut).toMatchObject({ kind: 'tool', status: 'stopped' })
+  })
+
+  it('goes on with the request of a thread that a limit stopped before the restart', async () => {
+    const before = await setup()
+    const [began, never] = [await before.talk('Work', null), await before.talk('Look', null)]
+    before.emit(began, { type: 'text', text: 'Half' })
+    for (const id of [began, never]) {
+      before.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+    }
+    before.manager.flush()
+
+    const { manager, api } = await setup({ store: memoryStore(before.store.saved) })
+    manager.resume(began)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Continue where you stopped.', original: 'Work' })
+    manager.resume(never)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: never, prompt: 'Look' })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('original')
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('history')
+  })
+
+  it('keeps the permission mode of a thread, but not when another folder is at the path', async () => {
+    const before = await setup()
+    const id = await before.talk('Work')
+    before.manager.setMode(id, 'full-access')
+    before.manager.flush()
+    const agent = { provider: 'claude' as const, label: 'Claude', permissionModes: ['supervised' as const, 'full-access' as const], resume: true }
+    for (const [folder, mode] of [[FOLDER, 'full-access'], [{ ino: '2', birthtime: '2' }, 'supervised']] as const) {
+      const after = await setup({ store: memoryStore({ ...before.store.saved }), folder })
+      after.manager.follow({ provider: 'claude', agents: [agent] })
+      after.manager.open(id)
+      expect(after.manager.modeOf(id)).toBe(mode)
+      after.manager.setDraft(id, { text: 'More' })
+      after.manager.send(id, 'stay', [{ provider: 'claude' }])
+      expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ folder, permissionMode: mode })
+    }
   })
 
   it('tries a failed save again by itself, and says once that it failed', async () => {
@@ -395,7 +453,7 @@ describe('sending', () => {
     expect(manager.getState().live[id]?.stopping).toBe(true)
     expect(get(id).items.some((item) => item.kind === 'error')).toBe(false)
     emit(id, { type: 'text', text: 'Still here.' })
-    expect(get(id).items.at(-1)?.text).toBe('Still here.')
+    expect(texts(get(id).items).at(-1)).toBe('Still here.')
   })
 
   it('shows the note of a restarted host in a thread whose turn is over', async () => {
@@ -404,6 +462,20 @@ describe('sending', () => {
     emit(id, { type: 'warning', message: 'The host restarted.' })
     expect(get(id).items.at(-1)).toEqual({ kind: 'note', text: 'The host restarted.' })
     expect(get(id).running).toBe(false)
+  })
+
+  it('sends the files and thread references again when it retries a message that the agent did not get', async () => {
+    const { manager, api, talk, openId } = await setup()
+    const other = await talk('Pick a color', 'Blue.')
+    manager.newThread()
+    const id = openId()
+    api.send.mockResolvedValueOnce({ ok: false, error: 'No agent is ready.' })
+    manager.setDraft(id, { text: 'Use it', files: ['/a.png'], threads: [{ id: other, title: 'Pick a color' }] })
+    manager.send(id)
+    await vi.advanceTimersByTimeAsync(0)
+    manager.resume(id)
+    const [first, second] = api.send.mock.calls.slice(-2).map(([request]) => request)
+    expect(second).toEqual(first)
   })
 
   it('sends the messages of a thread that the user refers to', async () => {
@@ -465,7 +537,7 @@ describe('sending', () => {
     api.answer.mockResolvedValueOnce({ ok: false, error: 'Still starting.' })
     manager.answer(id, style, { answer: 'Tailwind' })
     await vi.advanceTimersByTimeAsync(0)
-    expect(get(id).items.map((item) => item.text)).toEqual(['Style the card', 'Looking.', 'Still starting.'])
+    expect(texts(get(id).items)).toEqual(['Style the card', 'Looking.', 'Still starting.'])
 
     // The agent reacts before the host confirms the answer.
     api.answer.mockImplementationOnce(async () => {
@@ -523,7 +595,7 @@ describe('answers that wait for the host at the same time', () => {
       settle[index]?.()
       await vi.advanceTimersByTimeAsync(0)
     }
-    expect(get(id).items.map((item) => item.text)).toEqual([
+    expect(texts(get(id).items)).toEqual([
       'Style the card',
       'a?',
       'a!',
@@ -639,7 +711,7 @@ describe('side chats and forks', () => {
     const fork = openId()
     expect(fork).not.toBe(id)
     expect(get(fork)).toMatchObject({ title: 'One (fork)', runId: null })
-    expect(get(fork).items.map((item) => item.text)).toEqual(['One', 'First reply'])
+    expect(texts(get(fork).items)).toEqual(['One', 'First reply'])
     expect(get(id).items).toHaveLength(4)
     manager.setDraft(fork, { text: 'Another way' })
     manager.send(fork)
@@ -655,7 +727,7 @@ describe('side chats and forks', () => {
 
 describe('usage limits', () => {
   const limitAt = (time: number) =>
-    ({ type: 'session.ended', reason: 'error', error: 'Limit reached', usageLimit: { resetsAt: time / 1000 } }) as const
+    ({ type: 'session.ended', reason: 'error', error: 'Limit reached', usagePause: { resetsAt: time / 1000 } }) as const
 
   it('waits for the user, or resumes at the reset', async () => {
     const { manager, api, emit, status, talk } = await setup()

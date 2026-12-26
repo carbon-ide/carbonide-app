@@ -7,15 +7,19 @@ import {
   isChatSendRequest,
   isLayoutPositions,
   isModelChoice,
+  isSavedPermissionMode,
   isThemeName,
   parseChatPreferences,
+  readChatView,
   type CarbonideSettings,
+  type ChatAgentResult,
   type ChatResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type ProjectSnapshot,
   type SettingsPatch
 } from '../shared/ipc'
+import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { APP_NAME } from '../shared/shell'
 import { isThreadStore, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import type { HostRuntime } from './host'
@@ -32,7 +36,7 @@ export type IpcContext = {
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
   try {
-    if ((await context.host.getProject()) === root) {
+    if ((await context.host.getProject()).root === root) {
       return true
     }
   } catch {
@@ -67,7 +71,7 @@ export async function openProjectPath(
       return fail(result.error)
     }
     rememberProject(context, result.root)
-    return { ok: true, root: result.root }
+    return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
   }
@@ -102,11 +106,11 @@ export function registerIpc(context: IpcContext): void {
     return openProjectPath(context, path)
   })
 
-  ipcMain.handle(IPC_CHANNELS.projectGet, async () => {
+  ipcMain.handle(IPC_CHANNELS.projectGet, async (): Promise<ProjectSnapshot> => {
     try {
-      return { root: await context.host.getProject() } satisfies ProjectSnapshot
+      return await context.host.getProject()
     } catch {
-      return { root: null, unknown: true } satisfies ProjectSnapshot
+      return { root: null, unknown: true }
     }
   })
 
@@ -162,13 +166,20 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
-    if (patch && typeof patch === 'object' && isThemeName((patch as SettingsPatch).theme)) {
-      nextPatch.theme = (patch as SettingsPatch).theme
+    const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
+    const { theme, chat, chatView, permissionMode } = raw
+    if (isThemeName(theme)) {
+      nextPatch.theme = theme
     }
-    const chat = (patch as SettingsPatch | null)?.chat
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
       nextPatch.chat = parseChatPreferences(chat)
+    }
+    if (chatView) {
+      nextPatch.chatView = readChatView(chatView)
+    }
+    if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
+      nextPatch.permissionMode = permissionMode
     }
     return updateSettings(context.userDataDir, nextPatch)
   })
@@ -330,6 +341,24 @@ export function registerIpc(context: IpcContext): void {
     return requestThreadTitle(readSettings(context.userDataDir).chat.titles, prompt)
   })
 
+  ipcMain.handle(IPC_CHANNELS.chatAgent, async (_event, chatId: unknown): Promise<ChatAgentResult> => {
+    if (!isChatId(chatId)) {
+      return { ok: false, error: 'Open a project first.' }
+    }
+    try {
+      return await context.host.chatAgent(chatId)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not check the agents.' }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.chatPickFiles, async (): Promise<string[]> => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions = { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? [] : result.filePaths
+  })
+
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()
     const options = {
@@ -366,7 +395,7 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
           opened.code === 'not-next'
         ) {
           const live = await context.host.getProject().catch(() => undefined)
-          if (live !== settings.lastProjectPath) {
+          if (live?.root !== settings.lastProjectPath) {
             // Another project can be saved while the host answers.
             forgetLastProject(context.userDataDir, settings.lastProjectPath)
           }

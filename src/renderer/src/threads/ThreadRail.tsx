@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
-import type { AgentRunSnapshot, CarbonideApi } from '../../../shared/ipc'
+import type { AgentRunSnapshot, CarbonideApi, ChatViewPreferences } from '../../../shared/ipc'
 import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences } from '../../../shared/threads'
-import { EMPTY_CHAT, type Chat } from '../chat'
-import { ThreadPane } from '../ChatRail'
+import type { Chat } from '../chat'
+import { ChatAnnouncer, ThreadPane, useEscapeToStop } from '../ChatRail'
+import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
 import { RunReview } from '../RunReview'
@@ -62,6 +63,8 @@ export function ThreadRail({
   open,
   preferences,
   savePreferences,
+  view,
+  onViewChange,
   runs,
   busyRunIds,
   runError,
@@ -74,6 +77,9 @@ export function ThreadRail({
   open: OpenThreads | null
   preferences: ChatPreferences
   savePreferences: ModelChoices['savePreferences']
+  /** How the transcript is shown and announced. */
+  view: ChatViewPreferences
+  onViewChange: (change: Partial<ChatViewPreferences>) => void
   runs: AgentRunSnapshot[]
   busyRunIds: string[]
   runError: string | null
@@ -97,12 +103,17 @@ export function ThreadRail({
     },
     [manager, threadId]
   )
+  const follow = useCallback<Chat['follow']>((target) => manager?.follow(target), [manager])
+  // Escape stops one turn at a time. The side chat was opened last, so it goes first.
+  const running = [side, thread].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
+  useEscapeToStop(manager && running ? () => manager.stop(running.id) : null)
   const chat: Chat = {
     activeId: threadId,
     state: thread && state ? chatState(state, thread) : EMPTY_CHAT,
     choice: thread && choiceOf(thread),
     sent: thread?.sent ?? NOTHING_SENT,
-    choose
+    choose,
+    follow
   }
   const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
   const pathOf = useCallback((file: File) => api?.files.pathOf(file) ?? null, [api])
@@ -120,7 +131,14 @@ export function ThreadRail({
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
   const elsewhere = new Set(state?.threads.flatMap((entry) => (entry !== thread && entry.runId ? [entry.runId] : [])))
-  const pane = { manager, state, pathOf, onCopy }
+  const pane = {
+    manager,
+    state,
+    display: view.toolDisplay,
+    onDisplayChange: (toolDisplay: ChatViewPreferences['toolDisplay']) => onViewChange({ toolDisplay }),
+    pathOf,
+    onCopy
+  }
 
   return (
     <aside className="product-shell__chat" aria-label="Chat">
@@ -141,6 +159,7 @@ export function ThreadRail({
       <ThreadPane
         {...pane}
         thread={thread}
+        lost={open?.lost}
         models={models}
         picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
         lead={
@@ -162,6 +181,7 @@ export function ThreadRail({
           {runs.filter((run) => run.id === side.runId).map(review)}
         </ThreadPane>
       ) : null}
+      <ChatAnnouncer state={state} preferences={view} />
       {/* Always there, so a screen reader announces the text when it appears. */}
       <div className="thread-undo" aria-live="polite">
         {state?.undo ? (

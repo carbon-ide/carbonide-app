@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   isVendorProvider,
   type AdapterDescriptor,
@@ -8,7 +8,7 @@ import {
 } from '../../shared/adapters'
 import {
   PROVIDER_LABELS,
-  chatPermissionMode,
+  allowsChat,
   type ChatApi,
   type CustomModel,
   type ModelChoice
@@ -20,11 +20,11 @@ export function providerLabel(provider: AdapterProvider): string {
   return PROVIDER_LABELS[provider]
 }
 
-/** The vendors that can take a message. The host refuses one without a permission mode that chat may use. */
+/** The vendors that can take a message. One that allows only Auto or Full access is left out. */
 export function readyVendors(adapters: AdapterDescriptor[]): AdapterDescriptor[] {
   return adapters.filter(
     ({ provider, available, login, capabilities }) =>
-      isVendorProvider(provider) && available && login?.state === 'ready' && chatPermissionMode(capabilities)
+      isVendorProvider(provider) && available && login?.state === 'ready' && allowsChat(capabilities)
   )
 }
 
@@ -209,7 +209,18 @@ export function useModelChoices({
     }
   }, [api, root, provider, model, key, reportsLimits, idle])
 
-  const { choose: chooseForThread } = chat
+  const { choose: chooseForThread, follow } = chat
+  // Before the paint, so the rail never shows the permission modes of another agent than the picked one.
+  useLayoutEffect(() => {
+    const agents = readyVendors(adapters ?? []).map(({ provider, capabilities }) => ({
+      provider,
+      label: providerLabel(provider),
+      permissionModes: capabilities.permissionModes,
+      resume: capabilities.resume
+    }))
+    follow({ provider: provider ?? null, agents })
+  }, [adapters, follow, provider])
+
   const choose = useCallback(
     (next: ModelChoice) => {
       chooseForThread(next)

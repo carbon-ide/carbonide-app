@@ -1,6 +1,7 @@
-import type { AdapterEvent, AdapterProvider } from '../../../shared/adapters'
+import type { AdapterEvent, AdapterProvider, PermissionMode } from '../../../shared/adapters'
 import {
   answerText,
+  type ChatAgent,
   type ChatApi,
   type ChatEvent,
   type ChatMessage,
@@ -8,6 +9,7 @@ import {
   type ChatStartedEvent,
   type ModelChoice
 } from '../../../shared/chat'
+import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
 import {
   EMPTY_DRAFT,
   EMPTY_THREAD_STORE,
@@ -20,7 +22,22 @@ import {
   type ThreadStore,
   type ThreadsApi
 } from '../../../shared/threads'
-import { applyChatEvent, withItem, type ChatAnswer, type ChatAsk, type ChatState } from '../chat'
+import { NO_TARGET, agentFor, effectiveMode, quoted, type ChatReply, type ChatTarget } from '../chat'
+import {
+  CONTINUE_PROMPT,
+  EMPTY_CHAT,
+  addFiles,
+  applyChatEvent,
+  endTurn,
+  finishAsk,
+  refuseTurn,
+  removeFile,
+  startTurn,
+  stopCalls,
+  withItem,
+  type ChatAsk,
+  type ChatState
+} from '../chatState'
 import {
   SECTIONS,
   attachmentOf,
@@ -28,11 +45,15 @@ import {
   choiceOf,
   compareThreads,
   draftPrompt,
+  hasWork,
   historyOf,
   isDraft,
   isEmptyDraft,
+  isPrompt,
+  isReply,
   linkedThread,
   newThread,
+  renewDraft,
   sideCommand,
   sideResult,
   sweepThread,
@@ -42,6 +63,7 @@ import {
   threadTitle,
   titleFrom,
   withChoice,
+  withoutAttempts,
   type ThreadSection,
   type ThreadStatus
 } from './model'
@@ -54,14 +76,24 @@ const SWEEP_MS = 15_000
 const LIMIT_RETRY_MS = 5 * 60_000
 const LIMIT_GIVE_UP_MS = 30 * 60_000
 
-const RESUME_PROMPT = 'Continue from where you stopped.'
+/** The outputs and diffs of all threads are saved together again and again, so a long one is cut in the saved copy. */
+const MAX_SAVED_DETAIL = 10_000
+
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
 const LEFT_PROJECT = 'Stopped, because the project was closed.'
 
 /** What only matters while the app runs. */
-type Live = Pick<ChatState, 'asks' | 'answering' | 'split' | 'context'> & { stopping: boolean }
+type Live = Omit<ChatState, 'items' | 'status'> & {
+  stopping: boolean
+  /** The agent that the host named for this thread. Null until then, and while no agent is ready. */
+  hostAgent: ChatAgent | null
+}
 
-const NOT_LIVE: Live = { asks: [], answering: [], split: true, context: null, stopping: false }
+function liveOf({ items: _items, status, ...rest }: ChatState, hostAgent: ChatAgent | null): Live {
+  return { ...rest, stopping: status === 'stopping', hostAgent }
+}
+
+const NOT_LIVE: Live = liveOf({ ...EMPTY_CHAT, split: true }, null)
 
 export type ThreadsState = {
   /** False until the saved threads are read. */
@@ -73,6 +105,8 @@ export type ThreadsState = {
   sideId: string | null
   /** The last action that can still be undone. */
   undo: string | null
+  /** What the model picker shows for the open thread. */
+  target: ChatTarget
 }
 
 /** Where the user goes after a send: nowhere, to a fresh draft, or to the next thread in the list. */
@@ -80,6 +114,10 @@ export type SendMode = 'stay' | 'background' | 'next'
 
 export type ThreadManagerOptions = {
   root: string
+  /** The folder that is open at `root`. Null while it is not known. */
+  folder: () => FolderIdentity | null
+  /** The permission mode that a new thread of the project starts in. */
+  defaultMode: () => PermissionMode
   chat: ChatApi
   store: ThreadsApi
   onLimit: () => OnLimit
@@ -92,17 +130,48 @@ export type ThreadManagerOptions = {
 
 export type ThreadManager = ReturnType<typeof createThreadManager>
 
-const EMPTY_STATE: ThreadsState = { ready: false, threads: [], live: {}, openId: null, sideId: null, undo: null }
+const EMPTY_STATE: ThreadsState = {
+  ready: false,
+  threads: [],
+  live: {},
+  openId: null,
+  sideId: null,
+  undo: null,
+  target: NO_TARGET
+}
 
 export function chatState(state: ThreadsState, thread: Thread): ChatState {
-  const { asks, answering, split, context, stopping } = state.live[thread.id] ?? NOT_LIVE
+  const { stopping, hostAgent: _hostAgent, ...rest } = state.live[thread.id] ?? NOT_LIVE
+  return { ...rest, items: thread.items, status: thread.running ? (stopping ? 'stopping' : 'running') : 'idle' }
+}
+
+/** What to send to go on with a thread whose last turn ended early. */
+type Recovery = { prompt: string; original: string | null }
+
+/** Reads it from the transcript, for a thread from an earlier launch. */
+function savedRecovery({ items }: Thread): Recovery | null {
+  const at = items.findLastIndex(isPrompt)
+  const last = items[at]
+  if (!last || !isPrompt(last)) {
+    return null
+  }
+  const request = items.filter(isPrompt).findLast(({ text }) => text !== CONTINUE_PROMPT)?.text ?? null
+  const began = hasWork(items.slice(at))
   return {
-    items: thread.items,
-    asks,
-    answering,
-    split,
-    context,
-    status: thread.running ? (stopping ? 'stopping' : 'running') : 'idle'
+    prompt: began ? CONTINUE_PROMPT : last.text,
+    original: began || last.text === CONTINUE_PROMPT ? request : null
+  }
+}
+
+function savedItem(item: ThreadItem): ThreadItem {
+  if (item.kind !== 'tool' || Math.max(item.output.length, item.diff?.length ?? 0) <= MAX_SAVED_DETAIL) {
+    return item
+  }
+  const { output, diff } = item
+  return {
+    ...item,
+    output: output.length > MAX_SAVED_DETAIL ? `…${output.slice(-MAX_SAVED_DETAIL)}` : output,
+    diff: diff && diff.length > MAX_SAVED_DETAIL ? `${diff.slice(0, MAX_SAVED_DETAIL)}…` : diff
   }
 }
 
@@ -187,7 +256,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function snapshot(): ThreadStore {
-    return { version: THREADS_VERSION, openThreadId: state.openId, threads: state.threads }
+    return {
+      version: THREADS_VERSION,
+      openThreadId: state.openId,
+      threads: state.threads.map((thread) => ({ ...thread, items: thread.items.map(savedItem) }))
+    }
   }
 
   function clearSaveTimers(): void {
@@ -268,13 +341,40 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!thread) {
       return
     }
-    const { items, status, asks, answering, split, context } = change(chatState(state, thread))
+    const next = change(chatState(state, thread))
     set({
       threads: state.threads.map((entry) =>
-        entry.id === id ? { ...entry, items, running: status !== 'idle', ...fields } : entry
+        entry.id === id ? { ...entry, items: next.items, running: next.status !== 'idle', ...fields } : entry
       ),
-      live: { ...state.live, [id]: { asks, answering, split, context, stopping: status === 'stopping' } }
+      live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
     })
+  }
+
+  /** Asks the host which agent the thread has, or which one its first turn would use. */
+  function findAgent(id: string): void {
+    const found = (hostAgent: ChatAgent | null): void => {
+      if (find(id) && (hostAgent !== null || state.live[id]?.hostAgent)) {
+        setLive(id, { hostAgent })
+      }
+    }
+    chat.agent(id).then(
+      (result) => found(result.ok ? result.agent : null),
+      () => found(null)
+    )
+  }
+
+  /** The agent of the next message. Null until it is known, and while none is ready. */
+  function agentOf(id: string | null): ChatAgent | null {
+    const picked = id === state.openId ? state.target.provider : null
+    const provider = picked ?? find(id)?.provider ?? null
+    return agentFor((id !== null && state.live[id]?.hostAgent) || null, state.target.agents, provider)
+  }
+
+  /** The mode that the user wants. One that was chosen for another folder at the same path does not count. */
+  function wantedMode({ mode }: Thread): PermissionMode {
+    const folder = options.folder()
+    const holds = mode && (matchesFolder(folder, mode.folder) || (folder === null && mode.folder === null))
+    return holds ? mode.value : options.defaultMode()
   }
 
   /** Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. */
@@ -285,7 +385,23 @@ export function createThreadManager(options: ThreadManagerOptions) {
     )
   }
 
-  function post(id: string, prompt: string, files: string[] = [], links: ThreadLink[] = []): boolean {
+  function post(
+    id: string,
+    prompt: string,
+    {
+      files = [],
+      links = [],
+      original = null,
+      again = false
+    }: {
+      files?: string[]
+      links?: ThreadLink[]
+      /** The request that the prompt goes on with. */
+      original?: string | null
+      /** The agent did not get the last message, and this is the same one. */
+      again?: boolean
+    } = {}
+  ): boolean {
     const thread = find(id)
     if (!thread || thread.running || !prompt.trim()) {
       return false
@@ -296,18 +412,20 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const { undelivered } = thread
     const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
-    const history = historyOf(thread).filter(
-      (message) => !undelivered.some(({ text }) => text === message.text)
-    )
+    const history = historyOf(
+      again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread
+    ).filter((message) => !undelivered.some(({ text }) => text === message.text))
     const added = [...undelivered, ...linked.map((message): ChatMessage => ({ ...message, linked: true }))]
     const first = isDraft(thread)
     const choice = choiceOf(thread)
+    const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, thread.provider)
+    const wanted = wantedMode(thread)
+    const taken = effectiveMode(wanted, taker)
+    const folder = options.folder()
     updateChat(
       id,
       (current) => ({
-        ...current,
-        status: 'running',
-        split: true,
+        ...startTurn(current, prompt, original),
         items: [
           ...current.items,
           {
@@ -327,6 +445,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
         snoozedUntil: null,
         archivedAt: null,
         limit: null,
+        // A later change of the project's default is for new threads. While no agent is known, Supervised is only for
+        // this message, so the thread keeps the mode that the user wants.
+        mode: { value: taker && taken ? taken : wanted, folder },
         ...(choice ? { sent: { ...thread.sent, [choice.provider]: choice } } : {})
       }
     )
@@ -334,8 +455,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
       chat.send({
         chatId: id,
         root,
+        folder,
         prompt,
-        ...choice,
+        ...(original === null ? {} : { original }),
+        // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
+        permissionMode: taken ?? 'supervised',
+        // The user chose from the modes of this agent, so the turn must not go to another one.
+        ...(choice ?? (taker ? { provider: taker.provider } : {})),
         ...(thread.runId ? { runId: thread.runId } : {}),
         ...(files.length > 0 ? { attachments: files.map(attachmentOf) } : {}),
         ...(history.length > 0 ? { history } : {}),
@@ -345,22 +471,48 @@ export function createThreadManager(options: ThreadManagerOptions) {
         // The end of the turn can arrive as an event first. It already said why, and the user can have gone on since.
         if (find(id)?.running && turns.get(id) === turn) {
           const stopped = state.live[id]?.stopping === true
-          updateChat(id, (current) => ({ ...withItem(current, 'error', error), asks: [], status: 'idle' }), {
+          updateChat(id, (current) => refuseTurn(current, error), {
             unread: !stopped && !isSeen(id),
             ...(stopped ? {} : { snoozedUntil: null })
           })
         }
+        findAgent(id)
       },
-      () =>
+      () => {
         update(id, (current) => ({
           ...current,
           undelivered: current.undelivered.filter((message) => !undelivered.includes(message))
         }))
+        if (!taker) {
+          findAgent(id)
+        }
+      }
     )
     if (first && !thread.titleFixed) {
       void writeTitle(id, prompt)
     }
     return true
+  }
+
+  /**
+   * Goes on after a turn that ended early. The choice is the one that the picker shows. Without it, the thread keeps its
+   * own, which the vendor may not offer any more.
+   */
+  function goOn(id: string, choice?: ModelChoice | null): boolean {
+    const thread = find(id)
+    const recovery = state.live[id]?.recovery ?? (thread ? savedRecovery(thread) : null)
+    if (!thread || thread.running || !recovery) {
+      return false
+    }
+    if (choice) {
+      update(id, (current) => withChoice(current, choice))
+    }
+    const { prompt, original } = recovery
+    const at = thread.items.findLastIndex(isPrompt)
+    const last = thread.items[at]
+    // The agent did not get this message, so its files and threads go with it again.
+    const again = last !== undefined && isPrompt(last) && last.text === prompt && !hasWork(thread.items.slice(at))
+    return post(id, prompt, again ? { files: last.files, links: last.threads, original, again } : { original })
   }
 
   /**
@@ -422,10 +574,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (event.reason !== 'error') {
       return ended
     }
-    if (!event.usageLimit) {
+    if (!event.usagePause) {
       return { ...ended, snoozedUntil: null }
     }
-    const reported = event.usageLimit.resetsAt === null ? null : event.usageLimit.resetsAt * 1000
+    const reported = event.usagePause.resetsAt === null ? null : event.usagePause.resetsAt * 1000
     // Without a time, or with one that is long over, there is nothing to wait for, so the user decides. A thread that the
     // user is done with must not go on by itself.
     const waits = reported !== null && now() - reported <= LIMIT_GIVE_UP_MS && !isDone(thread)
@@ -452,6 +604,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const main = find(thread.parentId) ?? thread
     const side = main === thread ? null : thread
     const kept = side ?? (find(state.sideId)?.parentId === main.id ? find(state.sideId) : null)
+    const appeared = [main.id, kept?.id].filter((entry) => entry !== undefined && !isSeen(entry))
     set({
       openId: main.id,
       sideId: kept?.id ?? null,
@@ -460,12 +613,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
         .filter((entry) => entry.id === main.id || entry.id === kept?.id || !isUnused(state.threads, entry))
         .map((entry) => (entry.unread && (entry.id === main.id || entry.id === kept?.id) ? { ...entry, unread: false } : entry))
     })
+    appeared.forEach((entry) => entry && findAgent(entry))
   }
 
   /** Opens an empty draft. It has no model of its own, so the preferences for new threads decide. */
   function openDraft(): void {
     const empty = state.threads.find((thread) => thread.parentId === null && isUnused(state.threads, thread))
-    const draft = empty ? withChoice(empty, null) : newThread({ now: now() })
+    const draft = empty ? renewDraft(empty) : newThread({ now: now() })
     set({ threads: [draft, ...state.threads.filter((thread) => thread.id !== draft.id)] })
     open(draft.id)
   }
@@ -529,7 +683,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
   /**
    * Asks the question of the draft in a new side chat. Without a question, the draft waits there for one. Without a
-   * choice, the side chat uses the model of the thread.
+   * choice, the side chat uses the model of the thread. It always uses its permission mode.
    */
   function startSide(fromId: string, fields: Partial<ThreadDraft>, choice?: ModelChoice | null): void {
     const from = find(fromId)
@@ -543,6 +697,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         now: now(),
         parentId: from.parentId ?? from.id,
         context: historyOf(from),
+        mode: from.mode,
         draft: asks ? EMPTY_DRAFT : draft
       }),
       choice ?? choiceOf(from)
@@ -550,7 +705,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     set({ threads: [...state.threads, side] })
     open(side.id)
     if (asks) {
-      post(side.id, draftPrompt(draft), draft.files, draft.threads)
+      post(side.id, draftPrompt(draft), { files: draft.files, links: draft.threads })
     }
   }
 
@@ -570,7 +725,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     for (const thread of swept) {
       if (thread.limit?.resume && thread.limit.resetsAt !== null && thread.limit.resetsAt <= time) {
-        if (canResumeAtReset(thread) && post(thread.id, RESUME_PROMPT)) {
+        if (canResumeAtReset(thread) && goOn(thread.id)) {
           resumedAtReset.add(thread.id)
         }
       }
@@ -580,10 +735,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
   function start(saved: ThreadStore): void {
     const threads = saved.threads.map((thread) => {
       if (thread.running) {
-        return { ...thread, running: false, items: [...thread.items, { kind: 'note' as const, text: CUT_OFF }] }
+        const items: ThreadItem[] = [...stopCalls(thread.items), { kind: 'note', text: CUT_OFF }]
+        return { ...thread, running: false, items }
       }
-      // A draft with nothing in it is a new thread, so the preferences for new threads decide again.
-      return thread.parentId === null && isEmptyDraft(thread) ? withChoice(thread, null) : thread
+      return thread.parentId === null && isEmptyDraft(thread) ? renewDraft(thread) : thread
     })
     set({ ready: true, threads })
     const openThread = find(saved.openThreadId)
@@ -671,7 +826,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const sent = { ...withChoice(thread, target ?? choiceOf(thread)), draft: EMPTY_DRAFT }
       set({ threads: [...added, ...state.threads.map((entry) => (entry.id === id ? sent : entry))] })
       for (const entry of [sent, ...added]) {
-        post(entry.id, draftPrompt(draft), draft.files, draft.threads)
+        post(entry.id, draftPrompt(draft), { files: draft.files, links: draft.threads })
       }
       if (mode === 'background') {
         openDraft()
@@ -692,17 +847,57 @@ export function createThreadManager(options: ThreadManagerOptions) {
       request(chat.stop(id), (error) => {
         // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
         if (find(id)?.running && state.live[id]?.stopping && turns.get(id) === turn) {
-          updateChat(id, (current) => ({ ...withItem(current, 'error', error), status: 'running' }))
+          updateChat(id, (current) => ({ ...withItem(current, { kind: 'error', text: error }), status: 'running' }))
         }
       })
     },
 
-    answer: (id: string, ask: ChatAsk, reply: ChatAnswer): void => {
+    findAgent,
+    agentOf,
+    /** Null when the agent offers neither the wanted mode nor Supervised, so the user must choose. */
+    modeOf: (id: string): PermissionMode | null => {
+      const thread = find(id)
+      return thread ? effectiveMode(wantedMode(thread), agentOf(id)) : 'supervised'
+    },
+    setMode: (id: string, value: PermissionMode) =>
+      update(id, (thread) => ({ ...thread, mode: { value, folder: options.folder() } })),
+    /** Takes what the model picker shows, so the agent and the mode of the open thread belong to it. */
+    follow: (target: ChatTarget) => set({ target }),
+
+    /** Quotes a plan in the next message. */
+    cite: (id: string, text: string) =>
+      update(id, ({ draft, ...thread }) => ({
+        ...thread,
+        draft: { ...draft, citations: [...new Set([...(draft.citations ?? []), text])] }
+      })),
+    uncite: (id: string, index: number) =>
+      update(id, ({ draft, ...thread }) => ({
+        ...thread,
+        draft: { ...draft, citations: draft.citations?.filter((_, position) => position !== index) }
+      })),
+
+    /** Lets the user choose files for the answer to a question. */
+    pickAnswerFiles: (id: string, { requestId }: ChatAsk): void => {
+      chat.pickFiles().then(
+        (paths) => updateChat(id, (current) => addFiles(current, requestId, paths)),
+        () =>
+          updateChat(id, (current) => withItem(current, { kind: 'error', text: 'The files could not be chosen.' }))
+      )
+    },
+    dropAnswerFile: (id: string, { requestId }: ChatAsk, path: string) =>
+      updateChat(id, (current) => removeFile(current, requestId, path)),
+
+    /** Answers a request. The feedback of a denial is the message that the user is writing, so it takes the citations along. */
+    answer: (id: string, ask: ChatAsk, reply: ChatReply): void => {
       const { requestId } = ask
       const { answering } = state.live[id] ?? NOT_LIVE
       if (answering.includes(requestId)) {
         return
       }
+      const typed = 'decision' in reply ? (reply.feedback ?? '') : ''
+      const citations = find(id)?.draft.citations ?? []
+      const feedback = typed ? quoted(citations, typed) : null
+      const files = 'files' in reply ? (reply.files ?? []) : []
       // A later session has to know the question and the answer. The agent can react before the host confirms the
       // answer, and its reaction comes after them.
       const place = { id, at: find(id)?.items.length ?? 0 }
@@ -711,9 +906,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ask.type === 'question' && 'answer' in reply
           ? [
               { kind: 'agent', text: ask.prompt, asked: true },
-              { kind: 'user', text: answerText(ask, reply.answer), asked: true }
+              {
+                kind: 'user',
+                text: answerText(ask, reply.answer),
+                asked: true,
+                ...(files.length > 0 ? { files } : {})
+              }
             ]
-          : []
+          : feedback
+            ? [{ kind: 'user', text: feedback, asked: true }]
+            : []
       setLive(id, { answering: [...answering, requestId], split: true })
       const settled = (current: ChatState): ChatState => ({
         ...current,
@@ -722,10 +924,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
       // The agent can ask before its start is confirmed, and the host refuses an answer until then. The request stays
       // so the user can answer again.
       request(
-        chat.answer({ chatId: id, requestId, ...reply }),
+        chat.answer({ chatId: id, requestId, ...reply, ...(feedback ? { feedback } : {}) }),
         (error) => {
           answerPlaces = answerPlaces.filter((entry) => entry !== place)
-          updateChat(id, (current) => withItem(settled(current), 'error', error))
+          updateChat(id, (current) => withItem(settled(current), { kind: 'error', text: error }))
         },
         () => {
           const { at } = place
@@ -738,10 +940,20 @@ export function createThreadManager(options: ThreadManagerOptions) {
             }
           })
           updateChat(id, (current) => ({
-            ...settled(current),
-            items: [...current.items.slice(0, at), ...noted, ...current.items.slice(at)],
-            asks: current.asks.filter((entry) => entry.requestId !== requestId)
+            ...finishAsk(settled(current), ask, files.length),
+            items: [...current.items.slice(0, at), ...noted, ...current.items.slice(at)]
           }))
+          if (feedback) {
+            // What the user typed or cited since then was not sent.
+            update(id, ({ draft, ...thread }) => ({
+              ...thread,
+              draft: {
+                ...draft,
+                text: draft.text.trim() === typed ? '' : draft.text,
+                citations: draft.citations?.filter((citation) => !citations.includes(citation))
+              }
+            }))
+          }
         }
       )
     },
@@ -753,7 +965,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
 
     regenerateTitle: async (id: string): Promise<void> => {
-      const prompts = (find(id)?.items ?? []).flatMap((item) => (item.kind === 'user' && !item.asked ? [item.text] : []))
+      const prompts = (find(id)?.items ?? []).filter(isPrompt).map((item) => item.text)
       const [first = '', last = first] = [prompts[0], prompts.at(-1)]
       if (!first) {
         return
@@ -849,11 +1061,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     addSideResult: (sideId: string) => {
       const side = find(sideId)
       const parent = find(side?.parentId ?? null)
-      const result = side?.items.filter((item) => item.kind === 'agent' && !item.asked).at(-1)
+      const result = side?.items.filter(isReply).at(-1)
       if (!side || !parent || !result) {
         return
       }
-      updateChat(parent.id, (current) => withItem(current, 'side', result.text), {
+      updateChat(parent.id, (current) => withItem(current, { kind: 'side', text: result.text }), {
         undelivered: [...parent.undelivered, sideResult(result.text)],
         activeAt: now(),
         settledAt: null,
@@ -865,7 +1077,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     /** Copies the conversation up to and including one reply into a new thread. */
     fork: (id: string, itemIndex: number) => {
       const thread = find(id)
-      if (!thread || thread.items[itemIndex]?.kind !== 'agent') {
+      const kind = thread?.items[itemIndex]?.kind
+      if (!thread || (kind !== 'agent' && kind !== 'plan')) {
         return
       }
       const fork = withChoice(
@@ -874,7 +1087,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
           title: `${threadTitle(thread)} (fork)`,
           branch: thread.branch,
           context: thread.context,
-          items: thread.items.slice(0, itemIndex + 1)
+          mode: thread.mode,
+          // A call of the turn that still runs has no result in the fork.
+          items: stopCalls(thread.items.slice(0, itemIndex + 1))
         }),
         choiceOf(thread)
       )
@@ -882,7 +1097,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       open(fork.id)
     },
 
-    resume: (id: string) => post(id, RESUME_PROMPT),
+    resume: goOn,
     setResumeAtReset: (id: string, resume: boolean) =>
       update(id, (thread) =>
         thread.limit && (!resume || canResumeAtReset(thread))
@@ -903,7 +1118,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     dispose: () => {
       for (const thread of state.threads.filter((entry) => entry.running)) {
         chat.stop(thread.id).catch(() => undefined)
-        updateChat(thread.id, (current) => ({ ...withItem(current, 'note', LEFT_PROJECT), asks: [], status: 'idle' }))
+        updateChat(thread.id, (current) => withItem(endTurn(current, 'cancelled'), { kind: 'note', text: LEFT_PROJECT }))
       }
       flush()
       clearTimeout(undoTimer)

@@ -1,50 +1,86 @@
-import { useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+import { PERMISSION_MODES } from '../../shared/adapters'
+import { TOO_MANY_FILES } from '../../shared/chat'
+import { TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
+import { APP_NAME } from '../../shared/shell'
 import type { Thread } from '../../shared/threads'
-import { EMPTY_CHAT, type ChatAnswer, type ChatAsk, type ChatState } from './chat'
+import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
+import { modeCaution, permissionModeOptions, type ChatReply } from './chat'
+import { EMPTY_CHAT, type ChatAsk, type ChatState, type ChatText } from './chatState'
+import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
 import type { ModelChoices } from './modelChoice'
 import { chatState, statusOf, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
-import { STATUS_LABELS, canResumeAtReset, fileName, sideCommand, takeReferences, threadTitle } from './threads/model'
+import {
+  STATUS_LABELS,
+  canResumeAtReset,
+  fileName,
+  hasWork,
+  isPrompt,
+  isReply,
+  sideCommand,
+  takeReferences,
+  threadTitle
+} from './threads/model'
 import { dragsFiles, droppedFiles, formatTime } from './threads/ThreadList'
-import { Button, Checkbox, Field, IconButton } from './ui'
+import type { LostProject } from './threads/useThreads'
+import { Button, Checkbox, Field, IconButton, SearchField, Select, dialogJustClosed } from './ui'
 import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
 
-function ChatAskCard({
+function PermissionCard({
   ask,
   answering,
   onAnswer
 }: {
-  ask: ChatAsk
-  /** An answer is on its way to the host, so the card takes no second one. */
+  ask: Extract<ChatAsk, { type: 'permission' }>
   answering: boolean
-  onAnswer: (ask: ChatAsk, answer: ChatAnswer) => void
+  onAnswer: (ask: ChatAsk, reply: ChatReply) => void
+}): ReactElement {
+  return (
+    <section className="chat-rail__ask" aria-label="Permission request">
+      <p className="chat-rail__item">
+        {ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to use {ask.tool}.
+      </p>
+      <pre className="chat-rail__detail">{ask.detail}</pre>
+      <div className="chat-rail__actions">
+        <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
+          Allow
+        </Button>
+        <Button
+          size="small"
+          kind="secondary"
+          disabled={answering}
+          onClick={() => onAnswer(ask, { decision: 'deny' })}
+        >
+          Deny
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+function QuestionCard({
+  ask,
+  chat,
+  onAnswer,
+  onPickFiles,
+  onDropFile
+}: {
+  ask: Extract<ChatAsk, { type: 'question' }>
+  chat: ChatState
+  onAnswer: (ask: ChatAsk, reply: ChatReply) => void
+  onPickFiles: (ask: ChatAsk) => void
+  onDropFile: (ask: ChatAsk, path: string) => void
 }): ReactElement {
   const [text, setText] = useState('')
   const [picked, setPicked] = useState<string[]>([])
-  if (ask.type === 'permission') {
-    return (
-      <section className="chat-rail__ask" aria-label="Permission request">
-        <p className="chat-rail__item">The agent asks to use {ask.tool}.</p>
-        <pre className="chat-rail__detail">{ask.detail}</pre>
-        <div className="chat-rail__actions">
-          <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
-            Allow
-          </Button>
-          <Button
-            size="small"
-            kind="secondary"
-            disabled={answering}
-            onClick={() => onAnswer(ask, { decision: 'deny' })}
-          >
-            Deny
-          </Button>
-        </div>
-      </section>
-    )
-  }
+  /** An answer is on its way to the host, so the card takes no second one. */
+  const answering = chat.answering.includes(ask.requestId)
+  const files = chat.files[ask.requestId] ?? []
   const chosen = (ask.options ?? []).map((option) => option.label).filter((label) => picked.includes(label))
   const answer = chosen.length > 0 ? [...chosen, text.trim()].filter(Boolean).join(', ') : text
-  const ready = !answering && (ask.optional === true || answer.trim().length > 0)
+  const ready = !answering && (ask.optional === true || answer.trim().length > 0 || files.length > 0)
+  const submit = (value: string): void => onAnswer(ask, { answer: value, ...(files.length > 0 ? { files } : {}) })
   return (
     <section className="chat-rail__ask" aria-label="Question from the agent">
       <p className="chat-rail__item">{ask.prompt}</p>
@@ -72,7 +108,7 @@ function ChatAskCard({
                 kind="secondary"
                 title={option.description || undefined}
                 disabled={answering}
-                onClick={() => onAnswer(ask, { answer: option.label })}
+                onClick={() => submit(option.label)}
               >
                 {option.label}
               </Button>
@@ -80,12 +116,35 @@ function ChatAskCard({
           )}
         </div>
       ) : null}
+      {files.length > 0 ? (
+        <ul className="chat-rail__files" aria-label="Attached files">
+          {files.map((path) => (
+            <li key={path}>
+              <span title={path}>{fileName(path)}</span>
+              <Button
+                size="small"
+                kind="ghost"
+                disabled={answering}
+                aria-label={`Remove ${fileName(path)}`}
+                onClick={() => onDropFile(ask, path)}
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {chat.tooManyFiles === ask.requestId ? (
+        <p className="chat-rail__item chat-rail__item--error" role="alert">
+          {TOO_MANY_FILES}
+        </p>
+      ) : null}
       <form
         className="chat-rail__form"
         onSubmit={(event) => {
           event.preventDefault()
           if (ready) {
-            onAnswer(ask, { answer })
+            submit(answer)
           }
         }}
       >
@@ -97,6 +156,11 @@ function ChatAskCard({
           value={text}
           onChange={(event) => setText(event.target.value)}
         />
+        {ask.files ? (
+          <Button size="small" kind="secondary" disabled={answering} onClick={() => onPickFiles(ask)}>
+            Attach files
+          </Button>
+        ) : null}
         <Button type="submit" size="small" disabled={!ready}>
           Answer
         </Button>
@@ -120,89 +184,325 @@ function Chip({ children, title, onRemove }: { children: string; title?: string;
 }
 
 function ChatTranscript({
+  thread,
   chat,
-  label,
-  onAnswer,
-  onFork,
-  onOpenThread
+  manager,
+  display,
+  onDisplayChange
 }: {
+  thread: Thread | null
   chat: ChatState
-  label: string
-  onAnswer: (ask: ChatAsk, answer: ChatAnswer) => void
-  onFork: (itemIndex: number) => void
-  onOpenThread: (id: string) => void
+  /** Null when the thread can only be read. */
+  manager: ThreadManager | null
+  display: ToolDisplay
+  onDisplayChange: (display: ToolDisplay) => void
 }): ReactElement {
   const { items, asks, answering, status } = chat
+  const [query, setQuery] = useState('')
+  const [position, setPosition] = useState(0)
+  /** The index of the call whose diff is open. */
+  const [diffIndex, setDiffIndex] = useState<number | null>(null)
+  const diffCall = diffIndex === null ? undefined : items[diffIndex]
+  const log = useRef<HTMLDivElement>(null)
+  const found = items.flatMap((item, index) => (matches(item, query) ? [index] : []))
+  const current = found.length > 0 ? found[position % found.length] : undefined
+  const isSide = thread?.parentId != null
+
+  useEffect(() => {
+    if (current !== undefined) {
+      log.current?.querySelector('.is-current')?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [current])
+
+  const subagentName = (id: string): string => {
+    const subagent = items.find((item) => item.kind === 'subagent' && item.id === id)
+    return subagent?.kind === 'subagent' ? subagent.text : 'a subagent'
+  }
+
+  const withThread = (run: (manager: ThreadManager, id: string) => void): void => {
+    if (manager && thread) {
+      run(manager, thread.id)
+    }
+  }
+  const onAnswer = (ask: ChatAsk, reply: ChatReply): void => withThread((to, id) => to.answer(id, ask, reply))
+
+  const renderText = (item: ChatText, index: number): ReactElement => {
+    if (item.kind === 'plan') {
+      return <ChatPlan text={item.text} onCite={(text) => withThread((to, id) => to.cite(id, text))} />
+    }
+    if (item.kind === 'reasoning') {
+      const streams = status !== 'idle' && index === items.length - 1
+      return <ChatReasoning text={item.text} active={streams || matches(item, query)} />
+    }
+    return (
+      <>
+        {item.kind === 'side' ? <span className="chat-rail__source">From a side chat</span> : null}
+        <p
+          className={`chat-rail__item chat-rail__item--${item.kind}`}
+          {...(isPrompt(item) ? { 'data-turn': '', tabIndex: -1 } : {})}
+        >
+          {item.text}
+        </p>
+        {item.files?.length || item.threads?.length ? (
+          <div className="chat-rail__chips">
+            {item.files?.map((path) => (
+              <Chip key={path} title={path}>
+                {fileName(path)}
+              </Chip>
+            ))}
+            {item.threads?.map((link) => (
+              <Button key={link.id} size="small" kind="ghost" onClick={() => manager?.open(link.id)}>
+                {`Thread: ${link.title}`}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+      </>
+    )
+  }
+
   return (
-    <div className="chat-rail__transcript" role="log" aria-label={label}>
-      {items.map((item, index) => (
-        <div key={index} className="chat-rail__entry">
-          {item.kind === 'side' ? <span className="chat-rail__source">From a side chat</span> : null}
-          <p
-            className={`chat-rail__item chat-rail__item--${item.kind}`}
-            {...(item.kind === 'user' && !item.asked ? { 'data-turn': '', tabIndex: -1 } : {})}
-          >
-            {item.text}
-          </p>
-          {item.files?.length || item.threads?.length ? (
-            <div className="chat-rail__chips">
-              {item.files?.map((path) => (
-                <Chip key={path} title={path}>
-                  {fileName(path)}
-                </Chip>
-              ))}
-              {item.threads?.map((link) => (
-                <Button key={link.id} size="small" kind="ghost" onClick={() => onOpenThread(link.id)}>
-                  {`Thread: ${link.title}`}
-                </Button>
-              ))}
-            </div>
+    <>
+      {isSide ? null : (
+        <div className="chat-rail__tools">
+          <SearchField
+            label="Find in chat"
+            placeholder="Find in chat"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setPosition(0)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && found.length > 0) {
+                setPosition((position + (event.shiftKey ? found.length - 1 : 1)) % found.length)
+              } else if (event.key === 'Escape') {
+                setQuery('')
+              }
+            }}
+          />
+          {query.trim() ? (
+            <span className="chat-rail__weak">
+              {found.length === 0 ? 'No matches' : `${(position % found.length) + 1} of ${found.length}`}
+            </span>
           ) : null}
-          {/* The last reply is not complete while the turn runs. */}
-          {item.kind === 'agent' && (status === 'idle' || index < items.length - 1) ? (
-            <Button size="small" kind="ghost" className="chat-rail__fork" onClick={() => onFork(index)}>
-              Fork from here
-            </Button>
-          ) : null}
+          <Select
+            label="Tool calls"
+            value={display}
+            options={TOOL_DISPLAYS.map((value) => ({ value, label: TOOL_DISPLAY_LABELS[value] }))}
+            onValueChange={(value) => onDisplayChange(value as ToolDisplay)}
+          />
         </div>
-      ))}
-      {asks.map((ask) => (
-        <ChatAskCard
-          key={ask.requestId}
-          ask={ask}
-          answering={answering.includes(ask.requestId)}
-          onAnswer={onAnswer}
-        />
-      ))}
+      )}
+      {/* The status region says what matters, so the text does not interrupt a screen reader while it streams. */}
+      <div
+        ref={log}
+        className="chat-rail__transcript"
+        role="log"
+        aria-label={isSide ? 'Side conversation' : 'Conversation'}
+        aria-live="off"
+      >
+        {chatEntries(items, display, query).map((entry) => {
+          const indexes = entry.kind === 'group' ? entry.calls.map(({ index }) => index) : [entry.index]
+          const isCurrent = current !== undefined && indexes.includes(current)
+          const canFork =
+            manager !== null &&
+            entry.kind === 'item' &&
+            (entry.item.kind === 'agent' || entry.item.kind === 'plan') &&
+            // The last reply is not complete while the turn runs.
+            (status === 'idle' || entry.index < items.length - 1)
+          return (
+            <div key={entry.index} className={isCurrent ? 'chat-rail__entry is-current' : 'chat-rail__entry'}>
+              {entry.kind === 'group' ? (
+                <ChatToolGroup
+                  group={entry}
+                  subagentName={subagentName}
+                  query={query}
+                  onOpenDiff={setDiffIndex}
+                />
+              ) : (
+                renderText(entry.item, entry.index)
+              )}
+              {canFork ? (
+                <Button
+                  size="small"
+                  kind="ghost"
+                  className="chat-rail__fork"
+                  onClick={() => withThread((to, id) => to.fork(id, entry.index))}
+                >
+                  Fork from here
+                </Button>
+              ) : null}
+            </div>
+          )
+        })}
+        {asks.map((ask) =>
+          ask.type === 'permission' ? (
+            <PermissionCard
+              key={ask.requestId}
+              ask={ask}
+              answering={answering.includes(ask.requestId)}
+              onAnswer={onAnswer}
+            />
+          ) : (
+            <QuestionCard
+              key={ask.requestId}
+              ask={ask}
+              chat={chat}
+              onAnswer={onAnswer}
+              onPickFiles={(question) => withThread((to, id) => to.pickAnswerFiles(id, question))}
+              onDropFile={(question, path) => withThread((to, id) => to.dropAnswerFile(id, question, path))}
+            />
+          )
+        )}
+      </div>
+      {diffCall?.kind === 'tool' && diffCall.diff ? (
+        <DiffDialog tool={diffCall} onClose={() => setDiffIndex(null)} />
+      ) : null}
+    </>
+  )
+}
+
+function LostNotice({ lost }: { lost: LostProject }): ReactElement {
+  return (
+    <div className="chat-rail__recovery">
+      <p className="chat-rail__item chat-rail__item--error" role="alert">
+        The project of this chat is no longer open. If its folder is missing, put it back, then retry.
+        {lost.error ? ` ${lost.error}` : ''}
+      </p>
+      <Button size="small" kind="secondary" onClick={lost.retry}>
+        Retry
+      </Button>
     </div>
   )
 }
 
+/** What to do about a turn that ended early, or that reached a usage limit. */
+function ChatRecovery({
+  thread,
+  chat,
+  manager,
+  models
+}: {
+  thread: Thread
+  chat: ChatState
+  manager: ThreadManager
+  models?: ModelChoices
+}): ReactElement | null {
+  const { limit, id, items } = thread
+  if (thread.running || !(limit || chat.recovery)) {
+    return null
+  }
+  // The prompt of a turn that never began can always be sent again. To go on, the agent must resume the conversation.
+  const possible = !hasWork(items.slice(items.findLastIndex(isPrompt))) || manager.agentOf(id)?.resume !== false
+  const blocked = manager.modeOf(id) === null || models?.blocked === true
+  const goOn = (label: string): ReactElement | null =>
+    possible ? (
+      <Button size="small" kind="secondary" disabled={blocked} onClick={() => manager.resume(id, models?.choice)}>
+        {label}
+      </Button>
+    ) : null
+  if (!limit) {
+    return possible ? (
+      <div className="chat-rail__recovery">{goOn(chat.unsent.length > 0 ? 'Send reply again' : 'Retry')}</div>
+    ) : null
+  }
+  const { resetsAt, resume } = limit
+  const waits = resetsAt !== null && resetsAt > Date.now()
+  return (
+    <section className="chat-rail__ask" aria-label="Usage limit">
+      <p className="chat-rail__item">
+        {resetsAt === null
+          ? 'The usage limit of this agent is reached. The agent did not say when it resets.'
+          : waits
+            ? `The usage limit of this agent is reached. It resets on ${formatTime(resetsAt)}.`
+            : 'The usage limit of this agent has reset.'}
+        {waits && resume ? ' The thread goes on then, if Carbonide is open.' : ''}
+      </p>
+      <div className="chat-rail__actions">
+        {goOn('Resume')}
+        {waits ? (
+          <>
+            {/* Another provider has limits of its own, so this reset says nothing about it. */}
+            {canResumeAtReset(thread) && (possible || resume) ? (
+              <Button size="small" kind="secondary" onClick={() => manager.setResumeAtReset(id, !resume)}>
+                {resume ? 'Do not resume at reset' : 'Resume at reset'}
+              </Button>
+            ) : null}
+            <Button size="small" kind="secondary" onClick={() => manager.snooze(id, resetsAt)}>
+              Snooze until reset
+            </Button>
+          </>
+        ) : null}
+      </div>
+    </section>
+  )
+}
+
+const TEXT_INPUT =
+  'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
+
+/** Escape stops the turn, unless it could mean something else where the focus is. Null while there is nothing to stop. */
+export function useEscapeToStop(stop: (() => void) | null): void {
+  const latest = useRef(stop)
+  latest.current = stop
+  const running = stop !== null
+  useEffect(() => {
+    if (!running) {
+      return
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      const typing = document.activeElement?.closest(TEXT_INPUT)
+      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
+      // A held key repeats, also after it closed a dialog.
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
+        return
+      }
+      event.preventDefault()
+      latest.current?.()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [running])
+}
+
 function ChatInput({
   thread,
-  status,
+  chat,
   manager,
   models,
   pathOf
 }: {
   thread: Thread | null
-  status: ChatState['status']
+  chat: ChatState
+  /** Null when the thread can only be read. */
   manager: ThreadManager | null
   /** Absent in a side chat, which keeps the model it started with. */
   models?: ModelChoices
   pathOf: (file: File) => string | null
 }): ReactElement {
+  const { status, asks, answering } = chat
+  const enabled = thread !== null && manager !== null
   const draft = thread?.draft
   const isSide = thread?.parentId != null
   const text = draft?.text ?? ''
+  const citations = draft?.citations ?? []
   const isSideQuestion = sideCommand(text) !== null
+  const agent = enabled ? manager.agentOf(thread.id) : null
+  const mode = enabled ? manager.modeOf(thread.id) : null
+  const caution = agent ? modeCaution(agent, mode) : null
+  const written = enabled && text.trim().length > 0
   // A side question does not wait for the turn.
-  const canSend = text.trim().length > 0 && !models?.blocked && (status === 'idle' || isSideQuestion)
+  const canSend = written && mode !== null && !models?.blocked && (status === 'idle' || isSideQuestion)
+  /** The request that the message declines. */
+  const approval =
+    status === 'running' && !isSideQuestion ? asks.find((ask) => ask.type === 'permission') : undefined
+  const canDecline = written && approval !== undefined && !answering.includes(approval.requestId)
   const targets = models?.choice ? [models.choice, ...models.extras] : []
 
-  const send = (mode: SendMode): void => {
-    if (canSend && thread) {
-      manager?.send(thread.id, mode, targets)
+  const send = (sendMode: SendMode): void => {
+    if (canSend) {
+      manager.send(thread.id, sendMode, targets)
       // A side question goes to one model only, so the others still wait for the next message.
       if (!isSideQuestion) {
         models?.setExtras([])
@@ -215,21 +515,42 @@ function ChatInput({
       className="chat-rail__composer"
       onSubmit={(event) => {
         event.preventDefault()
-        send('stay')
+        if (canDecline) {
+          manager?.answer(thread.id, approval, { decision: 'deny', feedback: text.trim() })
+        } else {
+          send('stay')
+        }
       }}
       onDragOver={(event) => {
-        if (thread && dragsFiles(event)) {
+        if (enabled && dragsFiles(event)) {
           event.preventDefault()
         }
       }}
       onDrop={(event) => {
         const files = droppedFiles(event, pathOf)
-        if (thread && files.length > 0) {
+        if (enabled && files.length > 0) {
           event.preventDefault()
-          manager?.attach(thread.id, files)
+          manager.attach(thread.id, files)
         }
       }}
     >
+      {citations.length > 0 && thread ? (
+        <ul className="chat-rail__files" aria-label="Cited in your message">
+          {citations.map((citation, index) => (
+            <li key={citation}>
+              <blockquote className="chat-rail__citation">{citation}</blockquote>
+              <Button
+                size="small"
+                kind="ghost"
+                aria-label="Remove citation"
+                onClick={() => manager?.uncite(thread.id, index)}
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {thread && draft && (draft.quote !== null || draft.files.length > 0 || draft.threads.length > 0) ? (
         <div className="chat-rail__chips">
           {draft.quote !== null ? (
@@ -261,10 +582,21 @@ function ChatInput({
       <div className="chat-rail__form">
         <Field
           label={isSide ? 'Side message' : 'Message'}
-          placeholder={thread ? 'Ask anything, or /side for a side chat' : 'Open a project to chat'}
+          placeholder={
+            !enabled
+              ? 'Open a project to chat'
+              : approval
+                ? 'Decline and say what to do instead'
+                : 'Ask anything, or /side for a side chat'
+          }
           autoComplete="off"
-          disabled={!thread}
+          disabled={!enabled}
           value={text}
+          onFocus={() => {
+            if (enabled && !agent) {
+              manager.findAgent(thread.id)
+            }
+          }}
           onChange={(event) => thread && manager?.setDraft(thread.id, { text: event.target.value })}
           onPaste={(event) => {
             if (!thread || !draft || !manager) {
@@ -292,6 +624,11 @@ function ChatInput({
             input.setSelectionRange(cursor, cursor)
           }}
         />
+        {approval ? (
+          <Button type="submit" size="small" disabled={!canDecline}>
+            Decline and send
+          </Button>
+        ) : null}
         {status === 'idle' ? (
           <Button type="submit" size="small" disabled={!canSend}>
             {targets.length > 1 && !isSideQuestion ? `Send to ${targets.length} threads` : 'Send'}
@@ -307,7 +644,7 @@ function ChatInput({
           </Button>
         )}
       </div>
-      {thread && !isSide ? (
+      {enabled && !isSide ? (
         <div className="chat-rail__actions">
           <Button size="small" kind="ghost" disabled={!canSend} onClick={() => send('background')}>
             Send in background
@@ -317,58 +654,100 @@ function ChatInput({
           </Button>
         </div>
       ) : null}
+      {enabled && agent ? (
+        <Select
+          label={`${isSide ? 'Side permissions' : 'Permissions'} for ${agent.label}`}
+          disabled={status !== 'idle'}
+          value={mode ?? ''}
+          placeholder="Choose a permission mode"
+          options={permissionModeOptions(agent)}
+          onValueChange={(value) => {
+            const next = PERMISSION_MODES.find((entry) => entry === value)
+            if (next) {
+              manager.setMode(thread.id, next)
+            }
+          }}
+        />
+      ) : null}
+      {caution ? <p className="chat-rail__weak">{caution}</p> : null}
     </form>
   )
 }
 
-function LimitBar({ thread, manager }: { thread: Thread; manager: ThreadManager }): ReactElement | null {
-  const { limit, id } = thread
-  if (!limit || thread.running) {
-    return null
-  }
-  const { resetsAt, resume } = limit
-  const waits = resetsAt !== null && resetsAt > Date.now()
+/** Old lines are dropped. A screen reader has read them by then. */
+const MAX_ANNOUNCED = 20
+
+/** Says what happens in the threads to a screen reader, and in the window title when the user wants that. */
+export function ChatAnnouncer({
+  state,
+  preferences
+}: {
+  state: ThreadsState | null
+  preferences: ChatViewPreferences
+}): ReactElement {
+  const { announceMessages, announceSteps, titleStatus } = preferences
+  const [lines, setLines] = useState<Array<{ id: number; text: string }>>([])
+  const previous = useRef<ThreadsState | null>(null)
+  const nextId = useRef(0)
+
+  useEffect(() => {
+    const before = previous.current
+    previous.current = state
+    if (!state) {
+      return
+    }
+    const said = state.threads.flatMap((thread) => {
+      const known = before?.threads.find(({ id }) => id === thread.id)
+      if (known ? known === thread && before?.live[thread.id] === state.live[thread.id] : !thread.running) {
+        // Nothing happened in it, or it was only loaded.
+        return []
+      }
+      const isOpen = thread.id === state.openId
+      const isSide = thread.id === state.sideId
+      // A thread that is not on screen can still need the user, but its messages would mix with the ones on screen.
+      const wanted = isOpen || isSide ? { announceMessages, announceSteps } : { announceMessages: false, announceSteps: false }
+      const texts = announcements(before && known ? chatState(before, known) : EMPTY_CHAT, chatState(state, thread), wanted)
+      const name = isOpen ? '' : isSide ? 'Side chat: ' : `${threadTitle(thread)}: `
+      return texts.map((text) => name + text)
+    })
+    if (said.length > 0) {
+      const added = said.map((text) => ({ id: nextId.current++, text }))
+      setLines((current) => [...current, ...added].slice(-MAX_ANNOUNCED))
+    }
+  }, [announceMessages, announceSteps, state])
+
+  const open = state?.threads.find((thread) => thread.id === state.openId)
+  const status = titleStatus && state && open ? chatStatus(chatState(state, open)) : null
+  useEffect(() => {
+    document.title = status ? `${status} · ${APP_NAME}` : APP_NAME
+    return () => {
+      document.title = APP_NAME
+    }
+  }, [status])
+
   return (
-    <section className="chat-rail__ask" aria-label="Usage limit">
-      <p className="chat-rail__item">
-        {resetsAt === null
-          ? 'The usage limit of this agent is reached. The agent did not say when it resets.'
-          : waits
-            ? `The usage limit of this agent is reached. It resets ${formatTime(resetsAt)}.`
-            : 'The usage limit of this agent has reset.'}
-        {waits && resume ? ' The thread goes on then, if Carbonide is open.' : ''}
-      </p>
-      <div className="chat-rail__actions">
-        <Button size="small" onClick={() => manager.resume(id)}>
-          Resume
-        </Button>
-        {waits ? (
-          <>
-            {/* Another provider has limits of its own, so this reset says nothing about it. */}
-            {canResumeAtReset(thread) ? (
-              <Button size="small" kind="secondary" onClick={() => manager.setResumeAtReset(id, !resume)}>
-                {resume ? 'Do not resume at reset' : 'Resume at reset'}
-              </Button>
-            ) : null}
-            <Button size="small" kind="secondary" onClick={() => manager.snooze(id, resetsAt)}>
-              Snooze until reset
-            </Button>
-          </>
-        ) : null}
-      </div>
-    </section>
+    <div className="ui-visually-hidden" role="status" aria-label="Chat status" aria-atomic="false">
+      {lines.map(({ id, text }) => (
+        <div key={id}>{text}</div>
+      ))}
+    </div>
   )
 }
 
 export type ThreadPaneProps = {
+  /** Null while no project is open. Its last threads can then still be read. */
   manager: ThreadManager | null
   state: ThreadsState | null
-  /** Null while no project is open or its threads are read. */
+  /** Null while no project was open yet or its threads are read. */
   thread: Thread | null
+  /** Set when the project of the thread is no longer open. */
+  lost?: LostProject | null
   /** Absent in a side chat, which keeps the model it started with. */
   models?: ModelChoices
   /** Shown above the message, for the model of the thread. */
   picker?: ReactNode
+  display: ToolDisplay
+  onDisplayChange: (display: ToolDisplay) => void
   pathOf: (file: File) => string | null
   onCopy: (text: string) => void
   /** Shown before the title, for the button that shows or hides the list. */
@@ -382,8 +761,11 @@ export function ThreadPane({
   manager,
   state,
   thread,
+  lost,
   models,
   picker,
+  display,
+  onDisplayChange,
   pathOf,
   onCopy,
   lead,
@@ -392,7 +774,7 @@ export function ThreadPane({
   const body = useRef<HTMLDivElement>(null)
   const turn = useRef<{ threadId: string | undefined; element: HTMLElement } | null>(null)
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
-  // The pane and its elements stay when another thread opens, and neither the turn nor the passage belongs to that one.
+  // The pane stays when another thread opens, and neither the turn nor the passage belongs to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
   const chat = thread && state ? chatState(state, thread) : EMPTY_CHAT
   const isSide = thread?.parentId != null
@@ -450,21 +832,24 @@ export function ThreadPane({
             <CopyIcon size={16} />
           </IconButton>
         ) : null}
-        {isSide ? (
-          <IconButton label="Close side chat" onClick={() => manager?.closeSide()}>
+        {isSide && manager ? (
+          <IconButton label="Close side chat" onClick={() => manager.closeSide()}>
             <XCircleIcon size={16} />
           </IconButton>
         ) : null}
       </div>
       <div className="product-shell__chat-body" ref={body} onMouseUp={readSelection} onKeyUp={readSelection}>
         <ChatTranscript
+          // The search and the open parts of the log belong to one thread.
+          key={thread?.id ?? 'none'}
+          thread={thread}
           chat={chat}
-          label={isSide ? 'Side conversation' : 'Conversation'}
-          onAnswer={(ask, answer) => thread && manager?.answer(thread.id, ask, answer)}
-          onFork={(index) => thread && manager?.fork(thread.id, index)}
-          onOpenThread={(id) => manager?.open(id)}
+          manager={manager}
+          display={display}
+          onDisplayChange={onDisplayChange}
         />
-        {thread && manager ? <LimitBar thread={thread} manager={manager} /> : null}
+        {thread && manager ? <ChatRecovery thread={thread} chat={chat} manager={manager} models={models} /> : null}
+        {lost ? <LostNotice lost={lost} /> : null}
         {children}
       </div>
       {thread && manager && (passage || sides.length > 0 || isSide) ? (
@@ -495,7 +880,7 @@ export function ThreadPane({
             <Button
               size="small"
               kind="secondary"
-              disabled={chat.status !== 'idle' || !chat.items.some((item) => item.kind === 'agent' && !item.asked)}
+              disabled={chat.status !== 'idle' || !chat.items.some(isReply)}
               onClick={() => manager.addSideResult(thread.id)}
             >
               Add result to thread
@@ -507,7 +892,7 @@ export function ThreadPane({
       <ChatInput
         key={thread?.id ?? 'none'}
         thread={thread}
-        status={chat.status}
+        chat={chat}
         manager={manager}
         models={models}
         pathOf={pathOf}

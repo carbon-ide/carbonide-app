@@ -31,6 +31,7 @@ export async function handleAdapterRequest(
     const result = await sessions.resume({
       sessionId: request.sessionId,
       prompt: request.prompt,
+      permissionMode: request.permissionMode,
       model: request.model,
       effort: request.effort,
       serviceTier: request.serviceTier,

@@ -1,4 +1,10 @@
-import { isAdapterProvider, type AdapterProvider } from './adapters'
+import {
+  isAdapterProvider,
+  isPermissionMode,
+  type AdapterProvider,
+  type PermissionMode,
+  type SubagentStatus
+} from './adapters'
 import {
   isChatId,
   isChatMessages,
@@ -8,15 +14,16 @@ import {
   type ModelChoice,
   type ModelPreferences
 } from './chat'
+import { isFolderIdentity, type FolderIdentity } from './folder'
 
 export const THREADS_VERSION = 1
 
 /** Points at another thread. The title is the one it had when the link was made. */
 export type ThreadLink = { id: string; title: string }
 
-export type ThreadItem = {
+export type ThreadText = {
   /** `side` is a result that the user added from a side chat. */
-  kind: 'user' | 'agent' | 'note' | 'error' | 'side'
+  kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error' | 'side'
   text: string
   /** Absolute paths of the files sent with a user message. */
   files?: string[]
@@ -27,6 +34,24 @@ export type ThreadItem = {
   asked?: true
 }
 
+export type ThreadTool = {
+  kind: 'tool'
+  callId: string | null
+  name: string
+  target: string | null
+  /** The subagent that made the call. */
+  subagentId: string | null
+  /** `stopped` is a call that still ran when the turn ended. */
+  status: 'running' | 'completed' | 'error' | 'stopped'
+  output: string
+  exitCode: number | null
+  diff: string | null
+}
+
+export type ThreadSubagent = { kind: 'subagent'; id: string; status: SubagentStatus; text: string }
+
+export type ThreadItem = ThreadText | ThreadTool | ThreadSubagent
+
 /** A message the user has not sent yet. */
 export type ThreadDraft = {
   text: string
@@ -34,6 +59,8 @@ export type ThreadDraft = {
   quote: string | null
   files: string[]
   threads: ThreadLink[]
+  /** Plan texts of the agent that the message quotes. */
+  citations?: string[]
 }
 
 /** All times are Unix milliseconds. */
@@ -50,6 +77,11 @@ export type Thread = {
   serviceTier?: string
   /** The choice that was last sent to each vendor. */
   sent?: Partial<Record<AdapterProvider, ModelChoice>>
+  /**
+   * The permission mode that the user chose, or that the last message was sent with. It counts only for this folder,
+   * because another one can be put at the same path. Without it, the default of the project applies.
+   */
+  mode?: { value: PermissionMode; folder: FolderIdentity | null }
   /** The project's branch when the last turn started. */
   branch: string | null
   /** The run whose worktree holds the edits of this thread. */
@@ -146,7 +178,17 @@ export const EMPTY_DRAFT: ThreadDraft = { text: '', quote: null, files: [], thre
 
 export const EMPTY_THREAD_STORE: ThreadStore = { version: THREADS_VERSION, openThreadId: null, threads: [] }
 
-const ITEM_KINDS: readonly unknown[] = ['user', 'agent', 'note', 'error', 'side'] satisfies ThreadItem['kind'][]
+const TEXT_KINDS: readonly unknown[] = [
+  'user',
+  'agent',
+  'reasoning',
+  'plan',
+  'note',
+  'error',
+  'side'
+] satisfies ThreadText['kind'][]
+
+const CALL_STATUSES: readonly unknown[] = ['running', 'completed', 'error', 'stopped'] satisfies ThreadTool['status'][]
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -176,9 +218,26 @@ function isLinks(value: unknown): value is ThreadLink[] {
 }
 
 function isThreadItem(value: unknown): value is ThreadItem {
+  if (!isRecord(value)) {
+    return false
+  }
+  if (value.kind === 'tool') {
+    return (
+      isTextOrNull(value.callId) &&
+      typeof value.name === 'string' &&
+      isTextOrNull(value.target) &&
+      isTextOrNull(value.subagentId) &&
+      CALL_STATUSES.includes(value.status) &&
+      typeof value.output === 'string' &&
+      (value.exitCode === null || typeof value.exitCode === 'number') &&
+      isTextOrNull(value.diff)
+    )
+  }
+  if (value.kind === 'subagent') {
+    return typeof value.id === 'string' && CALL_STATUSES.includes(value.status) && typeof value.text === 'string'
+  }
   return (
-    isRecord(value) &&
-    ITEM_KINDS.includes(value.kind) &&
+    TEXT_KINDS.includes(value.kind) &&
     typeof value.text === 'string' &&
     (value.files === undefined || isStrings(value.files)) &&
     (value.threads === undefined || isLinks(value.threads)) &&
@@ -193,7 +252,8 @@ function isThreadDraft(value: unknown): value is ThreadDraft {
     typeof value.text === 'string' &&
     isTextOrNull(value.quote) &&
     isStrings(value.files) &&
-    isLinks(value.threads)
+    isLinks(value.threads) &&
+    (value.citations === undefined || isStrings(value.citations))
   )
 }
 
@@ -207,6 +267,10 @@ function isThreadLimit(value: unknown): value is Thread['limit'] {
   )
 }
 
+function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
+  return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
+}
+
 export function isThread(value: unknown): value is Thread {
   return (
     isRecord(value) &&
@@ -218,6 +282,7 @@ export function isThread(value: unknown): value is Thread {
     (value.effort === undefined || typeof value.effort === 'string') &&
     (value.serviceTier === undefined || typeof value.serviceTier === 'string') &&
     (value.sent === undefined || (isRecord(value.sent) && Object.values(value.sent).every(isModelChoice))) &&
+    (value.mode === undefined || isThreadMode(value.mode)) &&
     isTextOrNull(value.branch) &&
     isTextOrNull(value.runId) &&
     Array.isArray(value.items) &&

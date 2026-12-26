@@ -119,7 +119,7 @@ describe('the open thread', () => {
     const vendor = (provider: 'claude' | 'codex' | 'cursor', id: string, label: string, hint: string | null = null) => ({
       provider,
       available: true,
-      capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['accept-edits' as const], models: [{ id, label }] },
+      capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['supervised' as const], models: [{ id, label }] },
       login: { provider, state: hint ? ('missing' as const) : ('ready' as const), hint }
     })
     const { api, user } = await setupRail('/tmp/one', memoryStore(), {
@@ -315,7 +315,7 @@ describe('the open thread', () => {
     const rail = await setupRail()
     const id = await rail.send('Work')
     const resetsAt = Math.round(Date.now() / 1000) + 3600
-    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usageLimit: { resetsAt } })
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
     const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
     await rail.user.click(limit.getByRole('button', { name: 'Resume at reset' }))
     expect(limit.getByRole('button', { name: 'Do not resume at reset' })).toBeInTheDocument()
@@ -330,7 +330,7 @@ describe('the open thread', () => {
     const vendor = (provider: 'claude' | 'codex') => ({
       provider,
       available: true,
-      capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['accept-edits' as const] },
+      capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['supervised' as const], resume: true },
       login: { provider, state: 'ready' as const, hint: null }
     })
     const rail = await setupRail('/tmp/one', memoryStore(), {
@@ -343,7 +343,7 @@ describe('the open thread', () => {
     }
     const id = await rail.send('Work')
     const resetsAt = Math.round(Date.now() / 1000) + 3600
-    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usageLimit: { resetsAt } })
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
     const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
     expect(limit.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
 

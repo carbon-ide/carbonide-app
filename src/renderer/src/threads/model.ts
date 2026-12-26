@@ -1,5 +1,13 @@
 import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
-import { EMPTY_DRAFT, type Thread, type ThreadDraft, type ThreadItem, type ThreadLink } from '../../../shared/threads'
+import {
+  EMPTY_DRAFT,
+  type Thread,
+  type ThreadDraft,
+  type ThreadItem,
+  type ThreadLink,
+  type ThreadText
+} from '../../../shared/threads'
+import { quoted } from '../chat'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
 
@@ -66,6 +74,37 @@ export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
   return { ...thread, provider, model, effort, serviceTier }
 }
 
+/** An unused draft as a new thread, so the preferences decide about its model and its permission mode again. */
+export function renewDraft(thread: Thread): Thread {
+  return { ...withChoice(thread, null), mode: undefined }
+}
+
+/** A message that started a turn. */
+export function isPrompt(item: ThreadItem): item is ThreadText {
+  return item.kind === 'user' && !item.asked
+}
+
+/** Something that the agent wrote for the user to read, except a question that it asked. */
+export function isReply(item: ThreadItem): item is ThreadText {
+  return (item.kind === 'agent' || item.kind === 'plan') && !item.asked
+}
+
+const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'tool', 'subagent']
+
+/** The agent did something in these items, so it got the prompt before them. */
+export function hasWork(items: ThreadItem[]): boolean {
+  return items.some((item) => WORK.includes(item.kind))
+}
+
+/** The items without the attempts at the end to send `prompt` that the agent did nothing about. */
+export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem[] {
+  const at = items.findLastIndex(isPrompt)
+  const last = items[at]
+  return last && isPrompt(last) && last.text === prompt && !hasWork(items.slice(at))
+    ? withoutAttempts(items.slice(0, at), prompt)
+    : items
+}
+
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
 export function canResumeAtReset({ limit, provider }: Thread): boolean {
   return limit !== null && (limit.provider ?? null) === provider
@@ -91,9 +130,9 @@ function shorten(text: string, length: number): string {
 }
 
 const PASSAGE_INTRO = 'About this passage:'
-const PASSAGE = new RegExp(`^${PASSAGE_INTRO}\\n(?:>[^\\n]*\\n)+\\n`)
+const PASSAGE = new RegExp(`^(?:${PASSAGE_INTRO}\\n)?(?:(?:>[^\\n]*\\n)+\\n)+`)
 
-/** A title from the first line of a prompt that has words in it. A passage before the question is left out. */
+/** A title from the first line of a prompt that has words in it. The passages before the question are left out. */
 export function titleFrom(prompt: string): string {
   const line = prompt
     .replace(PASSAGE, '')
@@ -154,7 +193,7 @@ export function compareThreads(left: Thread, right: Thread): number {
   return right.activeAt - left.activeAt
 }
 
-function itemMatch(item: ThreadItem, needle: string): string | null {
+function itemMatch(item: ThreadText, needle: string): string | null {
   const at = item.text.toLowerCase().indexOf(needle)
   if (at < 0) {
     return null
@@ -174,7 +213,10 @@ export function matchThread(thread: Thread, query: string): { excerpt: string | 
     return { excerpt: `Branch ${thread.branch}` }
   }
   for (const item of thread.items) {
-    const excerpt = item.kind === 'user' || item.kind === 'agent' || item.kind === 'side' ? itemMatch(item, needle) : null
+    const excerpt =
+      item.kind === 'user' || item.kind === 'agent' || item.kind === 'plan' || item.kind === 'side'
+        ? itemMatch(item, needle)
+        : null
     if (excerpt) {
       return { excerpt }
     }
@@ -217,20 +259,13 @@ export function sweepThread(thread: Thread, busy: boolean, now: number): Thread 
   return settles ? { ...thread, settledAt: now } : thread
 }
 
-/** The prompt of a draft. The passage it asks about comes first. */
+/** The prompt of a draft. The passage it asks about comes first, then the plans that it cites. */
 export function draftPrompt(draft: ThreadDraft): string {
-  const text = draft.text.trim()
-  if (draft.quote === null) {
-    return text
-  }
-  const quote = draft.quote
-    .split('\n')
-    .map((line) => `> ${line}`)
-    .join('\n')
-  return `${PASSAGE_INTRO}\n${quote}\n\n${text}`
+  const text = quoted(draft.citations ?? [], draft.text.trim())
+  return draft.quote === null ? text : `${PASSAGE_INTRO}\n${quoted([draft.quote], text)}`
 }
 
-/** The messages of a transcript, for an agent that was not there. Notes and errors are for the user only. */
+/** The messages of a transcript, for an agent that was not there. The rest of the items are for the user only. */
 export function messagesOf(items: ThreadItem[]): ChatMessage[] {
   return items.flatMap((item): ChatMessage[] => {
     if (item.kind === 'user') {
@@ -238,7 +273,7 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
       const threads = (item.threads ?? []).map(({ title }) => `\nReferred to the thread "${title}"`).join('')
       return [{ from: 'user', text: item.text + files + threads }]
     }
-    if (item.kind === 'agent') {
+    if (item.kind === 'agent' || item.kind === 'plan') {
       return [{ from: 'agent', text: item.text }]
     }
     return item.kind === 'side' ? [sideResult(item.text)] : []
@@ -251,7 +286,7 @@ export function historyOf(thread: Thread): ChatMessage[] {
     ...thread.context,
     ...thread.items.flatMap((item) => [
       ...messagesOf([item]),
-      ...(item.linked ?? []).map((message): ChatMessage => ({ ...message, linked: true }))
+      ...('linked' in item ? (item.linked ?? []) : []).map((message): ChatMessage => ({ ...message, linked: true }))
     ])
   ]
 }
