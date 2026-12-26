@@ -20,7 +20,7 @@ import {
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
 import { canonicalRoot } from './project-teardown'
-import { folderIdentity, isSameFolder, type FolderIdentity } from './run-files'
+import { isSameFolder, type FolderIdentity } from './run-files'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
@@ -38,8 +38,7 @@ export type ChatHost = {
 export type ChatHostOptions = {
   sessions: SessionHost
   agentRuns: AgentRunHost
-  /** The open project with the folder that was at its path when it was opened, or null. */
-  project: () => { root: string; canonicalRoot: string; folder: FolderIdentity | null } | null
+  project: () => { root: string; canonicalRoot: string } | null
   /** Runs work in turn with project and run requests, so none of them changes a run halfway. */
   inProjectQueue: <T>(work: () => T) => Promise<T>
   publish: (event: ChatEvent) => void
@@ -50,7 +49,7 @@ type Chat = {
   id: string
   root: string
   canonicalRoot: string
-  /** The folder that the user opened. Null when it was missing, and then no folder at the path is taken for it. */
+  /** The folder that the user saw at the first message. When it is null, no folder at the path is taken for it. */
   folder: FolderIdentity | null
   agent: ChatAgent | null
   /** `answered` is false until the agent started or did something. Before that a vendor may have nothing to resume. */
@@ -128,14 +127,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       // The same folder was opened by another path, so the turn still runs.
       return known
     }
-    const isOpen = open?.root === request.root
-    const canonical = isOpen ? open.canonicalRoot : canonicalRoot(request.root)
     const chat: Chat = {
       id: request.chatId,
       root: request.root,
-      canonicalRoot: canonical,
-      // The path can lead to another folder since the user opened the project and chose the mode.
-      folder: isOpen ? open.folder : folderIdentity(canonical),
+      canonicalRoot: open?.root === request.root ? open.canonicalRoot : canonicalRoot(request.root),
+      // While a project opens, the path can already lead to another folder than the one the user chose the mode for.
+      folder: request.folder,
       agent: null,
       session: null,
       turn: null,

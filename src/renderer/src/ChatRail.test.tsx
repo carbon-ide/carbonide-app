@@ -86,6 +86,7 @@ describe('the chat rail', () => {
     expect(api.send).toHaveBeenCalledWith({
       chatId,
       root: '/tmp/one',
+      folder: null,
       prompt: 'Explain the Pages node',
       permissionMode: 'supervised'
     })

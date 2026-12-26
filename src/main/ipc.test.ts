@@ -269,10 +269,16 @@ describe('chat IPC', () => {
     handlers.clear()
     registerIpc(context)
 
-    const request = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Explain /blog/[slug]' }
+    const request = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Explain /blog/[slug]' }
     await expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, request)).resolves.toEqual({ ok: true })
     expect(sendChat).toHaveBeenCalledWith(request)
-    for (const invalid of [{ ...request, prompt: ' ' }, { ...request, root: '' }, { ...request, provider: 'x' }, null]) {
+    for (const invalid of [
+      { ...request, prompt: ' ' },
+      { ...request, root: '' },
+      { ...request, folder: undefined },
+      { ...request, provider: 'x' },
+      null
+    ]) {
       expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, invalid)).toMatchObject({ ok: false })
     }
     expect(sendChat).toHaveBeenCalledTimes(1)

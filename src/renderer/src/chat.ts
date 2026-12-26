@@ -220,6 +220,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         api.send({
           chatId: chatId.current,
           root,
+          folder,
           prompt,
           permissionMode: mode,
           // The user chose from the modes of this agent, so the turn must not go to another one.
@@ -232,7 +233,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         }
       })
     },
-    [agent, api, findAgent, forThisChat, mode, request, root, wantedMode]
+    [agent, api, findAgent, folder, forThisChat, mode, request, root, wantedMode]
   )
 
   const send = useCallback(

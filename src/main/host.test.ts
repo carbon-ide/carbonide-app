@@ -81,9 +81,9 @@ describe('createHostRuntime', () => {
     runtime.onChatEvent((event) => events.push(event))
     runtime.start()
 
-    const sending = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' })
+    const sending = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
     const { request } = port2.sent[0] as { request: { id: string; type: string } }
-    expect(request).toMatchObject({ type: 'chat.send', chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' })
+    expect(request).toMatchObject({ type: 'chat.send', chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
     const emit = (chatId: string, event: object): void => {
       port2.emit('message', {
         data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId, event } } }
@@ -150,7 +150,7 @@ describe('createHostRuntime', () => {
     })
     runtime.start()
     for (const chatId of ['starting', 'running', 'ended']) {
-      void runtime.sendChat({ chatId, root: '/tmp/mini-next', prompt: 'Go' }).catch(() => undefined)
+      void runtime.sendChat({ chatId, root: '/tmp/mini-next', folder: null, prompt: 'Go' }).catch(() => undefined)
     }
     const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
     const emit = (chatId: string, event: object): void => {
@@ -179,7 +179,7 @@ describe('createHostRuntime', () => {
       createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
     })
     runtime.start()
-    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Go' }
+    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' }
     const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
     const reply = (index: number): void => {
       port2.emit('message', { data: { id: requests()[index]?.id, type: 'chat.done', result: { ok: true } } })

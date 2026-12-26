@@ -35,6 +35,7 @@ import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { loadCompiledProject } from './compilers'
+import { folderIdentity, type FolderIdentity } from './run-files'
 import { createHostRuntime, type HostRuntimeOptions } from './runtime'
 
 const CHAT = 'chat-1'
@@ -104,6 +105,8 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
   })
   hosts.push(host)
   const responses = new Map<string, HostResponse>()
+  /** The folder that the window shows for each opened path. */
+  const shown = new Map<string, FolderIdentity | null>()
   const chatEvents: ChatEvent[] = []
   const adapterEvents: AdapterEvent[] = []
   let post: ((event: { data: unknown }) => void) | undefined
@@ -131,7 +134,11 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     nextId += 1
     const id = `request-${nextId}`
     post?.({ data: { type: HOST_MESSAGE.request, request: { ...payload, id } } })
-    return until(() => responses.get(id))
+    const response = await until(() => responses.get(id))
+    if (response.type === 'project.opened') {
+      shown.set(response.root, response.folder)
+    }
+    return response
   }
   const chat = async (payload: Unsent) => {
     const response = await request(payload)
@@ -149,6 +156,7 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
       type: 'chat.send',
       chatId: fields.chatId ?? CHAT,
       root: fields.root ?? root,
+      folder: shown.get(fields.root ?? root) ?? null,
       prompt,
       ...(fields.provider === null ? {} : { provider: 'fake' })
     })
@@ -410,7 +418,8 @@ describe('a chat turn', () => {
       env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: join(home, 'messages.jsonl') }
     })
     const { root, chat, events, waitFor, runs } = await openChat([codex])
-    const send = (prompt: string) => chat({ type: 'chat.send', chatId: CHAT, root, prompt, provider: 'codex' })
+    const folder = folderIdentity(root)
+    const send = (prompt: string) => chat({ type: 'chat.send', chatId: CHAT, root, folder, prompt, provider: 'codex' })
     await expect(send('unsaved')).resolves.toEqual({ ok: true })
     await chat({ type: 'chat.stop', chatId: CHAT })
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
@@ -694,6 +703,44 @@ describe('another folder at the project path', () => {
       ['chat-2', 'chat.released']
     ])
     await expect(send('Work', { chatId: 'chat-3' })).resolves.toEqual({ ok: true })
+  })
+
+  it.each([
+    ['the path is opened again', false],
+    ['another project fails to open', true]
+  ])('gets no first message that is sent while %s', async (_name, fails) => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const other = initGitProject('other')
+    let otherFailed = false
+    let hold = false
+    let finishLoad: (() => void) | undefined
+    const { root, request, send } = await openChat([agent], {
+      watch: (path) => ({
+        ready: Promise.resolve(),
+        failed: () => path === other && otherFailed,
+        close: async () => undefined
+      }),
+      load: async (path) => {
+        if (hold) {
+          hold = false
+          await new Promise<void>((resolve) => {
+            finishLoad = resolve
+          })
+        }
+        return loadCompiledProject(path)
+      }
+    })
+    renameSync(root, `${root}-old`)
+    renameSync(initGitProject('two'), root)
+    hold = true
+    const opening = request({ type: 'project.open', path: fails ? other : root })
+    const finish = await until(() => finishLoad)
+    const sending = send('Work', { permissionMode: 'full-access' })
+    otherFailed = true
+    finish()
+    await expect(opening).resolves.toMatchObject({ type: fails ? 'project.rejected' : 'project.opened' })
+    await expect(sending).resolves.toMatchObject({ ok: false, error: expect.any(String) })
+    expect(agent.turns).toEqual([])
   })
 
   it('stops a turn that still runs when the path is opened again', async () => {

@@ -251,7 +251,7 @@ describe('ProductWindow', () => {
     await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
     await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
     expect(window.carbonide.chat.send).toHaveBeenCalledWith(
-      expect.objectContaining({ root: '/tmp/mini-next', prompt: 'Explain the Pages node' })
+      expect.objectContaining({ root: '/tmp/mini-next', folder: FOLDER, prompt: 'Explain the Pages node' })
     )
   })
 

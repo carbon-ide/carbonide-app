@@ -155,8 +155,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       currentRoot
         ? {
             root: currentRoot,
-            canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot),
-            folder: currentFolder
+            canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot)
           }
         : null,
     inProjectQueue: (work) =>
@@ -531,8 +530,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'chat.send') {
-      const { chatId, root, prompt, provider, permissionMode } = request
-      const result = await chat.send({ chatId, root, prompt, provider, permissionMode })
+      const { chatId, root, folder, prompt, provider, permissionMode } = request
+      const result = await chat.send({ chatId, root, folder, prompt, provider, permissionMode })
       send({ id: request.id, type: 'chat.done', result })
       return
     }

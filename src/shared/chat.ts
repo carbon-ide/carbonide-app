@@ -9,12 +9,15 @@ import {
   type PermissionDecision,
   type PermissionMode
 } from './adapters'
+import { isFolderIdentity, type FolderIdentity } from './folder'
 
 export type ChatSendRequest = {
   /** Made by the sender. Every event of the chat carries it, so a late event of another chat can be ignored. */
   chatId: string
   /** The project the user sees. The host refuses the turn when another one is open by then. */
   root: string
+  /** The folder the user sees at `root`. The host refuses the turn when another one is there, or when this is null. */
+  folder: FolderIdentity | null
   prompt: string
   /** For the first turn of a chat. Without it the host takes the first vendor with a working login. */
   provider?: AdapterProvider
@@ -86,6 +89,7 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
   return (
     isChatId(request.chatId) &&
     isNonEmptyString(request.root) &&
+    (request.folder === null || isFolderIdentity(request.folder)) &&
     isNonEmptyString(request.prompt) &&
     (request.provider === undefined || isAdapterProvider(request.provider)) &&
     (request.permissionMode === undefined || isPermissionMode(request.permissionMode))
