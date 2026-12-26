@@ -77,6 +77,8 @@ type Turn = {
   answered: boolean
   /** The message that the agent is writing. Null when its next text starts a new one. */
   reply: HistoryMessage | null
+  /** The questions that the agent asked, by request id. */
+  questions: Map<string, Extract<AdapterEvent, { type: 'question' }>>
 }
 
 type Started = {
@@ -387,7 +389,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (chat.turn) {
         return failed('Wait for the current turn to finish, or stop it first.')
       }
-      const turn: Turn = { chat, sessionId: null, runId: null, cancelled: false, answered: false, reply: null }
+      const turn: Turn = {
+        chat,
+        sessionId: null,
+        runId: null,
+        cancelled: false,
+        answered: false,
+        reply: null,
+        questions: new Map()
+      }
       chat.turn = turn
       let result: ChatResult
       try {
@@ -412,13 +422,26 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return { ok: true }
     },
     answer: (request) => {
-      const sessionId = chats.get(request.chatId)?.turn?.sessionId
-      if (!sessionId) {
+      const turn = chats.get(request.chatId)?.turn
+      if (!turn?.sessionId) {
         return failed('No turn is running.')
       }
-      return 'decision' in request
-        ? sessions.answerPermission(sessionId, request.requestId, request.decision)
-        : sessions.answerQuestion(sessionId, request.requestId, request.answer)
+      if ('decision' in request) {
+        return sessions.answerPermission(turn.sessionId, request.requestId, request.decision)
+      }
+      const result = sessions.answerQuestion(turn.sessionId, request.requestId, request.answer)
+      const question = turn.questions.get(request.requestId)
+      if (result.ok && question) {
+        turn.questions.delete(request.requestId)
+        // An answer is a decision of the user that a later session has to know. A secret one is never passed on.
+        const answer = question.secret ? '[This answer is secret and was left out.]' : request.answer
+        turn.chat.history.push(
+          { role: 'agent', text: question.prompt },
+          { role: 'user', text: answer || '[No answer]' }
+        )
+        turn.reply = null
+      }
+      return result
     },
     take: (event) => {
       const turn = turns.get(event.sessionId)
@@ -443,6 +466,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         }
       } else if (!SILENT_EVENTS.has(event.type)) {
         turn.reply = null
+      }
+      if (event.type === 'question') {
+        turn.questions.set(event.requestId, event)
       }
       if (event.type === 'context-usage' && chat.session?.id === event.sessionId) {
         chat.session.usedTokens = event.usedTokens

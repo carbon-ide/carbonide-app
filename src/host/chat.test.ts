@@ -592,6 +592,41 @@ describe('switching the model of a thread', () => {
     expect(claude.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Back$/)
   })
 
+  it('hands over the questions and answers, but no secret answer', async () => {
+    let finish: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      const { sessionId } = context
+      say(context, 'Looking.')
+      context.emit({ type: 'question', sessionId, requestId: 'q1', prompt: 'CSS modules or Tailwind?' })
+      context.emit({ type: 'question', sessionId, requestId: 'q2', prompt: 'Which API key?', secret: true })
+      context.emit({ type: 'question', sessionId, requestId: 'q3', prompt: 'Never answered?' })
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      say(context, 'Done.')
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor } = await openChat([claude, codex])
+    await send('Style the page', { provider: 'claude' })
+    const answer = (requestId: string, text: string) =>
+      chat({ type: 'chat.answer', chatId: CHAT, requestId, answer: text })
+    await expect(answer('q1', 'CSS modules')).resolves.toEqual({ ok: true })
+    await expect(answer('q1', 'Tailwind')).resolves.toMatchObject({ ok: false })
+    await expect(answer('q2', 'sk-hidden')).resolves.toEqual({ ok: true })
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt ?? ''
+    expect(prompt).toMatch(
+      /Looking\.\n<\/message>[\s\S]*CSS modules or Tailwind\?[\s\S]*from="user">\nCSS modules\n[\s\S]*Which API key\?[\s\S]*secret[\s\S]*>\nDone\./
+    )
+    expect(prompt).not.toContain('sk-hidden')
+    expect(prompt).not.toContain('\nTailwind\n')
+    expect(prompt).not.toContain('Never answered?')
+  })
+
   it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
     const claude = reporting('claude', 1000)
     let turn = 0
