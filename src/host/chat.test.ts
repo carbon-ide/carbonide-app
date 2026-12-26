@@ -590,6 +590,32 @@ describe('switching the model of a thread', () => {
     expect(claude.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Back$/)
   })
 
+  it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
+    const claude = reporting('claude', 1000)
+    let turn = 0
+    const codex = vendor('codex', 'ready', (context) => {
+      turn += 1
+      return turn === 1 ? forever() : say(context, 'Hi')
+    })
+    const { chat, send, waitFor, events, runs } = await openChat([claude, codex])
+    await send('Build the page', { provider: 'claude' })
+    await waitFor('session.ended')
+    await expect(send('Add a test', { provider: 'codex' })).resolves.toEqual({ ok: true })
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await waitFor('session.ended', 1)
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 2)
+    expect(codex.turns.map(({ kind }) => kind)).toEqual(['start', 'start'])
+    expect(codex.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*claude answers[\s\S]*Add a test[\s\S]*Go on$/)
+    expect(events('warning').at(-1)?.message).toContain('ended before the agent answered')
+    expect(await runs()).toHaveLength(1)
+
+    await send('More', { provider: 'codex' })
+    await waitFor('session.ended', 3)
+    expect(codex.turns[2]).toMatchObject({ kind: 'resume', context: { prompt: 'More' } })
+  })
+
   it('starts a fresh session with bounded history when the conversation does not fit the model', async () => {
     const agent = reporting('codex', 150_000, { large: 400_000 })
     const { host, send, waitFor, events } = await openChat([agent])

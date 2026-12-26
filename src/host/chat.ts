@@ -300,7 +300,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       note(
         switched
           ? `${label} goes on from here in a new session. It gets the first request and the last messages, without tool output and attached files.`
-          : `${label} goes on in a new session, because the conversation may not fit the chosen model. It gets the first request and the last messages.`
+          : tooSmall
+            ? `${label} goes on in a new session, because the conversation may not fit the chosen model. It gets the first request and the last messages.`
+            : `${label} starts again in a new session, because the last one ended before the agent answered. It gets the first request and the last messages.`
       )
     } else if (previous?.answered && !run.reused) {
       note(NEW_SESSION)
@@ -352,8 +354,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const result = await started.starting
     if (result.ok) {
-      // A session that was cancelled while it started may have nothing to resume.
-      if (!turn.cancelled && chat.session?.id === started.sessionId) {
+      // A session that was cancelled while it started may have nothing to resume. The vendor may also confirm a start
+      // before it saved anything, so a session that got a handoff counts only once the agent did something.
+      if (!turn.cancelled && chat.session?.id === started.sessionId && !chat.session.handedOff) {
         chat.session.answered = true
       }
       return { ok: true }
