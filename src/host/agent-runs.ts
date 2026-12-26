@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -65,6 +64,7 @@ import {
   writeJson,
   type FolderIdentity
 } from './run-files'
+import { git } from './run-git'
 
 /** Tools can write thousands of files here, so warnings name only the folder. */
 const GENERATED_DIRS = new Set(['node_modules', '.git', '.next'])
@@ -173,21 +173,6 @@ const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
 const SKIPPED_PATHS_PREFIX = 'These paths were left out of the isolated copy:'
 const TRACKED_SKIPPED_PREFIX = 'Git tracks files in tool folders that runs do not carry over:'
-const GIT_SAFE_ARGS = [
-  '-c',
-  'core.fsmonitor=false',
-  '-c',
-  'core.hooksPath=/dev/null',
-  // git-lfs runs commands named in the project's own .git/config.
-  '-c',
-  'filter.lfs.process=',
-  '-c',
-  'filter.lfs.clean=',
-  '-c',
-  'filter.lfs.smudge=',
-  '-c',
-  'filter.lfs.required=false'
-]
 const GIT_STATUS_TIMEOUT_MS = 60_000
 
 function processIsAlive(pid: number): boolean {
@@ -388,7 +373,7 @@ function localGitFilters(gitRoot: string): string[] {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.startsWith('local\t') || line.startsWith('worktree\t'))
-    // GIT_SAFE_ARGS turns these four off, and `git lfs install --local` writes them.
+    // `git` in run-git.ts turns these four off, and `git lfs install --local` writes them.
     // The match stays case-sensitive: filter.LFS is a different driver.
     // A driver name can contain whitespace, so only these four exact keys are exempt.
     .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)$/.test(line))
@@ -406,42 +391,6 @@ function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
     return false
   }
   return git(gitRoot, ['check-ignore', '-q', '--', `${relativePath}/package.json`]).ok
-}
-
-
-function git(
-  repoCwd: string,
-  args: string[],
-  timeout = 20_000,
-  input?: string
-): { ok: boolean; stdout: string; stderr: string; missing: boolean; status: number | null } {
-  const result = spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args], {
-    cwd: tmpdir(),
-    env: { ...process.env, LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none' },
-    encoding: 'utf8',
-    timeout,
-    input,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true
-  })
-  const stdout = result.stdout ?? ''
-  const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code
-  return {
-    ok: result.status === 0,
-    status: result.status,
-    // Porcelain -z records can start with a space. Trimming would drop that status byte.
-    stdout: args.includes('-z') ? stdout : stdout.trim(),
-    stderr:
-      errorCode === 'ETIMEDOUT'
-        ? `Git took longer than ${timeout / 1000} seconds.`
-        : (result.stderr || result.error?.message || '').trim(),
-    missing: errorCode === 'ENOENT' || (result.status !== 0 && gitIsMacosStub(result.stderr ?? ''))
-  }
-}
-
-// macOS ships a /usr/bin/git that only reports that the Command Line Tools are not installed.
-function gitIsMacosStub(stderr: string): boolean {
-  return /^xcode-select: .*no developer tools were found|^xcrun: error: invalid active developer path/im.test(stderr)
 }
 
 function gitFailureIsMissingRepo(stderr: string): boolean {
