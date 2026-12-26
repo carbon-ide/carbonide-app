@@ -35,8 +35,8 @@ const send = (message) => {
   else process.stdout.write(line)
 }
 const notify = (method, params) => send({ method, params })
-const say = (delta, threadId = thread) =>
-  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId: `m-${threadId}`, delta })
+const say = (delta, threadId = thread, itemId = `m-${threadId}`) =>
+  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId, delta })
 
 function ask(method, params) {
   const id = nextServerId++
@@ -187,6 +187,15 @@ async function runTurn(text) {
       item: { ...item, agentsStates: { [CHILD]: { status: 'completed', message: 'Found it' } } }
     })
     say(' after subagent')
+    if (text.includes('wait')) {
+      const wait = { type: 'collabAgentToolCall', id: 'c-2', receiverThreadIds: [CHILD], agentsStates: {} }
+      notify('item/completed', { threadId: thread, item: wait })
+      say('## Res', thread, 'm-2')
+      say('more child text', CHILD, 'm-child-2')
+      say('ult', thread, 'm-2')
+      // Not streamed.
+      notify('item/completed', { threadId: thread, item: { type: 'agentMessage', id: 'm-3', text: 'Bye' } })
+    }
   }
   if (text.includes('plan')) {
     notify('turn/plan/updated', {

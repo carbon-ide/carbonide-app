@@ -476,6 +476,12 @@ describe('a native subagent', () => {
     expect(within(timeline).getByRole('button', { name: 'Bash ls Done' })).toBeInTheDocument()
   })
 
+  it('drops the blank line before a message that starts a new entry', async () => {
+    const { emit, chatId } = await withSubagent()
+    emit(chatId, { type: 'text', text: '\n\nWaiting.' })
+    expect(lines()).toEqual(['Work', 'I will ', 'Waiting.'])
+  })
+
   it('opens beside the thread or in the main view, and takes no messages', async () => {
     const { user, emit, chatId } = await withSubagent()
     await user.click(screen.getByRole('button', { name: /Subagent Find callers/ }))

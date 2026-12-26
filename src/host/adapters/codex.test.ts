@@ -761,6 +761,17 @@ describe('createCodexAdapter capabilities', () => {
     )
   })
 
+  it('puts a blank line between two messages of the same thread', async () => {
+    const codex = setup()
+    await codex.start('subagent wait')
+    await codex.waitFor('session.ended')
+    expect(codex.text()).toBe('Hello café after subagent\n\n## Result\n\nBye')
+    expect(codex.events.filter((event) => event.type === 'text' && event.subagentId)).toMatchObject([
+      { text: 'child text' },
+      { text: '\n\nmore child text' }
+    ])
+  })
+
   it('reports usage limits', async () => {
     const codex = setup()
     await codex.start('Go')

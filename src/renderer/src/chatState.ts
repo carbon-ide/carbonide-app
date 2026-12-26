@@ -73,11 +73,16 @@ export function withItem(state: ChatState, item: ChatItem): ChatState {
   return { ...state, items: [...state.items, item], split: true }
 }
 
+/** An adapter can put a blank line before a message to keep it apart from the last one. A new entry needs none. */
+function withoutGap(text: string): string {
+  return text.replace(/^\n+/, '')
+}
+
 function withText(state: ChatState, kind: 'agent' | 'reasoning', text: string): ChatState {
   const last = state.items.at(-1)
   return !state.split && last?.kind === kind
     ? { ...state, items: [...state.items.slice(0, -1), { kind, text: last.text + text }] }
-    : { ...withItem(state, { kind, text }), split: false }
+    : { ...withItem(state, { kind, text: withoutGap(text) }), split: false }
 }
 
 /** Changes the running call with that id, also one of a subagent. Returns null when there is none. */
@@ -118,10 +123,15 @@ function withSubagentItem(state: ChatState, id: string, item: ChatText | ChatToo
   return changeSubagent(state, id, (subagent) => {
     const items = subagent.items ?? []
     const last = items.at(-1)
-    const joins = item.kind !== 'tool' && last?.kind === item.kind
+    if (item.kind === 'tool') {
+      return { ...subagent, items: [...items, item] }
+    }
     return {
       ...subagent,
-      items: joins ? [...items.slice(0, -1), { ...item, text: last.text + item.text }] : [...items, item]
+      items:
+        last?.kind === item.kind
+          ? [...items.slice(0, -1), { ...item, text: last.text + item.text }]
+          : [...items, { ...item, text: withoutGap(item.text) }]
     }
   })
 }

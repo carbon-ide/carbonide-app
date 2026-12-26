@@ -344,6 +344,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     const streamed = new Set<string>()
     /** Which text of a reasoning item is shown. Codex can stream a summary and the raw text of the same one. */
     const reasoning = new Map<string, string>()
+    /** The message that each thread wrote to last. The main thread has an empty key. */
+    const lastMessages = new Map<string, string>()
     const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
     /** Replies to an approval that Codex has not accepted yet. */
@@ -479,19 +481,30 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
+    /** The chat can show two messages in a row as one, so a blank line keeps them apart. */
+    function onText(itemId: string, text: string, subagent: { subagentId?: string } = {}): void {
+      const writer = subagent.subagentId ?? ''
+      const last = lastMessages.get(writer)
+      lastMessages.set(writer, itemId)
+      const gap = last !== undefined && last !== itemId ? '\n\n' : ''
+      emit({ type: 'text', sessionId, text: gap + text, ...subagent })
+    }
+
     /** Subagents run in threads of their own. Their turns must not end this session or mix into its text. */
     function onSubagentNotification(subagentId: string, method: string, params: NotificationParams): void {
       const { item, itemId, delta } = params
       if (method === 'item/agentMessage/delta' && delta) {
         streamed.add(itemId ?? '')
-        emit({ type: 'text', sessionId, text: delta, subagentId })
+        onText(itemId ?? '', delta, { subagentId })
       } else if (method.startsWith('item/reasoning/')) {
         onReasoning(method, params, { subagentId })
       } else if (method === 'item/commandExecution/outputDelta' && itemId && delta) {
         emit({ type: 'tool.output', sessionId, callId: itemId, text: delta })
       } else if ((method === 'item/started' || method === 'item/completed') && item && !streamed.has(item.id)) {
         for (const event of itemEvents(sessionId, item, method === 'item/started' ? 'started' : 'completed')) {
-          if (event.type === 'text' || event.type === 'reasoning' || event.type === 'tool') {
+          if (event.type === 'text') {
+            onText(item.id, event.text, { subagentId })
+          } else if (event.type === 'reasoning' || event.type === 'tool') {
             emit({ ...event, subagentId })
           } else if (event.type === 'tool.ended' || event.type === 'subagent') {
             emit(event)
@@ -537,7 +550,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         turnCompleted(params.turn)
       } else if (method === 'item/agentMessage/delta' && params.delta) {
         streamed.add(params.itemId ?? '')
-        emit({ type: 'text', sessionId, text: params.delta })
+        onText(params.itemId ?? '', params.delta)
       } else if (method.startsWith('item/reasoning/')) {
         onReasoning(method, params)
       } else if (method === 'item/commandExecution/outputDelta' && params.itemId && params.delta) {
@@ -545,8 +558,15 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       } else if (method === 'item/started' && params.item) {
         itemEvents(sessionId, params.item, 'started').forEach(emit)
       } else if (method === 'item/completed' && params.item) {
-        if (!streamed.has(params.item.id)) {
-          itemEvents(sessionId, params.item, 'completed').forEach(emit)
+        const { item } = params
+        if (!streamed.has(item.id)) {
+          for (const event of itemEvents(sessionId, item, 'completed')) {
+            if (event.type === 'text') {
+              onText(item.id, event.text)
+            } else {
+              emit(event)
+            }
+          }
         }
       } else if (method === 'turn/plan/updated') {
         emit({

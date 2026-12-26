@@ -1412,6 +1412,27 @@ describe('switching the model of a thread', () => {
     expect(codex.turns[0]?.context.prompt).not.toContain('Subagent notes.')
   })
 
+  it('keeps the blank line between joined messages, but not at the start of a new one', async () => {
+    const claude = vendor('claude', 'ready', (context) => {
+      const { sessionId } = context
+      const subagent = { type: 'subagent' as const, sessionId, subagentId: 'a', description: null }
+      context.emit({ ...subagent, status: 'running' })
+      say(context, 'I wait.')
+      context.emit({ ...subagent, status: 'completed' })
+      say(context, '\n\n## Result')
+      context.emit({ type: 'tool', sessionId, callId: 'c', name: 'Run', target: 'ls' })
+      say(context, '\n\nBye.')
+    })
+    const codex = reporting('codex', 1000)
+    const { send, waitFor } = await openChat([claude, codex])
+    await send('Work', { provider: 'claude' })
+    await waitFor('session.ended')
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toContain('I wait.\n\n## Result\n</message>')
+    expect(codex.turns[0]?.context.prompt).toContain('<message from="agent">\nBye.\n</message>')
+  })
+
   it('hands over the messages from before a restart, and the added context', async () => {
     const codex = reporting('codex', 1000)
     const { send, waitFor } = await openChat([reporting('claude', 1000), codex])

@@ -802,7 +802,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (turn.reply && event.type === 'text') {
           turn.reply.text += text
         } else {
-          const message: HistoryMessage = { role: 'agent', text }
+          // An adapter can put a blank line before a message to keep it apart from the last one.
+          const message: HistoryMessage = { role: 'agent', text: text.replace(/^\n+/, '') }
           chat.history.push(message)
           turn.reply = event.type === 'text' ? message : null
         }
