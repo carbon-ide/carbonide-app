@@ -8,7 +8,14 @@ import {
   type AdapterDescriptor,
   type AdapterEvent
 } from '../../shared/adapters'
-import { LARGE_PASTE_BYTES, MAX_ATTACHMENTS, MESSAGE_LIMIT, type ChatApi, type FilesApi } from '../../shared/chat'
+import {
+  LARGE_PASTE_BYTES,
+  MAX_ATTACHMENTS,
+  MESSAGE_LIMIT,
+  type ChatApi,
+  type ChatResult,
+  type FilesApi
+} from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
 import { useChat } from './chat'
 import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
@@ -706,6 +713,37 @@ describe('commands', () => {
       expect.objectContaining({ control: { type: 'goal', objective: null, paused: undefined } })
     )
     expect(lines().at(-1)).toBe('The goal was cleared.')
+  })
+
+  it.each([
+    ['is accepted', { ok: true }, 'The goal was cleared.'],
+    ['is refused', { ok: false, error: 'Codex did not answer.' }, 'Codex did not answer.']
+  ] as const)('queues messages while a goal changes between turns, and sends them when it %s', async (_name, result, said) => {
+    const { api, user, begin, emit, end } = setup({
+      settings: { followUp: 'steer' },
+      capabilities: { goals: true }
+    })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    end()
+    let settle: (result: ChatResult) => void = () => undefined
+    api.control.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settle = resolve
+        })
+    )
+    await user.type(message(), '/goal clear{Enter}')
+    await user.type(message(), 'Fix the header{Enter}')
+    await user.click(button('Send now'))
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(api.stop).not.toHaveBeenCalled()
+    expect(queue()).toHaveTextContent('Fix the header')
+    await act(async () => settle(result))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Fix the header' }))
+    expect(lines()).toEqual(['Work', said, 'Fix the header'])
   })
 
   it('shows the context and the usage limits, and passes an unknown command to the agent', async () => {

@@ -58,6 +58,8 @@ export type ChatState = {
   instructions: string[]
   usage: AdapterUsageWindow[] | null
   goal: { objective: string; status: string | null } | null
+  /** The host holds the chat for a goal change without a turn, so messages wait as they do for a turn. */
+  changingGoal: boolean
   suggestion: string | null
 }
 
@@ -77,6 +79,7 @@ export const EMPTY_CHAT: ChatState = {
   instructions: [],
   usage: null,
   goal: null,
+  changingGoal: false,
   suggestion: null
 }
 
@@ -142,6 +145,7 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgent
       ...state,
       asks: [],
       status: 'idle',
+      changingGoal: false,
       split: true,
       // A message that was sent now is why the turn stopped, so the rest of the queue goes on after it.
       paused: event.reason === 'completed' || state.urgent ? state.paused : true
@@ -384,8 +388,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
 
   /** A model takes effect with a new turn, so a message that chooses one cannot join the running turn. */
   const canSteer = useCallback((draft: Draft): boolean => {
-    const { status, agent } = latest.current
-    return status === 'running' && agent?.capabilities.steer === true && !draftModel(draft)
+    const { status, agent, changingGoal } = latest.current
+    return status === 'running' && !changingGoal && agent?.capabilities.steer === true && !draftModel(draft)
   }, [])
 
   const submit = useCallback(
@@ -432,7 +436,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
           queue: [entry, ...current.queue.filter((queued) => queued.id !== id)],
           urgent: id
         }))
-        if (latest.current.status === 'running') {
+        // A goal change ends by itself in a moment, and stopping it would undo what the user asked for.
+        if (latest.current.status === 'running' && !latest.current.changingGoal) {
           stopTurn(id)
         }
       }
@@ -496,15 +501,15 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   )
 
   const control = useCallback(
-    (change: ChatControl, accepted?: (state: ChatState) => ChatState) => {
+    (
+      change: ChatControl,
+      refused: (state: ChatState) => ChatState,
+      accepted?: (state: ChatState) => ChatState
+    ) => {
       if (api) {
-        const id = chatId.current
         request(
-          api.control({ chatId: id, control: change }),
-          (current, error) => ({
-            ...withItem(current, 'error', error),
-            status: change.type === 'compact' ? 'idle' : current.status
-          }),
+          api.control({ chatId: chatId.current, control: change }),
+          (current, error) => refused(withItem(current, 'error', error)),
           accepted
         )
       }
@@ -522,7 +527,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     }
     // The end arrives as `session.ended`, like the end of a turn.
     setState((current) => ({ ...current, status: 'running', suggestion: null }))
-    control({ type: 'compact' })
+    control({ type: 'compact' }, (current) => ({ ...current, status: 'idle' }))
   }, [control, note])
 
   const setGoal = useCallback<Chat['setGoal']>(
@@ -538,9 +543,16 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         start({ ...draft, text: `${lead}: ${objective}` }, objective)
         return true
       }
-      control({ type: 'goal', objective, paused }, (current) =>
+      const holds = latest.current.status === 'idle'
+      if (holds) {
+        setState((current) => ({ ...current, status: 'running', changingGoal: true }))
+      }
+      // The end of the session can arrive as an event first, and a queued message may have started by then.
+      const settled = (current: ChatState): ChatState =>
+        holds && current.changingGoal ? { ...current, status: 'idle', changingGoal: false } : current
+      control({ type: 'goal', objective, paused }, settled, (current) =>
         withItem(
-          { ...current, goal: objective ? { objective, status: paused ? 'paused' : 'active' } : null },
+          { ...settled(current), goal: objective ? { objective, status: paused ? 'paused' : 'active' } : null },
           'note',
           !objective ? 'The goal was cleared.' : paused ? 'The goal is paused.' : `Goal: ${objective}`
         )

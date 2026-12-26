@@ -422,6 +422,7 @@ export function Composer({
   const steers =
     settings.followUp === 'steer' &&
     status === 'running' &&
+    !state.changingGoal &&
     state.agent?.capabilities.steer === true &&
     !draftModel(draft)
   const shownProblem = problem ?? limitProblem
