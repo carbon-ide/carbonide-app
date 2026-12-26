@@ -202,6 +202,16 @@ describe('adding and removing', () => {
     expect(existsSync(join(root, '.carbon/skills/initialize'))).toBe(false)
   })
 
+  it.each([
+    ['plain', '\n'],
+    ['Windows', '\r\n']
+  ])('keeps the line above a block that was moved directly under it, with %s line endings', (_name, eol) => {
+    const block = POINTER_BLOCK.replaceAll('\n', eol)
+    const root = project({ [AGENTS]: `# Mine${eol}${block}${eol}rest${eol}` })
+    expect(removeSkills(root)).toEqual({ ok: true, changed: [AGENTS] })
+    expect(read(root, AGENTS)).toBe(`# Mine${eol}rest${eol}`)
+  })
+
   it('asks a teammate nothing, also when git checks out Windows line endings', async () => {
     const root = project()
     await add(root)
