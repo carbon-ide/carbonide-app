@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -45,5 +45,22 @@ describe('userSetup', () => {
     expect(userSetup(home)).toBe(before)
     write({ numStartups: 2, mcpServers: { docs: {} } })
     expect(userSetup(home)).not.toBe(before)
+  })
+
+  it.each([
+    ['a table', '[mcp_servers.docs]\ncommand = "server-a"'],
+    ['a quoted table', '["mcp_servers".docs]\ncommand = "server-a"'],
+    ['a dotted key', 'mcp_servers.docs.command = "server-a"'],
+    ['an inline table', 'mcp_servers = { docs = { command = "server-a" } }']
+  ])('changes with an MCP server of Codex in %s, but not with another setting', (_name, server) => {
+    const home = folder()
+    mkdirSync(join(home, '.codex'))
+    const setupOf = (toml: string): string => {
+      writeFileSync(join(home, '.codex/config.toml'), toml)
+      return userSetup(home)
+    }
+    const before = setupOf(`model = "gpt"\n${server}`)
+    expect(setupOf(`model = "other"\n${server}\n[projects."/tmp/one"]\ntrust_level = "trusted"`)).toBe(before)
+    expect(setupOf(`model = "gpt"\n${server.replace('server-a', 'server-b')}`)).not.toBe(before)
   })
 })

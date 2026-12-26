@@ -2,6 +2,7 @@ import { createHash, type Hash } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { parse } from 'smol-toml'
 import { readOpenedFile } from './contained-file'
 
 export const PROJECT_SKILL_DIRS = ['.carbon/skills', '.claude/skills', '.agents/skills', '.cursor/skills', '.codex/skills']
@@ -72,19 +73,19 @@ function jsonFields(path: string, fields: string[]): string {
   }
 }
 
-/** The tables of a TOML file that set up MCP servers, plugins, and skills. */
-function setupTables(toml: string): string {
-  let keep = false
-  return toml
-    .split('\n')
-    .filter((line) => {
-      const table = /^\s*\[+\s*([^\]]+)/.exec(line)?.[1]
-      if (table) {
-        keep = /^(mcp_servers|plugins|skills|marketplaces)\b/.test(table.trim())
-      }
-      return keep
-    })
-    .join('\n')
+/** The parts of a Codex config that set up MCP servers, plugins, and skills, in any form that TOML allows. */
+function codexSetup(toml: string): string {
+  try {
+    const parsed = parse(toml, { integersAsBigInt: 'asNeeded' })
+    return JSON.stringify(
+      ['mcp_servers', 'plugins', 'skills', 'marketplaces'].map((field) => parsed[field] ?? null),
+      // JSON has no form for a large integer.
+      (_key, value: unknown) => (typeof value === 'bigint' ? String(value) : value)
+    )
+  } catch {
+    // Codex cannot read this file either.
+    return ''
+  }
 }
 
 /** Changes when the skills, plugins, or MCP servers in a folder change. */
@@ -112,6 +113,6 @@ export function userSetup(home: string = homedir()): string {
   }
   hash.update(jsonFields(join(home, '.claude.json'), ['mcpServers']))
   hash.update(jsonFields(join(home, '.claude/settings.json'), ['enabledPlugins']))
-  hash.update(setupTables(readText(join(home, '.codex/config.toml'))))
+  hash.update(codexSetup(readText(join(home, '.codex/config.toml'))))
   return hash.digest('hex')
 }
