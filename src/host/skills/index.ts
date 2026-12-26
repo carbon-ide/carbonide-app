@@ -80,6 +80,8 @@ type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & {
 
 const NEWER_PROJECT =
   'This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.'
+const GIT_UNREADABLE =
+  'Carbonide could not read git for this project, so it changes nothing. Check that git works here and try again.'
 
 /**
  * Tells when git records `AGENTS.md` as a link but has no links on disk here. The functions below need the answer.
@@ -92,6 +94,10 @@ export function agentsLinkInGit(folder: string): Promise<GitLinkAnswer> {
 export async function checkSkills(root: string, linkInGit: GitLinkAnswer): Promise<SkillsState> {
   // Read before git runs, because the link can be changed in the meantime.
   const folder = canonicalRoot(root)
+  if (linkInGit === 'unknown') {
+    const nothing = { offer: 'none' as const, changes: [], paste: null, agentsLocked: null, removals: [] }
+    return { root, folder, version: SKILLS_VERSION, ...nothing, notices: [GIT_UNREADABLE], gitError: GIT_UNREADABLE }
+  }
   const { agents, refusal, notices, ...state } = inspect(root, linkInGit)
   const paths = [...new Set([...state.removals, ...state.changes].map(({ path }) => path))]
   const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
@@ -108,6 +114,9 @@ function isApproved(changes: readonly SkillApproval[], approved: readonly SkillA
 
 /** Writes what is missing or older, but only if that is exactly what the user approved. */
 export function addSkills(root: string, approved: readonly SkillApproval[], linkInGit: GitLinkAnswer): SkillsResult {
+  if (linkInGit === 'unknown') {
+    return { ok: false, changed: [], error: GIT_UNREADABLE }
+  }
   const { agents, changes, refusal } = inspect(root, linkInGit)
   const changed: string[] = []
   if (refusal) {
@@ -134,6 +143,9 @@ export function addSkills(root: string, approved: readonly SkillApproval[], link
 
 /** Takes out the block and the files that belong to Carbonide, if the user approved exactly that. The briefs stay. */
 export function removeSkills(root: string, approved: readonly SkillApproval[], linkInGit: GitLinkAnswer): SkillsResult {
+  if (linkInGit === 'unknown') {
+    return { ok: false, changed: [], error: GIT_UNREADABLE }
+  }
   const { agents, removals, refusal } = inspect(root, linkInGit)
   const changed: string[] = []
   if (refusal) {
@@ -161,12 +173,12 @@ export function removeSkills(root: string, approved: readonly SkillApproval[], l
 
 // What is there
 
-function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
+function inspect(root: string, linkInGit: GitLink | null): Inspection {
   const agents = readAgents(root, linkInGit)
   const block = findBlock(agents.text ?? '')
   const damaged = block.status === 'damaged' ? 'its Carbonide markers are damaged, so delete what is left of them first' : null
   const reason = agents.locked ?? damaged
-  const agentsLocked = reason === null ? null : { reason, textIn: agents.textIn, linkUnknown: linkInGit === 'unknown' }
+  const agentsLocked = reason === null ? null : { reason, textIn: agents.textIn }
   const owned = readAllOwned(root)
   const removals = [...agentsRemoval(agents, block), ...ownedRemovals(owned)]
 
@@ -185,7 +197,7 @@ function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
   }
 
   const versions = owned.flatMap(({ version }) => version ?? [])
-  const newest = Math.max(0, ...versions, versionOf(linkInGit === 'unknown' ? blockInDoubt(root) : block))
+  const newest = Math.max(0, ...versions, versionOf(block))
   if (newest > SKILLS_VERSION) {
     notices.push(NEWER_PROJECT)
     return { ...result, refusal: NEWER_PROJECT, removals: [] }
@@ -311,13 +323,8 @@ function readOwned(root: string, file: OwnedFile): Owned {
   return { file, found: 'present', text, version: file.versionOf?.(text) ?? null, hash: hashOf(read.text), error: '' }
 }
 
-function readAgents(root: string, linkInGit: GitLinkAnswer): Agents {
+function readAgents(root: string, linkInGit: GitLink | null): Agents {
   const full = join(root, AGENTS_FILE)
-  if (linkInGit === 'unknown') {
-    // Pasting could do the same harm as writing, so no file is named for it.
-    const locked = 'git could not tell whether it records it as a link'
-    return { path: AGENTS_FILE, text: null, linked: false, locked, textIn: null }
-  }
   if (linkInGit && !lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) {
     return lockedByGit(root, linkInGit)
   }
@@ -353,12 +360,6 @@ function readAgents(root: string, linkInGit: GitLinkAnswer): Agents {
     return { path, text: read.text, linked, locked: `it is a link to ${path}, which Carbonide never changes`, textIn }
   }
   return { path, text: read.text, linked, locked: null, textIn }
-}
-
-/** The block when git cannot tell about the link. Only its version counts. A file that cannot be read has no block. */
-function blockInDoubt(root: string): FoundBlock {
-  const read = readContainedFile(root, join(root, AGENTS_FILE), { maxBytes: MAX_AGENTS_BYTES, encoding: 'latin1' })
-  return findBlock(read.status === 'ok' ? read.text : '')
 }
 
 /** Git would commit any text in `AGENTS.md` as the target of the link, so the block belongs where the link leads. */

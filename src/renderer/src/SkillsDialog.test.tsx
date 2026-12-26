@@ -308,15 +308,15 @@ describe('SkillsDialog', () => {
     expect(remove).not.toHaveTextContent('take it out yourself')
   })
 
-  it('says in Remove where the text can still be when git cannot tell about the link', async () => {
-    const reason = 'git could not tell whether it records it as a link'
-    api.check.mockResolvedValue({ ...THERE, agentsLocked: { reason, textIn: null, linkUnknown: true } })
+  it.each(['offer', 'remove'] as const)('shows why nothing can be changed when git could not be read, for %s', async (kind) => {
+    const gitError = 'Carbonide could not read git.'
+    api.check.mockResolvedValue({ ...THERE, removals: [], notices: [gitError], gitError })
     render(<Window root={ROOT} />)
-    await waitFor(() => expect(report).toHaveBeenCalled())
-    act(() => ask('remove'))
-    expect(await screen.findByRole('dialog', { name: 'Remove the brief skills?' })).toHaveTextContent(
-      `AGENTS.md is left alone, because ${reason}. If AGENTS.md, or a file that it leads to, has the Carbonide text, take it out yourself.`
-    )
+    await waitFor(() => expect(report).toHaveBeenCalledExactlyOnceWith(gitError))
+    expect(fail).not.toHaveBeenCalled()
+    await act(async () => ask(kind))
+    expect(fail).toHaveBeenCalledExactlyOnceWith(gitError)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('closes when the project changes, and ignores a late answer about the old one', async () => {

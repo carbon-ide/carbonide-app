@@ -87,9 +87,16 @@ export function useSkills(
       if (!next) {
         return
       }
+      const refuse = (error: string): void => {
+        fail(error)
+        report(error)
+      }
       if ('error' in next) {
-        fail(next.error)
-        report(next.error)
+        refuse(next.error)
+        return
+      }
+      if (next.gitError) {
+        refuse(next.gitError)
         return
       }
       // The reason of an earlier command that could not check is no longer true.

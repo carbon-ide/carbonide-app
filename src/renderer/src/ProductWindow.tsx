@@ -466,13 +466,15 @@ export function ProductWindow(): ReactElement {
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
+  // When git could not be read, both commands are there to say so.
+  const gitFailed = Boolean(skills.state?.gitError)
   const offerTitle =
     skills.state?.offer === 'update'
       ? 'Update brief skills'
-      : skills.state?.offer === 'add' || skills.state?.paste
+      : skills.state?.offer === 'add' || skills.state?.paste || gitFailed
         ? 'Add brief skills'
         : null
-  const canRemoveSkills = (skills.state?.removals.length ?? 0) > 0
+  const canRemoveSkills = gitFailed || (skills.state?.removals.length ?? 0) > 0
 
   const commands = useMemo(() => {
     // The arrow keys follow this order, so the items of a group stay together.

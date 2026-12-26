@@ -404,22 +404,27 @@ describe('AGENTS.md that is left alone', () => {
     expect(tree(root)).toEqual(before)
   })
 
-  it.each([
-    ['there', '# Mine\n'],
-    ['with the block', `# Mine\n\n${POINTER_BLOCK}\n`],
-    ['only the target of a link', 'CLAUDE.md'],
-    ['missing', null]
-  ])('cannot be looked up in git, and is %s', async (_name, text) => {
-    // As in a worktree whose main folder cannot be reached from here.
-    const root = project({ '.git': 'gitdir: /carbonide/nowhere\n', ...(text === null ? {} : { [AGENTS]: text }) })
-    const reason = 'git could not tell whether it records it as a link'
-    expect(await checkSkills(root)).toMatchObject({
-      offer: 'add',
-      paste: null,
-      agentsLocked: { reason, textIn: null, linkUnknown: true },
-      notices: [`Carbonide leaves AGENTS.md alone, because ${reason}.`]
-    })
-    await expectLocked(root)
+  it.skipIf(!LINKS).each([
+    ['before Add', false],
+    ['after Add', true]
+  ])('is a link in git to a file with a newer block, so nothing is added or removed, %s', async (_name, added) => {
+    const source = project({ 'docs/agents.md': '# Shared\n' })
+    symlinkSync('docs/agents.md', join(source, AGENTS))
+    const root = cloneWithoutLinks(source)
+    if (added) {
+      expect(await add(root)).toEqual({ ok: true, changed: ALL.slice(0, -1) })
+    }
+    // What the user saw before the newer block came.
+    const { changes, removals } = await checkSkills(root)
+    put(root, 'docs/agents.md', `${withVersion(POINTER_BLOCK, SKILLS_VERSION + 1)}\n`)
+    const before = tree(root)
+    const error = expect.stringContaining('newer Carbonide')
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', paste: null, changes: [], removals: [], notices: [error] })
+    const link = await skills.agentsLinkInGit(root)
+    expect(link).toEqual({ target: 'docs/agents.md' })
+    expect(skills.addSkills(root, changes, link)).toEqual({ ok: false, changed: [], error })
+    expect(skills.removeSkills(root, removals, link)).toEqual({ ok: false, changed: [], error })
+    expect(tree(root)).toEqual(before)
   })
 
   it.skipIf(!LINKS)('is not AGENTS.md when only CLAUDE.md is a link in git', async () => {
@@ -541,6 +546,45 @@ describe('what keeps an agent from seeing the text', () => {
     const long = project({ [AGENTS]: `${'x'.repeat(32 * 1024)}\n` })
     expect((await checkSkills(long)).notices).toEqual([expect.stringContaining('32 KiB')])
   })
+})
+
+it('adds and removes nothing while git cannot be read, and works again once it answers', async () => {
+  const root = project({ [AGENTS]: '# Mine\n' })
+  const error = expect.stringContaining('could not read git')
+  const breakGit = (): void => {
+    rmSync(join(root, '.git'), { recursive: true, force: true })
+    // As in a worktree whose main folder cannot be reached from here.
+    put(root, '.git', 'gitdir: /carbonide/nowhere\n')
+  }
+  const repairGit = (): void => {
+    rmSync(join(root, '.git'))
+    git(root, 'init', '-q')
+  }
+  const expectRefused = async (seen: Awaited<ReturnType<typeof checkSkills>>): Promise<void> => {
+    const before = tree(root)
+    const link = await skills.agentsLinkInGit(root)
+    expect(link).toBe('unknown')
+    const nothing = { offer: 'none', changes: [], paste: null, removals: [] }
+    expect(await checkSkills(root)).toMatchObject({ ...nothing, notices: [error], gitError: error })
+    expect(skills.addSkills(root, seen.changes, link)).toEqual({ ok: false, changed: [], error })
+    expect(skills.removeSkills(root, seen.removals, link)).toEqual({ ok: false, changed: [], error })
+    expect(tree(root)).toEqual(before)
+  }
+
+  const missing = await checkSkills(root)
+  expect(missing.changes).toHaveLength(ALL.length)
+  breakGit()
+  await expectRefused(missing)
+  repairGit()
+  expect(await add(root)).toEqual({ ok: true, changed: ALL })
+
+  const there = await checkSkills(root)
+  expect(there.removals).toHaveLength(ALL.length)
+  breakGit()
+  await expectRefused(there)
+  repairGit()
+  expect(await remove(root)).toEqual({ ok: true, changed: REMOVED })
+  expect(read(root, AGENTS)).toBe('# Mine\n')
 })
 
 describe('versions', () => {
@@ -672,32 +716,6 @@ describe('versions', () => {
     const before = tree(root)
     expect((await checkSkills(root)).removals).toEqual([])
     expect(await remove(root)).toMatchObject({ ok: false, error: expect.stringContaining('newer Carbonide') })
-    expect(tree(root)).toEqual(before)
-  })
-
-  it.each([
-    ['before Add', false],
-    ['after Add', true]
-  ])('leaves everything alone when only the block is newer and git cannot tell about the link, %s', async (_name, added) => {
-    const root = project({ '.git': 'gitdir: /carbonide/nowhere\n' })
-    if (added) {
-      expect(await add(root)).toEqual({ ok: true, changed: ALL.slice(0, -1) })
-    }
-    // What the user saw before the newer block came.
-    const { changes, removals } = await checkSkills(root)
-    put(root, AGENTS, `${withVersion(POINTER_BLOCK, SKILLS_VERSION + 1)}\n`)
-    const before = tree(root)
-    const error = expect.stringContaining('newer Carbonide')
-    expect(await checkSkills(root)).toMatchObject({
-      offer: 'none',
-      paste: null,
-      changes: [],
-      removals: [],
-      agentsLocked: { textIn: null, linkUnknown: true },
-      notices: [error]
-    })
-    expect(skills.addSkills(root, changes, 'unknown')).toEqual({ ok: false, changed: [], error })
-    expect(skills.removeSkills(root, removals, 'unknown')).toEqual({ ok: false, changed: [], error })
     expect(tree(root)).toEqual(before)
   })
 

@@ -476,6 +476,33 @@ describe('ProductWindow', () => {
     expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument()
   })
 
+  it.each(['Add brief skills', 'Remove brief skills'])('says from %s that git could not be read', async (title) => {
+    stubApi()
+    const gitError = 'Carbonide could not read git.'
+    window.carbonide.skills.check = vi.fn().mockResolvedValue({
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'none',
+      ask: false,
+      changes: [],
+      paste: null,
+      agentsLocked: null,
+      removals: [],
+      // Left out here, so only the command can show the reason.
+      notices: [],
+      gitError
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(window.carbonide.skills.check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText(title))
+    expect((await screen.findAllByText(gitError)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('closes the command palette after it was opened from Find a node', async () => {
     stubApi()
     const user = userEvent.setup()

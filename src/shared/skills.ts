@@ -37,10 +37,8 @@ export type SkillPaste = { path: string; reason: string; text: string }
 
 export type AgentsLocked = {
   reason: string
-  /** The file that has or can get the text. Null when there is none in the project, or when `linkUnknown` is set. */
+  /** The file that has or can get the text. Null when there is none in the project. */
   textIn: string | null
-  /** Git could not tell whether `AGENTS.md` is a link. Nothing was searched, so the text can be there or where it leads. */
-  linkUnknown?: boolean
 }
 
 export type SkillsState = {
@@ -58,6 +56,8 @@ export type SkillsState = {
   removals: SkillFileRemoval[]
   /** What keeps an agent from seeing the text, and what Carbonide leaves alone. */
   notices: string[]
+  /** Set when git could not be read. Add and Remove are both refused for this reason, and nothing is offered. */
+  gitError?: string
 }
 
 /** Why there is no answer about the files of the open project. */
