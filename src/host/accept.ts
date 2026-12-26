@@ -80,8 +80,16 @@ type PlannedFile = {
    * `before` is the hash the project file had before the first version was written. It is missing in an older record, and
    * when someone else had already made the same edit. `shared` means that Accept has not written the file since then.
    * `seen` is the hash the project file had when this was decided, so the same content is not judged again.
+   * `own` is the hash of the user's file with the shared edit, right before Accept first wrote a newer version over it.
    */
-  base: { hash: string | null; version: number; before?: string | null; shared?: boolean; seen?: string | null } | null
+  base: {
+    hash: string | null
+    version: number
+    before?: string | null
+    shared?: boolean
+    seen?: string | null
+    own?: string | null
+  } | null
 }
 
 /** A saved version of a file. Without a hash there was no file. */
@@ -210,7 +218,8 @@ export function readAcceptState(runDir: string): AcceptState | 'damaged' | 'unre
                 version: file.base.version,
                 ...(isHash(file.base.before) ? { before: file.base.before } : {}),
                 ...(file.base.shared === true ? { shared: true } : {}),
-                ...(isHash(file.base.seen) ? { seen: file.base.seen } : {})
+                ...(isHash(file.base.seen) ? { seen: file.base.seen } : {}),
+                ...(isHash(file.base.own) ? { own: file.base.own } : {})
               }
             : null
       })),
@@ -447,8 +456,16 @@ function baseAfter(run: AcceptRun, file: PlannedFile, takenBack: boolean): Plann
   }
   // Nothing is written here, so a path that a file or folder still blocks is only empty. A deletion is read like that.
   const current = readProjectFile(run, { ...file, agent: null })
+  if (takenBack && current.signature === file.base?.own) {
+    // The user put back their file with the shared edit, so it is theirs again.
+    return null
+  }
   const progress = isUnwritten ? 'open' : progressOf(run, file, current, true)
   if (progress === 'open') {
+    if (takenBack && file.base?.shared) {
+      // Without the newest version it only has the shared edit, which the user made too.
+      return null
+    }
     // A file that is back at a version from before the first Accept has no version of the agent any more.
     const isBack = current.signature === file.base?.before || current.signature === (run.started[file.path] ?? null)
     return isBack ? null : file.base
@@ -457,11 +474,13 @@ function baseAfter(run: AcceptRun, file: PlannedFile, takenBack: boolean): Plann
   const shared = !written && (file.base === null || file.base.shared === true)
   // The user's own version already had the shared edit, so it is not a version without any edit of the agent.
   const before = shared ? undefined : file.base ? file.base.before : written?.before
+  const own = file.base?.shared ? written?.before : file.base?.own
   return {
     hash,
     version: file.version,
     seen: current.signature,
     ...(before === undefined ? {} : { before }),
+    ...(own === undefined ? {} : { own }),
     ...(shared ? { shared } : {})
   }
 }

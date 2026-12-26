@@ -662,6 +662,50 @@ describe('an interrupted accept', () => {
       })
     })
 
+    it.each([
+      { label: 'a new file after a second Accept', path: 'new.txt', shared: 'same\n', locked: ['z-last.txt'], wrote: 1 },
+      { label: 'code after a second Accept', path: 'code.ts', shared: WITH_ADDED, locked: ['z-last.txt'], wrote: 1 },
+      {
+        label: 'a new file after a third Accept',
+        path: 'new.txt',
+        shared: 'same\n',
+        locked: ['z-last.txt', 'z-last.txt'],
+        wrote: 2
+      },
+      {
+        label: 'code after a third Accept that did not reach it',
+        path: 'code.ts',
+        shared: WITH_ADDED,
+        locked: ['z-last.txt', 'a-first.txt'],
+        wrote: 1
+      }
+    ])('keeps the edit that the user made too when they put back $label and the agent takes its own back', ({ path, shared, locked, wrote }) => {
+      const project = newProject({ 'a-first.txt': 'start\n', 'code.ts': CODE, 'z-last.txt': 'start\n' })
+      const run = { ...startRun(project), project }
+      const extended = (count: number): string => shared + '// later\n'.repeat(count)
+      change(run.cwd, { 'a-first.txt': 'agent\n', [path]: shared, 'z-last.txt': 'agent\n' })
+      change(project, { [path]: shared })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      for (const [index, file] of locked.entries()) {
+        change(run.cwd, { 'a-first.txt': `later ${index}\n`, [path]: extended(index + 1) })
+        expect(run.host.accept(run.id, project).ok).toBe(false)
+        failAt(run, file)
+      }
+      expect(readFileSync(join(project, path), 'utf8')).toBe(extended(wrote))
+      change(project, { [path]: shared })
+      change(run.cwd, { [path]: path === 'new.txt' ? null : CODE })
+      const host = refuse(run)
+      expect(host.accept(run.id, project)).toMatchObject({ ok: true })
+      expect(readTree(project)).toEqual({
+        'package.json': '{}\n',
+        'a-first.txt': `later ${locked.length - 1}\n`,
+        'code.ts': CODE,
+        'z-last.txt': 'agent\n',
+        [path]: shared
+      })
+    })
+
     it('uses only the newest edit in a project folder that was replaced', () => {
       const run = prepareHalfApplied()
       writeFiles(run.cwd, { 'code.ts': CODE, 'last.txt': 'later\n' })
