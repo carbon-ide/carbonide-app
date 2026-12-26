@@ -390,7 +390,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     set({
       threads: state.threads.map((entry) =>
         entry.id === id
-          ? settleRest({ ...entry, items: next.items, running: next.status !== 'idle', ...fields })
+          ? settleRest({ ...entry, items: next.items, running: next.status !== 'idle', ...fields }, next.began)
           : entry
       ),
       live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
@@ -574,12 +574,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
           const items = [...kept, ...leftOut]
           const changed = kept.length < known.length || leftOut.length > 0
           // The turn can end before the agent does anything, also before this answer.
-          return settleRest({
+          const accepted = {
             ...current,
             undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
             ...(changed ? { leftOut: items.length > 0 ? { items, send: false } : undefined } : {}),
             ...(rest.length > 0 && turns.get(id) === turn ? { sentRest: rest } : {})
-          })
+          }
+          return settleRest(accepted, state.live[id]?.began ?? false)
         })
         if (!taker) {
           findAgent(id)
@@ -904,7 +905,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const threads = saved.threads.map((thread) => {
       if (thread.running) {
         const items: ThreadItem[] = [...stopCalls(thread.items), { kind: 'note', text: CUT_OFF }]
-        return settleRest({ ...thread, running: false, items })
+        // A thread is saved without what went along once the agent began.
+        return settleRest({ ...thread, running: false, items }, false)
       }
       return thread.parentId === null && isEmptyDraft(thread) ? renewDraft(thread) : thread
     })

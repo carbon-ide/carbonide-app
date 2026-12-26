@@ -116,16 +116,17 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
 }
 
 /**
- * Once the turn is over, `sentRest` is done. When the agent did nothing in that turn, it goes with the next message
- * instead, in place of the parts of it that did not fit.
+ * Once the agent began to work in the turn, `sentRest` is done. When the turn ends before that, it goes with the next
+ * message instead, in place of the parts of it that did not fit. The items alone do not show `began`, because a question
+ * or a step of a plan adds none.
  */
-export function settleRest(thread: Thread): Thread {
-  const { sentRest, leftOut, items, running } = thread
-  if (!sentRest || running) {
+export function settleRest(thread: Thread, began: boolean): Thread {
+  const { sentRest, leftOut, running } = thread
+  if (!sentRest || (running && !began)) {
     return thread
   }
   const settled = { ...thread, sentRest: undefined }
-  if (hasWork(items.slice(Math.max(0, items.findLastIndex(isPrompt))))) {
+  if (began) {
     return settled
   }
   const others = (leftOut?.items ?? []).filter(({ again }) => !again)

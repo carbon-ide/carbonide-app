@@ -671,6 +671,23 @@ describe('sending', () => {
       expect(after.get(id).leftOut).toBeUndefined()
     })
 
+    it('is not sent again after a turn in which the agent only asked something', async () => {
+      const rail = await setup()
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [result] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, true)
+      await sendText(rail, id, 'With it')
+      expect(rail.api.send.mock.lastCall?.[0].added).toEqual(result.messages)
+      rail.emit(id, { type: 'question', requestId: 'q', prompt: 'Which one?' })
+      rail.manager.flush()
+      rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+      expect(rail.get(id).leftOut).toBeUndefined()
+
+      // The app closed while the question was open.
+      const after = await setup({ store: memoryStore(rail.store.saved) })
+      expect(after.get(id).leftOut).toBeUndefined()
+    })
+
     it('does not go along with the whole of its thread', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')
