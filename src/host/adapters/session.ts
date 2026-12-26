@@ -20,6 +20,7 @@ import {
   type AdapterRewindResult,
   type AdapterStartRequest,
   type AdapterTurnOptions,
+  type AdapterUsageWindow,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
@@ -39,7 +40,17 @@ const CLOSE_TIMEOUT_MS = 5000
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
-  start: (request: AdapterStartRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /** One adapter and its login. Only `refresh` asks again for what it already reported. */
+  describe: (provider: AdapterProvider, options?: { refresh?: boolean }) => Promise<AdapterDescriptor>
+  /** The usage limits that apply to a model. Empty when the vendor reports none. Starts no turn. */
+  usageLimits: (provider: AdapterProvider, model: string | null) => Promise<AdapterUsageWindow[]>
+  /** The context window of a model that has not run yet. Undefined when the adapter cannot tell. */
+  contextWindow: (provider: AdapterProvider, model: string | null) => number | undefined
+  /** With a new `sessionId` of its own, the caller can cancel the session while it still starts. */
+  start: (
+    request: AdapterStartRequest,
+    sessionId?: string
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
@@ -82,6 +93,7 @@ type SessionRecord = {
   permissionMode: PermissionMode
   model: string | undefined
   effort: string | undefined
+  serviceTier: string | undefined
   mcpServers: AdapterMcpServers | undefined
   trustProject: boolean | undefined
 }
@@ -152,6 +164,7 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
+const STILL_STARTING = 'The agent is still starting. Answer again in a moment.'
 
 /** The reason the adapter's own capabilities rule this turn out, or null when it may run. */
 function unsupported(
@@ -187,7 +200,17 @@ function unsupported(
   if (exposed) {
     return `The MCP server "${exposed[0]}" sends headers, so its URL must use https.`
   }
-  const { effort, model } = record
+  const { effort, model, serviceTier } = record
+  // An adapter that lists no models yet leaves the check to the vendor.
+  if (
+    serviceTier !== undefined &&
+    capabilities.models.length > 0 &&
+    !capabilities.models.some(
+      (entry) => (!model || entry.id === model) && entry.serviceTiers?.some((tier) => tier.id === serviceTier)
+    )
+  ) {
+    return 'That service tier is not available for this model.'
+  }
   if (effort === undefined) {
     return null
   }
@@ -287,7 +310,7 @@ export function createSessionHost(
     }
   }
 
-  async function describe(provider: AdapterProvider): Promise<AdapterDescriptor> {
+  async function describe(provider: AdapterProvider, refresh: boolean): Promise<AdapterDescriptor> {
     const adapter = adapters.get(provider)
     if (adapter?.probe) {
       return { provider, ...(await adapter.probe()) }
@@ -298,7 +321,7 @@ export function createSessionHost(
         : isVendorProvider(provider)
           ? detectVendorLogin(provider, { env: options.env, run: options.run })
           : null,
-      prepare(adapter, true)
+      prepare(adapter, refresh)
     ])
     if (!adapter || unavailable) {
       return {
@@ -308,7 +331,7 @@ export function createSessionHost(
         login
       }
     }
-    if (login?.state === 'ready') {
+    if (refresh && login?.state === 'ready') {
       // A failed model lookup must not hide the adapter. It keeps the models it already knew.
       await adapter.refreshModels?.().catch(() => undefined)
     }
@@ -323,7 +346,8 @@ export function createSessionHost(
   async function begin(
     record: SessionRecord,
     turn: Turn,
-    resumeSessionId?: string
+    resumeSessionId?: string,
+    newSessionId: string = randomUUID()
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (!isAdapterProvider(record.provider)) {
       return { ok: false, error: 'Choose a supported adapter.' }
@@ -354,7 +378,7 @@ export function createSessionHost(
       return { ok: false, error: 'Send a prompt before starting the adapter.' }
     }
 
-    const sessionId = resumeSessionId ?? randomUUID()
+    const sessionId = resumeSessionId ?? newSessionId
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'That session is already running.' }
     }
@@ -406,6 +430,7 @@ export function createSessionHost(
       model: record.model ?? null,
       instructions: loadProjectInstructions(record.cwd),
       effort: record.effort,
+      serviceTier: record.serviceTier,
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
@@ -437,10 +462,12 @@ export function createSessionHost(
     } catch (error) {
       const message = errorMessage(error, 'The adapter could not start.')
       const current = sessions.get(sessionId)
-      if (current && current.runId === runId) {
-        release(sessionId)
-        publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      if (!current || current.runId !== runId) {
+        // The adapter already reported the end of the turn, so the turn did start.
+        return { ok: true, sessionId }
       }
+      release(sessionId)
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
       return { ok: false, error: message }
     }
   }
@@ -528,9 +555,19 @@ export function createSessionHost(
   return {
     list: async () => {
       const providers: AdapterProvider[] = ['claude', 'codex', 'cursor', 'fake']
-      return Promise.all(providers.map((provider) => describe(provider)))
+      return Promise.all(providers.map((provider) => describe(provider, true)))
     },
-    start: (request) =>
+    describe: (provider, { refresh = false } = {}) => describe(provider, refresh),
+    usageLimits: async (provider, model) => {
+      try {
+        return (await adapters.get(provider)?.usageLimits?.(model)) ?? []
+      } catch {
+        // The limits are extra information, so a vendor that cannot give them blocks nothing.
+        return []
+      }
+    },
+    contextWindow: (provider, model) => adapters.get(provider)?.contextWindow?.(model),
+    start: (request, sessionId) =>
       begin(
         {
           provider: request.provider,
@@ -539,10 +576,13 @@ export function createSessionHost(
           permissionMode: request.permissionMode,
           model: request.model,
           effort: request.effort,
+          serviceTier: request.serviceTier,
           mcpServers: request.mcpServers,
           trustProject: request.trustProject
         },
-        request
+        request,
+        undefined,
+        sessionId
       ),
     resume: async (request) => {
       if (sessions.has(request.sessionId)) {
@@ -552,10 +592,13 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const model = request.model ?? record.model
-      // A new model may not take the effort that was chosen for the earlier one.
-      const effort = request.effort ?? (model === record.model ? record.effort : undefined)
-      return begin({ ...record, model, effort }, request, request.sessionId)
+      const { replaceModel } = request
+      const model = request.model ?? (replaceModel ? undefined : record.model)
+      // A new model may not take the effort and tier that were chosen for the earlier one.
+      const keep = !replaceModel && model === record.model
+      const effort = request.effort ?? (keep ? record.effort : undefined)
+      const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
+      return begin({ ...record, model, effort, serviceTier }, request, request.sessionId)
     },
     control: runControl,
     compact,
@@ -602,7 +645,10 @@ export function createSessionHost(
       if (!isPermissionDecision(decision)) {
         return { ok: false, error: 'Permission answers must be allow or deny.' }
       }
-      if (!live.handle || !live.pendingPermissions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingPermissions.has(requestId)) {
         return { ok: false, error: 'That permission request is not waiting for an answer.' }
       }
       live.pendingPermissions.delete(requestId)
@@ -617,7 +663,10 @@ export function createSessionHost(
       if (typeof answer !== 'string') {
         return { ok: false, error: 'Question answers must be text.' }
       }
-      if (!live.handle || !live.pendingQuestions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingQuestions.has(requestId)) {
         return { ok: false, error: 'That question is not waiting for an answer.' }
       }
       live.pendingQuestions.delete(requestId)

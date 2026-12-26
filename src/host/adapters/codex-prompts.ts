@@ -7,7 +7,13 @@ type Waiting =
   | { kind: 'permission'; rpcId: RpcId; answer: (decision: PermissionDecision) => void }
   | { kind: 'question'; rpcId: RpcId; answer: (answer: string) => void }
 
-type Question = { id: string; prompt: string; options?: AdapterQuestionOption[]; secret?: boolean }
+type Question = {
+  id: string
+  prompt: string
+  options?: AdapterQuestionOption[]
+  secret?: boolean
+  optional?: boolean
+}
 
 type FormField = { type?: string; title?: string; description?: string; enum?: string[] }
 
@@ -127,7 +133,8 @@ export function createCodexPrompts(options: {
         requestId,
         prompt: question.prompt,
         ...(question.options?.length ? { options: question.options } : {}),
-        ...(question.secret ? { secret: true } : {})
+        ...(question.secret ? { secret: true } : {}),
+        ...(question.optional ? { optional: true } : {})
       })
     }
     askNext(0)
@@ -154,17 +161,23 @@ export function createCodexPrompts(options: {
     const questions = fields.map(([id, field]) => ({
       id,
       prompt: [message, field.title ?? id, field.description].filter(Boolean).join('\n'),
-      options: field.enum?.map((label) => ({ label, description: '' }))
+      options: field.enum?.map((label) => ({ label, description: '' })),
+      optional: !params.requestedSchema?.required?.includes(id)
     }))
     askQuestions(rpcId, questions, (answers) => {
       // A field can be named `__proto__`, which an assignment to a plain object would lose.
       const content = new Map<string, unknown>()
       for (const [id, field] of fields) {
         const answer = answers.get(id) ?? ''
+        const required = params.requestedSchema?.required?.includes(id)
+        if (answer === '' && !required) {
+          // An empty answer skips the field, even when the form lists an empty choice.
+          continue
+        }
         const value = fieldValue(field, answer)
         if (value !== undefined) {
           content.set(id, value)
-        } else if (answer.trim() || params.requestedSchema?.required?.includes(id)) {
+        } else if (answer.trim() || required) {
           emit({ type: 'text', sessionId, text: `${tool} was not answered: ${field.title ?? id} is not valid.` })
           reply('decline')
           return

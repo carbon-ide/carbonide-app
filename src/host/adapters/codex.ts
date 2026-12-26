@@ -8,6 +8,7 @@ import {
   type AdapterEvent,
   type AdapterMcpServers,
   type AdapterModel,
+  type AdapterUsageWindow,
   type PermissionMode
 } from '../../shared/adapters'
 import {
@@ -21,6 +22,7 @@ import {
 } from './codex-connection'
 import { createCodexPrompts } from './codex-prompts'
 import { itemEvents, planSteps, usageWindows, type CodexItem, type CodexRateLimits } from './codex-events'
+import { isSkillPointer } from './instructions'
 import type {
   AdapterControlContext,
   AdapterProbe,
@@ -72,6 +74,7 @@ export const CODEX_CAPABILITIES: AdapterCapabilities = {
   plans: true,
   subagents: true,
   usageLimits: true,
+  customModels: true,
   mcpServers: true
 }
 
@@ -88,6 +91,7 @@ type CodexModel = {
   isDefault?: boolean
   supportedReasoningEfforts?: Array<{ reasoningEffort: string }>
   defaultReasoningEffort?: string
+  serviceTiers?: Array<{ id: string; name?: string }>
 }
 
 type ThreadOpened = {
@@ -110,6 +114,7 @@ type NotificationParams = {
   plan?: unknown
   goal?: { objective?: string; status?: string }
   rateLimits?: CodexRateLimits
+  tokenUsage?: { last?: { totalTokens?: number }; modelContextWindow?: number | null }
 }
 
 /**
@@ -125,6 +130,11 @@ function refuseWhileStopping(stored: StoredThread): void {
   if (stored.unconfirmedRewind?.stopping) {
     throw new Error('Codex is still stopping after the earlier rewind. Wait a moment, then try again.')
   }
+}
+
+/** Codex saves a thread only once it records the first user message, which is after it answers `turn/start`. */
+function neverSaved(error: unknown): boolean {
+  return error instanceof CodexRpcError && error.message.startsWith('no rollout found')
 }
 
 const SILENT_HANDLERS: CodexHandlers = {
@@ -184,7 +194,10 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
       id: model.model,
       label: model.displayName ?? model.model,
       efforts: (model.supportedReasoningEfforts ?? []).map((effort) => effort.reasoningEffort),
-      ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {})
+      ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}),
+      ...(model.serviceTiers?.length
+        ? { serviceTiers: model.serviceTiers.map((tier) => ({ id: tier.id, label: tier.name ?? tier.id })) }
+        : {})
     }))
 }
 
@@ -242,6 +255,22 @@ export function createCodexAdapter(
     env: options.env ?? process.env
   }
   const threads = new Map<string, StoredThread>()
+  /** The service tier of each session's last turn. Codex keeps it for a thread until a turn changes it. */
+  const tiers = new Map<string, string>()
+
+  async function usageLimits(): Promise<AdapterUsageWindow[]> {
+    const connection = await connectCodex(launch, SILENT_HANDLERS)
+    try {
+      // Only a ChatGPT plan has limits.
+      if (!(await loggedIn(connection)).chatgpt) {
+        return []
+      }
+      const read = await connection.request<{ rateLimits: CodexRateLimits }>('account/rateLimits/read')
+      return usageWindows(read.rateLimits)
+    } finally {
+      connection.close()
+    }
+  }
 
   async function probe(): Promise<AdapterProbe> {
     const unavailable = (hint: string): AdapterProbe => ({
@@ -405,6 +434,12 @@ export function createCodexAdapter(
           explanation: params.explanation ?? null,
           steps: planSteps(params.plan)
         })
+      } else if (method === 'thread/tokenUsage/updated') {
+        const usedTokens = params.tokenUsage?.last?.totalTokens
+        const maxTokens = params.tokenUsage?.modelContextWindow
+        if (typeof usedTokens === 'number' && maxTokens) {
+          emit({ type: 'context-usage', sessionId, usedTokens, maxTokens })
+        }
       } else if (method === 'thread/goal/updated' && params.goal) {
         goalActive = params.goal.status === 'active'
         emit({
@@ -550,14 +585,30 @@ export function createCodexAdapter(
         sandbox: 'read-only',
         config
       }
-      const opened = stored
-        ? await connection.request<ThreadOpened>('thread/resume', { ...overrides, threadId: stored.threadId })
-        : await connection.request<ThreadOpened>('thread/start', overrides)
+      let earlier = stored
+      let opened: ThreadOpened | null = null
+      if (earlier) {
+        try {
+          opened = await connection.request<ThreadOpened>('thread/resume', { ...overrides, threadId: earlier.threadId })
+        } catch (error) {
+          if (!neverSaved(error)) {
+            throw error
+          }
+          earlier = null
+        }
+      }
+      opened ??= await connection.request<ThreadOpened>('thread/start', overrides)
       threadId = opened.thread.id
+      const skills = context.instructions.filter(isSkillPointer)
+      if (!earlier && skills.length > 0) {
+        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this for later turns.
+        const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
+        input.push({ type: 'text', text, text_elements: [] })
+      }
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
-      const collaboration = planned || stored?.planned
-      threads.set(sessionId, { ...stored, threadId, planned: planned || (stored?.planned ?? false) })
+      const collaboration = planned || earlier?.planned
+      threads.set(sessionId, { ...earlier, threadId, planned: planned || (earlier?.planned ?? false) })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -580,6 +631,8 @@ export function createCodexAdapter(
         approvalsReviewer: settings.reviewer,
         sandboxPolicy: SANDBOX_POLICIES[settings.sandbox],
         ...(context.effort ? { effort: context.effort } : {}),
+        // Null goes back to the tier of the user's own configuration.
+        ...(context.serviceTier || tiers.has(sessionId) ? { serviceTier: context.serviceTier ?? null } : {}),
         ...(collaboration
           ? {
               collaborationMode: {
@@ -594,6 +647,11 @@ export function createCodexAdapter(
           : {})
       })
       threads.set(sessionId, { threadId, planned })
+      if (context.serviceTier) {
+        tiers.set(sessionId, context.serviceTier)
+      } else {
+        tiers.delete(sessionId)
+      }
       starting = false
       if (!ended && !finishedTurns.has(startedTurn.turn.id)) {
         activeTurn = startedTurn.turn.id
@@ -616,6 +674,11 @@ export function createCodexAdapter(
     } catch (error) {
       if (context.signal?.aborted) {
         await finish('cancelled')
+        return handle
+      }
+      if (turnStarted) {
+        // The turn can begin, and even end, before the reply to its start. Then the start did not fail.
+        finish('error', error instanceof Error ? error.message : 'Codex stopped before the session finished.')
         return handle
       }
       ended = true
@@ -748,6 +811,7 @@ export function createCodexAdapter(
     provider: 'codex',
     capabilities: () => CODEX_CAPABILITIES,
     probe,
+    usageLimits,
     start: (context) => run(context, null),
     resume: async (context) => {
       const stored = threads.get(context.sessionId)

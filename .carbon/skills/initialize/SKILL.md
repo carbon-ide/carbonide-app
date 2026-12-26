@@ -28,7 +28,7 @@ Write briefs for capabilities and features only when Carbonide's request names t
    It prints the version of each file, which the draft needs, and lists only saved briefs. `no saved briefs` means that the whole file is missing them. For other files, compare the list with the top-level functions, classes and methods in the code, because a new one is not listed.
 
 2. Read the code of each file that has a missing or out of date brief.
-3. Draft an entry for the file and for each of its top-level functions, classes and methods that is missing or out of date:
+3. Draft an entry for the file and for each of its top-level functions, classes and methods that is missing or out of date. If the request names symbols of the file, draft only those:
    - Missing: write a `line`.
    - Out of date, and the line is still true: use `"confirm": true`.
    - Out of date, and the line is no longer true: write a new `line`.

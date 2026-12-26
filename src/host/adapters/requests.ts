@@ -16,6 +16,7 @@ export async function handleAdapterRequest(
       permissionMode: request.permissionMode,
       model: request.model,
       effort: request.effort,
+      serviceTier: request.serviceTier,
       attachments: request.attachments,
       plan: request.plan,
       goal: request.goal,
@@ -32,6 +33,7 @@ export async function handleAdapterRequest(
       prompt: request.prompt,
       model: request.model,
       effort: request.effort,
+      serviceTier: request.serviceTier,
       attachments: request.attachments,
       plan: request.plan,
       goal: request.goal
