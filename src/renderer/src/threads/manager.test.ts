@@ -945,6 +945,22 @@ describe('child threads', () => {
     expect(manager.modeLimit(parent)).toBeUndefined()
   })
 
+  it.each([
+    { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' },
+    { type: 'question', requestId: 'q', prompt: 'Which?' }
+  ] as const)('brings a snoozed parent back when the child sends a $type', async (event) => {
+    const { manager, emit, get, delegate, section, talk } = await setup()
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    emit(parent, { type: 'session.ended', reason: 'completed' })
+    manager.snooze(parent, Date.now() + 24 * HOUR)
+    emit(child, { type: 'text', text: 'Working.' })
+    expect(section(parent)).toBe('Snoozed')
+    emit(child, event)
+    expect(get(parent).snoozedUntil).toBeNull()
+    expect(section(parent)).toBe('Working')
+  })
+
   it('gives a side chat and a fork of the child no wider mode than the child shows', async () => {
     const { manager, api, emit, get, delegate, talk, openId } = await setup()
     const parent = await talk('Build it')

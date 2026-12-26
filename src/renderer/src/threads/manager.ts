@@ -741,7 +741,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } else if (thread.running || event.type === 'warning') {
       // A turn that was stopped when the project was left can still send events after the user came back. A warning is
       // always shown, because a host that restarts sends one to the threads whose turn is over.
-      const apply = (): void => updateChat(chatId, (current) => applyChatEvent(current, event), changesFrom(thread, event))
+      const apply = (): void => {
+        updateChat(chatId, (current) => applyChatEvent(current, event), changesFrom(thread, event))
+        const asks = event.type === 'permission' || event.type === 'question'
+        if (asks && thread.delegated && thread.parentId !== null) {
+          // The list shows a child only through its parent.
+          update(thread.parentId, (parent) => ({ ...parent, snoozedUntil: null }))
+        }
+      }
       if (event.type !== 'permission' || !event.delegate || !options.delegatesAllowed()) {
         apply()
         return
