@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
 import type { ChatEvent } from '../../shared/chat'
 import {
   DEFAULT_SETTINGS,
@@ -1307,7 +1308,7 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
   })
 
   it('hides Accept until a run is ready for review and filters other projects', async () => {
@@ -1626,7 +1627,7 @@ describe('ProductWindow', () => {
     expect(review).not.toHaveTextContent('Stop')
     expect(review).not.toHaveTextContent('Discard')
     await user.click(screen.getByRole('button', { name: 'Remove copy' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled')
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled', false, undefined)
   })
 
   describe('after an accept', () => {
@@ -1641,7 +1642,7 @@ describe('ProductWindow', () => {
       cwd: '/tmp/carbonide-runs/run-1/tree',
       isolation: 'worktree' as const,
       warning: null as string | null,
-      status: 'review' as const,
+      status: 'review' as 'running' | 'review',
       changed: ['a.txt', 'b.txt', 'c.txt'],
       changes: [
         { path: 'a.txt', kind: 'added' as const },
@@ -1671,7 +1672,7 @@ describe('ProductWindow', () => {
       expect(review).toHaveTextContent('keeps the backups')
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
       await userEvent.click(within(review).getByRole('button', { name: 'Dismiss' }))
-      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
     })
 
     it('says that dismissing also removes an isolated copy that is still there', async () => {
@@ -1680,6 +1681,335 @@ describe('ProductWindow', () => {
       expect(review).toHaveTextContent(run.cwd)
       expect(review).toHaveTextContent('removes the isolated copy and keeps the backups')
       expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+    })
+
+    it.each([
+      { backups: [] as string[], keepsBackups: false },
+      { backups: ['a.txt'], keepsBackups: true }
+    ])('offers Remove copy when the copy holds newer edits, with backups $backups', async ({ backups, keepsBackups }) => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, backups, changed: [], changes: [] }
+      await showRuns([kept])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(run.cwd)
+      expect(review).toHaveTextContent('stays until you remove it')
+      expect(review.textContent?.includes('keeps the backups')).toBe(keepsBackups)
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Remove copy'])
+    })
+
+    it('keeps the question about a kept copy until the copy is gone, and says that it was shown', async () => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const other = { ...run, id: 'run-2', cwd: '/tmp/carbonide-runs/run-2/tree' }
+      const publish = await showRuns([kept, other])
+      const [review, otherReview] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const discard = vi.fn().mockResolvedValue({ ok: false, error: question, asksAboutCopy: true })
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = within(review!).getByRole('button', { name: 'Remove copy' })
+      await userEvent.click(removeCopy)
+      expect(await within(review!).findByText(question)).toBeInTheDocument()
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+
+      // Another run changes, and an action on it fails.
+      publish([kept, { ...other, changed: ['a.txt'] }])
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error: 'The disk is full.' })
+      await userEvent.click(within(otherReview!).getByRole('button', { name: 'Accept' }))
+      expect(await screen.findByText('The disk is full.')).toBeInTheDocument()
+      expect(within(review!).getByText(question)).toBeInTheDocument()
+
+      await userEvent.click(removeCopy)
+      expect(discard).toHaveBeenLastCalledWith('run-1', true, undefined)
+      const removed = { ...kept, copyKept: false }
+      publish([removed, other])
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+      // A copy that is kept again needs a new question.
+      publish([kept, other])
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+    })
+
+    it('keeps the error of a run until an action on that run starts', async () => {
+      const kept = { ...run, id: 'run-2', settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const publish = await showRuns([run, kept])
+      const [review, keptReview] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const error = 'The edits could not all be applied. Discard deletes the original files and the backups.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+      expect(await within(review!).findByText(error)).toBeInTheDocument()
+
+      // The question about the copy of another run arrives.
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const failure = 'The isolated copy could not be removed.'
+      const discard = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, error: question, asksAboutCopy: true })
+        .mockResolvedValueOnce({ ok: false, error: failure })
+        .mockResolvedValueOnce({ ok: true, run: null })
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = within(keptReview!).getByRole('button', { name: 'Remove copy' })
+      await userEvent.click(removeCopy)
+      expect(await within(keptReview!).findByText(question)).toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+
+      // Later actions on that other run fail and succeed.
+      await userEvent.click(removeCopy)
+      expect(await within(keptReview!).findByText(failure)).toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+      publish([run, kept])
+      expect(within(keptReview!).getByText(failure)).toBeInTheDocument()
+      await userEvent.click(removeCopy)
+      await waitFor(() => expect(removeCopy).not.toBeDisabled())
+      expect(discard).toHaveBeenCalledTimes(3)
+      expect(screen.queryByText(failure)).not.toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+      publish([run])
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+
+      // An action on the run itself removes its error as soon as it starts.
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(new Promise(() => undefined))
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('sends with Discard the token of the warning on screen, and none once it was hidden or the window reloaded', async () => {
+      await showRuns([run])
+      const error = 'The open project already has the edits in a.txt. Discard deletes the original files.'
+      const discardToken = 'token'
+      const discard = vi.fn().mockResolvedValue({ ok: false, error, discardToken })
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error, discardToken })
+      window.carbonide.agentRun.discard = discard
+      const click = async (name: string): Promise<void> => userEvent.click(await screen.findByRole('button', { name }))
+
+      await click('Accept')
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardToken)
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Hide error')
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      cleanup()
+      render(<ProductWindow />)
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardToken)
+    })
+
+    it('shows an error that arrives after its run left the list', async () => {
+      const other = { ...run, id: 'run-2' }
+      const publish = await showRuns([run, other])
+      const [review] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const error = 'The host restarted and could not read this run, so it is not known if the accept finished.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+
+      // The restarted host publishes its list without the run before the Accept is answered.
+      publish([other])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      // Neither an update of the other run nor an action on it removes the message.
+      publish([other])
+      await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
+      publish([])
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Hide error' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it.each([
+      { label: 'unsettled', settled: null },
+      { label: 'settled', settled: 'accepted' as const }
+    ])('drops the error of a run that left the list when the run comes back $label', async ({ settled }) => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The host restarted and could not read this run, so it is not known if the accept finished.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      publish([])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      // The host can read the run again, so the review says what is true now.
+      publish([{ ...run, settled }])
+      expect(screen.getByRole('region', { name: 'Agent run review' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it.each([
+      {
+        label: 'Accept on a run that the host could not read',
+        action: 'accept' as const,
+        button: 'Accept',
+        error: 'Carbonide could not read this agent run, so nothing was done. The run is kept in /tmp/carbonide-runs/run-1.'
+      },
+      {
+        label: 'Discard on a run that the host accepted by itself after a restart',
+        action: 'discard' as const,
+        button: 'Discard',
+        error: RUN_NOT_AVAILABLE
+      }
+    ])('shows the answer to $label', async ({ action, button, error }) => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun[action] = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: button }))
+      // The restarted host publishes its list without the run first.
+      publish([])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+      expect(screen.getByText('Agent run run-1 in /tmp/mini-next')).toBeInTheDocument()
+    })
+
+    it('shows the refusal of an action after the project was switched, and names the run and its project', async () => {
+      const other = { ...run, id: 'run-2', projectRoot: '/tmp/other-next', canonicalRoot: '/tmp/other-next' }
+      const publish = await showRuns([run, other])
+      const review = (): HTMLElement => screen.getByRole('region', { name: 'Agent run review' })
+      const open = async (root: string): Promise<void> => {
+        window.carbonide.project.get = vi.fn().mockResolvedValue({ root })
+        // Each heartbeat reads which project is open.
+        await act(async () =>
+          vi.mocked(window.carbonide.host.onHeartbeat).mock.calls.forEach(([listener]) => listener({ at: 11, count: 3 }))
+        )
+        await waitFor(() => expect(review()).toHaveTextContent(root))
+      }
+      await waitFor(() => expect(review()).toHaveTextContent(run.projectRoot))
+      const error = 'Open the project that this run belongs to before accepting.'
+      const name = 'Agent run run-1 in /tmp/mini-next'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review()).getByRole('button', { name: 'Accept' }))
+      await open('/tmp/other-next')
+      publish([run, other])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+      expect(screen.getByText(name)).toBeInTheDocument()
+      expect(within(review()).queryByText(error)).not.toBeInTheDocument()
+
+      // In its own project the error moves into the review of the run.
+      await open('/tmp/mini-next')
+      expect(within(review()).getByText(error)).toBeInTheDocument()
+      expect(screen.getAllByText(error)).toHaveLength(1)
+      expect(screen.queryByText(name)).not.toBeInTheDocument()
+      await userEvent.click(within(review()).getByRole('button', { name: 'Hide error' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+      expect(review()).toBeInTheDocument()
+    })
+
+    it('shows the question about a kept copy after the project was switched, and names the run and its project', async () => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const other = { ...run, id: 'run-2', projectRoot: '/tmp/other-next', canonicalRoot: '/tmp/other-next' }
+      const publish = await showRuns([kept, other])
+      const review = (): HTMLElement => screen.getByRole('region', { name: 'Agent run review' })
+      const open = async (root: string): Promise<void> => {
+        window.carbonide.project.get = vi.fn().mockResolvedValue({ root })
+        // Each heartbeat reads which project is open.
+        await act(async () =>
+          vi.mocked(window.carbonide.host.onHeartbeat).mock.calls.forEach(([listener]) => listener({ at: 11, count: 3 }))
+        )
+        await waitFor(() => expect(review()).toHaveTextContent(root))
+      }
+      await waitFor(() => expect(review()).toHaveTextContent(run.projectRoot))
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const name = 'Agent run run-1 in /tmp/mini-next'
+      let finish: ((result: { ok: false; error: string; asksAboutCopy: true }) => void) | undefined
+      const discard = vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = (): Promise<void> => userEvent.click(within(review()).getByRole('button', { name: 'Remove copy' }))
+      const ask = (): Promise<void> => act(async () => finish?.({ ok: false, error: question, asksAboutCopy: true }))
+
+      await removeCopy()
+      await open('/tmp/other-next')
+      await ask()
+      publish([kept, other])
+      expect(screen.getByText(question)).toBeInTheDocument()
+      expect(screen.getByText(name)).toBeInTheDocument()
+      expect(within(review()).queryByText(question)).not.toBeInTheDocument()
+
+      // In its own project the question moves into the review of the run, and the next click answers it.
+      await open('/tmp/mini-next')
+      expect(within(review()).getByText(question)).toBeInTheDocument()
+      expect(screen.getAllByText(question)).toHaveLength(1)
+      expect(screen.queryByText(name)).not.toBeInTheDocument()
+      await removeCopy()
+      expect(discard).toHaveBeenLastCalledWith('run-1', true, undefined)
+
+      // A question that the user hid is no longer shown, so the host must ask again.
+      await open('/tmp/other-next')
+      await ask()
+      await userEvent.click(screen.getByRole('button', { name: 'Hide error' }))
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+      await open('/tmp/mini-next')
+      await removeCopy()
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+    })
+
+    it('drops an error about Stop once the run stopped by itself', async () => {
+      const running = { ...run, status: 'running' as const, changed: [], changes: [] }
+      const publish = await showRuns([running])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+      window.carbonide.agentRun.stop = vi.fn().mockResolvedValue({ ok: false, error })
+      await userEvent.click(within(review).getByRole('button', { name: 'Stop' }))
+      expect(await within(review).findByText(error)).toBeInTheDocument()
+      publish([running])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+
+      publish([run])
+      expect(within(review).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('drops an error about a copy once the host removed that copy', async () => {
+      const left = { ...run, settled: 'accepted' as const, copyLeft: true, backups: ['a.txt'], changed: [], changes: [] }
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The edits were applied, but the isolated copy could not be removed: EBUSY'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      publish([left])
+      await act(async () => finish?.({ ok: false, error }))
+      publish([left])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      // Only the action on the run reads Dismiss.
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Hide error', 'Dismiss'])
+
+      // The host removes the copy when it starts again. The run stays listed for its backups.
+      publish([{ ...left, copyLeft: false }])
+      expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
     it('offers only Discard when the saved state of an accept cannot be read', async () => {
@@ -1691,7 +2021,7 @@ describe('ProductWindow', () => {
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Discard'])
     })
 
-    it('shows the kind of each change and drops an accept error once the run is finished', async () => {
+    it('shows the kind of each change and drops an accept error once the run is gone', async () => {
       const publish = await showRuns([run])
       const error = 'The edits could not all be applied: The disk is full.'
       window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
@@ -1706,6 +2036,43 @@ describe('ProductWindow', () => {
       publish([run])
       expect(screen.getByText(error)).toBeInTheDocument()
       publish([])
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('drops an accept error once the host finished the run after a restart', async () => {
+      const publish = await showRuns([run])
+      const error = 'The edits could not all be applied. Discard deletes these backups too.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      expect(await within(review).findByText(error)).toBeInTheDocument()
+
+      // The run stays listed because it has backups.
+      publish([{ ...run, settled: 'accepted', backups: ['a.txt'], changed: [], changes: [] }])
+      expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('keeps an error that arrives after its run was settled', async () => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The edits were applied, but the isolated copy could not be removed.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      const settled = { ...run, settled: 'accepted' as const, copyLeft: true, changed: [], changes: [] }
+      publish([settled])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      publish([settled])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+
+      // The next action succeeds.
+      await userEvent.click(within(review).getByRole('button', { name: 'Remove copy' }))
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 

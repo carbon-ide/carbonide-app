@@ -32,6 +32,7 @@ import {
   type ProjectSnapshot
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -65,7 +66,11 @@ export type HostRuntime = {
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
-  discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
+  discardAgentRun: (
+    runId: string,
+    copyQuestionShown?: boolean,
+    discardToken?: string
+  ) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
@@ -120,6 +125,10 @@ export function createHostRuntime(options: {
    * begin before the last one is answered.
    */
   const startingChats = new Map<string, number>()
+  /** The runs of the last list that a host sent. */
+  let lastRuns: AgentRunList['runs'] = []
+  /** The run of each Accept without an answer. The last list can be older than such an Accept. */
+  const openAccepts = new Set<{ runId: string }>()
 
   const createChannel =
     options.createChannel ??
@@ -208,6 +217,7 @@ export function createHostRuntime(options: {
         }
       }
       if (event?.type === 'agent-run.updated' && isAgentRunList(event.payload)) {
+        lastRuns = event.payload.runs
         for (const listener of agentRunListeners) {
           listener(event.payload)
         }
@@ -219,6 +229,10 @@ export function createHostRuntime(options: {
     }
 
     if (typeof envelope.id === 'string') {
+      const answer = envelope as HostResponse
+      if (answer.type === 'agent-run.state') {
+        lastRuns = answer.runs
+      }
       const waiter = pending.get(envelope.id)
       if (waiter) {
         pending.delete(envelope.id)
@@ -334,10 +348,15 @@ export function createHostRuntime(options: {
    * Accept and Discard are saved before they change anything, and a restarted host finishes them. So when the
    * host exits before it answers, its new run list says what happened.
    */
-  async function settleAgentRun(type: 'agent-run.accept' | 'agent-run.discard', runId: string): Promise<AgentRunActionResult> {
-    const action = type === 'agent-run.accept' ? 'accept' : 'discard'
+  async function settleAgentRun(
+    work:
+      | { type: 'agent-run.accept' }
+      | { type: 'agent-run.discard'; copyQuestionShown: boolean; discardToken?: string },
+    runId: string
+  ): Promise<AgentRunActionResult> {
+    const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
     try {
-      const response = await request({ id: randomUUID(), type, runId })
+      const response = await request({ ...work, id: randomUUID(), runId })
       if (response.type === 'agent-run.accepted') {
         return { ok: true, run: response.run }
       }
@@ -345,7 +364,13 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (response.type === 'agent-run.rejected') {
-        return { ok: false, error: response.error }
+        const { error, asksAboutCopy, discardToken } = response
+        return {
+          ok: false,
+          error,
+          ...(asksAboutCopy ? { asksAboutCopy: true } : {}),
+          ...(discardToken ? { discardToken } : {})
+        }
       }
       return { ok: false, error: `The host could not ${action} the agent run.` }
     } catch (error) {
@@ -353,6 +378,11 @@ export function createHostRuntime(options: {
         throw error
       }
     }
+    // The new host has not sent a list yet, so this is what was known before the exit.
+    const lastRun = lastRuns.find((entry) => entry.id === runId)
+    const wasSettled = lastRun?.settled === 'accepted' || lastRun?.settled === 'discarded'
+    const noAcceptStarted =
+      lastRun?.acceptStarted === false && ![...openAccepts].some((accept) => accept.runId === runId)
     for (let tries = 0; tries < HOST_RESTART_TRIES && !stopped; tries += 1) {
       let response: HostResponse
       try {
@@ -371,10 +401,22 @@ export function createHostRuntime(options: {
         }
       }
       if (!run) {
-        return { ok: true, run: null }
+        // The new host can also have finished an Accept of this run, and the edits are then in the project.
+        // When the run was already settled, only its removal was left, so nothing is unknown.
+        return action === 'accept' || wasSettled || noAcceptStarted
+          ? { ok: true, run: null }
+          : { ok: false, error: RUN_NOT_AVAILABLE }
+      }
+      if (action === 'discard' && run.settled === 'accepted') {
+        const next =
+          run.backups.length === 0
+            ? 'Choose Remove copy to remove the isolated copy.'
+            : `Choose ${run.copyKept ? 'Remove copy' : 'Dismiss'} to remove it from the list. This keeps the backups.`
+        return { ok: false, error: `The edits of this run were already applied, so it was not discarded. ${next}` }
       }
       if (run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
-        if (!run.copyLeft) {
+        // A copy with newer edits is kept on purpose, and the run list says so.
+        if (!run.copyLeft || run.copyKept) {
           return { ok: true, run }
         }
         const done = action === 'accept' ? 'The edits were applied' : 'This run was discarded'
@@ -524,8 +566,17 @@ export function createHostRuntime(options: {
       return { ok: false, error: 'The host could not stop the agent run.' }
     },
     listAgentRuns,
-    acceptAgentRun: (runId) => settleAgentRun('agent-run.accept', runId),
-    discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
+    acceptAgentRun: async (runId) => {
+      const accept = { runId }
+      openAccepts.add(accept)
+      try {
+        return await settleAgentRun({ type: 'agent-run.accept' }, runId)
+      } finally {
+        openAccepts.delete(accept)
+      }
+    },
+    discardAgentRun: (runId, copyQuestionShown = false, discardToken) =>
+      settleAgentRun({ type: 'agent-run.discard', copyQuestionShown, discardToken }, runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     },

@@ -20,6 +20,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { isFolderIdentity } from '../shared/folder'
 import { APP_NAME } from '../shared/shell'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
@@ -204,7 +205,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.agentRunStop, async (_event, runId: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
+      return { ok: false, error: RUN_NOT_AVAILABLE }
     }
     try {
       return await context.host.stopAgentRun(runId)
@@ -226,7 +227,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.agentRunAccept, async (_event, runId: unknown) => {
     if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
+      return { ok: false, error: RUN_NOT_AVAILABLE }
     }
     try {
       return await context.host.acceptAgentRun(runId)
@@ -238,19 +239,26 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.agentRunDiscard, async (_event, runId: unknown) => {
-    if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: 'That agent run is not available.' }
-    }
-    try {
-      return await context.host.discardAgentRun(runId)
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : 'The host could not discard the agent run.'
+  ipcMain.handle(
+    IPC_CHANNELS.agentRunDiscard,
+    async (_event, runId: unknown, copyQuestionShown: unknown, discardToken: unknown) => {
+      if (typeof runId !== 'string' || runId.trim().length === 0) {
+        return { ok: false, error: RUN_NOT_AVAILABLE }
+      }
+      try {
+        return await context.host.discardAgentRun(
+          runId,
+          copyQuestionShown === true,
+          typeof discardToken === 'string' ? discardToken : undefined
+        )
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'The host could not discard the agent run.'
+        }
       }
     }
-  })
+  )
 
   const chatRequest = async (work: () => Promise<ChatResult>): Promise<ChatResult> => {
     try {

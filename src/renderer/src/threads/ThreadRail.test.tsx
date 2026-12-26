@@ -149,6 +149,54 @@ describe('the runs to review', () => {
     expect(shown()).toEqual(['a', 'b', 'none', 'side'])
   })
 
+  it('keep their error and question in reach when another thread is open', async () => {
+    const kept: AgentRunSnapshot = { ...run('a'), settled: 'accepted', copyLeft: true, copyKept: true }
+    const rail = await setupRail('/tmp/one', memoryStore(), {
+      runs: [kept],
+      runErrors: { a: { run: kept, text: 'The disk is full.' } },
+      copyQuestions: { a: { run: kept, text: 'Remove these edits?' } }
+    })
+    rail.publish({
+      chatId: await finished(rail, 'Alpha'),
+      event: { type: 'chat.started', runId: 'a', provider: 'claude', branch: null }
+    })
+    const review = within(screen.getByRole('region', { name: 'Agent run review' }))
+    expect(review.getByText('The disk is full.')).toBeInTheDocument()
+    expect(review.getByText('Remove these edits?')).toBeInTheDocument()
+    expect(screen.queryByText('Agent run a in /tmp/one')).not.toBeInTheDocument()
+
+    await finished(rail, 'Beta')
+    expect(screen.queryByRole('region', { name: 'Agent run review' })).not.toBeInTheDocument()
+    expect(screen.getAllByText('Agent run a in /tmp/one')).toHaveLength(2)
+    expect(screen.getByText('The disk is full.')).toBeInTheDocument()
+    expect(screen.getByText('Remove these edits?')).toBeInTheDocument()
+  })
+
+  it('keep their error in reach when a subagent or a side chat is open in the main view', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), {
+      runs: [run('a')],
+      runErrors: { a: { run: run('a'), text: 'The disk is full.' } }
+    })
+    const id = await rail.send('Work')
+    rail.publish({ chatId: id, event: { type: 'chat.started', runId: 'a', provider: 'claude', branch: null } })
+    rail.emit(id, { type: 'subagent', subagentId: 's', status: 'running', description: 'Find callers' })
+    rail.emit(id, { type: 'text', text: 'Reading b.ts.', subagentId: 's' })
+    await rail.user.click(screen.getByRole('button', { name: /Subagent Find callers/ }))
+    await rail.user.click(screen.getByRole('button', { name: 'Open subagent' }))
+    expect(screen.getAllByText('The disk is full.')).toHaveLength(1)
+    await rail.user.click(screen.getByRole('button', { name: 'Open in main view' }))
+    const subagent = within(screen.getByRole('region', { name: 'Subagent' }))
+    expect(subagent.getByText('Agent run a in /tmp/one')).toBeInTheDocument()
+    expect(subagent.getByText('The disk is full.')).toBeInTheDocument()
+    await rail.user.click(screen.getByRole('button', { name: 'Close subagent' }))
+
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    await rail.send('/side Why?')
+    await rail.user.click(screen.getByRole('button', { name: 'Open in main view' }))
+    expect(screen.queryByRole('region', { name: 'Agent run review' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Side chat' })).getByText('The disk is full.')).toBeInTheDocument()
+  })
+
   it.each(['Stop', 'Discard'])('turn off the resume at the reset when %s ends a turn that still starts', async (action) => {
     const rail = await setupRail('/tmp/one', memoryStore(), { runs: [{ ...run('a'), status: 'running' }] })
     const id = await rail.send('Work')

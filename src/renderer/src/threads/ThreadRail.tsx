@@ -6,7 +6,7 @@ import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../Cha
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
-import { RunReview } from '../RunReview'
+import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
 import { besideOf, canStop, chatState } from './manager'
@@ -67,7 +67,10 @@ export function ThreadRail({
   onViewChange,
   runs,
   busyRunIds,
-  runError,
+  runErrors,
+  copyQuestions,
+  onHideRunError,
+  onHideCopyQuestion,
   onRunAction,
   notice
 }: {
@@ -82,8 +85,13 @@ export function ThreadRail({
   onViewChange: (change: Partial<ChatViewPreferences>) => void
   runs: AgentRunSnapshot[]
   busyRunIds: string[]
-  runError: string | null
-  onRunAction: (runId: string, action: 'stop' | 'accept' | 'discard') => void
+  /** Why the last action on a run failed, by run. */
+  runErrors: Record<string, RunMessage>
+  /** What Remove copy asked before it deletes edits that were not accepted, by run. */
+  copyQuestions: Record<string, RunMessage>
+  onHideRunError: (runId: string) => void
+  onHideCopyQuestion: (runId: string) => void
+  onRunAction: (run: AgentRunSnapshot, action: RunAction, copyQuestionShown?: boolean) => void
   notice: (text: string) => void
 }): ReactElement {
   const { listHidden } = preferences
@@ -95,6 +103,8 @@ export function ThreadRail({
   const side = state?.threads.find((entry) => entry.id === state.sideId) ?? null
   const beside = state && besideOf(state)
   const wide = beside !== null && state?.wide === true
+  /** The side chat or child thread on screen. An open subagent takes its place. */
+  const besideThread = beside && !beside.subagent ? beside.thread : null
 
   const threadId = thread?.id ?? null
   const choose = useCallback<Chat['choose']>(
@@ -128,12 +138,15 @@ export function ThreadRail({
       key={run.id}
       run={run}
       busy={busyRunIds.includes(run.id)}
-      onAction={(action) => {
+      error={runErrors[run.id]?.text}
+      question={copyQuestions[run.id]?.text}
+      onHideError={() => onHideRunError(run.id)}
+      onAction={(action, copyQuestionShown) => {
         // Stop and Discard both end the turn of a run that is still at work.
         if (run.status === 'running') {
           manager?.markRunStopped(run.id)
         }
-        onRunAction(run.id, action)
+        onRunAction(run, action, copyQuestionShown)
       }}
     />
   )
@@ -141,9 +154,18 @@ export function ThreadRail({
   // Without a manager no other thread can be opened, so only the side chat on screen still shows its own run.
   const elsewhere = new Set(
     state?.threads.flatMap((entry) =>
-      entry !== thread && entry.runId && (manager || entry === side) ? [entry.runId] : []
+      entry !== thread && entry.runId && (manager || entry === besideThread) ? [entry.runId] : []
     )
   )
+  const threadRuns = runs.filter((run) => !elsewhere.has(run.id))
+  const besideRuns = besideThread ? runs.filter((run) => run.id === besideThread.runId) : []
+  // What is open in the main view hides the thread, and the reviews in it.
+  const reviewed = new Set([...(wide ? [] : threadRuns), ...besideRuns].map((run) => run.id))
+  /** The errors and questions of runs whose review is not on screen, also because another thread has it. */
+  const hiddenRunMessages = [
+    ...Object.values(runErrors).map((message) => ({ ...message, kind: 'error', hide: onHideRunError })),
+    ...Object.values(copyQuestions).map((message) => ({ ...message, kind: 'question', hide: onHideCopyQuestion }))
+  ].filter(({ run }) => !reviewed.has(run.id))
   const pane = {
     manager,
     state,
@@ -160,7 +182,14 @@ export function ThreadRail({
       <SidebarIcon size={16} />
     </IconButton>
   ) : null
-  const error = runError ? <p className="product-shell__error">{runError}</p> : null
+  const hiddenMessages = hiddenRunMessages.map(({ kind, run, text, hide }) => (
+    <div key={`${kind}:${run.id}`} className="product-shell__run">
+      <p className="product-shell__run-project">
+        Agent run {run.id} in {run.projectRoot}
+      </p>
+      <RunErrorText text={text} onHide={() => hide(run.id)} />
+    </div>
+  ))
 
   return (
     <aside className="product-shell__chat" aria-label="Chat">
@@ -187,8 +216,8 @@ export function ThreadRail({
           picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
           lead={listToggle}
         >
-          {runs.filter((run) => !elsewhere.has(run.id)).map(review)}
-          {error}
+          {threadRuns.map(review)}
+          {hiddenMessages}
         </ThreadPane>
       )}
       {beside?.subagent ? (
@@ -199,11 +228,13 @@ export function ThreadRail({
           manager={manager}
           wide={wide}
           lead={wide ? listToggle : null}
-        />
-      ) : beside ? (
-        <ThreadPane {...pane} thread={beside.thread} wide={wide} lead={wide ? listToggle : null}>
-          {runs.filter((run) => run.id === beside.thread.runId).map(review)}
-          {wide ? error : null}
+        >
+          {wide ? hiddenMessages : null}
+        </SubagentPane>
+      ) : besideThread ? (
+        <ThreadPane {...pane} thread={besideThread} wide={wide} lead={wide ? listToggle : null}>
+          {besideRuns.map(review)}
+          {wide ? hiddenMessages : null}
         </ThreadPane>
       ) : null}
       <ChatAnnouncer state={state} preferences={view} />

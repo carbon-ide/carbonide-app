@@ -398,13 +398,15 @@ export function SubagentPane({
   thread,
   manager,
   wide,
-  lead
+  lead,
+  children
 }: {
   subagent: ChatSubagent
   thread: Thread
   manager: ThreadManager | null
   wide: boolean
   lead?: ReactNode
+  children?: ReactNode
 }): ReactElement {
   const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   return (
@@ -423,6 +425,7 @@ export function SubagentPane({
       </div>
       <div className="product-shell__chat-body">
         <SubagentTimeline subagent={subagent} onOpenDiff={setDiffCall} />
+        {children}
       </div>
       <p className="chat-rail__weak chat-pane__note">
         {`${callStatus(subagent)}. A subagent takes no messages. Write to "${threadTitle(thread)}" instead.`}

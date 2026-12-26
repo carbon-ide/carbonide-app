@@ -278,6 +278,8 @@ export function createSessionHost(
     adapters?: AgentAdapter[]
     env?: NodeJS.ProcessEnv
     run?: CommandRunner
+    /** Why no agent can work in a folder right now, or null when one can. */
+    blocked?: (cwd: string) => string | null
   } = {}
 ): SessionHost {
   const adapters = new Map<AdapterProvider, AgentAdapter>()
@@ -393,6 +395,10 @@ export function createSessionHost(
     const canonicalCwd = canonicalDirectory(record.cwd)
     if (resumeSessionId && record.canonicalCwd !== canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
+    }
+    const blocked = options.blocked?.(canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
     }
     const resuming = resumeSessionId !== undefined
     if (!adapter.prepare) {
@@ -556,6 +562,10 @@ export function createSessionHost(
     if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
+    const blocked = options.blocked?.(record.canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
+    }
 
     // Registering the work blocks a second turn, and lets a project close stop it.
     const live = liveSession(record, nextRunId)
@@ -639,6 +649,10 @@ export function createSessionHost(
       }
       if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
         return { ok: false, error: 'That session worktree changed.' }
+      }
+      const blocked = options.blocked?.(record.canonicalCwd)
+      if (blocked) {
+        return { ok: false, error: blocked }
       }
       rewinding.set(sessionId, { runId: nextRunId, canonicalCwd: record.canonicalCwd })
       nextRunId += 1

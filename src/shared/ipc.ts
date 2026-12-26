@@ -242,7 +242,15 @@ export type CarbonideApi = {
     stop: (runId: string) => Promise<AgentRunActionResult>
     list: () => Promise<AgentRunList>
     accept: (runId: string) => Promise<AgentRunActionResult>
-    discard: (runId: string) => Promise<AgentRunActionResult>
+    /**
+     * `copyQuestionShown` says that the window shows the question about the kept copy. Without it, the host asks.
+     * `discardToken` came with the warning in the window. The host warns again when it is not the current one.
+     */
+    discard: (
+      runId: string,
+      copyQuestionShown?: boolean,
+      discardToken?: string
+    ) => Promise<AgentRunActionResult>
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
   chat: ChatApi
@@ -275,7 +283,13 @@ export type HostRequest =
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
-  | { id: string; type: 'agent-run.discard'; runId: string }
+  | {
+      id: string
+      type: 'agent-run.discard'
+      runId: string
+      copyQuestionShown?: boolean
+      discardToken?: string
+    }
   | { id: string; type: 'chat.options' }
   | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
@@ -314,7 +328,13 @@ export type HostResponse =
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
-  | { id: string; type: 'agent-run.rejected'; error: string }
+  | {
+      id: string
+      type: 'agent-run.rejected'
+      error: string
+      asksAboutCopy?: boolean
+      discardToken?: string
+    }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[]; unreadable: string[] | null }
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }

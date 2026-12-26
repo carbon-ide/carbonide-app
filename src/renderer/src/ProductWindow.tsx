@@ -21,6 +21,7 @@ import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
+import type { RunAction, RunMessage } from './RunReview'
 import { threadSections } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
@@ -68,6 +69,20 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
   return `Host ${payload.count}`
 }
 
+/**
+ * `listed` is the run in the list at the moment the error arrived, if it was there. `discardToken` comes with a text
+ * that warns about Discard.
+ */
+type RunError = RunMessage & {
+  listed: AgentRunSnapshot | undefined
+  discardToken?: string
+}
+
+/** Compares what an error can be about: if the run is listed, its status, if it is settled, and if its copy is left. */
+function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | undefined): boolean {
+  return a?.status === b?.status && a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
+}
+
 export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
@@ -87,7 +102,12 @@ export function ProductWindow(): ReactElement {
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
-  const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
+  /** The runs of the last list, for the state of a run when an error arrives. */
+  const listedRuns = useRef<AgentRunSnapshot[]>([])
+  /** Why the last action on a run failed, by run. */
+  const [runErrors, setRunErrors] = useState<Record<string, RunError>>({})
+  /** What Remove copy asked before it deletes edits that were not accepted, by run. */
+  const [copyQuestions, setCopyQuestions] = useState<Record<string, RunMessage>>({})
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
@@ -321,6 +341,7 @@ export function ProductWindow(): ReactElement {
       .catch(() => undefined)
     void refreshProject()
     void api.agentRun.list().then((list) => {
+      listedRuns.current = list.runs
       setAgentRuns(list.runs)
     })
 
@@ -345,10 +366,22 @@ export function ProductWindow(): ReactElement {
     })
     const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
+      listedRuns.current = list.runs
       setAgentRuns(list.runs)
-      // An error about a run goes away when that run is finished, also when the host finished it after a restart.
-      setRunError((current) =>
-        list.runs.some((run) => run.id === current?.runId && !run.settled) ? current : null
+      // An error can say what the next click deletes, so it stays until Hide error, an action on the same run, or a
+      // change of that run since the error arrived, for example when the host finished it after a restart.
+      setRunErrors((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([id, { listed }]) =>
+            sameRunState(listed, list.runs.find((run) => run.id === id))
+          )
+        )
+      )
+      // The next Remove copy deletes the edits, so its question stays for as long as the copy is kept.
+      setCopyQuestions((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([id]) => list.runs.some((run) => run.id === id && run.copyKept))
+        )
       )
     })
 
@@ -464,10 +497,39 @@ export function ProductWindow(): ReactElement {
     [api, pushLine, reportLayoutNotices]
   )
 
-  const runAction = (runId: string, action: 'stop' | 'accept' | 'discard'): void => {
+  const clearRunError = (runId: string): void =>
+    setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
+
+  const clearCopyQuestion = (runId: string): void =>
+    setCopyQuestions((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
+
+  const runAction = (
+    run: AgentRunSnapshot,
+    action: RunAction,
+    copyQuestionShown = false
+  ): void => {
+    const runId = run.id
+    // Only a warning that is still on screen counts as shown. After a reload or Hide error, the host warns again.
+    const tokenShown = runErrors[runId]?.discardToken
     setBusyRunIds((current) => (current.includes(runId) ? current : [...current, runId]))
-    void api?.agentRun[action](runId)
-      .then((result) => setRunError(result.ok ? null : { runId, text: result.error }))
+    clearRunError(runId)
+    const work =
+      action === 'discard'
+        ? api?.agentRun.discard(runId, copyQuestionShown, tokenShown)
+        : api?.agentRun[action](runId)
+    void work
+      ?.then((result) => {
+        if (result.ok) {
+          return
+        }
+        const listed = listedRuns.current.find(({ id }) => id === runId)
+        if (result.asksAboutCopy) {
+          setCopyQuestions((current) => ({ ...current, [runId]: { run: listed ?? run, text: result.error } }))
+          return
+        }
+        const { error: text, discardToken } = result
+        setRunErrors((current) => ({ ...current, [runId]: { run: listed ?? run, listed, text, discardToken } }))
+      })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
@@ -639,7 +701,10 @@ export function ProductWindow(): ReactElement {
               run.projectMissing
           )}
           busyRunIds={busyRunIds}
-          runError={runError?.text ?? null}
+          runErrors={runErrors}
+          copyQuestions={copyQuestions}
+          onHideRunError={clearRunError}
+          onHideCopyQuestion={clearCopyQuestion}
           onRunAction={runAction}
           notice={pushLine}
         />

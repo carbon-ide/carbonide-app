@@ -282,7 +282,10 @@ function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown>
   }
 }
 
-export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAdapter {
+export function createCodexAdapter(
+  options: Partial<CodexLaunch> & { interruptGraceMs?: number } = {}
+): AgentAdapter {
+  const interruptGraceMs = options.interruptGraceMs ?? INTERRUPT_GRACE_MS
   const launch: CodexLaunch = {
     command: options.command ?? 'codex',
     args: options.args ?? ['app-server'],
@@ -384,23 +387,28 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
-    function finish(reason: 'completed' | 'cancelled' | 'error', error?: string, pause?: AdapterUsagePause): void {
+    async function finish(
+      reason: 'completed' | 'cancelled' | 'error',
+      error?: string,
+      pause?: AdapterUsagePause
+    ): Promise<void> {
       if (ended) {
         return
       }
       // A refused reply can arrive together with the end of the turn, and nothing is reported after the end.
       replies.forEach(reportUnsent)
-      emit({
+      prompts.clear()
+      ended = true
+      clearTimeout(waitTimer)
+      // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
+      await connection?.closeAndWait()
+      context.emit({
         type: 'session.ended',
         sessionId,
         reason,
         ...(error ? { error } : {}),
         ...(pause ? { usagePause: pause } : {})
       })
-      ended = true
-      clearTimeout(waitTimer)
-      prompts.clear()
-      connection?.close()
     }
 
     const prompts = createCodexPrompts({
@@ -555,7 +563,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       if (method === 'turn/started' && params.turn) {
         activeTurn = params.turn.id
         turnStarted = true
-        clearTimeout(waitTimer)
+        // This can arrive right after a cancel, whose timer must still stop a Codex that ignores the interrupt.
+        if (!cancelling) {
+          clearTimeout(waitTimer)
+        }
       } else if (method === 'turn/completed' && params.turn) {
         turnCompleted(params.turn)
       } else if (method === 'item/agentMessage/delta' && params.delta) {
@@ -676,7 +687,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           return
         }
         clearTimeout(waitTimer)
-        waitTimer = setTimeout(() => finish('cancelled'), INTERRUPT_GRACE_MS)
+        waitTimer = setTimeout(() => finish('cancelled'), interruptGraceMs)
         // The interrupted turn ends the session. If Codex refuses, stopping the process does.
         connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(() => finish('cancelled'))
       }
@@ -830,7 +841,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       return handle
     } catch (error) {
       if (context.signal?.aborted) {
-        finish('cancelled')
+        await finish('cancelled')
         return handle
       }
       if (turnStarted) {
@@ -839,7 +850,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         return handle
       }
       ended = true
-      connection?.close()
+      await connection?.closeAndWait()
       throw error
     } finally {
       context.signal?.removeEventListener('abort', stopStarting)
@@ -960,7 +971,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       context.emit({ type: 'compacted', sessionId: context.sessionId })
     } finally {
-      connection.close()
+      // The session counts as busy until this returns.
+      await connection.closeAndWait()
     }
   }
 
