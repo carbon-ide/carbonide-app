@@ -1532,6 +1532,31 @@ describe('ProductWindow', () => {
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
+    it('shows an error that arrives after its run left the list', async () => {
+      const other = { ...run, id: 'run-2' }
+      const publish = await showRuns([run, other])
+      const [review] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const error = 'The host restarted and could not read this run, so it is not known if the accept finished.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+
+      // The restarted host publishes its list without the run before the Accept is answered.
+      publish([other])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      // Neither an update of the other run nor an action on it removes the message.
+      publish([other])
+      await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
+      publish([])
+      expect(screen.getByText(error)).toBeInTheDocument()
+    })
+
     it('offers only Discard when the saved state of an accept cannot be read', async () => {
       const unreadable = { ...run, acceptUnreadable: true }
       await showRuns([unreadable])

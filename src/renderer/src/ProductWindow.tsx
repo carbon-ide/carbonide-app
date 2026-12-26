@@ -80,6 +80,7 @@ export function ProductWindow(): ReactElement {
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
+  const listedRunIds = useRef<string[]>([])
   /** Why the last action on a run failed, by run. */
   const [runErrors, setRunErrors] = useState<Record<string, string>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
@@ -323,6 +324,7 @@ export function ProductWindow(): ReactElement {
       .catch(() => undefined)
     void refreshProject()
     void api.agentRun.list().then((list) => {
+      listedRunIds.current = list.runs.map((run) => run.id)
       setAgentRuns(list.runs)
     })
 
@@ -347,11 +349,13 @@ export function ProductWindow(): ReactElement {
     })
     const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
+      const listed = list.runs.map((run) => run.id)
+      const gone = listedRunIds.current.filter((id) => !listed.includes(id))
+      listedRunIds.current = listed
       setAgentRuns(list.runs)
-      // An error can say what the next click deletes, so it stays until an action on the same run or until the run is gone.
-      setRunErrors((current) =>
-        Object.fromEntries(Object.entries(current).filter(([id]) => list.runs.some((run) => run.id === id)))
-      )
+      // An error can say what the next click deletes, so it stays until an action on the same run or until the run leaves.
+      // One that arrives after its run left also stays, because nothing else says what happened to that run.
+      setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !gone.includes(id))))
       // The next Remove copy deletes the edits, so its question stays for as long as the copy is kept.
       setCopyQuestions((current) =>
         Object.fromEntries(
@@ -514,6 +518,13 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const isRunShown = (run: AgentRunSnapshot): boolean =>
+    !projectRoot ||
+    run.projectRoot === projectRoot ||
+    run.canonicalRoot === projectRoot ||
+    // Its folder cannot be opened, so the run must stay in reach from any project.
+    run.projectMissing === true
+
   const statusKind = error ? 'error' : projectRoot ? 'ready' : 'idle'
   const statusLabel = error ? 'Needs attention' : projectRoot ? 'Ready' : 'Idle'
 
@@ -604,14 +615,7 @@ export function ProductWindow(): ReactElement {
           <div className="product-shell__chat-body">
             <ChatTranscript key={chat.activeId} chat={chat} />
             {agentRuns
-              .filter(
-                (run) =>
-                  !projectRoot ||
-                  run.projectRoot === projectRoot ||
-                  run.canonicalRoot === projectRoot ||
-                  // Its folder cannot be opened, so the run must stay in reach from any project.
-                  run.projectMissing
-              )
+              .filter(isRunShown)
               .map((run) => {
                 const busy = busyRunIds.includes(run.id)
                 const runError = runErrors[run.id]
@@ -690,6 +694,13 @@ export function ProductWindow(): ReactElement {
                   </section>
                 )
               })}
+            {Object.entries(runErrors)
+              .filter(([id]) => !agentRuns.some((run) => run.id === id && isRunShown(run)))
+              .map(([id, text]) => (
+                <p key={id} className="product-shell__error">
+                  {text}
+                </p>
+              ))}
           </div>
           {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
           <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />
