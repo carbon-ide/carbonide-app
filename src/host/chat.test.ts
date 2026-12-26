@@ -891,6 +891,35 @@ describe('several threads', () => {
       expect(prompt.includes(NOTE)).toBe(true)
     })
 
+    it('reports what did not fit, and passes that on with the next message', async () => {
+      const answering = (provider: VendorProvider) => vendor(provider, 'ready', (context) => say(context, 'Hi'))
+      const [claude, codex] = [answering('claude'), answering('codex')]
+      const { send, waitFor, events } = await openChat([claude, codex])
+      await expect(send('Fits', { provider: 'claude', added: thread.slice(0, 3) })).resolves.toEqual({ ok: true })
+      await waitFor('session.ended')
+      expect(events('warning')).toEqual([])
+
+      const result = await send('Go on', { provider: 'claude', added: thread })
+      await waitFor('session.ended', 1)
+      const leftOut = (result.ok && result.leftOut) || []
+      expect(leftOut).toMatchObject([{ thread: 'Plan B', whole: false }])
+      expect(events('warning').map(({ message }) => message)).toEqual([
+        'Not all of the added context fit in the message to the agent. Shortened: the thread "Plan B".'
+      ])
+      const messages = leftOut.flatMap((entry) => entry.messages)
+      expect(messages.map(({ text }) => text.split(' ')[0])).toEqual(['The', 'B0', '(The'])
+
+      await expect(send('The rest', { provider: 'claude', added: messages })).resolves.toEqual({ ok: true })
+      await waitFor('session.ended', 2)
+      const prompt = claude.turns[2]?.context.prompt ?? ''
+      expect(messages.every(({ text }) => prompt.includes(text))).toBe(true)
+
+      // A later handoff has the thread once, because the rest was in the history already.
+      await send('Switch', { provider: 'codex' })
+      await waitFor('session.ended', 3)
+      expect(codex.turns[0]?.context.prompt.includes('was sent before')).toBe(false)
+    })
+
     it('keeps the request that refers to it in a handoff', async () => {
       const answering = (provider: VendorProvider) =>
         vendor(provider, 'ready', (context) => say(context, `${provider} answers`))

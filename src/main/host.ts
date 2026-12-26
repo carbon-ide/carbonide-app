@@ -22,6 +22,7 @@ import {
   type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
+  type ChatSendResult,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -72,7 +73,7 @@ export type HostRuntime = {
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
-  sendChat: (request: ChatSendRequest) => Promise<ChatResult>
+  sendChat: (request: ChatSendRequest) => Promise<ChatSendResult>
   stopChat: (chatId: string) => Promise<ChatResult>
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
@@ -324,7 +325,7 @@ export function createHostRuntime(options: {
     return response.type === 'project.state' ? { root: response.root, folder: response.folder } : { root: null }
   }
 
-  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
+  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatSendResult> {
     const response = await request(payload)
     return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
   }

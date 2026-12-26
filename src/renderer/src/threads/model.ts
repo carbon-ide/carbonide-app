@@ -1,4 +1,10 @@
-import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
+import {
+  LINKED_SPEAKERS,
+  PROVIDER_LABELS,
+  linkedThreadIntro,
+  type ChatMessage,
+  type ModelChoice
+} from '../../../shared/chat'
 import {
   EMPTY_DRAFT,
   isDraft,
@@ -294,9 +300,9 @@ export function sideResult(text: string): ChatMessage {
  * message of this conversation.
  */
 export function linkedThread(thread: Thread): ChatMessage[] {
-  const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
+  const speakers = { ...LINKED_SPEAKERS, context: '' }
   return [
-    { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
+    { from: 'context', text: linkedThreadIntro(threadTitle(thread)) },
     ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }

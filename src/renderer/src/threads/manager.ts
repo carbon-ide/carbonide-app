@@ -5,8 +5,9 @@ import {
   type ChatApi,
   type ChatEvent,
   type ChatMessage,
-  type ChatResult,
+  type ChatSendResult,
   type ChatStartedEvent,
+  type LeftOutContext,
   type ModelChoice
 } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
@@ -434,9 +435,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   /** Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. */
-  function request(work: Promise<ChatResult>, refused: (error: string) => void, accepted: () => void = () => undefined): void {
+  function request(
+    work: Promise<ChatSendResult>,
+    refused: (error: string) => void,
+    accepted: (leftOut: LeftOutContext[]) => void = () => undefined
+  ): void {
     work.then(
-      (result) => !disposed && (result.ok ? accepted() : refused(result.error)),
+      (result) => !disposed && (result.ok ? accepted(result.leftOut ?? []) : refused(result.error)),
       () => !disposed && refused('The host did not answer.')
     )
   }
@@ -475,12 +480,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     }
     const { undelivered } = thread
-    const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
+    /** What did not fit before and goes with this message. */
+    const rest = thread.leftOut?.send ? thread.leftOut.items : []
+    const linkedThreads = links.flatMap((link) => find(link.id) ?? [])
+    const linkedTitles = linkedThreads.map(threadTitle)
+    const linked = linkedThreads.flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
     const history = historyOf(
       again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread
     ).filter((message) => !undelivered.some(({ text }) => text === message.text))
-    const added = [...undelivered, ...linked.map((message): ChatMessage => ({ ...message, linked: true }))]
+    // The host keeps the newest messages first, so the older rest does not push out what is new.
+    const added = [
+      ...rest.flatMap(({ messages }) => messages),
+      ...undelivered,
+      ...linked.map((message): ChatMessage => ({ ...message, linked: true }))
+    ]
     const first = isDraft(thread)
     const choice = choiceOf(thread)
     const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, thread.provider)
@@ -548,12 +562,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
         findAgent(id)
       },
-      () => {
+      (leftOut) => {
         changeLimit(() => null)
-        update(id, (current) => ({
-          ...current,
-          undelivered: current.undelivered.filter((message) => !undelivered.includes(message))
-        }))
+        update(id, (current) => {
+          const known = current.leftOut?.items ?? []
+          // A thread that was sent again as a whole also covers what was left out of it before.
+          const kept = known.filter(
+            (entry) => !rest.includes(entry) && (entry.thread === null || !linkedTitles.includes(entry.thread))
+          )
+          const items = [...kept, ...leftOut]
+          const changed = kept.length < known.length || leftOut.length > 0
+          return {
+            ...current,
+            undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
+            ...(changed ? { leftOut: items.length > 0 ? { items, send: false } : undefined } : {})
+          }
+        })
         if (!taker) {
           findAgent(id)
         }
@@ -1224,6 +1248,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
         archivedAt: null
       })
     },
+
+    /** Whether the added context that did not fit goes with the next message. */
+    setSendLeftOut: (id: string, send: boolean) =>
+      update(id, (thread) => (thread.leftOut ? { ...thread, leftOut: { ...thread.leftOut, send } } : thread)),
+    dismissLeftOut: (id: string) => update(id, (thread) => ({ ...thread, leftOut: undefined })),
 
     /** Copies the conversation up to and including one reply into a new thread. */
     fork: (id: string, itemIndex: number) => {

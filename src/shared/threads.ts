@@ -8,9 +8,11 @@ import {
 import {
   isChatId,
   isChatMessages,
+  isLeftOutContext,
   isModelChoice,
   parseModelPreferences,
   type ChatMessage,
+  type LeftOutContext,
   type ModelChoice,
   type ModelPreferences
 } from './chat'
@@ -91,6 +93,8 @@ export type Thread = {
   context: ChatMessage[]
   /** Text added since the last message that the agent has not received. */
   undelivered: ChatMessage[]
+  /** Added context that did not fit in the messages so far. With `send`, it goes with the next one. */
+  leftOut?: { items: LeftOutContext[]; send: boolean }
   draft: ThreadDraft
   createdAt: number
   activeAt: number
@@ -296,6 +300,15 @@ function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
 
+function isLeftOut(value: unknown): value is NonNullable<Thread['leftOut']> {
+  return (
+    isRecord(value) &&
+    typeof value.send === 'boolean' &&
+    Array.isArray(value.items) &&
+    value.items.every(isLeftOutContext)
+  )
+}
+
 export function isThread(value: unknown): value is Thread {
   return (
     isRecord(value) &&
@@ -314,6 +327,7 @@ export function isThread(value: unknown): value is Thread {
     value.items.every(isThreadItem) &&
     isChatMessages(value.context) &&
     isChatMessages(value.undelivered) &&
+    (value.leftOut === undefined || isLeftOut(value.leftOut)) &&
     isThreadDraft(value.draft) &&
     isTime(value.createdAt) &&
     isTime(value.activeAt) &&

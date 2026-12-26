@@ -1,5 +1,12 @@
 import type { AdapterAttachment } from '../shared/adapters'
-import { LINKED_THREAD_INTRO } from '../shared/chat'
+import {
+  LINKED_SPEAKERS,
+  LINKED_THREAD_INTRO,
+  linkedThreadIntro,
+  linkedThreadTitle,
+  type ChatMessage,
+  type LeftOutContext
+} from '../shared/chat'
 
 /**
  * A visible message of a thread. Tool calls and reasoning are never recorded here. `context` came from neither the user
@@ -30,6 +37,9 @@ const BYTES_PER_TOKEN = 3
 const MAX_MESSAGE_SHARE = 1 / 4
 const CUT = '\n[The rest of this message was left out.]'
 const START_CUT = '(The start of this message was left out.)\n'
+/** These stand in the part of a message that is sent later than the other part. */
+const END_SENT = '\n(The end of this message was sent before.)'
+const START_SENT = '(The start of this message was sent before.)\n'
 /** The part of the room that is reserved for referred threads. They get more only when it is left over. */
 const LINKED_SHARE = 1 / 4
 const LINKED_CUT = '(Earlier messages of that referred thread were left out.)'
@@ -89,30 +99,56 @@ export function renderMessage(role: HistoryMessage['role'], text: string): strin
   return `<message from="${role}">\n${escapeTags(text)}\n</message>`
 }
 
-/** Cuts the end of a text, or its start, so that it takes at most `room` with the note about it. */
-function cutTo(text: string, room: number, unit: Unit = 'tokens', side: 'end' | 'start' = 'end'): string {
+/** The end of a text, or its start, that takes at most `room` with the note about the cut. */
+function partWithin(text: string, room: number, unit: Unit, side: 'end' | 'start'): string {
   const note = side === 'end' ? CUT : START_CUT
   if (unit === 'characters') {
     const length = Math.min(text.length, Math.max(0, room - note.length))
     // Half of a surrogate pair is no valid text.
     return side === 'end'
-      ? text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '') + note
-      : note + text.slice(text.length - length).replace(/^[\uDC00-\uDFFF]/, '')
+      ? text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '')
+      : text.slice(text.length - length).replace(/^[\uDC00-\uDFFF]/, '')
   }
   const all = Buffer.from(text)
   const bytes = Math.min(all.length, Math.max(0, room * BYTES_PER_TOKEN - Buffer.byteLength(note)))
   // Cutting inside a character leaves replacement characters there.
   return side === 'end'
-    ? all.subarray(0, bytes).toString().replace(/\uFFFD$/, '') + note
-    : note + all.subarray(all.length - bytes).toString().replace(/^\uFFFD{1,3}/, '')
+    ? all.subarray(0, bytes).toString().replace(/\uFFFD$/, '')
+    : all.subarray(all.length - bytes).toString().replace(/^\uFFFD{1,3}/, '')
 }
 
-/** A message that is cut to fit. Null when there is no room for any of its text. */
-function cutMessage({ role, text }: HistoryMessage, room: number, unit: Unit, side: 'end' | 'start'): string | null {
+/** Cuts the end of a text, or its start, so that it takes at most `room` with the note about it. */
+function cutTo(text: string, room: number, unit: Unit = 'tokens', side: 'end' | 'start' = 'end'): string {
+  const part = partWithin(text, room, unit, side)
+  return side === 'end' ? part + CUT : START_CUT + part
+}
+
+/** What a message lost when `kept` was left of it, as a text that can be sent later. It still says who wrote it. */
+function restOf(text: string, kept: string, side: 'end' | 'start'): string {
+  const speaker = Object.values(LINKED_SPEAKERS).find((entry) => text.startsWith(entry)) ?? ''
+  if (side === 'start') {
+    return kept === '' ? text : text.slice(0, text.length - kept.length) + END_SENT
+  }
+  return kept.length <= speaker.length ? text : speaker + START_SENT + text.slice(kept.length)
+}
+
+/** A message that is cut to fit, and what it lost. Null when there is no room for any of its text. */
+function cutMessage(
+  message: HistoryMessage,
+  room: number,
+  unit: Unit,
+  side: 'end' | 'start'
+): { block: string; rest: string } | null {
+  const { role } = message
   const textRoom = room - sizeOf(renderMessage(role, ''), unit)
-  return textRoom > sizeOf(side === 'end' ? CUT : START_CUT, unit)
-    ? renderMessage(role, cutTo(escapeTags(text), textRoom, unit, side))
-    : null
+  if (textRoom <= sizeOf(side === 'end' ? CUT : START_CUT, unit)) {
+    return null
+  }
+  const text = escapeTags(message.text)
+  return {
+    block: renderMessage(role, cutTo(text, textRoom, unit, side)),
+    rest: restOf(text, partWithin(text, textRoom, unit, side), side)
+  }
 }
 
 type LinkedMessage = { index: number; message: HistoryMessage; block: string; size: number }
@@ -188,8 +224,16 @@ function allotRoom(threads: LinkedThread[], room: number): Map<LinkedThread, num
   }
 }
 
-/** The title of a referred thread and its newest messages, by their place. The first one that does not fit is cut. */
-function fillThread({ title, messages, need }: LinkedThread, share: number, unit: Unit): Map<number, string[]> {
+/**
+ * The title of a referred thread and its newest messages, by their place. The first one that does not fit is cut. What
+ * is passed on goes out of `missing`, which holds the text that the prompt lacks of each message.
+ */
+function fillThread(
+  { title, messages, need }: LinkedThread,
+  share: number,
+  unit: Unit,
+  missing: Map<number, string>
+): Map<number, string[]> {
   const whole = need <= share
   // A message without a line is covered by the note of its thread.
   const blocks = new Map<number, string[]>(messages.map(({ index }) => [index, []]))
@@ -200,17 +244,20 @@ function fillThread({ title, messages, need }: LinkedThread, share: number, unit
       // Its end is cut, because its start says who wrote it.
       const cut = cutMessage(entry.message, left, unit, 'end')
       if (cut !== null) {
-        blocks.set(entry.index, [cut])
+        blocks.set(entry.index, [cut.block])
+        missing.set(entry.index, cut.rest)
         oldest = entry
       }
       break
     }
     blocks.set(entry.index, [entry.block])
+    missing.delete(entry.index)
     left -= entry.size
     oldest = entry
   }
   if (title) {
     blocks.set(title.index, [title.block])
+    missing.delete(title.index)
   }
   if (!oldest && !whole) {
     const place = title?.index ?? messages[0]?.index ?? 0
@@ -219,6 +266,46 @@ function fillThread({ title, messages, need }: LinkedThread, share: number, unit
     blocks.set(oldest.index, [LINKED_CUT, ...(blocks.get(oldest.index) ?? [])])
   }
   return blocks
+}
+
+/** The added messages that are missing in the prompt, by the side chat result or the thread that they belong to. */
+function leftOutContext(
+  messages: HistoryMessage[],
+  threads: LinkedThread[],
+  addedFrom: number,
+  missing: Map<number, string>
+): LeftOutContext[] {
+  const entries: Array<{ index: number; entry: LeftOutContext }> = []
+  for (const [index, { role, text, linked }] of messages.entries()) {
+    const rest = missing.get(index)
+    if (index >= addedFrom && !linked && rest !== undefined) {
+      entries.push({
+        index,
+        entry: { thread: null, whole: rest === text, messages: [{ from: role, text: rest, rest: true }] }
+      })
+    }
+  }
+  for (const { title, messages: own } of threads) {
+    const index = title?.index ?? own[0]?.index ?? 0
+    const lost = own.flatMap(({ index: place, message }): ChatMessage[] => {
+      const text = missing.get(place)
+      return text === undefined ? [] : [{ from: message.role, text, linked: true, rest: true }]
+    })
+    if (index < addedFrom || (lost.length === 0 && !missing.has(index))) {
+      continue
+    }
+    const name = title ? linkedThreadTitle(title.message.text) : ''
+    const intro: ChatMessage = { from: 'context', text: linkedThreadIntro(name, 'rest'), linked: true, rest: true }
+    entries.push({
+      index,
+      entry: {
+        thread: name,
+        whole: own.every(({ index: place, message }) => missing.get(place) === message.text),
+        messages: [intro, ...lost]
+      }
+    })
+  }
+  return entries.sort((left, right) => left.index - right.index).map(({ entry }) => entry)
 }
 
 /**
@@ -239,11 +326,19 @@ export function selectMessages(
     /** Keeps the first request also when messages after it are left out. */
     keepFirst?: boolean
   }
-): { lines: string[]; addedLines: string[]; shortened: boolean } {
+): {
+  lines: string[]
+  addedLines: string[]
+  shortened: boolean
+  /** What the lines lack of the added messages. */
+  leftOut: LeftOutContext[]
+} {
   const { limit, unit, added = [], leftOut, keepFirst = false } = options
   const messages = [...history, ...added]
   const threads = linkedThreads(messages, unit, history.length)
   const blocks = new Map<number, string[]>()
+  /** The text that is not in `blocks`, by the place of its message. */
+  const missing = new Map(messages.map(({ text }, index) => [index, text]))
   let used = 0
   let shortened = false
 
@@ -265,6 +360,7 @@ export function selectMessages(
   }
   const keep = (index: number, block: string): void => {
     blocks.set(index, [block])
+    missing.delete(index)
     used += sizeOf(block, unit)
   }
   const take = (index: number, message: HistoryMessage): boolean => {
@@ -292,7 +388,8 @@ export function selectMessages(
       if (cut === null) {
         reached.delete(index)
       } else {
-        keep(index, cut)
+        keep(index, cut.block)
+        missing.set(index, cut.rest)
         shortened = true
       }
       break
@@ -311,36 +408,36 @@ export function selectMessages(
 
   for (const [thread, share] of allotRoom(referred(), limit - used)) {
     shortened ||= share < thread.need
-    for (const [index, lines] of fillThread(thread, share, unit)) {
+    for (const [index, lines] of fillThread(thread, share, unit, missing)) {
       blocks.set(index, lines)
     }
   }
 
   const linesOf = (from: number, to: number): string[] => {
     const lines: string[] = []
-    let missing = 0
-    const noteMissing = (): void => {
-      if (missing > 0) {
-        lines.push(leftOut(missing))
+    let skipped = 0
+    const noteSkipped = (): void => {
+      if (skipped > 0) {
+        lines.push(leftOut(skipped))
         shortened = true
-        missing = 0
+        skipped = 0
       }
     }
     for (let index = from; index < to; index += 1) {
       const kept = blocks.get(index)
       if (kept) {
-        noteMissing()
+        noteSkipped()
         lines.push(...kept)
       } else {
-        missing += 1
+        skipped += 1
       }
     }
-    noteMissing()
+    noteSkipped()
     return lines
   }
   const lines = linesOf(0, history.length)
   const addedLines = linesOf(history.length, messages.length)
-  return { lines, addedLines, shortened }
+  return { lines, addedLines, shortened, leftOut: leftOutContext(messages, threads, history.length, missing) }
 }
 
 /** The whole visible history as text, without attachments. */

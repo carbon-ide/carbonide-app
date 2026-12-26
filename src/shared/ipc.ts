@@ -42,7 +42,8 @@ import type {
   ChatEvent,
   ChatLimitsRequest,
   ChatResult,
-  ChatSendRequest
+  ChatSendRequest,
+  ChatSendResult
 } from './chat'
 import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice } from './chat'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
@@ -56,7 +57,8 @@ export type {
   ChatLimitsRequest,
   ChatPreferences,
   ChatResult,
-  ChatSendRequest
+  ChatSendRequest,
+  ChatSendResult
 }
 export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice, parseChatPreferences }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
@@ -322,7 +324,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
-  | { id: string; type: 'chat.done'; result: ChatResult }
+  | { id: string; type: 'chat.done'; result: ChatSendResult }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }

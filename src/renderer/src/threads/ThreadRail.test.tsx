@@ -222,6 +222,21 @@ describe('the open thread', () => {
     expect(lines()).toEqual(['Build it', 'Built with a cache.', 'It is faster.'])
   })
 
+  it('says what the agent did not get, and sends it with the next message on request', async () => {
+    const rail = await setupRail()
+    const messages = [{ from: 'context' as const, text: 'A side result', rest: true as const }]
+    rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [{ thread: null, whole: true, messages }] })
+    const id = await rail.send('Work')
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    const notice = within(screen.getByRole('region', { name: 'Context that did not fit' }))
+    expect(notice.getByText(/Left out: a side chat result\./)).toBeInTheDocument()
+    await rail.user.click(notice.getByRole('button', { name: 'Send the missing part with the next message' }))
+    expect(notice.getByText(/goes with the next message/)).toBeInTheDocument()
+    await rail.send('Go on')
+    expect(rail.api.send.mock.lastCall?.[0].added).toEqual(messages)
+    expect(screen.queryByRole('region', { name: 'Context that did not fit' })).not.toBeInTheDocument()
+  })
+
   it('forgets a selected passage when another thread opens', async () => {
     const rail = await setupRail()
     await finished(rail, 'Alpha')

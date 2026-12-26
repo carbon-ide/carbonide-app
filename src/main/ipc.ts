@@ -14,6 +14,7 @@ import {
   type CarbonideSettings,
   type ChatAgentResult,
   type ChatResult,
+  type ChatSendResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type ProjectSnapshot,
@@ -245,7 +246,7 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  const chatRequest = async (work: () => Promise<ChatResult>): Promise<ChatResult> => {
+  const chatRequest = async (work: () => Promise<ChatSendResult>): Promise<ChatSendResult> => {
     try {
       return await work()
     } catch (error) {
