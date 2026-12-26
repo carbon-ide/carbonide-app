@@ -6,9 +6,11 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
-  writeFileSync
+  writeFileSync,
+  type Stats
 } from 'node:fs'
 import { join } from 'node:path'
 import type { RunWorkspace } from './agent-runs'
@@ -115,6 +117,22 @@ function reasonOf(error: unknown, fallback: string): string {
 /** Git refuses these names, so one such file must not stop the checkpoint of all the others. */
 function isGitName(path: string): boolean {
   return path.split('/').some((part) => ['.git', 'git~1'].includes(part.toLowerCase()))
+}
+
+/** Undefined when nothing is there, also when a file is in the place of a parent folder. */
+function entryAt(path: string): Stats | undefined {
+  try {
+    return lstatSync(path)
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      return undefined
+    }
+    throw error
+  }
+}
+
+function isIgnoreRules(path: string): boolean {
+  return path === '.gitignore' || path.endsWith('/.gitignore')
 }
 
 export function createCheckpoints(): Checkpoints {
@@ -269,10 +287,10 @@ export function createCheckpoints(): Checkpoints {
   }
 
   /** The first entry in a folder that a restore would have to delete without having a copy of it. */
-  function keptEntry(run: RunWorkspace, folder: string, current: Map<string, FileEntry>): string | null {
+  function keptEntry(run: RunWorkspace, folder: string, known: Set<string>): string | null {
     for (const entry of readdirSync(join(run.folder, folder), { withFileTypes: true })) {
       const path = `${folder}/${entry.name}`
-      const kept = entry.isDirectory() ? keptEntry(run, path, current) : current.has(path) ? null : path
+      const kept = entry.isDirectory() ? keptEntry(run, path, known) : known.has(path) ? null : path
       if (kept) {
         return kept
       }
@@ -280,42 +298,51 @@ export function createCheckpoints(): Checkpoints {
     return null
   }
 
-  function applyCheckpoint(run: RunWorkspace, id: string, commit: string): void {
+  function applyCheckpoint(run: RunWorkspace, id: string, commit: string, changes: FileChanges): void {
     const target = readCheckpoint(run, id, commit)
     const { entries: current } = currentTree(run, false)
     const same = (left: FileEntry | undefined, right: FileEntry | undefined): boolean =>
       left?.mode === right?.mode && left?.oid === right?.oid && left?.access === right?.access
     const changed = [...target].filter(([path, entry]) => !same(current.get(path), entry))
-    const removed = [...current.keys()].filter((path) => !target.has(path))
-    for (const [path] of changed) {
-      const stat = lstatSync(join(run.folder, path), { throwIfNoEntry: false })
-      const kept = stat?.isDirectory() ? keptEntry(run, path, current) : null
-      if (kept) {
-        throw new Error(`${path} was a file, and now it is a folder with the ignored file ${kept}. Move that file first.`)
-      }
-    }
-    const staging = join(run.runDir, `restore-${randomUUID()}`)
-    try {
-      stageObjects(run, [...new Set(changed.map(([, { oid }]) => oid))], staging)
-      for (const path of removed) {
-        removeFileOrLink(join(run.folder, path))
-        removeEmptyParents(run.folder, path)
-      }
-      for (const [path, { mode, oid, access }] of changed) {
-        const absolute = join(run.folder, path)
-        removeLinkedParents(run.folder, path)
-        if (mode === '120000') {
-          rmSync(absolute, { recursive: true, force: true })
-          ensureParent(absolute)
-          symlinkSync(readFileSync(join(staging, oid), 'utf8'), absolute)
-        } else {
-          copyFile(join(staging, oid), absolute)
-          chmodSync(absolute, access ?? 0o644)
+    const objects = join(changes.folder, 'objects')
+    stageObjects(run, [...new Set(changed.map(([, { oid }]) => oid))], objects)
+
+    /** `known` has the files that a review sees. Everything else in the folder is ignored and has to stay. */
+    const replace = (known: Set<string>, part: (path: string) => boolean): void => {
+      const written = changed.filter(([path]) => part(path))
+      for (const [path] of written) {
+        const kept = entryAt(join(run.folder, path))?.isDirectory() ? keptEntry(run, path, known) : null
+        if (kept) {
+          throw new Error(`${path} was a file, and now it is a folder with the ignored file ${kept}. Move that file first.`)
         }
       }
-    } finally {
-      rmSync(staging, { recursive: true, force: true })
+      for (const path of known) {
+        if (part(path) && !target.has(path)) {
+          changes.take(path)
+          removeEmptyParents(run.folder, path)
+        }
+      }
+      for (const [path, { mode, oid, access }] of written) {
+        changes.clearWay(path, known)
+        changes.take(path)
+        changes.write(path, (absolute) => {
+          if (mode === '120000') {
+            ensureParent(absolute)
+            symlinkSync(readFileSync(join(objects, oid), 'utf8'), absolute)
+          } else {
+            copyFile(join(objects, oid), absolute)
+            chmodSync(absolute, access ?? 0o644)
+          }
+        })
+      }
     }
+
+    // The rules of the checkpoint decide what is ignored, so they go back before the other files are listed. A file that
+    // they do not ignore and that is not in the checkpoint is newer than it.
+    replace(new Set(current.keys()), isIgnoreRules)
+    const { files, links } = run.readTree()
+    const listed = [...files, ...Object.keys(links)].filter((path) => !isGitName(path))
+    replace(new Set(listed), (path) => !isIgnoreRules(path))
   }
 
   return {
@@ -341,11 +368,20 @@ export function createCheckpoints(): Checkpoints {
       if (commit === null) {
         return { ok: false, error: 'The checkpoint of this message no longer exists, so no file was changed.' }
       }
+      const changes = trackChanges(run)
       try {
-        applyCheckpoint(run, id, commit)
+        applyCheckpoint(run, id, commit, changes)
+        changes.forget()
         return { ok: true }
       } catch (error) {
-        return { ok: false, error: `The files could not be reverted: ${reasonOf(error, 'they could not be read.')}` }
+        const reason = `The files could not be reverted: ${reasonOf(error, 'they could not be read.')}`
+        const lost = changes.undo()
+        if (lost.length > 0) {
+          const names = lost.join(', ')
+          return { ok: false, error: `${reason} These files could not be put back either: ${names}. They are in ${changes.folder}.` }
+        }
+        changes.forget()
+        return { ok: false, error: reason }
       }
     },
     commit: commitOf,
@@ -353,13 +389,82 @@ export function createCheckpoints(): Checkpoints {
   }
 }
 
-/** A file is never written through a link, because that can lead out of the isolated copy. */
-function removeLinkedParents(root: string, path: string): void {
-  let current = root
-  for (const part of path.split('/').slice(0, -1)) {
-    current = join(current, part)
-    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      removeFileOrLink(current)
+type FileChanges = {
+  /** A folder of its own next to the isolated copy, on the same disk. */
+  folder: string
+  /** Moves what is at a path out of the copy. */
+  take: (path: string) => void
+  /** Takes away a link or a known file that is in the place of a parent folder. */
+  clearWay: (path: string, known: Set<string>) => void
+  write: (path: string, work: (absolute: string) => void) => void
+  /** Puts everything back as it was. Returns the paths where that failed. */
+  undo: () => string[]
+  /** Deletes what was taken. */
+  forget: () => void
+}
+
+/** Nothing is deleted before all files of a restore are in place, so a restore that fails can be undone. */
+function trackChanges(run: RunWorkspace): FileChanges {
+  const folder = join(run.runDir, `restore-${randomUUID()}`)
+  const taken = join(folder, 'taken')
+  /** `kept` is where the earlier file is, or null for a file that the restore wrote. */
+  const steps: Array<{ path: string; kept: string | null }> = []
+
+  function take(path: string): void {
+    const absolute = join(run.folder, path)
+    if (!entryAt(absolute)) {
+      return
+    }
+    const kept = join(taken, String(steps.length))
+    ensureParent(kept)
+    renameSync(absolute, kept)
+    steps.push({ path, kept })
+  }
+
+  return {
+    folder,
+    take,
+    clearWay: (path, known) => {
+      const parts = path.split('/')
+      for (let length = 1; length < parts.length; length += 1) {
+        const parent = parts.slice(0, length).join('/')
+        const stat = entryAt(join(run.folder, parent))
+        // A file is never written through a link, because that can lead out of the isolated copy.
+        if (stat?.isSymbolicLink() || (stat?.isFile() && known.has(parent))) {
+          take(parent)
+        }
+      }
+    },
+    write: (path, work) => {
+      steps.push({ path, kept: null })
+      work(join(run.folder, path))
+    },
+    undo: () => {
+      const lost: string[] = []
+      for (const { path, kept } of steps.reverse()) {
+        const absolute = join(run.folder, path)
+        try {
+          if (kept === null) {
+            removeFileOrLink(absolute)
+            removeEmptyParents(run.folder, path)
+          } else {
+            ensureParent(absolute)
+            renameSync(kept, absolute)
+          }
+        } catch {
+          if (kept !== null) {
+            lost.push(path)
+          }
+        }
+      }
+      return lost
+    },
+    forget: () => {
+      try {
+        rmSync(folder, { recursive: true, force: true })
+      } catch {
+        // The folder is deleted with the run.
+      }
     }
   }
 }
