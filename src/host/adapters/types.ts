@@ -7,6 +7,7 @@ import type {
   AdapterMcpServers,
   AdapterProvider,
   AdapterRewindResult,
+  AdapterUsageWindow,
   InstructionFile,
   PermissionDecision,
   PermissionMode
@@ -21,6 +22,7 @@ export type AdapterSessionContext = {
   model: string | null
   instructions: InstructionFile[]
   effort?: string
+  serviceTier?: string
   attachments?: AdapterAttachment[]
   plan?: boolean
   goal?: string
@@ -86,6 +88,8 @@ export type AgentAdapter = {
   compact?: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   /** Restores the files of a checkpoint and drops the turns after it. */
   rewind?: (request: AdapterRewindRequest) => Promise<AdapterRewindResult>
+  /** Asks for the account's limits that apply to a model, without a turn. Empty when none apply. */
+  usageLimits?: (model: string | null) => Promise<AdapterUsageWindow[]>
   /** Works on a session that has no turn running. */
   control?: (context: AdapterControlContext, control: AdapterControl) => Promise<void>
 }
