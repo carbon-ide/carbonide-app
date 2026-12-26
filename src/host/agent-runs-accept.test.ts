@@ -666,6 +666,27 @@ describe('a project folder that is not the same any more', () => {
     expect(readFileSync(join(old, 'a.txt'), 'utf8')).toBe(START)
   })
 
+  it.each([true, false])('keeps the copy only for an edit outside the opened folder of a new clone (edit: %s)', (edited) => {
+    const root = newProject({ 'web/a.txt': START, 'shared/b.txt': START }, { git: true })
+    const project = join(root, 'web')
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n' })
+    stopRun(run)
+    const outside = join(run.cwd, '../shared/b.txt')
+    if (edited) {
+      writeFileSync(outside, 'later\n')
+    }
+    renameSync(root, `${root}-old`)
+    git(`${root}-old`, ['clone', '--no-hardlinks', `${root}-old`, root])
+
+    expect(refused(run, project)).toContain('Choose Accept again')
+    const warning = accept(run, project)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
+    expect(readFileSync(join(root, 'shared/b.txt'), 'utf8')).toBe(START)
+    expect(existsSync(outside)).toBe(edited)
+    expect(warning.includes('could not be compared with the review')).toBe(edited)
+  })
+
   it.each([true, false])('asks before the first accept into a folder that was moved (git: %s)', (useGit) => {
     const project = newProject({ 'a.txt': START }, { git: useGit })
     const run = startRun(project)

@@ -1185,21 +1185,20 @@ function extraWorktreeChanges(record: RunRecord): string[] {
     return record.outsideChanges
   }
   const ignored = ignoredEntriesFor(record, 'worktree')
-  const skipIgnored = (path: string) => pathIsIgnored(path, ignored)
-  const outside = changedPaths(record.worktreeRoot, record.worktreeSnapshot, true, skipIgnored).filter(
-    (path) => !insideOpenedFolder(prefix, path)
-  )
-  const linkOutside: string[] = []
-  if (record.worktreeStartLinks) {
-    const current = walkTree(record.worktreeRoot, record.worktreeRoot, { files: [], links: {} }, true, skipIgnored).links
-    const names = new Set([...Object.keys(record.worktreeStartLinks), ...Object.keys(current)])
-    for (const path of names) {
-      if (!insideOpenedFolder(prefix, path) && record.worktreeStartLinks[path] !== current[path]) {
-        linkOutside.push(path)
-      }
-    }
+  return visibleChanges(record, changedOutside(record, (path) => pathIsIgnored(path, ignored)), 'worktree')
+}
+
+/** Everything outside the opened folder that differs from the start of the run. It does not need git. */
+function changedOutside(record: RunRecord, skip?: (relativePath: string) => boolean): string[] {
+  const prefix = worktreePrefix(record)
+  if (!record.worktreeRoot || !record.worktreeSnapshot || !prefix || prefix === '.') {
+    return []
   }
-  return visibleChanges(record, [...new Set([...outside, ...linkOutside])].sort(), 'worktree')
+  const changed = [
+    ...changedPaths(record.worktreeRoot, record.worktreeSnapshot, true, skip),
+    ...(record.worktreeStartLinks ? linkChanges(record.worktreeRoot, record.worktreeStartLinks, skip) : [])
+  ]
+  return [...new Set(changed)].filter((path) => !insideOpenedFolder(prefix, path)).sort()
 }
 
 function isolatedLinkChanges(record: RunRecord): string[] {
@@ -1243,7 +1242,13 @@ function reasonToKeepCopy(record: RunRecord): RunRecord['keptCopy'] {
       linkChanges(record.cwd, record.startLinks, skip).every(skip) &&
       sameSnapshot(snapshotTree(record.cwd, true, skip), reviewed) &&
       extraWorktreeChanges(record).length === 0
-    return isReviewed ? null : 'newer'
+    if (!isReviewed) {
+      return 'newer'
+    }
+    // Without its repository, the list of changes outside the opened folder is the one from the review. A file that
+    // differs now can be a newer edit or an ignored file.
+    const isStale = record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
+    return isStale && changedOutside(record).length > 0 ? 'unchecked' : null
   } catch {
     return 'unchecked'
   }
