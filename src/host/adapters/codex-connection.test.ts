@@ -7,10 +7,11 @@ import { connectCodex, endProcess } from './codex-connection'
 
 const platform = process.platform
 
-// Answers the handshake, then keeps running after its input ends and after SIGTERM.
+// Answers the handshake, then keeps running after its input ends and after SIGTERM. It ends by itself
+// after 30 seconds, so a failed test does not leave it behind.
 const STUBBORN_SERVER = `
   process.on('SIGTERM', () => {})
-  setInterval(() => {}, 1000)
+  setTimeout(() => process.exit(), 30_000)
   process.stdin.once('data', () => console.log(JSON.stringify({ id: 1, result: {} })))`
 
 describe.skipIf(platform === 'win32')('closeAndWait', () => {
