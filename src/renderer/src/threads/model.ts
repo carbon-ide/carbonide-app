@@ -78,10 +78,11 @@ export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
 
 /**
  * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. One that was
- * a side chat does not keep the conversation of its parent.
+ * a side chat does not keep the conversation of its parent. One that went back to before its first message does not keep
+ * the run, which can still have the edits of that conversation.
  */
 export function renewDraft(thread: Thread): Thread {
-  return { ...withChoice(thread, null), mode: undefined, context: [] }
+  return { ...withChoice(thread, null), mode: undefined, context: [], runId: null, branch: null }
 }
 
 /** A message that started a turn. */
