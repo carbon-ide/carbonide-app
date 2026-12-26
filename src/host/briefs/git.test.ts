@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createGitHistory, findGitDir, gitHeadStamp, resolveGit } from './git'
+import { createGitHistory, findGitDir, gitHeadStamp, gitLinkAsFile, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -37,6 +37,27 @@ describe('finding the git directory', () => {
     symlinkSync(join(root, 'link/target'), join(root, '.git'))
     // Git refuses this folder too, so the link is followed here.
     expect(await findGitDir(root)).toBe(join(root, 'elsewhere'))
+  })
+})
+
+describe('a link in git without links on disk', () => {
+  it('has no target when its text is longer than a path can be', async () => {
+    const root = makeProject()
+    git(root, 'init', '-q')
+    git(root, 'config', 'core.symlinks', 'false')
+    const record = (text: string): void => {
+      put(root, 'AGENTS.md', text)
+      const id = git(root, 'hash-object', '-w', 'AGENTS.md').trim()
+      git(root, 'update-index', '--add', '--cacheinfo', `120000,${id},AGENTS.md`)
+    }
+    record('a'.repeat(4096))
+    expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: 'a'.repeat(4096) })
+    record('a'.repeat(4097))
+    expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: null })
+  })
+
+  it('gets an answer when the command line is too long to start git', async () => {
+    expect(await gitLinkAsFile(makeProject(), 'a'.repeat(4 * 1024 * 1024))).toBeNull()
   })
 })
 

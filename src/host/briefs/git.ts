@@ -13,6 +13,8 @@ const LOCK_WAIT_MS = 50
 const LOCK_WAITS = 6
 /** A link can lead to other links, and also back to itself. */
 const MAX_LINKS = 10
+/** No path is longer. A file that replaced a link can be, and git takes all its text as the target. */
+const MAX_LINK_BYTES = 4096
 
 /** These would point git at another repository than the folder it runs in. Git sets some of them for hooks. */
 export const REPOSITORY_VARIABLES = [
@@ -114,7 +116,12 @@ function runGit(
 ): Promise<GitResult> {
   return new Promise((resolve) => {
     const failed: GitResult = { code: null, output: Buffer.alloc(0), noRepository: false }
-    const child = startGit(root, args, timeoutMs, 'pipe')
+    let child: ReturnType<typeof startGit> = null
+    try {
+      child = startGit(root, args, timeoutMs, 'pipe')
+    } catch {
+      // Node throws for some errors, such as a command line that is too long, and emits `error` for others.
+    }
     if (!child) {
       resolve(failed)
       return
@@ -333,10 +340,11 @@ async function recordedLink(root: string, path: string): Promise<GitLink | null>
   if (code !== 0 || !id) {
     return null
   }
-  const text = others.length === 0 ? (await readBlobs(root, [id])).blobs.get(id)?.toString('utf8') : undefined
-  if (!text || text.includes('\0')) {
+  const blob = others.length === 0 ? (await readBlobs(root, [id])).blobs.get(id) : undefined
+  if (!blob || blob.length === 0 || blob.length > MAX_LINK_BYTES || blob.includes(0)) {
     return { target: null }
   }
+  const text = blob.toString('utf8')
   const target = relative(root, resolvePath(root, dirname(path), text)).replaceAll(sep, '/')
   const outside = target === '' || target === '..' || target.startsWith('../') || isAbsolute(target)
   return { target: outside ? null : target }

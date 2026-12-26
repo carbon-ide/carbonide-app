@@ -341,6 +341,23 @@ describe('AGENTS.md that is left alone', () => {
     await expectLocked(root)
   })
 
+  it('is a link in git whose target is a whole document, so there is no text to paste', async () => {
+    const source = project({ 'CLAUDE.md': '# Claude\n' })
+    symlinkSync('CLAUDE.md', join(source, AGENTS))
+    const root = cloneWithoutLinks(source)
+    // Too long for one argument of a command, on Linux as well.
+    writeFileSync(join(root, AGENTS), '# Real instructions\n'.repeat(10_000))
+    commitAll(root)
+    expect(git(root, 'ls-files', '--stage', '--', AGENTS)).toMatch(/^120000 /)
+    expect(await checkSkills(root)).toMatchObject({
+      offer: 'add',
+      paste: null,
+      agentsLocked: { textIn: null },
+      notices: [expect.stringContaining('leaves AGENTS.md alone, because git records it as a link')]
+    })
+    await expectLocked(root)
+  })
+
   it.each([
     ['a file that replaced it', '# Mine\n'],
     ['nothing in its place', null]
