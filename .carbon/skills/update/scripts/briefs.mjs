@@ -545,7 +545,10 @@ function runGit(root, args, input = "", timeoutMs = GIT_TIMEOUT_MS) {
 			output: Buffer.alloc(0),
 			noRepository: false
 		};
-		const child = startGit(root, args, timeoutMs, "pipe");
+		let child = null;
+		try {
+			child = startGit(root, args, timeoutMs, "pipe");
+		} catch {}
 		if (!child) {
 			resolve(failed);
 			return;
