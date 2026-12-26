@@ -1,3 +1,7 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
@@ -229,6 +233,25 @@ describe('the open thread', () => {
     await rail.user.paste()
     expect(screen.getByLabelText('Message')).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+  })
+
+  it('cuts a long chip label, so its remove button stays in view', async () => {
+    const styles = join(dirname(fileURLToPath(import.meta.url)), '../styles.css')
+    const style = document.createElement('style')
+    style.textContent = readFileSync(styles, 'utf8').replace(/@import[^;]*;/, '')
+    document.head.append(style)
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    const name = `${'W'.repeat(180)}.png`
+    drop(openRow('Alpha').closest('li')!, { files: [new File([''], name)], types: ['Files'], getData: () => '' })
+    const label = getComputedStyle(screen.getByText(name))
+    expect([label.minWidth, label.overflow, label.textOverflow]).toEqual([
+      expect.stringMatching(/^0(px)?$/),
+      'hidden',
+      'ellipsis'
+    ])
+    expect(getComputedStyle(screen.getByRole('button', { name: `Remove ${name}` })).flexShrink).toBe('0')
+    style.remove()
   })
 
   it('moves through the turns', async () => {

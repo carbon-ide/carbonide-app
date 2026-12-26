@@ -2366,8 +2366,15 @@ body,
   white-space: nowrap;
 }
 
+.chat-rail__chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .chat-rail__chip button {
   display: inline-flex;
+  flex-shrink: 0;
   padding: 0;
   border: 0;
   background: transparent;

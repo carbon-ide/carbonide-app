@@ -108,7 +108,7 @@ function ChatAskCard({
 function Chip({ children, title, onRemove }: { children: string; title?: string; onRemove?: () => void }): ReactElement {
   return (
     <span className="chat-rail__chip" title={title}>
-      {children}
+      <span className="chat-rail__chip-label">{children}</span>
       {onRemove ? (
         <button type="button" aria-label={`Remove ${children}`} onClick={onRemove}>
           <XCircleIcon size={12} />
