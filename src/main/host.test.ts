@@ -726,17 +726,13 @@ describe('createHostRuntime', () => {
         const { runtime, ports } = startHost()
         const root = '/tmp/mini-next'
         const folder = '/work/mini-next'
-        const paths = ['AGENTS.md']
-        const done = { ok: true, changed: paths }
+        const changes = [{ path: 'AGENTS.md', action: 'edit' as const, hash: 'a1' }]
+        const done = { ok: true, changed: ['AGENTS.md'] }
+        const work = [{ root, folder, changes }, { type: 'skills.done', result: done }, done] as const
         const [start, sent, answer, expected] = {
           check: [() => runtime.checkSkills(root), { root }, { type: 'skills.state', state: null }, null] as const,
-          add: [
-            () => runtime.addSkills(root, folder, paths),
-            { root, folder, paths },
-            { type: 'skills.done', result: done },
-            done
-          ] as const,
-          remove: [() => runtime.removeSkills(root, folder), { root, folder }, { type: 'skills.done', result: done }, done] as const
+          add: [() => runtime.addSkills(root, folder, changes), ...work] as const,
+          remove: [() => runtime.removeSkills(root, folder, changes), ...work] as const
         }[action]
         const settled = vi.fn()
         const result = Promise.resolve<unknown>(start()).finally(settled)

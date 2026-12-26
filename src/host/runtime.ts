@@ -904,8 +904,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     const result =
       request.type === 'skills.add'
-        ? addSkills(request.root, request.paths, linkInGit)
-        : removeSkills(request.root, linkInGit)
+        ? addSkills(request.root, request.changes, linkInGit)
+        : removeSkills(request.root, request.changes, linkInGit)
     return { id, type: 'skills.done', result }
   }
 

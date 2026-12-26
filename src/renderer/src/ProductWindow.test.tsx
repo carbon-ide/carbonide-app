@@ -412,10 +412,10 @@ describe('ProductWindow', () => {
       version: 1,
       offer: 'add' as const,
       ask: true,
-      changes: [{ path: 'AGENTS.md', action: 'create' as const, text: 'Text' }],
+      changes: [{ path: 'AGENTS.md', action: 'create' as const, hash: null, older: false, text: 'Text' }],
       paste: null,
       agentsLocked: null,
-      present: ['.carbon/skills/update/SKILL.md'],
+      removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete' as const, hash: 'a1' }],
       notices: []
     }
     window.carbonide.skills.check = vi.fn().mockResolvedValue(state)
@@ -437,7 +437,9 @@ describe('ProductWindow', () => {
     await user.keyboard('{Control>}k{/Control}')
     await user.click(await screen.findByText('Add brief skills'))
     await user.click(await screen.findByRole('button', { name: 'Add files' }))
-    expect(window.carbonide.skills.add).toHaveBeenCalledWith('/tmp/mini-next', '/work/mini-next', ['AGENTS.md'])
+    expect(window.carbonide.skills.add).toHaveBeenCalledWith('/tmp/mini-next', '/work/mini-next', [
+      { path: 'AGENTS.md', action: 'create', hash: null }
+    ])
     expect(window.carbonide.skills.remove).not.toHaveBeenCalled()
   })
 
@@ -449,10 +451,10 @@ describe('ProductWindow', () => {
       version: 1,
       offer: 'add' as const,
       ask: false,
-      changes: [{ path: 'AGENTS.md', action: 'create' as const, text: 'Text' }],
+      changes: [{ path: 'AGENTS.md', action: 'create' as const, hash: null, older: false, text: 'Text' }],
       paste: null,
       agentsLocked: null,
-      present: [],
+      removals: [],
       notices: []
     }
     const check = vi.fn().mockResolvedValue(without)
@@ -467,7 +469,7 @@ describe('ProductWindow', () => {
     await user.keyboard('{Escape}')
 
     // A git pull brings the files in.
-    check.mockResolvedValue({ ...without, offer: 'none', changes: [], present: ['AGENTS.md'] })
+    check.mockResolvedValue({ ...without, offer: 'none', changes: [], removals: [{ path: 'AGENTS.md', action: 'edit', hash: 'a1' }] })
     await user.keyboard('{Control>}k{/Control}')
     expect(await screen.findByText('Remove brief skills')).toBeInTheDocument()
     expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument()

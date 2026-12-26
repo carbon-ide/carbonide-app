@@ -62,16 +62,12 @@ describe('exposeCarbonideApi', () => {
     const { ipcRenderer } = await import('electron')
     const api = createCarbonideApi()
 
-    await api.skills.add('/tmp/link', '/tmp/mini-next', ['AGENTS.md'])
-    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(
-      IPC_CHANNELS.skillsAdd,
-      '/tmp/link',
-      '/tmp/mini-next',
-      ['AGENTS.md']
-    )
+    const asked = ['/tmp/link', '/tmp/mini-next', [{ path: 'AGENTS.md', action: 'edit' as const, hash: 'a1' }]] as const
+    await api.skills.add(asked[0], asked[1], [...asked[2]])
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsAdd, ...asked)
 
-    await api.skills.remove('/tmp/link', '/tmp/mini-next')
-    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsRemove, '/tmp/link', '/tmp/mini-next')
+    await api.skills.remove(asked[0], asked[1], [...asked[2]])
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsRemove, ...asked)
 
     await api.skills.notNow('/tmp/mini-next', 2)
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsNotNow, '/tmp/mini-next', 2)

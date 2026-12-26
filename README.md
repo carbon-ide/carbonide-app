@@ -113,7 +113,7 @@ Two skills tell coding agents how to write briefs. `.carbon/skills/update` is fo
 
 ### Skills in the opened project
 
-No agent looks in `.carbon` on its own. After the map shows, Carbonide asks once per project whether it may add the two skills and the text that points to them. The dialog lists the files with their exact text, and nothing is written before a yes. The agents then write briefs on your own plan. Carbonide itself sends no code anywhere.
+No agent looks in `.carbon` on its own. After the map shows, Carbonide asks once per project whether it may add the two skills and the text that points to them. The dialog lists the files with their exact text, and nothing is written before a yes. A yes is for exactly those files as they were then. If one of them changed in the meantime, Add and Remove change nothing and ask you to look again. The agents then write briefs on your own plan. Carbonide itself sends no code anywhere.
 
 | File | Who reads it |
 | --- | --- |

@@ -16,15 +16,29 @@ const MISSING: SkillsCheck = {
   offer: 'add',
   ask: true,
   changes: [
-    { path: '.carbon/skills/update/SKILL.md', action: 'create', text: 'The update skill' },
-    { path: 'AGENTS.md', action: 'append', text: TEXT }
+    { path: '.carbon/skills/update/SKILL.md', action: 'create', hash: null, older: false, text: 'The update skill' },
+    { path: 'AGENTS.md', action: 'edit', hash: 'a1', older: false, text: TEXT }
   ],
   paste: null,
   agentsLocked: null,
-  present: [],
+  removals: [],
   notices: ['Codex reads AGENTS.override.md instead.']
 }
-const THERE: SkillsCheck = { ...MISSING, offer: 'none', ask: false, changes: [], present: ['.carbon/skills/update/SKILL.md', 'AGENTS.md'] }
+/** What the host gets back from the offer: every change with its action and hash, without the text. */
+const APPROVED = [
+  { path: '.carbon/skills/update/SKILL.md', action: 'create', hash: null },
+  { path: 'AGENTS.md', action: 'edit', hash: 'a1' }
+]
+const THERE: SkillsCheck = {
+  ...MISSING,
+  offer: 'none',
+  ask: false,
+  changes: [],
+  removals: [
+    { path: 'AGENTS.md', action: 'edit', hash: 'a1' },
+    { path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'b2' }
+  ]
+}
 
 const api = {
   check: vi.fn<SkillsApi['check']>(),
@@ -67,19 +81,33 @@ describe('SkillsDialog', () => {
   })
 
   it('does not call a script that came with the project an older Carbonide text', async () => {
-    const script = { path: '.carbon/skills/update/scripts/briefs.mjs', action: 'overwrite' as const, text: 'The script' }
+    const path = '.carbon/skills/update/scripts/briefs.mjs'
+    const script = { path, action: 'overwrite' as const, hash: 'c3', older: false, text: 'The script' }
     api.check.mockResolvedValue({ ...MISSING, changes: [script, ...MISSING.changes] })
     render(<Window root={ROOT} />)
     const dialog = await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })
-    expect(dialog).toHaveTextContent(`${script.path} replaces a different file that is already there`)
+    expect(dialog).toHaveTextContent(`${path} replaces a different file that is already there`)
     expect(within(dialog).getByText('The script')).toBeInTheDocument()
     expect(dialog).not.toHaveTextContent('older Carbonide text')
+  })
+
+  it('calls Carbonide\'s own older files and block older', async () => {
+    const changes = MISSING.changes.map((change) => ({ ...change, older: true }))
+    api.check.mockResolvedValue({
+      ...MISSING,
+      offer: 'update',
+      changes: [{ ...changes[0]!, action: 'overwrite', hash: 'b2' }, changes[1]!]
+    })
+    render(<Window root={ROOT} />)
+    const dialog = await screen.findByRole('dialog', { name: 'Update the brief skills in this project?' })
+    expect(dialog).toHaveTextContent('.carbon/skills/update/SKILL.md replaces the older Carbonide text')
+    expect(dialog).toHaveTextContent('AGENTS.md replaces the older Carbonide text')
   })
 
   it('adds the files it showed after a yes', async () => {
     render(<Window root={ROOT} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
-    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, ['.carbon/skills/update/SKILL.md', 'AGENTS.md'])
+    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, APPROVED)
     await waitFor(() => expect(report).toHaveBeenCalledWith('Added AGENTS.md'))
     expect(api.notNow).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -118,7 +146,7 @@ describe('SkillsDialog', () => {
 
   it('says why there is nothing to add when no file is there', async () => {
     const notice = 'Carbonide leaves .carbon/skills/update/SKILL.md alone: .carbon/skills is a symlink.'
-    api.check.mockResolvedValue({ ...THERE, present: [], notices: [notice] })
+    api.check.mockResolvedValue({ ...THERE, removals: [], notices: [notice] })
     render(<Window root={ROOT} />)
     await waitFor(() => expect(report).toHaveBeenCalledExactlyOnceWith(notice))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -126,7 +154,7 @@ describe('SkillsDialog', () => {
 
   it.each([
     ['files to add', { ...MISSING, ask: false }],
-    ['text to paste', { ...THERE, present: [], paste: { path: 'AGENTS.md', reason: 'it is too large', text: TEXT } }]
+    ['text to paste', { ...THERE, removals: [], paste: { path: 'AGENTS.md', reason: 'it is too large', text: TEXT } }]
   ])('leaves the notices to the dialog when there are %s', async (_what, state) => {
     api.check.mockResolvedValue(state)
     render(<Window root={ROOT} />)
@@ -180,12 +208,13 @@ describe('SkillsDialog', () => {
     expect(dialog).toHaveTextContent('AGENTS.md (only the Carbonide block)')
     expect(api.remove).not.toHaveBeenCalled()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove files' }))
-    expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER)
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, THERE.removals)
   })
 
   it('says that only the block leaves the file that a linked AGENTS.md leads to', async () => {
-    const present = ['.carbon/skills/update/SKILL.md', '.claude/rules/carbonide-briefs.md', '.github/copilot-instructions.md']
-    api.check.mockResolvedValue({ ...THERE, present })
+    const paths = ['.carbon/skills/update/SKILL.md', '.claude/rules/carbonide-briefs.md', '.github/copilot-instructions.md']
+    const removals = paths.map((path, index) => ({ path, action: index < 2 ? ('delete' as const) : ('edit' as const), hash: 'a1' }))
+    api.check.mockResolvedValue({ ...THERE, removals })
     render(<Window root={ROOT} />)
     await waitFor(() => expect(report).toHaveBeenCalled())
     act(() => ask('remove'))
@@ -246,7 +275,7 @@ describe('SkillsDialog', () => {
     api.check.mockResolvedValue({ ...MISSING, changes, paste, agentsLocked: { reason, textIn: 'CLAUDE.md' } })
     render(<Window root={ROOT} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Add files' }))
-    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, ['.carbon/skills/update/SKILL.md'])
+    expect(api.add).toHaveBeenCalledExactlyOnceWith(ROOT, FOLDER, APPROVED.slice(0, 1))
     await waitFor(() =>
       expect(report).toHaveBeenCalledWith(expect.stringMatching(/^AGENTS\.md was left alone, because git records it as a link to CLAUDE\.md\./))
     )

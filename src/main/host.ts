@@ -30,6 +30,7 @@ import {
 } from '../shared/ipc'
 import {
   SKILLS_CHECK_FAILED,
+  type SkillApproval,
   type SkillsHostRequest,
   type SkillsRefusal,
   type SkillsResult,
@@ -62,10 +63,10 @@ export type HostRuntime = {
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
   /** Null when that project is not open. */
   checkSkills: (root: string) => Promise<SkillsState | SkillsRefusal | null>
-  /** Refused when `folder` is not the folder that is open. */
-  addSkills: (root: string, folder: string, paths: string[]) => Promise<SkillsResult>
-  /** Refused when `folder` is not the folder that is open. */
-  removeSkills: (root: string, folder: string) => Promise<SkillsResult>
+  /** Refused when `folder` is not the folder that is open, or when `changes` is not what there is to do. */
+  addSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
+  /** Refused for the same reasons as `addSkills`. */
+  removeSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
   startAgentRun: () => Promise<AgentRunStartResult>
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
@@ -517,8 +518,8 @@ export function createHostRuntime(options: {
       const response = await request({ id: randomUUID(), type: 'skills.check', root })
       return response.type === 'skills.state' ? response.state : { error: SKILLS_CHECK_FAILED }
     },
-    addSkills: (root, folder, paths) => changeSkills({ type: 'skills.add', root, folder, paths }),
-    removeSkills: (root, folder) => changeSkills({ type: 'skills.remove', root, folder }),
+    addSkills: (root, folder, changes) => changeSkills({ type: 'skills.add', root, folder, changes }),
+    removeSkills: (root, folder, changes) => changeSkills({ type: 'skills.remove', root, folder, changes }),
     startAgentRun: async () => {
       const response = await request({ id: randomUUID(), type: 'agent-run.start' })
       if (response.type === 'agent-run.started') {

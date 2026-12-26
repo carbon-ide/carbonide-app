@@ -19,9 +19,9 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SkillsResult } from '../../shared/skills'
 import { loadProjectInstructions } from '../adapters/instructions'
 import { canCreateSymlink } from '../agent-runs.fixtures'
-import type { GitLinkAnswer } from '../briefs/git'
 import { commitAll, git, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
 import { OWNED_FILES, POINTER_BLOCK, RULE_FILE, SKILLS_VERSION, skillVersion } from './content'
@@ -36,6 +36,7 @@ const SCRIPT = '.carbon/skills/update/scripts/briefs.mjs'
 const ALL = [SCRIPT, UPDATE, INITIALIZE, RULE_FILE, AGENTS]
 /** The order in which Remove goes through them. */
 const REMOVED = [AGENTS, RULE_FILE, INITIALIZE, SCRIPT, UPDATE]
+const REMOVABLE = REMOVED.map((path) => expect.objectContaining({ path }))
 const folders: string[] = []
 
 afterEach(() => {
@@ -75,17 +76,20 @@ async function checkSkills(root: string): ReturnType<typeof skills.checkSkills> 
   return skills.checkSkills(root, await skills.agentsLinkInGit(root))
 }
 
-// Git records no link in most projects here, so these two take that as given.
-function addSkills(root: string, approved: string[], linkInGit: GitLinkAnswer = null): ReturnType<typeof skills.addSkills> {
-  return skills.addSkills(root, approved, linkInGit)
+/** Approves what the check shows. */
+async function add(root: string): Promise<SkillsResult> {
+  const { changes } = await checkSkills(root)
+  return skills.addSkills(root, changes, await skills.agentsLinkInGit(root))
 }
 
-function removeSkills(root: string, linkInGit: GitLinkAnswer = null): ReturnType<typeof skills.removeSkills> {
-  return skills.removeSkills(root, linkInGit)
+/** Approves what the check shows. */
+async function remove(root: string): Promise<SkillsResult> {
+  const { removals } = await checkSkills(root)
+  return skills.removeSkills(root, removals, await skills.agentsLinkInGit(root))
 }
 
-async function add(root: string): Promise<ReturnType<typeof addSkills>> {
-  return addSkills(root, (await checkSkills(root)).changes.map(({ path }) => path))
+function hashOf(root: string, path: string): string {
+  return createHash('sha256').update(readFileSync(join(root, path))).digest('hex')
 }
 
 function withVersion(text: string, version: number): string {
@@ -109,7 +113,7 @@ describe('the texts', () => {
     expect(
       { version: SKILLS_VERSION, digest },
       'Raise `version` in both SKILL.md files, unless this version was never released. Then update this test.'
-    ).toEqual({ version: 1, digest: 'b3cab7642128ca97baf7fb3252a6227ef964ee8db5d3c7e271bd95e5675a6dae' })
+    ).toEqual({ version: 1, digest: 'acb8dc7bb6a071beb10cec057fd3a0d48fb44f102b4c073a681fcf29378590a5' })
     for (const path of [UPDATE, INITIALIZE]) {
       expect(skillVersion(readFileSync(resolve(path), 'utf8'))).toBe(SKILLS_VERSION)
     }
@@ -131,7 +135,7 @@ describe('adding and removing', () => {
     const before = tree(root)
     const state = await checkSkills(root)
     expect(tree(root)).toEqual(before)
-    expect(state).toMatchObject({ offer: 'add', paste: null, present: [], notices: [] })
+    expect(state).toMatchObject({ offer: 'add', paste: null, removals: [], notices: [] })
     expect(state.changes.map(({ path }) => path)).toEqual(ALL)
 
     expect(await add(root)).toEqual({ ok: true, changed: ALL })
@@ -171,11 +175,11 @@ describe('adding and removing', () => {
     }
 
     const once = tree(root)
-    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [], paste: null, present: ALL })
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [], paste: null, removals: REMOVABLE })
     expect(await add(root)).toEqual({ ok: true, changed: [] })
     expect(tree(root)).toEqual(once)
 
-    expect(removeSkills(root)).toMatchObject({ ok: true, changed: REMOVED })
+    expect(await remove(root)).toMatchObject({ ok: true, changed: REMOVED })
     expect(tree(root)).toEqual(before)
   })
 
@@ -201,7 +205,7 @@ describe('adding and removing', () => {
     put(root, '.claude/rules/own.md', 'Own rule\n')
     put(root, '.carbon/skills/update/notes.md', 'Own notes\n')
     writeFileSync(join(root, AGENTS), `${read(root, AGENTS)}\n## Later\n`)
-    expect(removeSkills(root).ok).toBe(true)
+    expect((await remove(root)).ok).toBe(true)
     expect(read(root, AGENTS)).toBe('# Mine\n\n## Later\n')
     expect(read(root, '.claude/rules/own.md')).toBe('Own rule\n')
     expect(existsSync(join(root, '.carbon/briefs/files/a.ts.json'))).toBe(true)
@@ -212,10 +216,10 @@ describe('adding and removing', () => {
   it.each([
     ['plain', '\n'],
     ['Windows', '\r\n']
-  ])('keeps the line above a block that was moved directly under it, with %s line endings', (_name, eol) => {
+  ])('keeps the line above a block that was moved directly under it, with %s line endings', async (_name, eol) => {
     const block = POINTER_BLOCK.replaceAll('\n', eol)
     const root = project({ [AGENTS]: `# Mine${eol}${block}${eol}rest${eol}` })
-    expect(removeSkills(root)).toEqual({ ok: true, changed: [AGENTS] })
+    expect(await remove(root)).toEqual({ ok: true, changed: [AGENTS] })
     expect(read(root, AGENTS)).toBe(`# Mine${eol}rest${eol}`)
   })
 
@@ -262,7 +266,7 @@ describe('AGENTS.md that is left alone', () => {
     expect(state.paste).toMatchObject({ path: AGENTS, text: POINTER_BLOCK, reason: expect.stringContaining('damaged') })
     expect(await add(root)).toMatchObject({ ok: true, changed: ALL.slice(0, -1) })
     expect(read(root, AGENTS)).toBe(text)
-    expect(removeSkills(root).ok).toBe(true)
+    expect((await remove(root)).ok).toBe(true)
     expect(read(root, AGENTS)).toBe(text)
   })
 
@@ -278,13 +282,10 @@ describe('AGENTS.md that is left alone', () => {
   /** Adds and removes everything else, and expects that `AGENTS.md` stays as it is. */
   async function expectLocked(root: string): Promise<void> {
     const before = tree(root)
-    const link = await skills.agentsLinkInGit(root)
-    const paths = (await checkSkills(root)).changes.map(({ path }) => path)
-    expect(paths).toEqual(ALL.slice(0, -1))
-    expect(addSkills(root, ALL, link)).toEqual({ ok: true, changed: paths })
+    expect(await add(root)).toEqual({ ok: true, changed: ALL.slice(0, -1) })
     expect(tree(root)).toMatchObject(before)
     expect(existsSync(join(root, AGENTS))).toBe(AGENTS in before)
-    expect(removeSkills(root, link)).toEqual({ ok: true, changed: REMOVED.slice(1) })
+    expect(await remove(root)).toEqual({ ok: true, changed: REMOVED.slice(1) })
     expect(tree(root)).toEqual(before)
   }
 
@@ -312,7 +313,7 @@ describe('AGENTS.md that is left alone', () => {
     writeFileSync(join(root, 'CLAUDE.md'), `# Claude\n\n${START}\n`)
     expect((await checkSkills(root)).paste?.reason).toContain('markers in CLAUDE.md are damaged')
     writeFileSync(join(root, 'CLAUDE.md'), `# Claude\n\n${POINTER_BLOCK}\n`)
-    expect(await checkSkills(root)).toMatchObject({ paste: null, notices: [], present: [] })
+    expect(await checkSkills(root)).toMatchObject({ paste: null, notices: [], removals: [] })
 
     // Without git, only the disk counts.
     rmSync(join(root, '.git'), { recursive: true })
@@ -358,9 +359,9 @@ describe('AGENTS.md that is left alone', () => {
     expect(link).toEqual({ target: 'docs/agents.md' })
     expect(await checkSkills(root)).toMatchObject({ paste: null, agentsLocked: null })
     const changed = [...ALL.slice(0, -1), 'docs/agents.md']
-    expect(addSkills(root, changed, link)).toEqual({ ok: true, changed })
+    expect(await add(root)).toEqual({ ok: true, changed })
     expect(read(root, 'docs/agents.md')).toBe(`# Shared\n\n${POINTER_BLOCK}\n`)
-    expect(removeSkills(root, link)).toEqual({ ok: true, changed: ['docs/agents.md', ...REMOVED.slice(1)] })
+    expect(await remove(root)).toEqual({ ok: true, changed: ['docs/agents.md', ...REMOVED.slice(1)] })
     expect(tree(root)).toEqual(before)
   })
 
@@ -394,10 +395,9 @@ describe('AGENTS.md that is left alone', () => {
     }
     const before = tree(root)
     expect(await checkSkills(root)).toMatchObject({ paste: null, agentsLocked: null })
-    const link = await skills.agentsLinkInGit(root)
-    expect(addSkills(root, ALL, link)).toEqual({ ok: true, changed: ALL })
-    expect(await checkSkills(root)).toMatchObject({ offer: 'none', present: ALL })
-    expect(removeSkills(root, link)).toEqual({ ok: true, changed: REMOVED })
+    expect(await add(root)).toEqual({ ok: true, changed: ALL })
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', removals: REMOVABLE })
+    expect(await remove(root)).toEqual({ ok: true, changed: REMOVED })
     expect(tree(root)).toEqual(before)
   })
 
@@ -444,7 +444,7 @@ describe('AGENTS.md that is left alone', () => {
       expect(await add(root)).toMatchObject({ ok: true, changed: ALL.slice(0, -1) })
       expect(tree(root)).toMatchObject(before)
       expect(read(outside, 'shared.md')).toBe('# Shared\n')
-      expect(removeSkills(root).ok).toBe(true)
+      expect((await remove(root)).ok).toBe(true)
       expect(tree(root)).toEqual(before)
     }
   })
@@ -455,12 +455,12 @@ it('edits the file that a link inside the project leads to, and keeps the link a
   chmodSync(join(root, 'docs/agents.md'), 0o640)
   symlinkSync('docs/agents.md', join(root, AGENTS))
   const before = tree(root)
-  expect((await checkSkills(root)).changes.at(-1)).toMatchObject({ path: 'docs/agents.md', action: 'append' })
+  expect((await checkSkills(root)).changes.at(-1)).toMatchObject({ path: 'docs/agents.md', action: 'edit', older: false })
   await add(root)
   expect(lstatSync(join(root, AGENTS)).isSymbolicLink()).toBe(true)
   expect(read(root, 'docs/agents.md')).toBe(`# Shared\n\n${POINTER_BLOCK}\n`)
   expect(statSync(join(root, 'docs/agents.md')).mode & 0o777).toBe(0o640)
-  expect(removeSkills(root).ok).toBe(true)
+  expect((await remove(root)).ok).toBe(true)
   expect(tree(root)).toEqual(before)
 })
 
@@ -476,7 +476,7 @@ it.skipIf(process.platform === 'win32')('edits a linked file with a backslash in
   expect(await add(root)).toMatchObject({ ok: true })
   expect(read(root, '..\\outside.md')).toBe(`# Inside\n\n${POINTER_BLOCK}\n`)
   expect(read(outer, 'outside.md')).toBe('# Outside\n')
-  expect(removeSkills(root)).toMatchObject({ ok: true })
+  expect(await remove(root)).toMatchObject({ ok: true })
   expect(tree(outer)).toEqual(before)
 })
 
@@ -495,16 +495,14 @@ it.skipIf(!canCreateSymlink())('writes and removes nothing outside when a folder
       }
     }
   }
-  const before = await checkSkills(root)
   linkRules()
-  const paths = before.changes.map(({ path }) => path)
   const error = expect.stringContaining('it leads out of the project')
-  expect(addSkills(root, paths)).toEqual({ ok: false, changed: ALL.slice(0, 3), error })
+  expect(await add(root)).toEqual({ ok: false, changed: ALL.slice(0, 3), error })
 
   unlinkSync(join(root, '.claude'))
   expect(await add(root)).toEqual({ ok: true, changed: [RULE_FILE, AGENTS] })
   linkRules()
-  expect(removeSkills(root)).toEqual({ ok: false, changed: [AGENTS], error })
+  expect(await remove(root)).toEqual({ ok: false, changed: [AGENTS], error })
   expect(read(outside, 'rules/carbonide-briefs.md')).toBe('Outside\n')
 })
 
@@ -546,7 +544,15 @@ describe('versions', () => {
     const state = await checkSkills(root)
     expect(tree(root)).toEqual(before)
     expect(state.offer).toBe('update')
-    expect(state.changes.map(({ path, action }) => [path, action])).toEqual(ALL.map((path) => [path, 'replace']))
+    expect(state.changes).toEqual(
+      ALL.map((path) => ({
+        path,
+        action: path === AGENTS ? 'edit' : 'overwrite',
+        hash: hashOf(root, path),
+        older: true,
+        text: expect.any(String)
+      }))
+    )
     await add(root)
     expect(read(root, AGENTS)).toBe(`# Mine\n\n${POINTER_BLOCK}\n`)
     expect(read(root, SCRIPT)).not.toContain('other script')
@@ -583,19 +589,19 @@ describe('versions', () => {
     const before = tree(root)
     const state = await checkSkills(root)
     const text = OWNED_FILES.find(({ path }) => path === SCRIPT)?.text ?? ''
-    expect(state).toMatchObject({ offer: 'add', present: others })
-    expect(state.changes[0]).toEqual({ path: SCRIPT, action: 'overwrite', text })
-    const seen = state.changes.map(({ path }) => path).filter((path) => path !== SCRIPT)
-    expect(addSkills(root, seen)).toMatchObject({ ok: false, changed: [] })
+    expect(state).toMatchObject({ offer: 'add', removals: [...others].reverse().map((path) => ({ path })) })
+    expect(state.changes[0]).toEqual({ path: SCRIPT, action: 'overwrite', hash: hashOf(root, SCRIPT), older: false, text })
+    const seen = state.changes.filter(({ path }) => path !== SCRIPT)
+    expect(skills.addSkills(root, seen, null)).toMatchObject({ ok: false, changed: [] })
     expect(tree(root)).toEqual(before)
 
     expect(await add(root)).toMatchObject({ ok: true })
     expect(readFileSync(join(root, SCRIPT), 'utf8')).toBe(text)
-    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [], present: ALL })
+    expect(await checkSkills(root)).toMatchObject({ offer: 'none', changes: [], removals: REMOVABLE })
 
     put(root, SCRIPT, '// other script\n')
     rmSync(join(root, UPDATE))
-    expect(removeSkills(root).ok).toBe(true)
+    expect((await remove(root)).ok).toBe(true)
     expect(read(root, SCRIPT)).toBe('// other script\n')
   })
 
@@ -611,17 +617,17 @@ describe('versions', () => {
     putSkill(root)
     const before = tree(root)
     const state = await checkSkills(root)
-    expect(state).toMatchObject({ offer: 'none', present: [], notices: [expect.stringContaining(`leaves ${UPDATE} alone`)] })
-    expect(removeSkills(root)).toEqual({ ok: true, changed: [] })
+    expect(state).toMatchObject({ offer: 'none', removals: [], notices: [expect.stringContaining(`leaves ${UPDATE} alone`)] })
+    expect(await remove(root)).toEqual({ ok: true, changed: [] })
     expect(tree(root)).toEqual(before)
   })
 
   it('never removes a different script when the update skill names no version', async () => {
     const root = project({ [SCRIPT]: '// other script\n', [UPDATE]: '---\nname: update\n---\n' })
     const state = await checkSkills(root)
-    expect(state.present).toEqual([UPDATE])
+    expect(state.removals).toMatchObject([{ path: UPDATE }])
     expect(state.changes[0]).toMatchObject({ path: SCRIPT, action: 'overwrite' })
-    expect(removeSkills(root)).toEqual({ ok: true, changed: [UPDATE] })
+    expect(await remove(root)).toEqual({ ok: true, changed: [UPDATE] })
     expect(read(root, SCRIPT)).toBe('// other script\n')
   })
 
@@ -629,7 +635,7 @@ describe('versions', () => {
     const text = OWNED_FILES.find(({ path }) => path === SCRIPT)?.text ?? ''
     const root = project({ [SCRIPT]: text.replaceAll('\n', '\r\n') })
     const state = await checkSkills(root)
-    expect(state.present).toEqual([SCRIPT])
+    expect(state.removals).toMatchObject([{ path: SCRIPT }])
     expect(state.changes.map(({ path }) => path)).toEqual(ALL.filter((path) => path !== SCRIPT))
   })
 
@@ -640,7 +646,7 @@ describe('versions', () => {
     const before = tree(root)
     const state = await checkSkills(root)
     expect(state).toMatchObject({ offer: 'none', changes: [], notices: [expect.stringContaining('newer Carbonide')] })
-    expect(addSkills(root, ALL)).toEqual({ ok: true, changed: [] })
+    expect(await add(root)).toEqual({ ok: true, changed: [] })
     expect(tree(root)).toEqual(before)
   })
 
@@ -679,7 +685,7 @@ describe('a failed write', () => {
       expect(read(root, AGENTS)).toBe('# Mine\n')
 
       expect(await add(root)).toMatchObject({ ok: true, changed: ALL.slice(index) })
-      expect(removeSkills(root).ok).toBe(true)
+      expect((await remove(root)).ok).toBe(true)
       expect(tree(root)).toEqual(before)
     }
   })
@@ -700,7 +706,7 @@ describe('a failed write', () => {
     expect(await add(root)).toMatchObject({ ok: true })
     chmodSync(join(root, AGENTS), 0o444)
     const withBlock = tree(root)[AGENTS]
-    expect(removeSkills(root)).toMatchObject({
+    expect(await remove(root)).toMatchObject({
       ok: false,
       changed: [],
       error: expect.stringContaining(`${AGENTS} could not be removed: EACCES`)
@@ -752,7 +758,7 @@ describe('a failed write', () => {
     expect(await add(root)).toEqual({ ok: true, changed: ALL })
     expect(read(root, UPDATE)).toContain(`version: "${SKILLS_VERSION}"`)
 
-    expect(removeSkills(root)).toEqual({ ok: true, changed: REMOVED })
+    expect(await remove(root)).toEqual({ ok: true, changed: REMOVED })
     expect(read(root, AGENTS)).toBe('# Mine\n')
   })
 
@@ -767,9 +773,9 @@ describe('a failed write', () => {
         throw new Error('EACCES: permission denied')
       }
     }
-    expect(removeSkills(root)).toMatchObject({ ok: false, changed: REMOVED.slice(0, -2) })
+    expect(await remove(root)).toMatchObject({ ok: false, changed: REMOVED.slice(0, -2) })
     disk.before = null
-    expect(removeSkills(root)).toEqual({ ok: true, changed: [SCRIPT, UPDATE] })
+    expect(await remove(root)).toEqual({ ok: true, changed: [SCRIPT, UPDATE] })
     expect(tree(root)).toEqual(before)
   })
 
@@ -781,7 +787,7 @@ describe('a failed write', () => {
         throw new Error('EPERM: operation not permitted')
       }
     }
-    expect(removeSkills(root)).toEqual({
+    expect(await remove(root)).toEqual({
       ok: false,
       changed: [AGENTS, RULE_FILE],
       error: `${INITIALIZE} could not be removed: EPERM: operation not permitted. These were removed: ${AGENTS}, ${RULE_FILE}.`
@@ -789,13 +795,71 @@ describe('a failed write', () => {
   })
 })
 
-it('writes nothing when a file that was not shown would have to change', async () => {
-  const root = project()
-  const paths = (await checkSkills(root)).changes.map(({ path }) => path)
-  mkdirSync(join(root, 'docs'))
-  put(root, 'docs/agents.md', '# Shared\n')
-  symlinkSync('docs/agents.md', join(root, AGENTS))
-  const before = tree(root)
-  expect(addSkills(root, paths)).toMatchObject({ ok: false, changed: [], error: expect.stringContaining('nothing was added') })
-  expect(tree(root)).toEqual(before)
+describe('files that changed after the user saw them', () => {
+  const refused = (what: string): SkillsResult => ({
+    ok: false,
+    changed: [],
+    error: `The files changed in the meantime, so nothing was ${what}. Look at them again.`
+  })
+
+  it.skipIf(!canCreateSymlink())('are not written when AGENTS.md became a link to another file', async () => {
+    const root = project()
+    const { changes } = await checkSkills(root)
+    put(root, 'docs/agents.md', '# Shared\n')
+    symlinkSync('docs/agents.md', join(root, AGENTS))
+    const before = tree(root)
+    expect(skills.addSkills(root, changes, null)).toEqual(refused('added'))
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('are not written when a file is in the place of a new one', async () => {
+    const root = project()
+    const { changes } = await checkSkills(root)
+    expect(changes[0]).toMatchObject({ path: SCRIPT, action: 'create', hash: null })
+    put(root, SCRIPT, '// other script\n')
+    const before = tree(root)
+    expect(skills.addSkills(root, changes, null)).toEqual(refused('added'))
+    expect(tree(root)).toEqual(before)
+    expect((await checkSkills(root)).changes[0]).toMatchObject({ path: SCRIPT, action: 'overwrite' })
+    expect(await add(root)).toEqual({ ok: true, changed: ALL })
+  })
+
+  it.each([
+    ['another text', SCRIPT, '// newer script\n'],
+    // Both are the same text once they are read as UTF-8.
+    ['another byte that is not UTF-8', SCRIPT, '// \xe9\n'],
+    ['text around the block', AGENTS, `# Other\n\n${withVersion(POINTER_BLOCK, SKILLS_VERSION - 1)}\n`]
+  ])('are not written or removed when one has %s', async (_name, path, text) => {
+    const root = project()
+    putVersion(root, SKILLS_VERSION - 1)
+    writeFileSync(join(root, SCRIPT), '// \xe8\n', 'latin1')
+    const { changes, removals } = await checkSkills(root)
+    writeFileSync(join(root, path), text, 'latin1')
+    const before = tree(root)
+    expect(skills.addSkills(root, changes, null)).toEqual(refused('added'))
+    expect(skills.removeSkills(root, removals, null)).toEqual(refused('removed'))
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('are not removed when one more file is there', async () => {
+    const root = project()
+    await add(root)
+    const rule = read(root, RULE_FILE)
+    rmSync(join(root, RULE_FILE))
+    const { removals } = await checkSkills(root)
+    put(root, RULE_FILE, rule)
+    const before = tree(root)
+    expect(skills.removeSkills(root, removals, null)).toEqual(refused('removed'))
+    expect(skills.removeSkills(root, [], null)).toEqual(refused('removed'))
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('names what a removal does to each file, and its hash', async () => {
+    const root = project()
+    await add(root)
+    const all = REMOVED.map((path) => ({ path, action: 'delete', hash: hashOf(root, path) }))
+    expect((await checkSkills(root)).removals).toMatchObject(all)
+    writeFileSync(join(root, AGENTS), `# Mine\n\n${POINTER_BLOCK}\n`)
+    expect((await checkSkills(root)).removals[0]).toMatchObject({ path: AGENTS, action: 'edit', hash: hashOf(root, AGENTS) })
+  })
 })

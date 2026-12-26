@@ -12,11 +12,21 @@ export function isSkillPath(path: string): boolean {
   return Object.values<string>(SKILL_PATHS).includes(path)
 }
 
-export type SkillFileChange = {
+/** `edit` changes only Carbonide's block in a file that can have other text. The others are for the whole file. */
+const SKILL_ACTIONS = ['create', 'overwrite', 'edit', 'delete'] as const
+
+/** One change as the user saw it. Add and Remove send the list back, and the host works only if it is still the same. */
+export type SkillApproval = {
   /** Below the project root. For a linked `AGENTS.md` this is the file it leads to. */
   path: string
-  /** `replace` is for Carbonide's own older text, and `overwrite` for a file that may not be Carbonide's. */
-  action: 'create' | 'append' | 'replace' | 'overwrite'
+  action: (typeof SKILL_ACTIONS)[number]
+  /** The SHA-256 of the file as it is now, or null when it is missing. */
+  hash: string | null
+}
+
+export type SkillFileChange = SkillApproval & {
+  /** Whether this replaces Carbonide's own older text. */
+  older: boolean
   /** Exactly what is written. For `AGENTS.md` this is only the marked block. */
   text: string
 }
@@ -38,8 +48,8 @@ export type SkillsState = {
   paste: SkillPaste | null
   /** Why `AGENTS.md` is left alone, also when its text is up to date. */
   agentsLocked: AgentsLocked | null
-  /** The files that Remove deletes or takes the block out of. */
-  present: string[]
+  /** The files that Remove deletes or takes the block out of, in that order. */
+  removals: SkillApproval[]
   /** What keeps an agent from seeing the text, and what Carbonide leaves alone. */
   notices: string[]
 }
@@ -59,21 +69,35 @@ export type SkillsResult = { ok: true; changed: string[] } | { ok: false; change
 export type SkillsApi = {
   /** Null when that project is not open. */
   check: (root: string) => Promise<SkillsCheck | SkillsRefusal | null>
-  /** Writes only the changes whose paths the user saw, and only in the `folder` the user was asked about. */
-  add: (root: string, folder: string, paths: string[]) => Promise<SkillsResult>
-  /** Changes only the `folder` the user was asked about. */
-  remove: (root: string, folder: string) => Promise<SkillsResult>
+  /** Works only in the `folder` the user was asked about, and only if `changes` is still what there is to do. */
+  add: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
+  /** Has the same limits as `add`. */
+  remove: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
   /** Remembers the answer for the `folder` the user was asked about, and for this version of the skills. */
   notNow: (folder: string, version: number) => Promise<void>
 }
 
 export type SkillsHostRequest =
   | { type: 'skills.check'; root: string }
-  | { type: 'skills.add'; root: string; folder: string; paths: string[] }
-  | { type: 'skills.remove'; root: string; folder: string }
+  | { type: 'skills.add' | 'skills.remove'; root: string; folder: string; changes: SkillApproval[] }
 
-export function isSkillPaths(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((path) => typeof path === 'string')
+/** Only what the user approves, without the texts. */
+export function approvalsOf(changes: readonly SkillApproval[]): SkillApproval[] {
+  return changes.map(({ path, action, hash }) => ({ path, action, hash }))
+}
+
+export function isSkillApprovals(value: unknown): value is SkillApproval[] {
+  return (
+    Array.isArray(value) &&
+    value.every((change: Partial<SkillApproval> | null) => {
+      const { path, action, hash } = change ?? {}
+      return (
+        typeof path === 'string' &&
+        SKILL_ACTIONS.some((known) => known === action) &&
+        (hash === null || typeof hash === 'string')
+      )
+    })
+  )
 }
 
 export function isSkillsHostRequest(value: unknown): value is SkillsHostRequest {
@@ -85,7 +109,8 @@ export function isSkillsHostRequest(value: unknown): value is SkillsHostRequest 
     typeof request.root === 'string' &&
     request.root.length > 0 &&
     (request.type === 'skills.check' ||
-      (typeof request.folder === 'string' &&
-        (request.type === 'skills.remove' || (request.type === 'skills.add' && isSkillPaths(request.paths)))))
+      ((request.type === 'skills.add' || request.type === 'skills.remove') &&
+        typeof request.folder === 'string' &&
+        isSkillApprovals(request.changes)))
   )
 }

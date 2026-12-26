@@ -17,6 +17,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import { approvalsOf, type SkillApproval } from '../shared/skills'
 import { createFakeAdapter } from './adapters/fake'
 import type { AgentAdapter } from './adapters/types'
 import { canCreateSymlink, commitAll } from './agent-runs.fixtures'
@@ -246,6 +247,22 @@ describe('brief skills', () => {
     }
   }
 
+  let checks = 0
+  /** What the user approves after a check: all there is to add, or all there is to remove. */
+  async function seen(
+    ask: ReturnType<typeof askThroughPort>,
+    root: string,
+    kind: 'changes' | 'removals'
+  ): Promise<SkillApproval[]> {
+    checks += 1
+    const answer = await ask({ id: `seen-${checks}`, type: 'skills.check', root })
+    const state = answer?.type === 'skills.state' ? answer.state : null
+    if (!state || 'error' in state) {
+      throw new Error('The files could not be checked.')
+    }
+    return approvalsOf(state[kind])
+  }
+
   it('are only checked, added and removed in the open project', async () => {
     const [root, other] = [writeNextApp('one'), writeNextApp('other')]
     const host = createHostRuntime({ watch: () => silentWatch() })
@@ -258,14 +275,21 @@ describe('brief skills', () => {
     expect(await ask({ id: 'first', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
 
     expect(await ask({ id: 'a', type: 'skills.check', root: other })).toEqual({ id: 'a', type: 'skills.state', state: null })
-    expect(await ask({ id: 'b', type: 'skills.add', root: other, folder: realpathSync(other), paths })).toMatchObject({ result: { ok: false } })
+    // Both projects are the same, so only the open one makes the difference.
+    const changes = await seen(ask, root, 'changes')
+    expect(await ask({ id: 'b', type: 'skills.add', root: other, folder: realpathSync(other), changes })).toMatchObject({
+      result: { ok: false }
+    })
     expect(existsSync(join(other, 'AGENTS.md'))).toBe(false)
 
     expect(await ask({ id: 'c', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
     const folder = realpathSync(root)
-    expect(await ask({ id: 'd', type: 'skills.add', root, folder, paths })).toMatchObject({ result: { ok: true, changed: paths } })
+    expect(await ask({ id: 'd', type: 'skills.add', root, folder, changes })).toMatchObject({ result: { ok: true, changed: paths } })
     expect(existsSync(join(root, 'AGENTS.md'))).toBe(true)
-    expect(await ask({ id: 'e', type: 'skills.remove', root, folder })).toMatchObject({ result: { ok: true } })
+    const removals = await seen(ask, root, 'removals')
+    const stale = await ask({ id: 'stale', type: 'skills.remove', root, folder, changes: removals.slice(1) })
+    expect(stale).toMatchObject({ result: { ok: false, changed: [], error: expect.stringContaining('Look at them again') } })
+    expect(await ask({ id: 'e', type: 'skills.remove', root, folder, changes: removals })).toMatchObject({ result: { ok: true } })
     expect(existsSync(join(root, '.carbon'))).toBe(false)
   })
 
@@ -289,11 +313,13 @@ describe('brief skills', () => {
 
     const folder = realpathSync(root)
     const files = paths.slice(0, -1)
-    expect(await ask({ id: 'add', type: 'skills.add', root, folder, paths })).toMatchObject({ result: { ok: true, changed: files } })
+    const changes = await seen(ask, root, 'changes')
+    expect(await ask({ id: 'add', type: 'skills.add', root, folder, changes })).toMatchObject({ result: { ok: true, changed: files } })
     expect(text()).toBe('CLAUDE.md')
     const pasted = readFileSync(join(root, '.claude/rules/carbonide-briefs.md'), 'utf8')
     writeFileSync(join(root, 'AGENTS.md'), pasted)
-    expect(await ask({ id: 'remove', type: 'skills.remove', root, folder })).toMatchObject({
+    const removals = await seen(ask, root, 'removals')
+    expect(await ask({ id: 'remove', type: 'skills.remove', root, folder, changes: removals })).toMatchObject({
       result: { ok: true, changed: [files[3], files[2], files[0], files[1]] }
     })
     expect(text()).toBe(pasted)
@@ -308,8 +334,10 @@ describe('brief skills', () => {
     host.attachPort(recorder.port)
     const ask = askThroughPort(recorder)
     await ask({ id: 'open', type: 'project.open', path: withSkills })
-    const added = await ask({ id: 'add', type: 'skills.add', root: withSkills, folder: realpathSync(withSkills), paths })
+    const changes = await seen(ask, withSkills, 'changes')
+    const added = await ask({ id: 'add', type: 'skills.add', root: withSkills, folder: realpathSync(withSkills), changes })
     expect(added).toMatchObject({ result: { ok: true } })
+    const removals = await seen(ask, withSkills, 'removals')
     symlinkSync(opened, link)
     await ask({ id: 'open-link', type: 'project.open', path: link })
     expect(await ask({ id: 'check', type: 'skills.check', root: link })).toMatchObject({
@@ -322,16 +350,17 @@ describe('brief skills', () => {
     symlinkSync(without, link)
     const movedCheck = await ask({ id: 'moved-check', type: 'skills.check', root: link })
     expect(movedCheck).toMatchObject({ state: { error: expect.stringContaining('Open the project again') } })
-    expect(await ask({ id: 'moved-add', type: 'skills.add', root: link, folder, paths })).toMatchObject(refused)
+    expect(await ask({ id: 'moved-add', type: 'skills.add', root: link, folder, changes })).toMatchObject(refused)
     expect(existsSync(join(without, 'AGENTS.md'))).toBe(false)
     unlinkSync(link)
     symlinkSync(withSkills, link)
-    expect(await ask({ id: 'moved-remove', type: 'skills.remove', root: link, folder })).toMatchObject(refused)
+    const remove = { type: 'skills.remove' as const, root: link, folder, changes: removals }
+    expect(await ask({ id: 'moved-remove', ...remove })).toMatchObject(refused)
 
     // Opened again, the path is the other project, but the question on screen was about the first one.
     await ask({ id: 'open-moved', type: 'project.open', path: link })
-    expect(await ask({ id: 'late-remove', type: 'skills.remove', root: link, folder })).toMatchObject(refused)
-    expect(await ask({ id: 'late-add', type: 'skills.add', root: link, folder, paths })).toMatchObject(refused)
+    expect(await ask({ id: 'late-remove', ...remove })).toMatchObject(refused)
+    expect(await ask({ id: 'late-add', type: 'skills.add', root: link, folder, changes })).toMatchObject(refused)
     expect(paths.filter((path) => !existsSync(join(withSkills, path)))).toEqual([])
   })
 
@@ -346,10 +375,13 @@ describe('brief skills', () => {
       const recorder = createRecorder()
       host.attachPort(recorder.port)
       const ask = askThroughPort(recorder)
+      // Approved for the other folder, so only the check of the folder can stop the work there.
+      await ask({ id: 'open', type: 'project.open', path: other })
+      let changes = await seen(ask, other, 'changes')
       if (type === 'skills.remove') {
-        await ask({ id: 'open', type: 'project.open', path: other })
-        const added = await ask({ id: 'add', type: 'skills.add', root: other, folder: realpathSync(other), paths })
+        const added = await ask({ id: 'add', type: 'skills.add', root: other, folder: realpathSync(other), changes })
         expect(added).toMatchObject({ result: { ok: true } })
+        changes = await seen(ask, other, 'removals')
       }
       symlinkSync(opened, link)
       await ask({ id: 'open-link', type: 'project.open', path: link })
@@ -365,8 +397,7 @@ exec '${real}' "$@"
       )
       chmodSync(join(tools, 'git'), 0o755)
       vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
-      const request = { id: 'moved', root: link, folder: realpathSync(opened) }
-      const answer = await ask(type === 'skills.add' ? { ...request, type, paths } : { ...request, type })
+      const answer = await ask({ id: 'moved', type, root: link, folder: realpathSync(opened), changes })
       expect(realpathSync(link)).toBe(realpathSync(other))
       expect(answer).toMatchObject({
         result: { ok: false, changed: [], error: expect.stringContaining('another folder') }

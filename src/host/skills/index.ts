@@ -1,5 +1,5 @@
 /** Adds the brief skills, and the pointers to them, to a project, and takes them out again. Never runs git to write. */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   accessSync,
   chmodSync,
@@ -14,7 +14,14 @@ import {
   writeFileSync
 } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
-import type { SkillFileChange, SkillPaste, SkillsResult, SkillsState } from '../../shared/skills'
+import {
+  approvalsOf,
+  type SkillApproval,
+  type SkillFileChange,
+  type SkillPaste,
+  type SkillsResult,
+  type SkillsState
+} from '../../shared/skills'
 import { gitIgnoredPaths, gitLinkAsFile, type GitLink, type GitLinkAnswer } from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
@@ -31,6 +38,7 @@ import {
   plainEndings,
   removeBlock,
   statedVersion,
+  type FoundBlock,
   type OwnedFile
 } from './content'
 
@@ -59,6 +67,7 @@ type Owned = {
   /** What is in the file, or null when it is missing or refused. */
   text: string | null
   version: number | null
+  hash: string | null
   error: string
 }
 
@@ -76,7 +85,7 @@ export async function checkSkills(root: string, linkInGit: GitLinkAnswer): Promi
   // Read before git runs, because the link can be changed in the meantime.
   const folder = canonicalRoot(root)
   const { agents, notices, ...state } = inspect(root, linkInGit)
-  const paths = [...new Set([...state.present, ...state.changes.map(({ path }) => path)])]
+  const paths = [...new Set([...state.removals, ...state.changes].map(({ path }) => path))]
   const ignored = paths.length > 0 ? await gitIgnoredPaths(root, paths) : []
   if (ignored.length > 0) {
     notices.push(`Git ignores ${ignored.join(', ')}, so teammates and isolated agent runs will not get this text.`)
@@ -84,12 +93,17 @@ export async function checkSkills(root: string, linkInGit: GitLinkAnswer): Promi
   return { root, folder, version: SKILLS_VERSION, ...state, notices }
 }
 
-/** Writes what is missing or older, but nothing whose path is not in `approved`. */
-export function addSkills(root: string, approved: readonly string[], linkInGit: GitLinkAnswer): SkillsResult {
+/** Whether the user saw exactly these changes, for files that are still what they were then. */
+function isApproved(changes: readonly SkillApproval[], approved: readonly SkillApproval[]): boolean {
+  return JSON.stringify(approvalsOf(changes)) === JSON.stringify(approvalsOf(approved))
+}
+
+/** Writes what is missing or older, but only if that is exactly what the user approved. */
+export function addSkills(root: string, approved: readonly SkillApproval[], linkInGit: GitLinkAnswer): SkillsResult {
   const { agents, changes } = inspect(root, linkInGit)
   const changed: string[] = []
-  if (changes.some(({ path }) => !approved.includes(path))) {
-    return { ok: false, changed, error: 'The project changed in the meantime, so nothing was added. Look at the files again.' }
+  if (!isApproved(changes, approved)) {
+    return { ok: false, changed, error: 'The files changed in the meantime, so nothing was added. Look at them again.' }
   }
   for (const { path, text } of changes) {
     try {
@@ -107,15 +121,17 @@ export function addSkills(root: string, approved: readonly string[], linkInGit: 
   return { ok: true, changed }
 }
 
-/** Takes out the block and the files that belong to Carbonide. The briefs stay. */
-export function removeSkills(root: string, linkInGit: GitLinkAnswer): SkillsResult {
-  const { agents, present } = inspect(root, linkInGit)
+/** Takes out the block and the files that belong to Carbonide, if the user approved exactly that. The briefs stay. */
+export function removeSkills(root: string, approved: readonly SkillApproval[], linkInGit: GitLinkAnswer): SkillsResult {
+  const { agents, removals } = inspect(root, linkInGit)
   const changed: string[] = []
-  for (const path of removalOrder(present)) {
+  if (!isApproved(removals, approved)) {
+    return { ok: false, changed, error: 'The files changed in the meantime, so nothing was removed. Look at them again.' }
+  }
+  for (const { path, action } of removals) {
     try {
-      const rest = path === agents.path ? removeBlock(agents.text ?? '') : null
-      if (rest !== null || (path === agents.path && agents.linked)) {
-        replaceFile(root, path, Buffer.from(rest ?? '', 'latin1'))
+      if (action === 'edit') {
+        replaceFile(root, path, Buffer.from(removeBlock(agents.text ?? '') ?? '', 'latin1'))
       } else {
         rmSync(insidePath(root, path))
         removeEmptyFolders(root, dirname(path))
@@ -129,15 +145,6 @@ export function removeSkills(root: string, linkInGit: GitLinkAnswer): SkillsResu
   return { ok: true, changed }
 }
 
-/**
- * The pointers go first, so none is left that leads to a skill that is gone. The update skill goes last, because its
- * version tells that the script is Carbonide's own. So a removal that failed at the script can be done again.
- */
-function removalOrder(present: readonly string[]): string[] {
-  const others = present.filter((path) => path !== UPDATE_SKILL).reverse()
-  return present.includes(UPDATE_SKILL) ? [...others, UPDATE_SKILL] : others
-}
-
 // What is there
 
 function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
@@ -147,15 +154,12 @@ function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
   const reason = agents.locked ?? damaged
   const agentsLocked = reason === null ? null : { reason, textIn: agents.textIn }
   const owned = readAllOwned(root)
-  const present = owned.filter(({ found }) => found === 'present').map(({ file }) => file.path)
-  if (block.status === 'found' && !agents.locked) {
-    present.push(agents.path)
-  }
+  const removals = [...agentsRemoval(agents, block), ...ownedRemovals(owned)]
 
   const notices = owned
     .filter(({ found }) => found === 'refused')
     .map(({ file, error }) => `Carbonide leaves ${file.path} alone: ${error}.`)
-  const result: Inspection = { agents, agentsLocked, present, notices, paste: null, changes: [], offer: 'none' }
+  const result: Inspection = { agents, agentsLocked, removals, notices, paste: null, changes: [], offer: 'none' }
 
   const versions = owned.flatMap(({ version }) => version ?? [])
   const newest = Math.max(0, ...versions, block.status === 'found' ? block.version : 0)
@@ -177,37 +181,64 @@ function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
   } else if (!upToDate && agentsLocked) {
     notices.push(`Carbonide leaves ${AGENTS_FILE} alone, because ${agentsLocked.reason}.`)
   } else if (!upToDate) {
-    const action = agents.text === null ? 'create' : block.status === 'found' ? 'replace' : 'append'
-    changes.push({ path: agents.path, action, text: POINTER_BLOCK })
+    const action = agents.text === null ? 'create' : 'edit'
+    const older = block.status === 'found'
+    changes.push({ path: agents.path, action, hash: hashOf(agents.text), older, text: POINTER_BLOCK })
   }
 
-  const used = present.length > 0 || changes.length > 0
+  const used = removals.length > 0 || changes.length > 0
   if (used && isThere(join(root, OVERRIDE_FILE))) {
     notices.push(`Codex reads ${OVERRIDE_FILE} instead of ${AGENTS_FILE}, so it will not see this text there.`)
   } else if (used && !agentsLocked &&blockEnd(agents.text) > CODEX_MAX_BYTES) {
     notices.push(`${agents.path} is longer than the 32 KiB that Codex reads by default, so Codex will not see all of this text.`)
   }
 
-  const offer = changes.length === 0 ? 'none' : changes.some(isUpdate) ? 'update' : 'add'
+  const offer = changes.length === 0 ? 'none' : changes.some(({ older }) => older) ? 'update' : 'add'
   return { ...result, paste, changes, offer }
 }
 
-function isUpdate({ action }: SkillFileChange): boolean {
-  return action === 'replace'
+/** The text has every byte as one character. */
+function hashOf(text: string | null): string | null {
+  return text === null ? null : createHash('sha256').update(text, 'latin1').digest('hex')
+}
+
+/** The pointers come before the skills, so none is left that leads to a skill that is gone. */
+function agentsRemoval({ path, text, linked, locked }: Agents, block: FoundBlock): SkillApproval[] {
+  if (block.status !== 'found' || locked || text === null) {
+    return []
+  }
+  // A link must not be left without its file.
+  const action = linked || removeBlock(text) !== null ? 'edit' : 'delete'
+  return [{ path, action, hash: hashOf(text) }]
+}
+
+/**
+ * The rule comes first, because it is a pointer. The update skill goes last, because its version tells that the script
+ * is Carbonide's own. So a removal that failed at the script can be done again.
+ */
+function ownedRemovals(owned: readonly Owned[]): SkillApproval[] {
+  const present = owned.filter(({ found }) => found === 'present').reverse()
+  const isLast = ({ file }: Owned): boolean => file.path === UPDATE_SKILL
+  return [...present.filter((entry) => !isLast(entry)), ...present.filter(isLast)].map(({ file, hash }) => ({
+    path: file.path,
+    action: 'delete',
+    hash
+  }))
 }
 
 function ownedChanges(owned: readonly Owned[]): SkillFileChange[] {
   // The script has no version of its own. It belongs to the update skill, whatever the other files say.
   const skillIsOlder = owned.some(({ file, version }) => file.path === UPDATE_SKILL && isOlder(version))
-  return owned.flatMap(({ file, found, version }): SkillFileChange[] => {
+  return owned.flatMap(({ file, found, version, hash }): SkillFileChange[] => {
+    const change = { path: file.path, hash, text: file.text }
     if (found === 'missing') {
-      return [{ path: file.path, action: 'create', text: file.text }]
+      return [{ ...change, action: 'create', older: false }]
     }
     if (found === 'unknown') {
-      return [{ path: file.path, action: 'overwrite', text: file.text }]
+      return [{ ...change, action: 'overwrite', older: false }]
     }
     const older = file.versionOf ? isOlder(version) : skillIsOlder
-    return found === 'present' && older ? [{ path: file.path, action: 'replace', text: file.text }] : []
+    return found === 'present' && older ? [{ ...change, action: 'overwrite', older }] : []
   })
 }
 
@@ -230,18 +261,22 @@ function readAllOwned(root: string): Owned[] {
 }
 
 function readOwned(root: string, file: OwnedFile): Owned {
-  const refused = (error: string): Owned => ({ file, found: 'refused', text: null, version: null, error })
+  const nothing = { file, text: null, version: null, hash: null }
+  const refused = (error: string): Owned => ({ ...nothing, found: 'refused', error })
   const folder = checkFolders(root, dirname(file.path).split('/'))
   if (folder.status === 'refused') {
     return refused(`${folder.path} ${folder.error}`)
   }
-  const read = readSmallFile(join(root, file.path))
+  // The hash is for the bytes of the file, and not all of them have to be UTF-8.
+  const read = readSmallFile(join(root, file.path), 'latin1')
   if (!read.ok) {
     return refused(`it ${read.error}`)
   }
-  return read.text === null
-    ? { file, found: 'missing', text: null, version: null, error: '' }
-    : { file, found: 'present', text: read.text, version: file.versionOf?.(read.text) ?? null, error: '' }
+  if (read.text === null) {
+    return { ...nothing, found: 'missing', error: '' }
+  }
+  const text = Buffer.from(read.text, 'latin1').toString('utf8')
+  return { file, found: 'present', text, version: file.versionOf?.(text) ?? null, hash: hashOf(read.text), error: '' }
 }
 
 function readAgents(root: string, linkInGit: GitLinkAnswer): Agents {

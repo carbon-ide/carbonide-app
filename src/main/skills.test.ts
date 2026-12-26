@@ -31,7 +31,7 @@ const stateOf = (root: string, fields: Partial<SkillsState> = {}): SkillsState =
   changes: [],
   paste: null,
   agentsLocked: null,
-  present: [],
+  removals: [],
   notices: [],
   ...fields
 })
@@ -119,10 +119,14 @@ describe('skills IPC', () => {
   it('names both the project and the folder of the question to the host', async () => {
     const link = join(folder(), 'link')
     symlinkSync(root, link)
-    await call(IPC_CHANNELS.skillsAdd, link, root, ['AGENTS.md'])
-    expect(host.addSkills).toHaveBeenCalledExactlyOnceWith(link, root, ['AGENTS.md'])
-    await call(IPC_CHANNELS.skillsRemove, link, root)
-    expect(host.removeSkills).toHaveBeenCalledExactlyOnceWith(link, root)
+    const changes = [
+      { path: 'AGENTS.md', action: 'edit', hash: 'a1' },
+      { path: '.carbon/skills/update/SKILL.md', action: 'create', hash: null }
+    ]
+    await call(IPC_CHANNELS.skillsAdd, link, root, changes)
+    expect(host.addSkills).toHaveBeenCalledExactlyOnceWith(link, root, changes)
+    await call(IPC_CHANNELS.skillsRemove, link, root, changes)
+    expect(host.removeSkills).toHaveBeenCalledExactlyOnceWith(link, root, changes)
   })
 
   it('does not ask again after a removal', async () => {
@@ -145,12 +149,17 @@ describe('skills IPC', () => {
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toBeNull()
   })
 
-  it('returns a host failure instead of throwing, and passes on no paths that are not text', async () => {
+  it('returns a host failure instead of throwing, and passes on no approval that is not one', async () => {
     host.checkSkills.mockRejectedValue(new Error('Host process exited'))
     host.removeSkills.mockRejectedValue(new Error('Host process exited'))
     expect(await call(IPC_CHANNELS.skillsCheck, root)).toEqual({ error: 'The brief skills could not be checked.' })
     expect(await call(IPC_CHANNELS.skillsRemove, root, root)).toMatchObject({ ok: false, error: expect.stringContaining('exited') })
-    await call(IPC_CHANNELS.skillsAdd, root, root, [1])
-    expect(host.addSkills).toHaveBeenCalledWith(root, root, [])
+    const good = { path: 'AGENTS.md', action: 'edit', hash: null }
+    for (const bad of [null, 1, { ...good, path: 1 }, { ...good, action: 'append' }, { path: 'AGENTS.md', action: 'edit' }]) {
+      await call(IPC_CHANNELS.skillsAdd, root, root, [good, bad])
+      expect(host.addSkills).toHaveBeenLastCalledWith(root, root, [])
+    }
+    await call(IPC_CHANNELS.skillsRemove, root, root, 'x')
+    expect(host.removeSkills).toHaveBeenLastCalledWith(root, root, [])
   })
 })

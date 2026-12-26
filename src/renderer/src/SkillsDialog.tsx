@@ -6,11 +6,14 @@ import { Dialog } from './ui'
 const ABOUT =
   'Coding agents write the short descriptions on your cards. These files tell them how, and when. Your agent does this work on your own plan. Carbonide itself sends no code anywhere.'
 
-const ACTIONS: Record<SkillFileChange['action'], string> = {
-  create: 'new file',
-  append: 'adds this at the end',
-  replace: 'replaces the older Carbonide text',
-  overwrite: 'replaces a different file that is already there'
+function describeChange({ action, older }: SkillFileChange): string {
+  if (action === 'create') {
+    return 'new file'
+  }
+  if (older) {
+    return 'replaces the older Carbonide text'
+  }
+  return action === 'edit' ? 'adds this at the end' : 'replaces a different file that is already there'
 }
 
 export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boolean }): ReactElement | null {
@@ -35,7 +38,7 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
         onCancel={cancel}
       >
         <ul className="skills-dialog__notes">
-          {state.present.map((path) => (
+          {state.removals.map(({ path }) => (
             <li key={path}>{isSkillPath(path) ? path : `${path} (only the Carbonide block)`}</li>
           ))}
         </ul>
@@ -78,13 +81,13 @@ export function SkillsDialog({ skills, hidden }: { skills: Skills; hidden: boole
 function Offer({ state }: { state: SkillsCheck }): ReactElement {
   return (
     <>
-      {state.changes.map(({ path, action, text }) => (
+      {state.changes.map((change) => (
         // The pointers are what every agent loads, so they are open. The skills are long.
-        <details key={path} className="skills-dialog__file" open={!path.startsWith('.carbon/')}>
+        <details key={change.path} className="skills-dialog__file" open={!change.path.startsWith('.carbon/')}>
           <summary>
-            {path} <span>{ACTIONS[action]}</span>
+            {change.path} <span>{describeChange(change)}</span>
           </summary>
-          <pre>{text}</pre>
+          <pre>{change.text}</pre>
         </details>
       ))}
       {state.paste ? (

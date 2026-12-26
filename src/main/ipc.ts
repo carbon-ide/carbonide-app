@@ -18,7 +18,7 @@ import {
 } from '../shared/ipc'
 import {
   SKILLS_CHECK_FAILED,
-  isSkillPaths,
+  isSkillApprovals,
   type SkillsCheck,
   type SkillsRefusal,
   type SkillsResult
@@ -166,12 +166,16 @@ export function registerIpc(context: IpcContext): void {
     }
   }
 
-  ipcMain.handle(IPC_CHANNELS.skillsAdd, (_event, root: unknown, folder: unknown, paths: unknown) =>
-    changeSkills(root, folder, (open, asked) => context.host.addSkills(open, asked, isSkillPaths(paths) ? paths : []))
+  ipcMain.handle(IPC_CHANNELS.skillsAdd, (_event, root: unknown, folder: unknown, changes: unknown) =>
+    changeSkills(root, folder, (open, asked) =>
+      context.host.addSkills(open, asked, isSkillApprovals(changes) ? changes : [])
+    )
   )
 
-  ipcMain.handle(IPC_CHANNELS.skillsRemove, async (_event, root: unknown, folder: unknown) => {
-    const result = await changeSkills(root, folder, (open, asked) => context.host.removeSkills(open, asked))
+  ipcMain.handle(IPC_CHANNELS.skillsRemove, async (_event, root: unknown, folder: unknown, changes: unknown) => {
+    const result = await changeSkills(root, folder, (open, asked) =>
+      context.host.removeSkills(open, asked, isSkillApprovals(changes) ? changes : [])
+    )
     // The host refuses any other folder than the open one, so this is the folder that the files were in.
     if (typeof folder === 'string' && result.ok) {
       // Removing the files says no to adding them. If a teammate adds them again, a later update is still offered.

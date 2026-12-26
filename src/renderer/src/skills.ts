@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   SKILLS_CHECK_FAILED,
+  approvalsOf,
   type SkillsApi,
   type SkillsCheck,
   type SkillsRefusal,
@@ -66,7 +67,7 @@ export function useSkills(
         return
       }
       // With nothing to offer or paste, no command shows the reasons.
-      if (next.present.length > 0 || (next.offer === 'none' && !next.paste)) {
+      if (next.removals.length > 0 || (next.offer === 'none' && !next.paste)) {
         for (const notice of next.notices) {
           report(notice)
         }
@@ -93,7 +94,7 @@ export function useSkills(
       }
       // The reason of an earlier command that could not check is no longer true.
       fail(null)
-      const nothing = kind === 'remove' ? next.present.length === 0 : next.offer === 'none' && !next.paste
+      const nothing = kind === 'remove' ? next.removals.length === 0 : next.offer === 'none' && !next.paste
       if (nothing) {
         report('The brief skills changed in the meantime, so there is nothing to do.')
       } else {
@@ -108,9 +109,10 @@ export function useSkills(
       return
     }
     const { kind, state: seen } = asking
-    const paths = seen.changes.map(({ path }) => path)
     const work: Promise<SkillsResult> =
-      kind === 'remove' ? api.remove(seen.root, seen.folder) : api.add(seen.root, seen.folder, paths)
+      kind === 'remove'
+        ? api.remove(seen.root, seen.folder, approvalsOf(seen.removals))
+        : api.add(seen.root, seen.folder, approvalsOf(seen.changes))
     void work
       .catch((): SkillsResult => ({ ok: false, changed: [], error: 'The host did not answer.' }))
       .then((result) => {
