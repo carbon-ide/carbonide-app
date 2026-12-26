@@ -396,10 +396,18 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     agent: CursorAgent,
     conversation: StoredConversation,
     message: SDKUserMessage,
-    instructions: string
+    instructions: string,
+    confirm: () => void
   ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string }> {
     try {
-      turn.run = await agent.send(message, { signal: turn.abort.signal })
+      const run = await agent.send(message, { signal: turn.abort.signal })
+      if (turn.cancelled) {
+        // The cancel came before there was a run to stop.
+        await run.cancel()
+        return { reason: 'cancelled' }
+      }
+      turn.run = run
+      confirm()
       const read = createMessageReader(context)
       for await (const update of turn.run.stream()) {
         read(update)
@@ -485,16 +493,24 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
           ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
           : context.prompt
 
-      void runTurn(
-        context,
-        turn,
-        agent,
-        conversation,
-        images.length > 0 ? { text, images } : { text },
-        instructions
-      ).then((ended) => {
-        context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
+      // The start is confirmed only once Cursor has a run, because nothing can be steered before that. It also resolves
+      // when the turn ends without one.
+      signal?.addEventListener('abort', handle.cancel, { once: true })
+      await new Promise<void>((resolve) => {
+        void runTurn(
+          context,
+          turn,
+          agent,
+          conversation,
+          images.length > 0 ? { text, images } : { text },
+          instructions,
+          resolve
+        ).then((ended) => {
+          context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
+          resolve()
+        })
       })
+      signal?.removeEventListener('abort', handle.cancel)
       return handle
     } catch (error) {
       if (!signal?.aborted) {
