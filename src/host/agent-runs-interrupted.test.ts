@@ -535,6 +535,45 @@ describe('an interrupted accept', () => {
       expect(readTree(project)).toEqual(expected)
     })
 
+    it.each([
+      { label: 'before the first Accept', reached: true },
+      { label: 'by hand after an Accept that did not reach the file', reached: false }
+    ])('does not insert code twice that the user added too, $label', ({ reached }) => {
+      const locked = reached ? 'z-last.txt' : 'a-first.txt'
+      const project = newProject({ 'code.ts': CODE, [locked]: 'start\n' })
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'code.ts': WITH_ADDED, [locked]: 'agent\n' })
+      if (reached) {
+        writeFiles(project, { 'code.ts': WITH_ADDED })
+      }
+      stopRun(run)
+      failAt(run, locked)
+      writeFiles(project, { 'code.ts': WITH_ADDED })
+      const newer = WITH_ADDED.replace('import x', 'import y')
+      writeFiles(run.cwd, { 'code.ts': newer })
+      const host = refuse(run)
+      expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+      expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'code.ts': newer, [locked]: 'agent\n' })
+      expect(backupsOf(run)).toEqual([])
+    })
+
+    it('keeps the edit of the user that the agent made too, extended without reaching the file, and took back', () => {
+      const project = newProject({ 'a-first.txt': 'start\n', 'code.ts': CODE })
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'a-first.txt': 'agent\n', 'code.ts': WITH_ADDED })
+      writeFiles(project, { 'code.ts': WITH_ADDED })
+      stopRun(run)
+      failAt(run, 'a-first.txt')
+      writeFiles(run.cwd, { 'code.ts': WITH_ADDED.replace('import x', 'import y') })
+      expect(run.host.accept(run.id, project).ok).toBe(false)
+      // The project file is still only the user's, so the message does not name it.
+      expect(failAt(run, 'a-first.txt')).not.toContain('already has the agent')
+      writeFiles(run.cwd, { 'code.ts': CODE })
+      const host = refuse(run)
+      expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+      expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a-first.txt': 'agent\n', 'code.ts': WITH_ADDED })
+    })
+
     it('keeps a new file of the user that they put back after a second Accept, when the agent deletes its own', () => {
       const project = newProject({ 'z-last.txt': 'start\n' })
       const run = { ...startRun(project), project }

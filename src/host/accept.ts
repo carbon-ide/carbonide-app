@@ -77,9 +77,10 @@ type PlannedFile = {
   /**
    * The agent's version from an earlier plan, when the project file already has it. The newer version is combined from
    * there. The hash is empty when it is unclear what the project file has, and null when the agent had deleted it.
-   * `before` is the hash the project file had before the first version was written. An older record does not have it.
+   * `before` is the hash the project file had before the first version was written. It is missing in an older record, and
+   * when someone else had already made the same edit. `shared` means that Accept has not written the file since then.
    */
-  base: { hash: string | null; version: number; before?: string | null } | null
+  base: { hash: string | null; version: number; before?: string | null; shared?: boolean } | null
 }
 
 /** A saved version of a file. Without a hash there was no file. */
@@ -200,7 +201,8 @@ export function readAcceptState(runDir: string): AcceptState | 'damaged' | 'unre
             ? {
                 hash: file.base.hash,
                 version: file.base.version,
-                ...(isHash(file.base.before) ? { before: file.base.before } : {})
+                ...(isHash(file.base.before) ? { before: file.base.before } : {}),
+                ...(file.base.shared === true ? { shared: true } : {})
               }
             : null
       })),
@@ -363,7 +365,7 @@ export function planAccept(
         files.push(previous?.finished ? asItIs(run, known) : known)
         continue
       }
-      const base = known ? baseAfter(earlierRun, known) : null
+      const base = known ? baseAfter(earlierRun, known, agent === (run.started[path] ?? null)) : null
       if (base === null && agent === (run.started[path] ?? null)) {
         // The agent put this file back before its edit reached the project.
         continue
@@ -398,7 +400,7 @@ export function planAccept(
     // Files that are ignored by now are not part of the review any more. The project keeps what it already has of them.
     const listed = new Set(changed)
     for (const file of previous?.files ?? []) {
-      if (!listed.has(file.path) && baseAfter(earlierRun, file) !== null) {
+      if (!listed.has(file.path) && baseAfter(earlierRun, file, true) !== null) {
         files.push(asItIs(run, file))
       }
     }
@@ -424,12 +426,15 @@ export function planAccept(
   }
 }
 
-/** What a newer version of the agent is combined from, or null when the project file has no version of the agent yet. */
-function baseAfter(run: AcceptRun, file: PlannedFile): PlannedFile['base'] {
-  // Someone else can have made the same edit. The project file is theirs then, even though it has the agent's version.
+/**
+ * What a newer version of the agent is combined from, or null when the project file has no version of the agent yet.
+ * `takenBack` means that the agent has no edit in this file any more.
+ */
+function baseAfter(run: AcceptRun, file: PlannedFile, takenBack: boolean): PlannedFile['base'] {
   const written = [file.applied, file.writing].find((step) => step !== null && step.before !== file.result)
-  if (!written) {
-    return file.base
+  if (!written && takenBack) {
+    // Someone else can have made the same edit. The project file is theirs then, so it stays as it is.
+    return file.base?.shared ? null : file.base
   }
   // Nothing is written here, so a path that a file or folder still blocks is only empty. A deletion is read like that.
   const current = readProjectFile(run, { ...file, agent: null })
@@ -439,8 +444,11 @@ function baseAfter(run: AcceptRun, file: PlannedFile): PlannedFile['base'] {
     const isBack = current.signature === file.base?.before || current.signature === (run.started[file.path] ?? null)
     return isBack ? null : file.base
   }
-  const { before } = file.base ?? written
-  return { hash: progress === 'applied' ? file.agent : '', version: file.version, before }
+  const hash = progress === 'applied' ? file.agent : ''
+  const shared = !written && (file.base === null || file.base.shared === true)
+  // The user's own version already had the shared edit, so it is not a version without any edit of the agent.
+  const before = shared ? undefined : file.base ? file.base.before : written?.before
+  return { hash, version: file.version, ...(before === undefined ? {} : { before }), ...(shared ? { shared } : {}) }
 }
 
 /** The file counts as applied with the content it has now. */
@@ -557,7 +565,7 @@ export function filesLeft(run: AcceptRun, state: AcceptState): string[] {
 export function changedInProject(run: AcceptRun, state: AcceptState): string[] {
   const isChanged = (file: PlannedFile): boolean => {
     const written = file.applied ?? (findTemp(run, file, file.path) === null ? file.writing : null)
-    if (file.base === null && (written === null || written.before === file.result)) {
+    if ((file.base === null || file.base.shared) && (written === null || written.before === file.result)) {
       return false
     }
     try {
