@@ -193,7 +193,11 @@ describe('theme and settings', () => {
       recentProjects: ['/tmp/mini-next', 2, ''],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { toolDisplay: 'hide-all', titleStatus: 'yes' },
-      permissionModes: { '/tmp/mini-next': 'auto', '/tmp/other': 'root' }
+      permissionModes: {
+        '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } },
+        '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
+        '/tmp/no-folder': { mode: 'full-access' }
+      }
     })
 
     expect(parsed).toEqual({
@@ -202,7 +206,7 @@ describe('theme and settings', () => {
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
-      permissionModes: { '/tmp/mini-next': 'auto' }
+      permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } }
     })
   })
 })

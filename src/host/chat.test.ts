@@ -660,6 +660,31 @@ describe('permission modes', () => {
   })
 })
 
+describe('another folder at the project path', () => {
+  it('gets no turn of the chat, which is released when the path is opened again', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { root, request, send, waitFor, chatEvents } = await openChat([agent])
+    await send('First')
+    await waitFor('session.ended')
+    renameSync(root, `${root}-old`)
+    renameSync(initGitProject('two'), root)
+    await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
+    expect(agent.turns).toHaveLength(1)
+    await expect(request({ type: 'project.open', path: root })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(chatEvents).toContainEqual({ chatId: CHAT, event: { type: 'chat.released' } })
+  })
+
+  it('stops a turn that still runs when the path is opened again', async () => {
+    const stopped = vi.fn()
+    const { root, request, send } = await openChat([scripted(forever, stopped)])
+    await send('First')
+    renameSync(root, `${root}-old`)
+    renameSync(initGitProject('two'), root)
+    await expect(request({ type: 'project.open', path: root })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(stopped).toHaveBeenCalledOnce()
+  })
+})
+
 describe('a missing folder', () => {
   it('of the project is reported, and the turn can be sent again once it is back', async () => {
     const agent = scripted((context) => say(context, 'Hi'))

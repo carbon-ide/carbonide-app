@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dialog } from 'electron'
@@ -314,15 +314,39 @@ describe('settings IPC', () => {
     const set = (patch: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, patch)
     set({ chat: { toolDisplay: 'zen', titleStatus: true } })
     set({ chat: { toolDisplay: 'loud', announceSteps: 'yes' } })
-    set({ permissionMode: { root: '/tmp/one', mode: 'auto' } })
-    set({ permissionMode: { root: '/tmp/two', mode: 'accept-edits' } })
-    set({ permissionMode: { root: '/tmp/two', mode: 'root' } })
+    const one = mkdtempSync(join(tmpdir(), 'carbonide-one-'))
+    const two = mkdtempSync(join(tmpdir(), 'carbonide-two-'))
+    set({ permissionMode: { root: one, mode: 'auto' } })
+    set({ permissionMode: { root: two, mode: 'accept-edits' } })
+    set({ permissionMode: { root: two, mode: 'root' } })
+    set({ permissionMode: { root: join(two, 'missing'), mode: 'auto' } })
     set({ permissionMode: { root: 'relative', mode: 'auto' } })
     expect(readSettings(dir)).toMatchObject({
       chat: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false },
-      permissionModes: { '/tmp/one': 'auto', '/tmp/two': 'accept-edits' }
+      permissionModes: { [one]: { mode: 'auto' }, [two]: { mode: 'accept-edits' } }
     })
     expect(Object.keys(readSettings(dir).permissionModes)).toHaveLength(2)
+  })
+
+  it('gives a saved mode only to the folder it was saved for', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-ipc-'))
+    handlers.clear()
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    const call = (channel: string, patch?: unknown): unknown => handlers.get(channel)?.({}, patch)
+    const root = join(mkdtempSync(join(tmpdir(), 'carbonide-replaced-')), 'project')
+    mkdirSync(root)
+    const saved = { permissionModes: { [root]: { mode: 'full-access' } } }
+    expect(call(IPC_CHANNELS.settingsSet, { permissionMode: { root, mode: 'full-access' } })).toMatchObject(saved)
+    expect(call(IPC_CHANNELS.settingsGet)).toMatchObject(saved)
+
+    renameSync(root, `${root}-old`)
+    mkdirSync(root)
+    expect(call(IPC_CHANNELS.settingsGet)).toHaveProperty('permissionModes', {})
+    expect(call(IPC_CHANNELS.settingsSet, { theme: 'docs' })).toHaveProperty('permissionModes', {})
+
+    rmdirSync(root)
+    renameSync(`${root}-old`, root)
+    expect(call(IPC_CHANNELS.settingsGet)).toMatchObject(saved)
   })
 })
 

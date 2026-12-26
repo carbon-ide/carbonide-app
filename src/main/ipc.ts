@@ -21,7 +21,7 @@ import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
-import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { forgetLastProject, readSettings, rememberOpenedProject, settingsForWindow, updateSettings } from './persist'
 
 export type IpcContext = {
   userDataDir: string
@@ -156,7 +156,7 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.settingsGet, () => {
-    return readSettings(context.userDataDir)
+    return settingsForWindow(readSettings(context.userDataDir))
   })
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
@@ -171,7 +171,7 @@ export function registerIpc(context: IpcContext): void {
     if (permissionMode && isAbsoluteAdapterCwd(permissionMode.root) && isPermissionMode(permissionMode.mode)) {
       nextPatch.permissionMode = { root: permissionMode.root, mode: permissionMode.mode }
     }
-    return updateSettings(context.userDataDir, nextPatch)
+    return settingsForWindow(updateSettings(context.userDataDir, nextPatch))
   })
 
   ipcMain.handle(IPC_CHANNELS.agentRunStart, async () => {

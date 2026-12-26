@@ -219,7 +219,9 @@ export function ProductWindow(): ReactElement {
     if (!api) {
       return
     }
-    const snapshot = await api.project.get()
+    // Another folder can be at the same path by now, and then the saved permission mode is not for it.
+    const [snapshot, latest] = await Promise.all([api.project.get(), api.settings.get()])
+    setSettings(latest)
     if (!snapshot.unknown) {
       setProjectRoot(snapshot.root)
     }
@@ -355,6 +357,10 @@ export function ProductWindow(): ReactElement {
         pushLine(result.error)
         return result.error
       }
+      const latest = await api?.settings.get()
+      if (latest) {
+        setSettings(latest)
+      }
       setError(null)
       setProjectRoot(result.root)
       pushLine(`Opened ${result.root}`)
@@ -376,7 +382,7 @@ export function ProductWindow(): ReactElement {
     [api, showOpened]
   )
 
-  const defaultMode = (projectRoot && settings.permissionModes[projectRoot]) || 'supervised'
+  const defaultMode = (projectRoot && settings.permissionModes[projectRoot]?.mode) || 'supervised'
   const chat = useChat(api?.chat, projectRoot, { defaultMode, reopen: openRecent })
 
   const defaultCaution =

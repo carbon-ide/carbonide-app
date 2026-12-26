@@ -26,7 +26,7 @@ describe('persist', () => {
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
       chat: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
-      permissionModes: { '/tmp/mini-next': 'accept-edits' }
+      permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } }
     }
     writeSettings(dir, settings)
 

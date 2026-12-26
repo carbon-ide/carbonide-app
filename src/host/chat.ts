@@ -20,6 +20,7 @@ import {
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
 import { canonicalRoot } from './project-teardown'
+import { folderIdentity, isSameFolder, type FolderIdentity } from './run-files'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
@@ -49,6 +50,8 @@ type Chat = {
   id: string
   root: string
   canonicalRoot: string
+  /** Null when the folder was missing. */
+  folder: FolderIdentity | null
   agent: ChatAgent | null
   /** `answered` is false until the agent started or did something. Before that a vendor may have nothing to resume. */
   session: { id: string; runId: string; answered: boolean } | null
@@ -106,6 +109,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
 
+  /** Another folder was put at the path, so the chat and its permission mode do not belong to it. */
+  function isReplaced({ canonicalRoot: path, folder }: Chat): boolean {
+    return folder !== null && existsSync(path) && !isSameFolder(path, folder)
+  }
+
   /** Null when the request would replace a chat for a project that is not open. The chat stays, so it can be stopped. */
   function chatFor(request: ChatSendRequest): Chat | null {
     const known = chats.get(request.chatId)
@@ -120,10 +128,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       // The same folder was opened by another path, so the turn still runs.
       return known
     }
+    const canonical = open?.root === request.root ? open.canonicalRoot : canonicalRoot(request.root)
     const chat: Chat = {
       id: request.chatId,
       root: request.root,
-      canonicalRoot: open?.root === request.root ? open.canonicalRoot : canonicalRoot(request.root),
+      canonicalRoot: canonical,
+      folder: folderIdentity(canonical),
       agent: null,
       session: null,
       turn: null,
@@ -196,7 +206,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!existsSync(chat.root)) {
       return failed(`The project folder ${chat.root} is missing. Put it back, then try again.`)
     }
-    if (canonicalRoot(chat.root) !== open.canonicalRoot) {
+    if (canonicalRoot(chat.root) !== open.canonicalRoot || isReplaced(chat)) {
       return failed('The project path now leads to another folder, so the turn was not sent. Open the project again.')
     }
     const run = openRun(chat, open.canonicalRoot)
@@ -390,7 +400,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     },
     releaseOthers: (openRoot) => {
       for (const chat of [...chats.values()]) {
-        if (chat.canonicalRoot !== openRoot) {
+        const replaced = isReplaced(chat)
+        if (replaced && chat.turn) {
+          // The path did not change, so nothing else stops the turn, and no rail could after this.
+          chat.turn.cancelled = true
+          if (chat.turn.sessionId) {
+            sessions.cancel(chat.turn.sessionId)
+          }
+        }
+        if (replaced || chat.canonicalRoot !== openRoot) {
           chat.released = true
           chats.delete(chat.id)
           publish({ chatId: chat.id, event: { type: 'chat.released' } })

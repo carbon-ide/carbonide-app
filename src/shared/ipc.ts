@@ -154,7 +154,13 @@ export type CarbonideSettings = {
    * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
    * repository cannot give an agent more access.
    */
-  permissionModes: Record<string, PermissionMode>
+  permissionModes: Record<string, SavedPermissionMode>
+}
+
+/** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
+export type SavedPermissionMode = {
+  mode: PermissionMode
+  folder: { ino: string; birthtime: string | null }
 }
 
 export type SettingsPatch = {
@@ -323,9 +329,20 @@ export function readChatPreferences(value: unknown): Partial<ChatPreferences> {
   return read
 }
 
-function readPermissionModes(value: unknown): Record<string, PermissionMode> {
-  const entries = value && typeof value === 'object' ? Object.entries(value) : []
-  return Object.fromEntries(entries.filter((entry): entry is [string, PermissionMode] => isPermissionMode(entry[1])))
+function isSavedPermissionMode(value: unknown): value is SavedPermissionMode {
+  const { mode, folder } = (value && typeof value === 'object' ? value : {}) as Partial<SavedPermissionMode>
+  return (
+    isPermissionMode(mode) &&
+    typeof folder?.ino === 'string' &&
+    (folder.birthtime === null || typeof folder.birthtime === 'string')
+  )
+}
+
+function readPermissionModes(value: unknown): Record<string, SavedPermissionMode> {
+  const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
+  return Object.fromEntries(
+    entries.filter((entry): entry is [string, SavedPermissionMode] => isSavedPermissionMode(entry[1]))
+  )
 }
 
 export function isThemeName(value: unknown): value is ThemeName {

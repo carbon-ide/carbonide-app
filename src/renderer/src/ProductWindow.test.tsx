@@ -171,14 +171,17 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
     },
     settings: {
-      get: vi.fn().mockResolvedValue(DEFAULT_SETTINGS),
+      get: vi.fn().mockImplementation(async () => settings),
       set: vi.fn().mockImplementation(async ({ theme, chat, permissionMode }: SettingsPatch) => {
         settings = {
           ...settings,
           theme: theme ?? settings.theme,
           chat: { ...settings.chat, ...chat },
           permissionModes: permissionMode
-            ? { ...settings.permissionModes, [permissionMode.root]: permissionMode.mode }
+            ? {
+                ...settings.permissionModes,
+                [permissionMode.root]: { mode: permissionMode.mode, folder: { ino: '1', birthtime: null } }
+              }
             : settings.permissionModes
         }
         return settings
@@ -307,6 +310,28 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('option', { name: 'Zen' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chat: { toolDisplay: 'zen' } })
     expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
+  })
+
+  it('forgets the default mode when the path is opened again with another folder there', async () => {
+    stubApi()
+    window.carbonide.chat.agent = vi.fn().mockResolvedValue({
+      ok: true,
+      agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'full-access'], resume: true }
+    })
+    const saved = { mode: 'full-access', folder: { ino: '1', birthtime: null } }
+    window.carbonide.settings.get = vi
+      .fn()
+      .mockResolvedValue({ ...DEFAULT_SETTINGS, permissionModes: { '/tmp/mini-next': saved } })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    expect(await screen.findByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
+
+    window.carbonide.settings.get = vi.fn().mockResolvedValue(DEFAULT_SETTINGS)
+    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Supervised')
+    )
   })
 
   it('opens the project of a chat again once its folder is back', async () => {
