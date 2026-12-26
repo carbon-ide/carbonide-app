@@ -1771,6 +1771,16 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     record.reviewSnapshot = reviewed
   }
 
+  /** Says why an action on a run that is not listed did nothing. */
+  function missingRunText(runId: string): string {
+    const runDir = join(runsDir, runId)
+    // When the folder of all runs could not be read, no run was read. One with a record is still there.
+    const kept = unreadable === null ? mayHaveRecord(runDir) : unreadable.includes(runId)
+    return kept
+      ? `Carbonide could not read this agent run, so nothing was done. The run is kept in ${runDir}. Restart Carbonide to try again.`
+      : RUN_NOT_AVAILABLE
+  }
+
   function backupRootFor(record: RunRecord): string {
     return join(runsDir, BACKUPS_NAME, record.id)
   }
@@ -2094,7 +2104,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     stop: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: RUN_NOT_AVAILABLE }
+        return { ok: false, error: missingRunText(runId) }
       }
       const ownedByOtherLiveProcess = record.status === 'running' && ownerStillRunning(record)
       if (ownedByOtherLiveProcess) {
@@ -2192,7 +2202,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     accept: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: RUN_NOT_AVAILABLE }
+        return { ok: false, error: missingRunText(runId) }
       }
       if (record.settled === 'accepted') {
         try {
@@ -2273,7 +2283,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     discard: (runId, copyQuestionShown = false) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: RUN_NOT_AVAILABLE }
+        return { ok: false, error: missingRunText(runId) }
       }
       if (!isInside(runDirFor(runsDir, record), record.cwd)) {
         return { ok: false, error: 'That agent run record is not valid.' }

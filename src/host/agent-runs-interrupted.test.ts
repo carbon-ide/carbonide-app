@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { readAcceptState } from './accept'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
@@ -1287,6 +1288,30 @@ describe('an interrupted accept', () => {
     const host = createAgentRunHost({ runsDir: run.runsDir })
     expect(host.list()).toEqual([])
     expect(host.unreadable()).toEqual([run.id])
+  })
+
+  it('says that nothing was done and where the run is when it could not be read', () => {
+    const run = prepare()
+    writeFileSync(join(run.runsDir, run.id, 'run.json'), 'damaged')
+    const project = readTree(run.project)
+    const kept = readTree(run.runsDir)
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    for (const result of [host.accept(run.id, run.project), host.discard(run.id), host.stop(run.id)]) {
+      const error = result.ok ? '' : result.error
+      expect(error).toContain('nothing was done')
+      expect(error).toContain(join(run.runsDir, run.id))
+    }
+    expect(readTree(run.project)).toEqual(project)
+    expect(readTree(run.runsDir)).toEqual(kept)
+  })
+
+  it('says that the edits may be applied when the user discards a run that the host accepted by itself', () => {
+    const run = prepareHalfApplied()
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toEqual([])
+    expect(host.discard(run.id)).toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
+    expect(RUN_NOT_AVAILABLE).toContain('may already have been applied')
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
   })
 
   it('ignores a planted record that points outside the project', () => {

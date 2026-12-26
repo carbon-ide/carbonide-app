@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
@@ -286,11 +287,11 @@ describe('agent run IPC', () => {
 
     await expect(handlers.get(IPC_CHANNELS.agentRunStop)?.({}, '')).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     await expect(handlers.get(IPC_CHANNELS.agentRunAccept)?.({}, 12)).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     expect(stopAgentRun).not.toHaveBeenCalled()
     expect(acceptAgentRun).not.toHaveBeenCalled()
