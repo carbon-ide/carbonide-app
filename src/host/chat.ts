@@ -250,12 +250,20 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
 
   async function runTurn(request: ChatSendRequest, turn: Turn): Promise<ChatResult> {
     const { chat } = turn
-    if (!chat.agent) {
+    const other = chat.agent && request.provider && request.provider !== chat.agent.provider
+    if (chat.agent && other && chat.session) {
+      return failed(
+        `This chat works with ${PROVIDER_LABELS[chat.agent.provider]}. Choose one of its models, or start an empty chat with /clear.`
+      )
+    }
+    // Before the first session, another agent can still take over, for example after a message that was refused.
+    if (!chat.agent || other) {
       const chosen = await chooseAgent(request.provider, turn)
       if (!chosen.ok) {
         return chosen
       }
       chat.agent = chosen.agent
+      chat.model = undefined
     }
     const agent = chat.agent
     const prepared = prepareMessage(request, agent.takesImages)

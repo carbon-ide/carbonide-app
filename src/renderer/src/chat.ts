@@ -266,10 +266,21 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         return
       }
       used.current = true
+      const { agent } = latest.current
+      const picked = draftModel(draft)
+      // A recalled, stashed, or queued message can carry a model that was picked before this agent was chosen.
+      const unusable =
+        picked && agent && picked.provider !== agent.provider
+          ? `${picked.label} was not used, because this chat works with ${agent.label}.`
+          : null
+      const chips = unusable ? draft.chips.filter((chip) => !chip.model) : draft.chips
       const message = toMessage(draft, skills.current)
-      const model = draftModel(draft) ?? latest.current.model
+      const model = (unusable ? null : picked) ?? latest.current.model
       setState((current) => ({
-        ...withItem(current, 'user', message.prompt, { files: draft.files, chips: draft.chips }),
+        ...withItem(unusable ? withItem(current, 'note', unusable) : current, 'user', message.prompt, {
+          files: draft.files,
+          chips
+        }),
         status: 'running',
         // Without queued messages there is nothing to resume, and a pause would only hold back later ones.
         paused: current.paused && current.queue.length > 0,

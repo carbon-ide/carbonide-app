@@ -18,7 +18,14 @@ import {
   type AdapterLoginState,
   type VendorProvider
 } from '../shared/adapters'
-import { HOST_MESSAGE, type ChatEvent, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import {
+  HOST_MESSAGE,
+  type ChatEvent,
+  type ChatSendRequest,
+  type HostEvent,
+  type HostRequest,
+  type HostResponse
+} from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
@@ -528,6 +535,26 @@ describe('choosing the agent', () => {
     await expect(send('Hello', { provider: null })).resolves.toEqual({ ok: true })
     await waitFor('session.ended')
     expect(agents.map((agent) => agent.turns.length)).toEqual([0, 1, 0])
+  })
+
+  it('refuses another vendor once the chat has a session, and keeps its own model', async () => {
+    const agents = [vendor('claude', 'ready'), vendor('codex', 'ready')]
+    const { root, chat, waitFor } = await openChat(agents)
+    const send = (fields: Partial<ChatSendRequest>) =>
+      chat({ type: 'chat.send', chatId: CHAT, root, prompt: 'Hello', ...fields })
+    const gone = [{ kind: 'file' as const, path: join(root, 'gone.txt') }]
+    // A refused first message does not bind the chat to its agent.
+    await expect(send({ provider: 'codex', model: 'gpt', attachments: gone })).resolves.toMatchObject({ ok: false })
+    await expect(send({ provider: 'claude', model: 'opus' })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    await expect(send({ provider: 'codex', model: 'gpt' })).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('works with Claude')
+    })
+    await expect(send({})).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agents[0]?.turns.map(({ context }) => context.model)).toEqual(['opus', 'opus'])
+    expect(agents[1]?.turns).toEqual([])
   })
 
   it('says how to sign in when no vendor is ready, and starts nothing', async () => {

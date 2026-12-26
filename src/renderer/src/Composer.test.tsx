@@ -499,6 +499,34 @@ describe('pickers', () => {
     )
   })
 
+  it('leaves out a recalled model of another vendor, and says so', async () => {
+    const { api, user, begin, end } = setup()
+    api.agents.mockResolvedValue([
+      {
+        provider: 'codex',
+        available: true,
+        login: null,
+        capabilities: { ...EMPTY_CAPABILITIES, models: [{ id: 'gpt', label: 'GPT' }] }
+      }
+    ])
+    await user.type(message(), '@gpt')
+    await user.click(await screen.findByRole('option', { name: /GPT/ }))
+    await user.type(message(), 'First{Enter}')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'gpt' }))
+    end()
+    await user.type(message(), '/clear{Enter}')
+    await begin('Hi')
+    end()
+    await user.keyboard('{ArrowUp}{ArrowUp}')
+    expect(message()).toHaveValue('First')
+    await user.keyboard('{Enter}')
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'First' })
+    expect(api.send.mock.lastCall?.[0].provider).toBeUndefined()
+    expect(api.send.mock.lastCall?.[0].model).toBeUndefined()
+    expect(lines()).toEqual(['Hi', 'GPT was not used, because this chat works with Claude.', 'First'])
+  })
+
   it('closes with Escape and then sends the text as it is', async () => {
     const { api, user } = setup()
     api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
