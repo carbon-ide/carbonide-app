@@ -1215,15 +1215,33 @@ function copyFolder(record: RunRecord): string {
   return record.worktreeRoot ?? record.cwd
 }
 
+/**
+ * Submodule ignore rules come from the project, so an Accept that changes them also changes what is ignored in the copy.
+ * Files that were reviewed still count then, and files that were ignored at the review still do not.
+ */
+function skipUnreviewedIgnored(record: RunRecord, reviewed: Record<string, string>): (path: string) => boolean {
+  const ignored = [...ignoredEntriesFor(record, 'cwd'), ...(record.ignoredFiles ?? [])]
+  const kept = new Set<string>()
+  for (const path of Object.keys(reviewed)) {
+    // The folders of a reviewed file must be read too.
+    for (let current = path; current !== '.' && !kept.has(current); current = dirname(current)) {
+      kept.add(current)
+    }
+  }
+  return (path) => !kept.has(path) && pathIsIgnored(path, ignored)
+}
+
 /** An unfinished Accept applies only what was reviewed. Edits made after that would be deleted with the copy. */
 function reasonToKeepCopy(record: RunRecord): RunRecord['keptCopy'] {
   if (!pathPresent(copyFolder(record))) {
     return null
   }
   try {
+    const reviewed = record.reviewSnapshot ?? {}
+    const skip = skipUnreviewedIgnored(record, reviewed)
     const isReviewed =
-      isolatedLinkChanges(record).length === 0 &&
-      sameSnapshot(snapshotRecordTree(record, record.cwd, 'cwd', true), record.reviewSnapshot ?? {}) &&
+      linkChanges(record.cwd, record.startLinks, skip).every(skip) &&
+      sameSnapshot(snapshotTree(record.cwd, true, skip), reviewed) &&
       extraWorktreeChanges(record).length === 0
     return isReviewed ? null : 'newer'
   } catch {

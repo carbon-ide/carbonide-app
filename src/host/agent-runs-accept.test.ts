@@ -606,6 +606,44 @@ describe('a file that changes while accept runs', () => {
   })
 })
 
+describe('a run that changes the .gitignore of a submodule', () => {
+  function startSubmoduleRun(ignore: string): { run: StartedRun; project: string } {
+    const child = newProject({ 'index.ts': 'ui\n', '.gitignore': ignore }, { git: true })
+    const project = newProject({}, { git: true })
+    git(project, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'libs/ui'])
+    git(project, ['commit', '-m', 'submodule'])
+    return { run: startRun(project), project }
+  }
+
+  it.each([
+    { label: 'starts to ignore a reviewed file', before: 'dist/\n', after: 'dist/\nbuild/\n', applied: true },
+    { label: 'stops ignoring a file that was left out', before: 'build/\n', after: 'dist/\n', applied: false }
+  ])('removes the copy when the new rule $label', ({ before, after, applied }) => {
+    const { run, project } = startSubmoduleRun(before)
+    writeFiles(run.cwd, { 'libs/ui/.gitignore': after, 'libs/ui/build/out.js': 'built\n' })
+    expect(stopRun(run).changed.includes('libs/ui/build/out.js')).toBe(applied)
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(project, 'libs/ui/.gitignore'), 'utf8')).toBe(after)
+    expect(existsSync(join(project, 'libs/ui/build/out.js'))).toBe(applied)
+    expect(existsSync(run.cwd)).toBe(false)
+  })
+
+  it('keeps the copy when a reviewed file that is now ignored was edited again', () => {
+    const { run, project } = startSubmoduleRun('dist/\n')
+    writeFiles(run.cwd, { 'libs/ui/.gitignore': 'build/\n', 'libs/ui/build/out.js': 'built\n' })
+    stopRun(run)
+    disk.before = (path, operation) => {
+      if (operation === 'renameSync' && path === join(project, 'libs/ui/build/out.js')) {
+        disk.before = null
+        writeFiles(run.cwd, { 'libs/ui/build/out.js': 'later\n' })
+      }
+    }
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: { copyKept: true } })
+    expect(readFileSync(join(project, 'libs/ui/build/out.js'), 'utf8')).toBe('built\n')
+    expect(readFileSync(join(run.cwd, 'libs/ui/build/out.js'), 'utf8')).toBe('later\n')
+  })
+})
+
 describe('a project folder that is not the same any more', () => {
   it.each([true, false])('asks before the first accept into a folder that was cloned again (git: %s)', (useGit) => {
     const project = newProject({ 'a.txt': START, '.gitignore': 'ignored.txt\n' }, { git: useGit })
