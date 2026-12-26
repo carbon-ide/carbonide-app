@@ -855,6 +855,26 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toEqual(pieces(false, lost, result))
     })
 
+    it('is offered when the whole of its thread is shortened again after the user dismissed the older part', async () => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const part = { ...lost, id: other }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, other, true)
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      const newer = { ...part, whole: true }
+      rail.api.send.mockImplementationOnce(async () => {
+        rail.manager.dismissLeftOut(id)
+        return { ok: true, leftOut: [newer] }
+      })
+      await sendText(rail, id, 'Look again')
+      // The notice never showed this one, and the user did not choose to send it.
+      expect(rail.get(id).leftOut).toEqual(pieces(false, newer))
+      rail.manager.dismissLeftOut(id)
+      expect(rail.get(id).leftOut).toBeUndefined()
+    })
+
     describe.each(['before', 'after'])('when the user decides %s the host accepted a message that did not arrive', (time) => {
       const decide = async (decision: (rail: Awaited<ReturnType<typeof setup>>, id: string) => void) => {
         const rail = await setup()

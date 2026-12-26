@@ -243,10 +243,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
   /** Counts the turns and the dismissals. */
   let steps = 0
   /**
-   * The last accepted turn or dismissal that decided about a piece of added context, by the ids of the thread and the
-   * piece. The answer to an earlier turn can come after it and must not change that piece.
+   * The last accepted turn that took a piece of added context along, by the ids of the thread and the piece. The answer
+   * to an earlier turn can come after it and must not change that piece.
    */
-  const decided = new Map<string, number>()
+  const delivered = new Map<string, number>()
+  /** The last dismissal of each piece, by the same ids. It covers only what the notice showed at that moment. */
+  const dismissals = new Map<string, number>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
@@ -585,11 +587,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
       },
       (leftOut) => {
         changeLimit(() => null)
-        // A later message took the same context along, or the user dismissed it, before this answer came.
-        const isOver = (sourceId: string): boolean => (decided.get(`${id} ${sourceId}`) ?? 0) > turn.step
+        // A later message took the same context along, or the user dismissed it, before this answer came. What is left
+        // out of a thread that went as a whole was not in the notice yet, so a dismissal does not cover it.
+        const isOver = (sourceId: string): boolean => {
+          const key = `${id} ${sourceId}`
+          const isDismissed = !isCovered(sourceId) && (dismissals.get(key) ?? 0) > turn.step
+          return isDismissed || (delivered.get(key) ?? 0) > turn.step
+        }
         const sent = sentIds.filter((sourceId) => !isOver(sourceId))
         const returned = leftOut.filter((entry) => !isOver(entry.id))
-        sent.forEach((sourceId) => decided.set(`${id} ${sourceId}`, turn.step))
+        sent.forEach((sourceId) => delivered.set(`${id} ${sourceId}`, turn.step))
         update(id, (current) => {
           const known = current.leftOut ?? []
           const replaced = [...sent, ...returned.map((entry) => entry.id)]
@@ -1304,7 +1311,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     dismissLeftOut: (id: string): void => {
       const dismissed = (find(id)?.leftOut ?? []).map((entry) => entry.id)
       steps += 1
-      dismissed.forEach((sourceId) => decided.set(`${id} ${sourceId}`, steps))
+      dismissed.forEach((sourceId) => dismissals.set(`${id} ${sourceId}`, steps))
       update(id, (thread) => {
         const sentRest = thread.sentRest?.filter((entry) => !dismissed.includes(entry.id))
         return { ...thread, leftOut: undefined, sentRest: sentRest?.length ? sentRest : undefined }
