@@ -1,5 +1,5 @@
 import { createHash, type Hash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'smol-toml'
@@ -123,8 +123,23 @@ export function projectSetup(root: string): ProjectSetup {
   return { skills: hashFolders(root, PROJECT_SKILL_DIRS), servers: projectServers(root) }
 }
 
-/** Whether an agent that works in `cwd` loads the MCP servers of the project. */
-export function loadsProjectServers(provider: AdapterProvider, cwd: string, home: string = homedir()): boolean {
+/**
+ * The main checkout that holds the project when the run in `checkout` is a git worktree of it, or null. A plain copy has
+ * no trust of its own, and a project that is itself a worktree has that of another folder. No `.git` file is followed.
+ */
+function projectCheckout(checkout: string, project: string): string | null {
+  const root = checkoutRoot(realpathSync(project))
+  const isWorktree = lstatSync(join(checkout, '.git')).isFile()
+  return root && isWorktree && lstatSync(join(root, '.git')).isDirectory() ? root : null
+}
+
+/** Whether an agent that works in `cwd`, a run of `project`, loads the MCP servers of the project. */
+export function loadsProjectServers(
+  provider: AdapterProvider,
+  cwd: string,
+  home: string = homedir(),
+  project: string = cwd
+): boolean {
   if (provider !== 'codex') {
     return false
   }
@@ -136,7 +151,8 @@ export function loadsProjectServers(provider: AdapterProvider, cwd: string, home
     // A git worktree has the trust of its main checkout. A `.git` file is not followed on Windows, because it can name a
     // network share.
     const main = checkout && process.platform !== 'win32' ? mainCheckoutRoot(checkout) : null
-    const levels = [folder, checkout, main].flatMap((path) => (path && trust?.[path]?.trust_level) || [])
+    const own = checkout && projectCheckout(checkout, project)
+    const levels = [folder, checkout, main, own].flatMap((path) => (path && trust?.[path]?.trust_level) || [])
     return levels[0] === 'trusted'
   } catch {
     return false
@@ -147,7 +163,12 @@ export function loadsProjectServers(provider: AdapterProvider, cwd: string, home
  * Changes when the skills, plugins, or MCP servers change that the agent loads when it starts in `cwd`. It reads no
  * login.
  */
-export function agentSetup(provider: AdapterProvider, cwd: string, home: string = homedir()): string {
+export function agentSetup(
+  provider: AdapterProvider,
+  cwd: string,
+  home: string = homedir(),
+  projectRoot: string = cwd
+): string {
   const { project, user } = LOADED_SKILL_DIRS[provider]
   const parts = [hashFolders(cwd, [...TOLD_SKILL_DIRS, ...project]), hashFolders(home, user)]
   if (provider === 'claude') {
@@ -159,7 +180,7 @@ export function agentSetup(provider: AdapterProvider, cwd: string, home: string 
   } else if (provider === 'codex') {
     parts.push(
       codexFields(readText(join(home, CODEX_CONFIG)), ['mcp_servers', 'plugins', 'skills', 'marketplaces']),
-      loadsProjectServers(provider, cwd, home) ? projectServers(cwd) : codexFields('', ['mcp_servers'])
+      loadsProjectServers(provider, cwd, home, projectRoot) ? projectServers(cwd) : codexFields('', ['mcp_servers'])
     )
   }
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')

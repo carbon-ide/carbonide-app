@@ -432,7 +432,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     turns.set(sessionId, turn)
     const offered = projectSetup(chat.root)
     const setup: Setup = {
-      agent: agentSetup(provider, run.cwd, home),
+      agent: agentSetup(provider, run.cwd, home, chat.root),
       // A new session in the same copy still lacks what changed in the project, so the next turn has to say so.
       project: handingOff && run.reused && previous ? previous.setup.project : offered
     }
@@ -475,7 +475,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const { skills, servers } = previous.setup.project
       const changed = [
         ...(skills !== offered.skills ? ['skills'] : []),
-        ...(servers !== offered.servers && loadsProjectServers(provider, run.cwd, home) ? ['MCP servers'] : [])
+        ...(servers !== offered.servers && loadsProjectServers(provider, run.cwd, home, chat.root)
+          ? ['MCP servers']
+          : [])
       ]
       if (changed.length > 0) {
         note(projectNote(changed))

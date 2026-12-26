@@ -15,7 +15,8 @@ function write(root: string, path: string, text: string): void {
 
 const CONFIG = '.codex/config.toml'
 const server = (command: string): string => `[mcp_servers.docs]\ncommand = "${command}"\n`
-const trusted = (root: string, level = 'trusted'): string => `[projects."${root}"]\ntrust_level = "${level}"\n`
+const trusted = (root: string, level = 'trusted'): string => 
+  `[projects.${JSON.stringify(root)}]\ntrust_level = "${level}"\n`
 
 describe('projectSetup', () => {
   it('changes with an MCP server of Codex, also behind a link out of the project, and with nothing else there', () => {
@@ -68,6 +69,30 @@ describe('loadsProjectServers', () => {
     execFileSync('git', ['worktree', 'add', '--detach', tree], { cwd: root, stdio: 'ignore' })
     write(home, CONFIG, trusted(root))
     expect(loadsProjectServers('codex', tree, home)).toBe(true)
+  })
+
+  it('takes the trust of the project on Windows, but only for a git worktree of a main checkout', () => {
+    const [root, home, trees] = [realpathSync(initGitProject('trust')), folder(), folder()]
+    const [tree, other] = [join(trees, 'tree'), join(trees, 'other')]
+    for (const path of [tree, other]) {
+      execFileSync('git', ['worktree', 'add', '--detach', path], { cwd: root, stdio: 'ignore' })
+    }
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+    try {
+      write(home, CONFIG, trusted(root))
+      expect(loadsProjectServers('codex', tree, home, root)).toBe(true)
+      expect(loadsProjectServers('claude', tree, home, root)).toBe(false)
+      // Codex does not know a plain copy.
+      expect(loadsProjectServers('codex', folder(), home, root)).toBe(false)
+      write(home, CONFIG, trusted(root, 'untrusted'))
+      expect(loadsProjectServers('codex', tree, home, root)).toBe(false)
+      // Codex asks for the trust of the main checkout, which is not looked up here.
+      write(home, CONFIG, trusted(other))
+      expect(loadsProjectServers('codex', tree, home, other)).toBe(false)
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+    }
   })
 })
 

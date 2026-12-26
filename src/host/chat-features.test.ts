@@ -414,7 +414,9 @@ describe('skills and MCP servers that change', () => {
   const SERVER = '[mcp_servers.docs]\ncommand = "docs"\n'
   const trust = (home: string, root: string): void => {
     mkdirSync(join(home, '.codex'))
-    writeFileSync(join(home, '.codex/config.toml'), `[projects."${realpathSync(root)}"]\ntrust_level = "trusted"\n`)
+    // A JSON string is also a TOML key, and it escapes the backslashes of a Windows path.
+    const key = JSON.stringify(realpathSync(root))
+    writeFileSync(join(home, '.codex/config.toml'), `[projects.${key}]\ntrust_level = "trusted"\n`)
   }
   const addSkill = (root: string): void => {
     mkdirSync(join(root, '.claude/skills/review'), { recursive: true })
