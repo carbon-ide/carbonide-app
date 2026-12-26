@@ -326,6 +326,14 @@ describe('selectMessages', () => {
       ])
     })
 
+    it('has the id of the thread, also when its rest does not fit again', () => {
+      const [title, ...messages] = referred('A', 3, 2000)
+      const { leftOut } = leftOutOf([{ ...title!, threadId: 'a' }, ...messages])
+      expect(leftOut).toMatchObject([{ thread: 'A', threadId: 'a' }])
+      const again = leftOut.flatMap((entry) => entry.messages).map(({ from, ...rest }) => ({ role: from, ...rest }))
+      expect(leftOutOf(again, 1000).leftOut).toMatchObject([{ thread: 'A', threadId: 'a' }])
+    })
+
     it.each(['characters', 'tokens'] as const)('is exactly the part that was cut, in %s', (unit) => {
       const body = Array.from({ length: 5000 }, (_, index) => `${index}\u{1F600}`).join(' ')
       // Each limit moves the cut, so some of them are inside an emoji.

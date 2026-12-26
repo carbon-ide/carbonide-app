@@ -23,9 +23,16 @@ export type ChatAttachment = { kind: 'image' | 'file'; path: string }
 /**
  * One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. `linked`
  * marks a message of another thread that the user referred to. Those threads share a part of the room. `rest` marks what
- * did not fit in an earlier prompt. The history has the whole of it already.
+ * did not fit in an earlier prompt. The history has the whole of it already. `threadId` is on the first message of a
+ * referred thread, because several threads can have the same title.
  */
-export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string; linked?: true; rest?: true }
+export type ChatMessage = {
+  from: 'user' | 'agent' | 'context'
+  text: string
+  linked?: true
+  rest?: true
+  threadId?: string
+}
 
 /** How the first message of a referred thread starts. The host tells the threads apart by it. */
 export const LINKED_THREAD_INTRO = 'The user refers to the thread "'
@@ -55,6 +62,7 @@ export const LINKED_SPEAKERS = {
 export type LeftOutContext = {
   /** The title of the referred thread. Null for a side chat result. */
   thread: string | null
+  threadId?: string
   /** The agent got nothing of it. */
   whole: boolean
   /** What the agent did not get, ready to be sent with another message. */
@@ -232,7 +240,8 @@ export function isChatMessages(value: unknown): value is ChatMessage[] {
         (message.from === 'user' || message.from === 'agent' || message.from === 'context') &&
         typeof message.text === 'string' &&
         (message.linked === undefined || message.linked === true) &&
-        (message.rest === undefined || message.rest === true)
+        (message.rest === undefined || message.rest === true) &&
+        (message.threadId === undefined || isChatId(message.threadId))
     )
   )
 }
@@ -242,6 +251,7 @@ export function isLeftOutContext(value: unknown): value is LeftOutContext {
   return (
     !!entry &&
     (entry.thread === null || typeof entry.thread === 'string') &&
+    (entry.threadId === undefined || isChatId(entry.threadId)) &&
     typeof entry.whole === 'boolean' &&
     isChatMessages(entry.messages)
   )

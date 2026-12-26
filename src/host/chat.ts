@@ -218,7 +218,12 @@ function fullPrompt(
 }
 
 function toHistory(messages: ChatMessage[]): HistoryMessage[] {
-  return messages.map(({ from, text, linked }) => ({ role: from, text, ...(linked ? { linked } : {}) }))
+  return messages.map(({ from, text, linked, threadId }) => ({
+    role: from,
+    text,
+    ...(linked ? { linked } : {}),
+    ...(threadId ? { threadId } : {})
+  }))
 }
 
 /** Null for a detached HEAD, and without git. */

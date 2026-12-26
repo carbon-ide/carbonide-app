@@ -302,7 +302,7 @@ export function sideResult(text: string): ChatMessage {
 export function linkedThread(thread: Thread): ChatMessage[] {
   const speakers = { ...LINKED_SPEAKERS, context: '' }
   return [
-    { from: 'context', text: linkedThreadIntro(threadTitle(thread)) },
+    { from: 'context', text: linkedThreadIntro(threadTitle(thread)), threadId: thread.id },
     ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }

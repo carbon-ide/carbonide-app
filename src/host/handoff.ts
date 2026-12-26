@@ -10,13 +10,15 @@ import {
 
 /**
  * A visible message of a thread. Tool calls and reasoning are never recorded here. `context` came from neither the user
- * nor the agent, for example from another thread. `linked` marks a message of a thread that the user referred to.
+ * nor the agent, for example from another thread. `linked` marks a message of a thread that the user referred to, and
+ * `threadId` is on the first message of that thread.
  */
 export type HistoryMessage = {
   role: 'user' | 'agent' | 'context'
   text: string
   attachments?: AdapterAttachment[]
   linked?: true
+  threadId?: string
 }
 
 export type Handoff = {
@@ -295,11 +297,15 @@ function leftOutContext(
       continue
     }
     const name = title ? linkedThreadTitle(title.message.text) : ''
-    const intro: ChatMessage = { from: 'context', text: linkedThreadIntro(name, 'rest'), linked: true, rest: true }
+    const threadId = title?.message.threadId
+    const id = threadId === undefined ? {} : { threadId }
+    const text = linkedThreadIntro(name, 'rest')
+    const intro: ChatMessage = { from: 'context', text, linked: true, rest: true, ...id }
     entries.push({
       index,
       entry: {
         thread: name,
+        ...id,
         whole: own.every(({ index: place, message }) => missing.get(place) === message.text),
         messages: [intro, ...lost]
       }

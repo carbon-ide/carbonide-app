@@ -483,7 +483,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     /** What did not fit before and goes with this message. */
     const rest = thread.leftOut?.send ? thread.leftOut.items : []
     const linkedThreads = links.flatMap((link) => find(link.id) ?? [])
-    const linkedTitles = linkedThreads.map(threadTitle)
+    /** These go with the message as a whole, so what was left out of them before is covered. */
+    const isCovered = ({ threadId }: LeftOutContext): boolean => linkedThreads.some((entry) => entry.id === threadId)
     const linked = linkedThreads.flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
     const history = historyOf(
@@ -566,10 +567,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         changeLimit(() => null)
         update(id, (current) => {
           const known = current.leftOut?.items ?? []
-          // A thread that was sent again as a whole also covers what was left out of it before.
-          const kept = known.filter(
-            (entry) => !rest.includes(entry) && (entry.thread === null || !linkedTitles.includes(entry.thread))
-          )
+          const kept = known.filter((entry) => !rest.includes(entry) && !isCovered(entry))
           const items = [...kept, ...leftOut]
           const changed = kept.length < known.length || leftOut.length > 0
           return {

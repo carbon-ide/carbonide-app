@@ -557,7 +557,12 @@ describe('sending', () => {
     manager.setDraft(openId(), { text: 'Use it', threads: [{ id: other, title: 'Pick a color' }] })
     manager.send(openId())
     expect(api.send.mock.lastCall?.[0].added).toEqual([
-      { from: 'context', text: 'The user refers to the thread "Pick a color". Its messages follow.', linked: true },
+      {
+        from: 'context',
+        text: 'The user refers to the thread "Pick a color". Its messages follow.',
+        linked: true,
+        threadId: other
+      },
       { from: 'context', text: 'The user wrote in that thread:\nPick a color', linked: true },
       { from: 'context', text: 'The agent wrote in that thread:\nBlue.', linked: true }
     ])
@@ -610,10 +615,17 @@ describe('sending', () => {
     it('is not offered any more once its thread was sent again as a whole', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')
-      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [lost, result] })
+      // Another thread can have the same title, and a title can change.
+      const namesake = { ...lost, threadId: await rail.talk('Pick a color', 'Red.') }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [{ ...lost, threadId: other }, namesake, result] })
       const id = await rail.talk('Use it')
       rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
       await sendText(rail, id, 'Look again')
+      expect(rail.get(id).leftOut?.items).toEqual([namesake, result])
+      rail.emit(id, { type: 'session.ended', reason: 'completed' })
+      rail.manager.rename(namesake.threadId, 'Red')
+      rail.manager.setDraft(id, { threads: [{ id: namesake.threadId, title: 'Red' }] })
+      await sendText(rail, id, 'And this one')
       expect(rail.get(id).leftOut?.items).toEqual([result])
     })
   })
