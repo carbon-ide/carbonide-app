@@ -434,6 +434,9 @@ describe('threads IPC', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
     const context = contextFor(dir, async () => ({ ok: true, root }))
+    let openRoot = root
+    context.host.getProject = async () => ({ root: openRoot })
+    // The host still knows the folder of a project that is no longer open.
     context.host.openedFolder = (path) => (path === root ? realpathSync(root) : null)
     handlers.clear()
     registerIpc(context)
@@ -451,6 +454,13 @@ describe('threads IPC', () => {
     handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, opened('b'))
     expect(event.returnValue).toEqual({ ok: true })
     expect((await load(root)).store.openThreadId).toBe('b')
+
+    // Another project is open, and this one is not in the recent list. Its last changes can still be saved.
+    openRoot = '/tmp/another'
+    await expect(load(root)).rejects.toThrow('opened project')
+    save(key, opened('c'))
+    rememberOpenedProject(dir, root)
+    expect((await load(root)).store.openThreadId).toBe('c')
   })
 
   it.skipIf(!canCreateSymlink())('loads the threads of the project that was opened after its link leads elsewhere', async () => {
@@ -460,6 +470,7 @@ describe('threads IPC', () => {
     symlinkSync(one, link)
     const context = contextFor(dir, async () => ({ ok: true, root: link }))
     context.host.getProject = async () => ({ root: link })
+    rememberOpenedProject(dir, two)
     const opened = new Map([[link, one], [two, two]])
     context.host.openedFolder = (path) => opened.get(path) ?? null
     handlers.clear()
@@ -485,6 +496,7 @@ describe('threads IPC', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
     const context = contextFor(dir, async () => ({ ok: true, root }))
+    context.host.getProject = async () => ({ root })
     context.host.openedFolder = () => realpathSync(root)
     handlers.clear()
     registerIpc(context)

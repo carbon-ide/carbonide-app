@@ -283,8 +283,10 @@ export function registerIpc(context: IpcContext): void {
   const threadKeys = new Set<string>()
 
   ipcMain.handle(IPC_CHANNELS.threadsLoad, async (_event, root: unknown): Promise<ThreadsLoad> => {
-    // A link can lead to another project by now, so the path is not resolved again.
-    const folder = typeof root === 'string' ? context.host.openedFolder(root) : null
+    const allowed = typeof root === 'string' && (await layoutRootAllowed(context, root))
+    // This only says where the threads are saved. A link can lead to another project by now, so the path is not resolved
+    // again.
+    const folder = allowed ? context.host.openedFolder(root) : null
     if (folder === null) {
       throw new Error('Thread reads must name an opened project.')
     }
