@@ -72,6 +72,13 @@ function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Parti
     user,
     emit,
     openProject: (root: string) => rerender(rail(root)),
+    /** The host lets go of the chat, although the project stays open. */
+    release: () =>
+      act(() => {
+        for (const listener of listeners) {
+          listener({ chatId: chatId(), event: { type: 'chat.released' } })
+        }
+      }),
     end: (reason: 'completed' | 'cancelled' = 'completed') => emit({ type: 'session.ended', reason }),
     /** Starts a turn and says which agent answers. */
     begin: async (text = 'Work') => {
@@ -573,6 +580,31 @@ describe('pickers', () => {
     await act(async () => answer({ files: ['page-one.ts'], skills: [] }))
     expect(screen.getByRole('option', { name: /page-two\.ts/ })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /page-one\.ts/ })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['another project opened', '/tmp/two'],
+    ['the host released the chat', null]
+  ])('uses no skill of a read that answers after its trigger was removed and %s', async (_name, other) => {
+    const { api, user, begin, openProject, release } = setup()
+    await begin()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await user.type(message(), '$')
+    await user.clear(message())
+    expect(api.catalog).toHaveBeenCalledOnce()
+    if (other) {
+      openProject(other)
+    } else {
+      release()
+    }
+    await act(async () => answer({ files: [], skills: SKILLS }))
+    fireEvent.change(message(), { target: { value: '$update the briefs' } })
+    await user.click(button('Send'))
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(2))
+    const sent = api.send.mock.lastCall?.[0]
+    expect(sent).toMatchObject({ root: other ?? ROOT, prompt: '$update the briefs' })
+    expect(sent?.context).toBeUndefined()
   })
 
   it('uses a skill that was named without the picker, in a message and in a steered one', async () => {
