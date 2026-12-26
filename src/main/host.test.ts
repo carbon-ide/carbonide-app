@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
 import { createHostRuntime, type HostChild } from './host'
 
@@ -194,6 +195,39 @@ describe('createHostRuntime', () => {
     await sends[1]
     runtime.stopAllChats()
     expect(requests()).toHaveLength(3)
+  })
+
+  it('lists the vendors for chat with their models, and says why one is not ready', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const listed = runtime.listChatAgents()
+    const { request } = port2.sent[0] as { request: { id: string; type: string } }
+    expect(request.type).toBe('adapter.list')
+    const models = [{ id: 'opus', label: 'Opus', efforts: ['low'] }]
+    const adapter = (provider: string, available: boolean, state: string | null, hint: string | null = null) => ({
+      provider,
+      available,
+      capabilities: { ...EMPTY_CAPABILITIES, models },
+      login: state === null ? null : { provider, state, hint }
+    })
+    const adapters = [
+      adapter('claude', true, 'ready'),
+      adapter('codex', true, 'missing', 'Run `codex login`.'),
+      adapter('cursor', false, 'ready'),
+      adapter('fake', true, null),
+      { provider: 'claude' }
+    ]
+    port2.emit('message', { data: { id: request.id, type: 'adapter.listed', adapters } })
+    const shown = [{ id: 'opus', label: 'Opus' }]
+    await expect(listed).resolves.toEqual([
+      { provider: 'claude', ready: true, hint: null, models: shown },
+      { provider: 'codex', ready: false, hint: 'Run `codex login`.', models: shown },
+      { provider: 'cursor', ready: false, hint: 'This agent is not available.', models: shown }
+    ])
   })
 
   it('asks the host to shut down, and kills it only when it does not exit in time', async () => {
