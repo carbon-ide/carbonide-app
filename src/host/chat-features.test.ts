@@ -152,7 +152,7 @@ describe('attachments', () => {
 
   it('refuses a message whose file is gone, and starts nothing', async () => {
     const { adapter, contexts } = agent()
-    const { send } = await open(adapter)
+    const { send, events } = await open(adapter)
     const { notes } = files()
     rmSync(notes)
     await expect(send('Look', { attachments: [{ kind: 'file', path: notes }] })).resolves.toMatchObject({
@@ -160,6 +160,11 @@ describe('attachments', () => {
       error: expect.stringContaining('notes.md is no longer there')
     })
     expect(contexts).toEqual([])
+
+    // The rail forgot the agent with the refusal, so it has to hear about it again.
+    events.length = 0
+    await expect(send('Look')).resolves.toEqual({ ok: true })
+    expect(events.filter(({ type }) => type === 'chat.agent')).toHaveLength(1)
   })
 })
 

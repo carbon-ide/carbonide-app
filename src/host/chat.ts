@@ -250,14 +250,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
 
   async function runTurn(request: ChatSendRequest, turn: Turn): Promise<ChatResult> {
     const { chat } = turn
-    const other = chat.agent && request.provider && request.provider !== chat.agent.provider
-    if (chat.agent && other && chat.session) {
+    if (chat.agent && request.provider && request.provider !== chat.agent.provider) {
       return failed(
         `This chat works with ${PROVIDER_LABELS[chat.agent.provider]}. Choose one of its models, or start an empty chat with /clear.`
       )
     }
-    // Before the first session, another agent can still take over, for example after a message that was refused.
-    if (!chat.agent || other) {
+    if (!chat.agent) {
       const chosen = await chooseAgent(request.provider, turn)
       if (!chosen.ok) {
         return chosen
@@ -377,6 +375,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       if (!result.ok && chat.turn === turn) {
         chat.turn = null
+        if (!chat.session) {
+          // Nothing answered yet, so the next message chooses the agent again and the rail hears which one it is.
+          chat.agent = null
+        }
       }
       return result
     },
