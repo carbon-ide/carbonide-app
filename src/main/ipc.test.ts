@@ -5,7 +5,7 @@ import { dialog } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import type { FilesResult } from '../shared/chat'
-import { IPC_CHANNELS } from '../shared/ipc'
+import { IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
 
@@ -415,7 +415,7 @@ describe('chat IPC', () => {
   })
 
   it('describes, saves, picks, and previews files', async () => {
-    const { dir, call } = setup()
+    const { dir, host, call } = setup()
     const path = join(dir, 'notes.txt')
     writeFileSync(path, 'Hello')
     const described = { files: [{ kind: 'file', path, name: 'notes.txt', size: 5 }], errors: [] }
@@ -439,11 +439,46 @@ describe('chat IPC', () => {
       expect.objectContaining({ properties: ['openDirectory'] })
     ])
 
+    host.getProject = async () => dir
     await expect(call(IPC_CHANNELS.filesPreview, { path: 'notes.txt', bases: [dir] })).resolves.toMatchObject({
       ok: true,
       preview: { kind: 'text', text: 'Hello', outside: false }
     })
     await expect(call(IPC_CHANNELS.filesPreview, { path, bases: ['relative'] })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('previews from the folders of projects and runs, and from no other folder that the window names', async () => {
+    const folder = (): string => {
+      const path = mkdtempSync(join(tmpdir(), 'carbonide-preview-ipc-'))
+      writeFileSync(join(path, 'notes.txt'), 'Hello')
+      return path
+    }
+    const [open, recent, run, other] = [folder(), folder(), folder(), folder()]
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
+    rememberOpenedProject(dir, recent)
+    const context = contextFor(dir, vi.fn())
+    context.host.getProject = async () => open
+    let sendRuns: Parameters<typeof context.host.onAgentRunsUpdated>[0] = () => undefined
+    context.host.onAgentRunsUpdated = (listener) => {
+      sendRuns = listener
+    }
+    handlers.clear()
+    registerIpc(context)
+    const preview = async (path: string, base: string): Promise<unknown> =>
+      handlers.get(IPC_CHANNELS.filesPreview)?.({}, { path, bases: [base] })
+
+    await expect(preview('notes.txt', run)).resolves.toMatchObject({ ok: false })
+    sendRuns({ runs: [{ cwd: run } as AgentRunSnapshot] })
+    for (const base of [open, recent, run]) {
+      await expect(preview('notes.txt', base)).resolves.toMatchObject({ ok: true, preview: { outside: false } })
+    }
+    await expect(preview('notes.txt', other)).resolves.toMatchObject({ ok: false })
+    // The file itself is on this computer, but it belongs to no opened folder.
+    await expect(preview(join(other, 'notes.txt'), other)).resolves.toMatchObject({ preview: { outside: true } })
+    // Linux takes two slashes for one, so this would open if the window could say that the share is open.
+    await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: false })
+    context.host.getProject = async () => `/${other}`
+    await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: true })
   })
 })
 

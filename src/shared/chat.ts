@@ -155,7 +155,10 @@ export type ChatApi = {
 export type PreviewRequest = {
   /** Absolute, or relative to one of `bases`. */
   path: string
-  /** The folders the conversation works in. A file outside all of them is marked. */
+  /**
+   * The folders the conversation works in. A file outside all of them is marked. The main process leaves out every
+   * folder that it does not know as a project or a run.
+   */
   bases: string[]
 }
 

@@ -194,6 +194,7 @@ async function openFirst(paths: string[], bases: string[]): Promise<{ file: File
   return null
 }
 
+/** `bases` gives access to network folders, so it may hold only folders that this process knows the user opened. */
 export async function readPreview({ path, bases }: PreviewRequest): Promise<PreviewResult> {
   const candidates = isAbsolute(path) ? [path] : bases.map((base) => resolve(base, path))
   const opened = await openFirst(candidates, bases)

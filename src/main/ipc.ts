@@ -312,8 +312,32 @@ export function registerIpc(context: IpcContext): void {
     return describeFiles(result.canceled ? [] : result.filePaths)
   })
 
+  /** The folders of the runs. The host sends the list before the agent of a new run starts. */
+  let runFolders: string[] = []
+  context.host.onAgentRunsUpdated(({ runs }) => {
+    runFolders = runs.map((run) => run.cwd)
+  })
+
+  /**
+   * The ones of these folders that the user opened as a project, or that a run works in. A preview may follow links to
+   * another computer inside them, so the window can only choose among folders that are known here.
+   */
+  async function openedFolders(folders: string[]): Promise<string[]> {
+    const known = new Set([...runFolders, ...readSettings(context.userDataDir).recentProjects])
+    if (folders.some((folder) => !known.has(folder))) {
+      // The project is missing from the recent ones when the settings could not be saved.
+      const project = await context.host.getProject().catch(() => null)
+      if (project) {
+        known.add(project)
+      }
+    }
+    return folders.filter((folder) => known.has(folder))
+  }
+
   ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {
-    return isPreviewRequest(request) ? readPreview(request) : { ok: false, error: 'That file could not be opened.' }
+    return isPreviewRequest(request)
+      ? readPreview({ path: request.path, bases: await openedFolders(request.bases) })
+      : { ok: false, error: 'That file could not be opened.' }
   })
 
   void removeOldAttachments(context.userDataDir)
