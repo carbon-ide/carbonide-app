@@ -772,7 +772,7 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
         saveApplied(run, state, file, current.signature)
         return true
       }
-      if (outcome.replaced && !backUp(run, state, file, current)) {
+      if ((outcome.replaced || mayUndoOwnEdit(run, state, file, current)) && !backUp(run, state, file, current)) {
         continue
       }
       if (outcome.source !== null) {
@@ -865,6 +865,47 @@ function combine(run: AcceptRun, file: PlannedFile, current: ProjectFile): Outco
     }
   }
   return use(agentPath, true)
+}
+
+/**
+ * True when the agent took back or rewrote some of its earlier edit, and the user can have made that part too. Compared
+ * with the agent's earlier version it looks like only the agent's own edit, so `combine` does not see that it is lost.
+ */
+function mayUndoOwnEdit(run: AcceptRun, state: AcceptState, file: PlannedFile, current: ProjectFile): boolean {
+  const { base } = file
+  const start: Version = { hash: run.started[file.path], path: join(startCopyRoot(run.runDir), file.path) }
+  if (!base?.hash || current.kind !== 'file') {
+    return false
+  }
+  // Without `before` the user had the shared edit, or an older record does not say what they had.
+  if (base.before !== undefined && (base.before === null || base.before === start.hash)) {
+    return false
+  }
+  const earlier = startOf(run, file, current)
+  if (earlier.hash !== base.hash) {
+    return false
+  }
+  // Everything the user had is already in the backup from before the first version was written.
+  const isSaved = state.backups.some(
+    (backup) => backup.path === file.path && signatureAt(join(run.backupRoot, backup.file)) === base.before
+  )
+  if (isSaved) {
+    return false
+  }
+  const agentPath = agentCopy(run, file)
+  const paths = start.hash === undefined ? [earlier.path, agentPath] : [earlier.path, agentPath, start.path]
+  if (file.agent === null || paths.some((path) => !existsSync(path) || lstatSync(path).size > MAX_MERGE_BYTES)) {
+    return true
+  }
+  const [before, after, started = Buffer.alloc(0)] = paths.map((path) => readFileSync(path)) as [Buffer, Buffer, Buffer?]
+  if (![before, after, started].every(canMergeLines)) {
+    return true
+  }
+  const first = countChangedLines(started, before)
+  const second = countChangedLines(before, after)
+  const both = countChangedLines(started, after)
+  // The counts only add up when the newer version still has the whole earlier edit.
+  return first === null || second === null || both === null || both.total !== first.total + second.total
 }
 
 /** Pass the planned deletions while planning. They are applied first, so they do not stand in the way of a new file. */
@@ -1008,22 +1049,23 @@ function writeTemp(temp: string, source: string | Buffer, mode: number): void {
   }
 }
 
+function signatureAt(path: string): string | null {
+  try {
+    return lstatSync(path).isSymbolicLink() ? `${LINK_SIGNATURE}${readlinkSync(path)}` : hashFile(path)
+  } catch {
+    return null
+  }
+}
+
 /** Copies the project file away, unless the same content has a recorded backup. Returns false when the file changed. */
 function backUp(run: AcceptRun, state: AcceptState, file: PlannedFile, current: ProjectFile): boolean {
   const source = join(run.root, current.path)
-  const read = (path: string): string | null => {
-    try {
-      return lstatSync(path).isSymbolicLink() ? `${LINK_SIGNATURE}${readlinkSync(path)}` : hashFile(path)
-    } catch {
-      return null
-    }
-  }
   // Several versions of one file can need a backup when an Accept is interrupted, so each goes into the first free set.
   for (let set = 1; ; set += 1) {
     const name = `${set}/${file.path}`
     const dest = join(run.backupRoot, name)
     if (pathPresent(dest)) {
-      if (read(dest) !== current.signature) {
+      if (signatureAt(dest) !== current.signature) {
         continue
       }
     } else {

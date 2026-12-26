@@ -574,6 +574,68 @@ describe('an interrupted accept', () => {
       expect(readTree(project)).toEqual({ 'package.json': '{}\n', 'a-first.txt': 'agent\n', 'code.ts': WITH_ADDED })
     })
 
+    it.each<{ label: string; mine: string; agent: string; later: string | null; backup: boolean }>([
+      {
+        label: 'backs up the edit of the user when the agent made it too and took back all of its own',
+        mine: text({ 2: 'same' }),
+        agent: text({ 2: 'same', 5: 'agent' }),
+        later: text(),
+        backup: true
+      },
+      {
+        label: 'backs up the edit of the user when the agent made it too and took back only that one',
+        mine: text({ 2: 'same' }),
+        agent: text({ 2: 'same', 5: 'agent' }),
+        later: text({ 5: 'agent' }),
+        backup: true
+      },
+      {
+        label: 'backs up the edit of the user when the agent made the same one and took back a part',
+        mine: text({ 2: 'same', 5: 'same' }),
+        agent: text({ 2: 'same', 5: 'same' }),
+        later: text({ 5: 'same' }),
+        backup: true
+      },
+      {
+        label: 'backs up the edit of the user when the agent made it too and then deleted the file',
+        mine: text({ 2: 'same' }),
+        agent: text({ 2: 'same', 5: 'agent' }),
+        later: null,
+        backup: true
+      },
+      {
+        label: 'makes no backup when the agent only added to its edit',
+        mine: text({ 2: 'same' }),
+        agent: text({ 2: 'same', 5: 'agent' }),
+        later: text({ 2: 'same', 4: 'later', 5: 'agent' }),
+        backup: false
+      },
+      {
+        label: 'makes no second backup when the first one has everything the user had',
+        mine: text({ 2: 'mine' }),
+        agent: text({ 2: 'agent' }),
+        later: text({ 2: 'later' }),
+        backup: false
+      }
+    ])('$label', ({ mine, agent, later, backup }) => {
+      const project = newProject({ 'a.txt': text(), 'z-last.txt': 'start\n' })
+      const run = { ...startRun(project), project }
+      change(run.cwd, { 'a.txt': agent, 'z-last.txt': 'agent\n' })
+      change(project, { 'a.txt': mine })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(agent)
+      const earlier = backupsOf(run)
+      change(run.cwd, { 'a.txt': later })
+      const host = refuse(run)
+      expect(host.accept(run.id, project)).toMatchObject({ ok: true })
+      expect(readTree(project)['a.txt']).toBe(later ?? undefined)
+      expect(backupsOf(run)).toEqual([...earlier, ...(backup ? [agent] : [])])
+      if (backup) {
+        expect(host.list()[0]?.warning).toContain('a.txt')
+      }
+    })
+
     it('keeps a new file of the user that they put back after a second Accept, when the agent deletes its own', () => {
       const project = newProject({ 'z-last.txt': 'start\n' })
       const run = { ...startRun(project), project }
