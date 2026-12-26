@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdapterDescriptor, AdapterEvent, AdapterProvider, AdapterUsageWindow } from '../../shared/adapters'
-import type {
-  ChatAgentEvent,
-  ChatApi,
-  ChatCatalog,
-  ChatControl,
-  ChatFile,
-  ChatMessage,
-  ChatResult,
-  ChatTurnEvent,
-  ModelChoice
+import {
+  isSentAsImage,
+  type ChatAgentEvent,
+  type ChatApi,
+  type ChatCatalog,
+  type ChatControl,
+  type ChatFile,
+  type ChatMessage,
+  type ChatResult,
+  type ChatTurnEvent,
+  type ModelChoice
 } from '../../shared/chat'
 import {
   EMPTY_DRAFT,
@@ -368,7 +369,8 @@ function takesSteer(thread: ChatThread, draft: Draft): boolean {
 function joinsTurn(thread: ChatThread, { id, draft }: QueuedMessage): 'steer' | 'wait' | 'stop' {
   const { turnId, agent, refusedBy } = thread.state
   const known = agent && (turnId !== null || !thread.turn || thread.turn.provider === agent.provider) ? agent : null
-  const refusesFiles = known?.capabilities.steerTextOnly === true && draft.files.length > 0
+  const refusesFiles =
+    known?.capabilities.steerTextOnly === true && known.capabilities.attachments && draft.files.some(isSentAsImage)
   if (!fitsTurn(thread, draft) || known?.capabilities.steer === false || refusesFiles) {
     return 'stop'
   }

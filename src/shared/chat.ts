@@ -221,6 +221,17 @@ export function mediaKind(path: string): 'image' | 'video' | null {
   return IMAGE_EXTENSIONS.test(path) ? 'image' : VIDEO_EXTENSIONS.test(path) ? 'video' : null
 }
 
+/** The image types that every vendor takes as an image. */
+const SENT_AS_IMAGE = /\.(png|jpe?g|gif|webp)$/i
+
+/**
+ * The host sends this file as an image to an agent that takes attachments. Any other file is a line with its path in the
+ * text, and the agent opens it itself.
+ */
+export function isSentAsImage({ kind, path }: ChatAttachment): boolean {
+  return kind === 'image' && SENT_AS_IMAGE.test(path)
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }

@@ -1,10 +1,7 @@
 import { statSync, type Stats } from 'node:fs'
 import { basename } from 'node:path'
 import type { AdapterAttachment } from '../shared/adapters'
-import { attachmentsProblem, type ChatFile, type ChatMessage } from '../shared/chat'
-
-/** The image types that every vendor takes as an image. The agent opens any other file by its path. */
-const SENT_AS_IMAGE = /\.(png|jpe?g|gif|webp)$/i
+import { attachmentsProblem, isSentAsImage, type ChatFile, type ChatMessage } from '../shared/chat'
 
 export type PreparedMessage = { prompt: string; attachments: AdapterAttachment[] }
 
@@ -35,7 +32,7 @@ export function prepareMessage(
   if (problem) {
     return { ok: false, error: problem }
   }
-  const asImage = (file: ChatFile): boolean => takesImages && file.kind === 'image' && SENT_AS_IMAGE.test(file.path)
+  const asImage = (file: ChatFile): boolean => takesImages && isSentAsImage(file)
   const lines = files
     .filter((file) => !asImage(file))
     .map((file) => `Attached ${file.kind === 'folder' ? 'folder' : 'file'}: ${file.path}`)

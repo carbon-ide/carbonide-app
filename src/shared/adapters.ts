@@ -31,7 +31,7 @@ export type AdapterCapabilities = {
   permissionModes: PermissionMode[]
   models: AdapterModel[]
   steer: boolean
-  /** A running turn takes a message only without attachments. */
+  /** A running turn takes a message only without images. Other files are text for it, see `isSentAsImage`. */
   steerTextOnly?: boolean
   attachments: boolean
   rewind: boolean

@@ -571,6 +571,21 @@ describe('follow-ups', () => {
     await user.type(message(), `${text}{Enter}`)
   }
 
+  it.each(['/tmp/notes.txt', '/tmp/designs/', '/tmp/logo.svg'])(
+    'steers with %s when a running turn takes no images, because the host sends it as text',
+    async (path) => {
+      const { api, files, user, begin } = setup({ capabilities: { steerTextOnly: true, attachments: true } })
+      await begin()
+      files.pick.mockResolvedValueOnce({ files: [fileOf(path)], errors: [] })
+      await user.click(button('Attach files'))
+      await attached(fileOf(path).name)
+      await user.type(message(), 'Read this{Enter}')
+      await sendNow(user, 'Read this')
+      await waitFor(() => expect(steered(api)).toEqual(['Read this']))
+      expect(api.stop).not.toHaveBeenCalled()
+    }
+  )
+
   it('steers with all messages that were sent now before the turn had a name, in the order of the clicks', async () => {
     const rail = setup()
     const { api, user, nameTurn } = rail
@@ -587,7 +602,7 @@ describe('follow-ups', () => {
   })
 
   it('stops an unnamed turn at once for a message with an attachment that the agent cannot take', async () => {
-    const rail = setup({ capabilities: { steerTextOnly: true } })
+    const rail = setup({ capabilities: { steerTextOnly: true, attachments: true } })
     const { api, user, begin, end, nameTurn } = rail
     await begin()
     await queueImage(rail, 'Look')
