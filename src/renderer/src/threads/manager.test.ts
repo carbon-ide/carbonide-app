@@ -723,6 +723,24 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toBeUndefined()
     })
 
+    it('stays when it did not go with a message that did not arrive', async () => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const part = { ...lost, threadId: other }
+      // These did not fit twice already.
+      const kept: LeftOutContext[] = [
+        { ...lost, thread: 'Pick a font', threadId: 'font', again: true },
+        { ...result, again: true }
+      ]
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part, ...kept] })
+      const id = await rail.talk('Use it')
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      await sendText(rail, id, 'Look again')
+      expect(rail.get(id).leftOut?.items).toEqual(kept)
+      rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+      expect(rail.get(id).leftOut).toEqual({ items: [part, ...kept], send: false })
+    })
+
     it('does not go along with the whole of its thread', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')

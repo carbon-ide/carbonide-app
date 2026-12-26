@@ -117,8 +117,20 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
 }
 
 /**
+ * Whether `entry` is about the same side chat result or thread as one of `items`. Results have no id, so one counts only
+ * when the host says that it was left out before.
+ */
+export function isPartOf(items: LeftOutContext[], { again, thread, threadId }: LeftOutContext): boolean {
+  return items.some((item) =>
+    threadId === undefined
+      ? again === true && item.threadId === undefined && item.thread === thread
+      : item.threadId === threadId
+  )
+}
+
+/**
  * Once the agent began to work in the turn, `sentRest` is done. When the turn ends before that, it is offered as before
- * the message again, in place of the parts of it that did not fit. The items alone do not show `began`, because a question
+ * the message again, in place of the parts of it that did not fit. What did not go with the message stays. The items alone do not show `began`, because a question
  * or a step of a plan adds none.
  */
 export function settleRest(thread: Thread, began: boolean): Thread {
@@ -131,9 +143,7 @@ export function settleRest(thread: Thread, began: boolean): Thread {
     return settled
   }
   const { items, send } = sentRest
-  const isPartOfIt = ({ again, threadId }: LeftOutContext): boolean =>
-    again === true || (threadId !== undefined && items.some((entry) => entry.threadId === threadId))
-  const others = (leftOut?.items ?? []).filter((entry) => !isPartOfIt(entry))
+  const others = (leftOut?.items ?? []).filter((entry) => !isPartOf(items, entry))
   return { ...settled, leftOut: { items: [...items, ...others], send: send || leftOut?.send === true } }
 }
 
