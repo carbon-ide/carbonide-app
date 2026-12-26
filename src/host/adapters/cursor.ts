@@ -32,7 +32,13 @@ import {
   type CursorSdk,
   type CursorSdkFeatures
 } from './cursor-sdk'
-import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type SteerResult
+} from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
 const DISPOSE_TIMEOUT_MS = 5000
@@ -526,7 +532,8 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         }
       } catch (error) {
         await closeAgent(agent)
-        throw new Error(errorText(error))
+        const usagePause = cursorUsagePause(error)
+        throw usagePause ? new UsageLimitError(errorText(error), usagePause) : new Error(errorText(error))
       } finally {
         signal?.removeEventListener('abort', handle.cancel)
       }

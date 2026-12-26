@@ -7,6 +7,7 @@ import type {
   AdapterMcpServers,
   AdapterProvider,
   AdapterRewindResult,
+  AdapterUsagePause,
   AdapterUsageWindow,
   InstructionFile,
   PermissionDecision,
@@ -40,6 +41,16 @@ export type AdapterControlContext = {
   cwd: string
   signal: AbortSignal
   emit: (event: AdapterEvent) => void
+}
+
+/** Fails the start of a turn because a usage limit was hit, so the end of the turn can say when it resets. */
+export class UsageLimitError extends Error {
+  readonly usagePause: AdapterUsagePause
+
+  constructor(message: string, usagePause: AdapterUsagePause) {
+    super(message)
+    this.usagePause = usagePause
+  }
 }
 
 export type SteerResult = { ok: true } | { ok: false; error: string }

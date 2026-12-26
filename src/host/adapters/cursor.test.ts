@@ -443,6 +443,25 @@ describe('createCursorAdapter', () => {
     expect(await next('session.ended', 1)).toMatchObject({ reason: 'completed' })
   })
 
+  it('says when a usage limit made Cursor refuse the message', async () => {
+    const fake = fakeSdk(async function* () {})
+    const limited = Object.assign(new Error('Usage limit exceeded'), {
+      name: 'RateLimitError',
+      rateLimit: { reset: 1_800_000_000 }
+    })
+    const { events, start } = open({
+      ...fake.sdk,
+      createAgent: async (options) => ({
+        ...(await fake.sdk.createAgent(options)),
+        send: async () => Promise.reject(limited)
+      })
+    })
+    await expect(start()).rejects.toThrow('Usage limit exceeded')
+    expect(events.filter((event) => event.type === 'session.ended')).toMatchObject([
+      { reason: 'error', usagePause: { resetsAt: 1_800_000_000 } }
+    ])
+  })
+
   it('stops reading an attached image when the session is cancelled', async () => {
     const fake = fakeSdk(async function* () {})
     const { host, events, start } = open(fake.sdk)

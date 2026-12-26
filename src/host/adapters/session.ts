@@ -27,12 +27,13 @@ import {
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
-import type {
-  AdapterSessionContext,
-  AdapterSessionHandle,
-  AgentAdapter,
-  CommandRunner,
-  SteerResult
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type CommandRunner,
+  type SteerResult
 } from './types'
 
 /** Longer than an adapter's own cancel grace, and shorter than the time the app gives the host to stop. */
@@ -486,7 +487,8 @@ export function createSessionHost(
         return { ok: true, sessionId }
       }
       release(sessionId)
-      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      const pause = error instanceof UsageLimitError ? { usagePause: error.usagePause } : {}
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message, ...pause })
       return { ok: false, error: message }
     }
   }
