@@ -266,7 +266,8 @@ export async function connectCodex(
       capabilities: { experimentalApi: true }
     })
   } catch (error) {
-    close()
+    // The caller reports the failure as the end of the session, so the process must be gone by then.
+    await closeAndWait()
     throw error
   }
   write({ method: 'initialized' })

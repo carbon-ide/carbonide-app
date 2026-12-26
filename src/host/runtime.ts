@@ -75,7 +75,8 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
-const SESSION_END_TIMEOUT_MS = 10000
+/** Longer than an agent that ignores the interrupt, its closed input and SIGTERM can take: up to 10 seconds. */
+const SESSION_END_TIMEOUT_MS = 15000
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 
@@ -135,6 +136,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const hostId = randomUUID()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
   const sessions = createSessionHost({
+    blocked: (cwd) => agentRuns.blocksAgents(cwd),
     adapters: options.adapters ?? [
       harnessChildPath
         ? createChildAdapter({
@@ -683,7 +685,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         const accepted = agentRuns.accept(request.runId, currentRoot)
         if (!accepted.ok) {
           publishRuns()
-          send({ id: request.id, type: 'agent-run.rejected', error: accepted.error })
+          const { error, discardToken } = accepted
+          send({ id: request.id, type: 'agent-run.rejected', error, ...(discardToken ? { discardToken } : {}) })
           return
         }
         publishRuns()
@@ -713,10 +716,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
-        const discarded = agentRuns.discard(request.runId)
+        const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.discardToken)
         if (!discarded.ok) {
           publishRuns()
-          send({ id: request.id, type: 'agent-run.rejected', error: discarded.error })
+          const { error, asksAboutCopy, discardToken } = discarded
+          send({
+            id: request.id,
+            type: 'agent-run.rejected',
+            error,
+            ...(asksAboutCopy ? { asksAboutCopy } : {}),
+            ...(discardToken ? { discardToken } : {})
+          })
           return
         }
         publishRuns()

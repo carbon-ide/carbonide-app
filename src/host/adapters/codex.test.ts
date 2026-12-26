@@ -21,9 +21,10 @@ type Sent = {
   params?: Record<string, unknown>
   result?: Record<string, unknown>
   cwd?: string
+  pid?: number
 }
 
-function setup(env: Record<string, string> = {}, launch: { command?: string } = {}) {
+function setup(env: Record<string, string> = {}, launch: { command?: string; interruptGraceMs?: number } = {}) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-codex-')))
   const home = mkdtempSync(join(tmpdir(), 'carbonide-codex-home-'))
   const log = join(home, 'messages.jsonl')
@@ -33,6 +34,7 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
       createCodexAdapter({
         command: launch.command ?? process.execPath,
         args: [SERVER],
+        interruptGraceMs: launch.interruptGraceMs,
         env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: log, ...env }
       })
     ],
@@ -305,6 +307,90 @@ describe('createCodexAdapter sessions', () => {
       error: 'Codex stopped before the session finished.'
     })
   })
+
+  /** Whether each Codex process that was started so far still runs, in the order of their starts. */
+  function runningNow(codex: ReturnType<typeof setup>): boolean[] {
+    return codex.sent().flatMap(({ pid }) => {
+      if (pid === undefined) {
+        return []
+      }
+      try {
+        process.kill(pid, 0)
+        return [true]
+      } catch {
+        return [false]
+      }
+    })
+  }
+
+  /** Whether each Codex process still ran at the moment its session was reported as ended. */
+  function runningAtEnd(codex: ReturnType<typeof setup>): boolean[] {
+    const running: boolean[] = []
+    codex.host.onEvent((event) => {
+      if (event.type !== 'session.ended') {
+        return
+      }
+      const last = runningNow(codex).at(-1)
+      expect(last).toBeDefined()
+      running.push(last === true)
+    })
+    return running
+  }
+
+  it('ends a finished, a failed, and a refused session only after the process has exited', async () => {
+    const finished = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const failed = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const refused = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_ACCOUNT: 'none' })
+    const running = [finished, failed, refused].map(runningAtEnd)
+    await Promise.all([
+      finished.start('Say hello'),
+      failed.start('fail'),
+      expect(refused.start('Go')).rejects.toThrow('codex login')
+    ])
+    await Promise.all([finished, failed, refused].map((codex) => codex.waitFor('session.ended')))
+    expect(running).toEqual([[false], [false], [false]])
+  })
+
+  it('answers a compact, a rewind, and a cleared goal only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    const running = [false]
+    for (const action of [
+      { type: 'compact' },
+      { type: 'rewind', turns: 1 },
+      { type: 'goal', objective: null }
+    ] as const) {
+      await expect(codex.host.control(sessionId, action)).resolves.toEqual({ ok: true })
+      running.push(false)
+      expect(runningNow(codex)).toEqual(running)
+    }
+  })
+
+  it('ends a session with a failed handshake only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_REJECT: 'initialize' })
+    const running = runningAtEnd(codex)
+    await expect(codex.start('Go')).rejects.toThrow('Rejected')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'error' })
+    expect(running).toEqual([false])
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'kills a Codex that ignores the interrupt, and only then ends the session',
+    async () => {
+      const codex = setup({ FAKE_CODEX_EXIT: 'never', FAKE_CODEX_HANG: 'turn/interrupt' }, { interruptGraceMs: 50 })
+      const running = runningAtEnd(codex)
+      const sessionId = await codex.start('hold')
+      const stopping = codex.host.stopSessionsIn([codex.cwd], { timeoutMs: 10_000 })
+      await codex.until(() => codex.params('turn/interrupt'))
+      expect(codex.events.some((event) => event.type === 'session.ended')).toBe(false)
+      await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: false })
+      await expect(stopping).resolves.toBe(true)
+      expect(codex.events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+      expect(running).toEqual([false])
+    },
+    15_000
+  )
 
   it.each([
     ['says when the used up limit resets', 'limit', 1700000500],

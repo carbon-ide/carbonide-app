@@ -24,6 +24,7 @@ import {
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor } from './login'
@@ -138,6 +139,12 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): P
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
 }
 
+/** The SDK leaves out why Claude stopped when it did not start the process itself, so its error output is added. */
+function withErrorOutput(error: unknown, claude: ClaudeProcess): string {
+  const message = error instanceof Error ? error.message : 'Claude stopped with an error.'
+  return [message, claude.errorOutput()].filter(Boolean).join('\n')
+}
+
 function toolTarget(input: unknown): string | null {
   if (!input || typeof input !== 'object') {
     return null
@@ -235,6 +242,7 @@ export function createClaudeAdapter(
     loadSdk?: () => Promise<ClaudeSdk>
     resolveBinary?: (env: NodeJS.ProcessEnv) => ClaudeBinary | null
     cancelGraceMs?: number
+    killAfterMs?: number
   } = {}
 ): AgentAdapter {
   const env = options.env ?? process.env
@@ -601,11 +609,13 @@ export function createClaudeAdapter(
       }
     }
 
+    const claude = claudeProcess(options.killAfterMs)
     conversation.modelChosen ||= context.model !== null
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
+        ...claude.options,
         cwd: context.cwd,
         settingSources,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
@@ -640,18 +650,30 @@ export function createClaudeAdapter(
       }
       ended = true
       clearTimeout(cancelTimer)
-      pending?.settle(null)
+      dropPending()
       input.end()
       query.close()
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
       }
-      if (cancelled) {
-        emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
-      } else if (error !== null) {
-        emit({ type: 'session.ended', sessionId, reason: 'error', error, ...(usagePause ? { usagePause } : {}) })
-      } else {
-        emit({ type: 'session.ended', sessionId, reason: 'completed' })
+      // Claude can still write files until its process is gone.
+      void claude.waitForExit().then(() => {
+        if (cancelled) {
+          emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
+        } else if (error !== null) {
+          emit({ type: 'session.ended', sessionId, reason: 'error', error, ...(usagePause ? { usagePause } : {}) })
+        } else {
+          emit({ type: 'session.ended', sessionId, reason: 'completed' })
+        }
+      })
+    }
+
+    /** Reports the open request as resolved, so the host stops accepting answers for it. */
+    function dropPending(): void {
+      if (pending) {
+        const { requestId, settle } = pending
+        settle(null)
+        emit({ type: 'request.resolved', sessionId, requestId })
       }
     }
 
@@ -866,7 +888,7 @@ export function createClaudeAdapter(
         }
         finish(failure ?? 'Claude stopped before the turn finished.')
       } catch (error) {
-        finish(failure ?? (error instanceof Error ? error.message : 'Claude stopped with an error.'))
+        finish(failure ?? withErrorOutput(error, claude))
       }
     }
 
@@ -901,11 +923,7 @@ export function createClaudeAdapter(
           return
         }
         cancelled = true
-        if (pending) {
-          const { requestId, settle } = pending
-          settle(null)
-          emit({ type: 'request.resolved', sessionId, requestId })
-        }
+        dropPending()
         // Let Claude stop its tools before the session is reported as ended.
         cancelTimer = setTimeout(() => finish(null), cancelGraceMs)
         query.interrupt().catch(() => undefined)
@@ -935,11 +953,13 @@ export function createClaudeAdapter(
     }
     const sdk = await loadSdk()
     const input = createPromptInput()
+    const claude = claudeProcess(options.killAfterMs)
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
         ...QUIET_OPTIONS,
+        ...claude.options,
         cwd,
         permissionMode: 'default',
         enableFileCheckpointing: true,
@@ -948,9 +968,12 @@ export function createClaudeAdapter(
       }
     })
     try {
+      const explain = (error: unknown): never => {
+        throw new Error(withErrorOutput(error, claude))
+      }
       const restore = async (): Promise<{ changed: string[]; skipped: number }> => {
-        const preview = await query.rewindFiles(checkpointId, { dryRun: true })
-        const result = preview.canRewind ? await query.rewindFiles(checkpointId) : preview
+        const preview = await query.rewindFiles(checkpointId, { dryRun: true }).catch(explain)
+        const result = preview.canRewind ? await query.rewindFiles(checkpointId).catch(explain) : preview
         if (!result.canRewind) {
           throw new Error(result.error ?? 'Claude could not restore the files.')
         }
@@ -974,6 +997,7 @@ export function createClaudeAdapter(
     } finally {
       input.end()
       query.close()
+      await claude.waitForExit()
     }
   }
 

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { dialog } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
@@ -295,14 +296,25 @@ describe('agent run IPC', () => {
 
     await expect(handlers.get(IPC_CHANNELS.agentRunStop)?.({}, '')).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     await expect(handlers.get(IPC_CHANNELS.agentRunAccept)?.({}, 12)).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     expect(stopAgentRun).not.toHaveBeenCalled()
     expect(acceptAgentRun).not.toHaveBeenCalled()
+
+    // Only a real true says that the window showed the question about a kept copy.
+    for (const [shown, passed] of [[true, true], [undefined, false], ['yes', false]]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', passed, undefined)
+    }
+    // Only a string can be the token of a warning.
+    for (const [shown, passed] of [['token', 'token'], [true, undefined], [null, undefined]]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', false, shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', false, passed)
+    }
 
     context.host.stopAgentRun = async () => {
       throw new Error('The host exited')

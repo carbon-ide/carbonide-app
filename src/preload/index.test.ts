@@ -62,6 +62,23 @@ describe('exposeCarbonideApi', () => {
     )
   })
 
+  it('passes on that the question about a kept copy was shown', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const api = createCarbonideApi()
+
+    await api.agentRun.discard('run-1', true)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', true, undefined)
+  })
+
+  it('passes on the token of the warning about Discard', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().agentRun.discard('run-1', false, 'token')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', false, 'token')
+  })
+
   it('saves threads before a closing window goes away, and names the path of a dropped file', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')

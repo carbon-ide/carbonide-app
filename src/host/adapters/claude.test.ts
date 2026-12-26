@@ -1,7 +1,8 @@
+import type { ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Options, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { Options, Query, SDKMessage, SDKUserMessage, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { isAdapterEvent, type AdapterEvent } from '../../shared/adapters'
 import { createClaudeAdapter, type ClaudeSdk } from './claude'
@@ -27,6 +28,8 @@ type FakeSdkOptions = {
   initMode?: string
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
+  /** Code of a real process that stands in for Claude, or one for each start. The adapter starts it, as it does for the real SDK. */
+  process?: string | string[]
   /** What the settings files hold. Without it they cannot be read. */
   configured?: Awaited<ReturnType<ClaudeSdk['resolveSettings']>>['effective']
   script?: (turn: Turn, index: number) => Promise<void> | void
@@ -55,6 +58,7 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
   const modes = settings.modes ?? ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan']
   const calls: Options[] = []
   const turns: Turn[] = []
+  const children: SpawnedProcess[] = []
   const interrupt = vi.fn(async () => undefined)
   const rewindFiles = vi.fn(async (_id: string, _options?: { dryRun?: boolean }) => ({
     canRewind: true,
@@ -63,14 +67,39 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
 
   const query = ({ prompt, options = {} }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): Query => {
     calls.push(options)
+    const code = Array.isArray(settings.process) ? settings.process[children.length] : settings.process
+    const child =
+      code === undefined
+        ? undefined
+        : options.spawnClaudeCodeProcess?.({
+            command: process.execPath,
+            args: ['-e', code],
+            env: { PATH: process.env.PATH },
+            signal: new AbortController().signal
+          })
     const outbox: SDKMessage[] = []
     const prompts: SDKUserMessage[] = []
     let closed = false
+    let exitError: Error | null = null
     let wake: (() => void) | null = null
     const notify = (): void => {
       wake?.()
       wake = null
     }
+    // Like the SDK, an exit with an error ends the messages and every request that is still open.
+    const failedExit = new Promise<never>((_, reject) => {
+      if (child) {
+        children.push(child)
+        ;(child as ChildProcess).once('close', (exitCode) => {
+          if (exitCode) {
+            exitError = new Error(`Claude Code process exited with code ${exitCode}`)
+            reject(exitError)
+            notify()
+          }
+        })
+      }
+    })
+    failedExit.catch(() => undefined)
     const send = (message: Record<string, unknown>): void => {
       outbox.push({ session_id: 'claude-session', parent_tool_use_id: null, ...message } as unknown as SDKMessage)
       notify()
@@ -127,6 +156,8 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         const next = outbox.shift()
         if (next) {
           yield next
+        } else if (exitError) {
+          throw exitError
         } else {
           await new Promise<void>((resolve) => {
             wake = resolve
@@ -164,10 +195,13 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
       }),
       close: () => {
         closed = true
+        child?.stdin.end()
         notify()
       },
       ...(methods.streamInput ? { streamInput: async () => undefined } : {}),
-      ...(methods.rewindFiles ? { rewindFiles } : {}),
+      ...(methods.rewindFiles
+        ? { rewindFiles: (...args: Parameters<typeof rewindFiles>) => Promise.race([rewindFiles(...args), failedExit]) }
+        : {}),
       ...(methods.setMcpServers ? { setMcpServers: async () => undefined } : {})
     }) as unknown as Query
   }
@@ -183,7 +217,7 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
     resolveSettings,
     BUILTIN_TOOL_NAMES: settings.tools ?? ['AskUserQuestion', 'ExitPlanMode', 'Write']
   }
-  return { sdk, calls, turns, interrupt, rewindFiles, resolveSettings }
+  return { sdk, calls, turns, children, interrupt, rewindFiles, resolveSettings }
 }
 
 const signedIn: CommandRunner = async () => ({
@@ -640,6 +674,66 @@ describe('createClaudeAdapter', () => {
     expect(await waitFor('session.ended')).toMatchObject({ reason: 'cancelled' })
     expect(interrupt).toHaveBeenCalledTimes(1)
     expect(answer).toMatchObject({ behavior: 'deny', interrupt: true })
+  })
+
+  const EXITS_SLOWLY = `process.stdin.resume().on('end', () => setTimeout(() => process.exit(0), 200))`
+  // It says when it is ready, because a signal before that would still end it.
+  const NEVER_EXITS = `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('ready')`
+
+  it.each([
+    { label: 'has exited', process: EXITS_SLOWLY, killAfterMs: 5000, signalCode: null },
+    { label: 'was killed because it does not exit', process: NEVER_EXITS, killAfterMs: 100, signalCode: 'SIGKILL' }
+  ])('ends a session only after a Claude that ignores the interrupt $label', async (stand) => {
+    const { host, children, interrupt, waitFor, start } = setup(
+      { process: stand.process },
+      { killAfterMs: stand.killAfterMs }
+    )
+    const ends: unknown[] = []
+    host.onEvent((event) => {
+      if (event.type === 'session.ended') {
+        const { exitCode, signalCode } = children.at(-1) ?? {}
+        ends.push({ exited: exitCode !== null || signalCode !== null, signalCode })
+      }
+    })
+    const sessionId = await start()
+    if (stand.process === NEVER_EXITS) {
+      await new Promise((resolve) => children[0]?.stdout.once('data', resolve))
+    }
+    host.cancel(sessionId)
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'cancelled' })
+    expect(interrupt).toHaveBeenCalledTimes(1)
+    expect(children).toHaveLength(1)
+    expect(ends).toEqual([{ exited: true, signalCode: stand.signalCode }])
+  })
+
+  it('ends a finished turn and a rewind only after Claude has exited', async () => {
+    const { host, children, waitFor, start } = setup({ process: EXITS_SLOWLY, script: (turn) => turn.result() })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    expect(children[0]?.exitCode).toBe(0)
+    const { checkpointId } = await waitFor('checkpoint')
+    expect(await host.rewind(sessionId, checkpointId)).toMatchObject({ ok: true })
+    expect(children).toHaveLength(2)
+    expect(children[1]?.exitCode).toBe(0)
+  })
+
+  it('says why Claude stopped when a turn and a rewind fail', async () => {
+    const fails = `console.error('No saved conversation was found.'); process.exitCode = 1`
+    const error = 'Claude Code process exited with code 1\nNo saved conversation was found.'
+    const turn = setup({ process: fails })
+    await turn.start()
+    expect(await turn.waitFor('session.ended')).toMatchObject({ reason: 'error', error })
+
+    const { host, rewindFiles, waitFor, start } = setup({
+      process: [EXITS_SLOWLY, fails],
+      script: (current) => current.result()
+    })
+    const sessionId = await start()
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
+    const { checkpointId } = await waitFor('checkpoint')
+    // Claude never answers this request, because it exits first.
+    rewindFiles.mockImplementationOnce(() => new Promise(() => undefined))
+    expect(await host.rewind(sessionId, checkpointId)).toEqual({ ok: false, error })
   })
 
   it('refuses a late answer to a question that a cancel dropped', async () => {
