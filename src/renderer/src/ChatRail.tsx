@@ -2,7 +2,16 @@ import { useState, type ReactElement } from 'react'
 import type { Chat, ChatAsk } from './chat'
 import { Button, Checkbox, Field } from './ui'
 
-function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer'] }): ReactElement {
+function ChatAskCard({
+  ask,
+  answering,
+  onAnswer
+}: {
+  ask: ChatAsk
+  /** An answer is on its way to the host, so the card takes no second one. */
+  answering: boolean
+  onAnswer: Chat['answer']
+}): ReactElement {
   const [text, setText] = useState('')
   const [picked, setPicked] = useState<string[]>([])
   if (ask.type === 'permission') {
@@ -11,10 +20,15 @@ function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer']
         <p className="chat-rail__item">The agent asks to use {ask.tool}.</p>
         <pre className="chat-rail__detail">{ask.detail}</pre>
         <div className="chat-rail__actions">
-          <Button size="small" onClick={() => onAnswer(ask, { decision: 'allow' })}>
+          <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
             Allow
           </Button>
-          <Button size="small" kind="secondary" onClick={() => onAnswer(ask, { decision: 'deny' })}>
+          <Button
+            size="small"
+            kind="secondary"
+            disabled={answering}
+            onClick={() => onAnswer(ask, { decision: 'deny' })}
+          >
             Deny
           </Button>
         </div>
@@ -23,7 +37,7 @@ function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer']
   }
   const chosen = (ask.options ?? []).map((option) => option.label).filter((label) => picked.includes(label))
   const answer = chosen.length > 0 ? [...chosen, text.trim()].filter(Boolean).join(', ') : text
-  const ready = ask.optional === true || answer.trim().length > 0
+  const ready = !answering && (ask.optional === true || answer.trim().length > 0)
   return (
     <section className="chat-rail__ask" aria-label="Question from the agent">
       <p className="chat-rail__item">{ask.prompt}</p>
@@ -33,6 +47,7 @@ function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer']
             ask.multiSelect ? (
               <Checkbox
                 key={option.label}
+                disabled={answering}
                 checked={picked.includes(option.label)}
                 onChange={(event) => {
                   const { checked } = event.target
@@ -49,6 +64,7 @@ function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer']
                 size="small"
                 kind="secondary"
                 title={option.description || undefined}
+                disabled={answering}
                 onClick={() => onAnswer(ask, { answer: option.label })}
               >
                 {option.label}
@@ -70,6 +86,7 @@ function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer']
           label={ask.optional ? 'Your answer (optional)' : 'Your answer'}
           type={ask.secret ? 'password' : 'text'}
           autoComplete="off"
+          disabled={answering}
           value={text}
           onChange={(event) => setText(event.target.value)}
         />
@@ -82,7 +99,7 @@ function ChatAskCard({ ask, onAnswer }: { ask: ChatAsk; onAnswer: Chat['answer']
 }
 
 export function ChatTranscript({ chat }: { chat: Chat }): ReactElement {
-  const { items, asks } = chat.state
+  const { items, asks, answering } = chat.state
   return (
     <div className="chat-rail__transcript" role="log" aria-label="Conversation">
       {items.map((item, index) => (
@@ -91,7 +108,12 @@ export function ChatTranscript({ chat }: { chat: Chat }): ReactElement {
         </p>
       ))}
       {asks.map((ask) => (
-        <ChatAskCard key={ask.requestId} ask={ask} onAnswer={chat.answer} />
+        <ChatAskCard
+          key={ask.requestId}
+          ask={ask}
+          answering={answering.includes(ask.requestId)}
+          onAnswer={chat.answer}
+        />
       ))}
     </div>
   )

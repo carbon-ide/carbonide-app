@@ -10,12 +10,14 @@ export type ChatState = {
   items: ChatItem[]
   /** Requests that wait for an answer from the user. */
   asks: ChatAsk[]
+  /** The ids of the requests whose answer is on its way to the host. */
+  answering: string[]
   status: 'idle' | 'running' | 'stopping'
   /** The agent did something between two texts, so the next text is a new message. */
   split: boolean
 }
 
-export const EMPTY_CHAT: ChatState = { items: [], asks: [], status: 'idle', split: false }
+export const EMPTY_CHAT: ChatState = { items: [], asks: [], answering: [], status: 'idle', split: false }
 
 function withItem(state: ChatState, kind: ChatItem['kind'], text: string): ChatState {
   return { ...state, items: [...state.items, { kind, text }], split: true }
@@ -154,6 +156,11 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         return
       }
       answering.current.add(requestId)
+      setState((current) => ({ ...current, answering: [...current.answering, requestId] }))
+      const settled = (current: ChatState): ChatState => ({
+        ...current,
+        answering: current.answering.filter((id) => id !== requestId)
+      })
       const answered = api.answer({ chatId: chatId.current, requestId, ...reply }).finally(() => {
         answering.current.delete(requestId)
       })
@@ -161,8 +168,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       // so the user can answer again.
       request(
         answered,
-        (current, error) => withItem(current, 'error', error),
-        (current) => ({ ...current, asks: current.asks.filter((entry) => entry.requestId !== requestId) })
+        (current, error) => withItem(settled(current), 'error', error),
+        (current) => ({ ...settled(current), asks: current.asks.filter((entry) => entry.requestId !== requestId) })
       )
     },
     [api, request]

@@ -131,6 +131,64 @@ describe('the chat rail', () => {
     expect(allow).not.toBeInTheDocument()
   })
 
+  it('disables a request card, and nothing else, until the host replies to its answer', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    let settle: ((result: ChatResult) => void) | undefined
+    api.answer.mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve
+      })
+    )
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    const first = within(screen.getByRole('region', { name: 'Permission request' }))
+    emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which file?', optional: true })
+    const second = within(screen.getByRole('region', { name: 'Question from the agent' }))
+    await user.click(first.getByRole('button', { name: 'Allow' }))
+    expect(first.getByRole('button', { name: 'Allow' })).toBeDisabled()
+    expect(first.getByRole('button', { name: 'Deny' })).toBeDisabled()
+    expect(second.getByRole('button', { name: 'Answer' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Stop turn' })).toBeEnabled()
+
+    await act(async () => settle?.({ ok: false, error: 'The agent is still starting.' }))
+    expect(first.getByRole('button', { name: 'Allow' })).toBeEnabled()
+    await user.click(first.getByRole('button', { name: 'Deny' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'deny' })
+    expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Question from the agent' })).toBeInTheDocument()
+  })
+
+  it.each([true, false])('enables a question again when its answer fails (several choices: %s)', async (multiSelect) => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    let fail: ((error: Error) => void) | undefined
+    api.answer.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        fail = reject
+      })
+    )
+    const options = ['Unit', 'E2E'].map((label) => ({ label, description: '' }))
+    emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which checks?', options, multiSelect })
+    const field = screen.getByLabelText('Your answer')
+    const controls = [
+      ...screen.getAllByRole(multiSelect ? 'checkbox' : 'button', { name: /Unit|E2E/ }),
+      field,
+      screen.getByRole('button', { name: 'Answer' })
+    ]
+    expect(controls).toHaveLength(4)
+    await user.type(field, 'Types{Enter}')
+    for (const control of controls) {
+      expect(control).toBeDisabled()
+    }
+
+    await act(async () => fail?.(new Error('The host stopped')))
+    expect(lines()).toContain('The host did not answer.')
+    for (const control of controls) {
+      expect(control).toBeEnabled()
+    }
+    expect(field).toHaveValue('Types')
+  })
+
   it('collects several choices before it answers, and sends a single choice at once', async () => {
     const { api, user, send, emit } = setup()
     const chatId = await send('Work')
