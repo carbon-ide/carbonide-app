@@ -40,36 +40,31 @@ function Disclosure({
   )
 }
 
-function DiffView({ tool }: { tool: ChatTool }): ReactElement {
-  const [open, setOpen] = useState(false)
+/** Belongs outside the call, which can close or move into a group while the user reads the diff. */
+export function DiffDialog({ tool, onClose }: { tool: ChatTool; onClose: () => void }): ReactElement {
   return (
-    <>
-      <Button size="small" kind="secondary" onClick={() => setOpen(true)}>
-        Open diff
-      </Button>
-      <Dialog
-        open={open}
-        title="File change"
-        description={tool.target ?? undefined}
-        kind="form"
-        className="chat-rail__diff-dialog"
-        confirmLabel="Done"
-        cancelLabel="Close"
-        onOpenChange={setOpen}
-      >
-        <pre className="chat-rail__detail chat-rail__diff" tabIndex={0} aria-label="Diff">
-          {(tool.diff ?? '').split('\n').map((line, index) => {
-            const added = line.startsWith('+') && !line.startsWith('+++')
-            const removed = line.startsWith('-') && !line.startsWith('---')
-            return (
-              <span key={index} className={added ? 'is-added' : removed ? 'is-removed' : undefined}>
-                {`${line}\n`}
-              </span>
-            )
-          })}
-        </pre>
-      </Dialog>
-    </>
+    <Dialog
+      open
+      title="File change"
+      description={tool.target ?? undefined}
+      kind="form"
+      className="chat-rail__diff-dialog"
+      confirmLabel="Done"
+      cancelLabel="Close"
+      onOpenChange={onClose}
+    >
+      <pre className="chat-rail__detail chat-rail__diff" tabIndex={0} aria-label="Diff">
+        {(tool.diff ?? '').split('\n').map((line, index) => {
+          const added = line.startsWith('+') && !line.startsWith('+++')
+          const removed = line.startsWith('-') && !line.startsWith('---')
+          return (
+            <span key={index} className={added ? 'is-added' : removed ? 'is-removed' : undefined}>
+              {`${line}\n`}
+            </span>
+          )
+        })}
+      </pre>
+    </Dialog>
   )
 }
 
@@ -87,11 +82,13 @@ function CallTitle({ call, subagent }: { call: ChatTool | ChatSubagent; subagent
 function Call({
   call,
   subagent,
-  found
+  found,
+  onOpenDiff
 }: {
   call: ChatTool | ChatSubagent
   subagent: string | null
   found: boolean
+  onOpenDiff: () => void
 }): ReactElement {
   const title = <CallTitle call={call} subagent={subagent} />
   if (call.kind === 'subagent' || !(call.output || call.diff)) {
@@ -100,7 +97,11 @@ function Call({
   return (
     <Disclosure title={title} active={call.status === 'running' || found} className="chat-rail__call">
       {call.output ? <pre className="chat-rail__detail">{call.output}</pre> : null}
-      {call.diff ? <DiffView tool={call} /> : null}
+      {call.diff ? (
+        <Button size="small" kind="secondary" onClick={onOpenDiff}>
+          Open diff
+        </Button>
+      ) : null}
     </Disclosure>
   )
 }
@@ -108,11 +109,14 @@ function Call({
 export function ChatToolGroup({
   group,
   subagentName,
-  query
+  query,
+  onOpenDiff
 }: {
   group: Group
   subagentName: (id: string) => string
   query: string
+  /** Gets the index of the call in the transcript. */
+  onOpenDiff: (index: number) => void
 }): ReactElement {
   const calls = group.calls.map(({ index, item }) => ({
     index,
@@ -122,7 +126,14 @@ export function ChatToolGroup({
   }))
   const [only] = calls
   if (only && calls.length === 1) {
-    return <Call call={only.item} subagent={only.subagent} found={only.found} />
+    return (
+      <Call
+        call={only.item}
+        subagent={only.subagent}
+        found={only.found}
+        onOpenDiff={() => onOpenDiff(only.index)}
+      />
+    )
   }
   const items = calls.map(({ item }) => item)
   const active = calls.some(({ item, found }) => found || item.status === 'running')
@@ -131,7 +142,7 @@ export function ChatToolGroup({
       <ul className="chat-rail__calls" aria-label="Tool calls">
         {calls.map(({ index, item, subagent, found }) => (
           <li key={index}>
-            <Call call={item} subagent={subagent} found={found} />
+            <Call call={item} subagent={subagent} found={found} onOpenDiff={() => onOpenDiff(index)} />
           </li>
         ))}
       </ul>

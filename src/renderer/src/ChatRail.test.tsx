@@ -357,6 +357,48 @@ describe('the activity log', () => {
     expect(within(dialog).getByText('-old line')).toHaveClass('is-removed')
   })
 
+  it('keeps an open diff when its call moves into a group', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
+    emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
+    await user.click(screen.getByRole('button', { name: /Edit a\.ts Done/ }))
+    await user.click(screen.getByRole('button', { name: 'Open diff' }))
+    emit(chatId, { type: 'tool', callId: 'c2', name: 'Bash', target: 'npm test' })
+    expect(within(screen.getByRole('dialog', { name: 'File change' })).getByText('+new line')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(api.stop).not.toHaveBeenCalled()
+  })
+
+  it('keeps an open diff when its group closes, and Escape right after the dialog does not stop the turn', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
+    emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
+    emit(chatId, { type: 'tool', callId: 'c2', name: 'Bash', target: 'npm test' })
+    await user.click(screen.getByRole('button', { name: /Edit a\.ts Done/ }))
+    await user.click(screen.getByRole('button', { name: 'Open diff' }))
+    emit(chatId, { type: 'tool.ended', callId: 'c2', status: 'completed', output: 'ok' })
+    expect(screen.queryByRole('button', { name: 'Open diff' })).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'File change' })).toBeInTheDocument()
+
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      expect(api.stop).not.toHaveBeenCalled()
+      clock.mockReturnValue(now + 1000)
+      await user.keyboard('{Escape}')
+      expect(api.stop).toHaveBeenCalledOnce()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('shows the output of a command while it runs, and closes it when it ends', async () => {
     const { send, emit } = setup()
     const chatId = await send('Work')

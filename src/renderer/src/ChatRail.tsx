@@ -5,10 +5,10 @@ import { DEFAULT_CHAT_VIEW, TOOL_DISPLAYS, type ChatViewPreferences, type ToolDi
 import { APP_NAME } from '../../shared/shell'
 import { modeCaution, permissionModeOptions, type Chat } from './chat'
 import { EMPTY_CHAT, type ChatAsk, type ChatText } from './chatState'
-import { ChatPlan, ChatReasoning, ChatToolGroup } from './ChatActivity'
+import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
 import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
 import type { ModelChoices } from './modelChoice'
-import { Button, Checkbox, Field, SearchField, Select } from './ui'
+import { Button, Checkbox, Field, SearchField, Select, dialogJustClosed } from './ui'
 
 function fileName(path: string): string {
   return path.split(/[\\/]/).at(-1) || path
@@ -213,6 +213,9 @@ export function ChatTranscript({
   const { items, asks, answering, status } = chat.state
   const [query, setQuery] = useState('')
   const [position, setPosition] = useState(0)
+  /** The index of the call whose diff is open. */
+  const [diffIndex, setDiffIndex] = useState<number | null>(null)
+  const diffCall = diffIndex === null ? undefined : items[diffIndex]
   const log = useRef<HTMLDivElement>(null)
   const found = items.flatMap((item, index) => (matches(item, query) ? [index] : []))
   const current = found.length > 0 ? found[position % found.length] : undefined
@@ -278,7 +281,12 @@ export function ChatTranscript({
           return (
             <div key={entry.index} className={isCurrent ? 'chat-rail__entry is-current' : 'chat-rail__entry'}>
               {entry.kind === 'group' ? (
-                <ChatToolGroup group={entry} subagentName={subagentName} query={query} />
+                <ChatToolGroup
+                  group={entry}
+                  subagentName={subagentName}
+                  query={query}
+                  onOpenDiff={setDiffIndex}
+                />
               ) : (
                 renderText(entry.item, entry.index)
               )}
@@ -304,6 +312,9 @@ export function ChatTranscript({
         )}
         <ChatRecovery chat={chat} />
       </div>
+      {diffCall?.kind === 'tool' && diffCall.diff ? (
+        <DiffDialog tool={diffCall} onClose={() => setDiffIndex(null)} />
+      ) : null}
     </>
   )
 }
@@ -319,7 +330,9 @@ function useEscapeToStop(running: boolean, stop: () => void): void {
     }
     const onKey = (event: KeyboardEvent): void => {
       const typing = document.activeElement?.closest(TEXT_INPUT)
-      if (event.key !== 'Escape' || event.defaultPrevented || typing || document.querySelector('[aria-modal="true"]')) {
+      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
+      // A held key repeats, also after it closed a dialog.
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
         return
       }
       event.preventDefault()

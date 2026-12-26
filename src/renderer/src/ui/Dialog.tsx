@@ -11,7 +11,16 @@ import { createPortal } from 'react-dom'
 import { Button, type ButtonKind } from './Button'
 import { getFocusable, trapTabKey } from './overlay'
 
-export type DialogKind = 'confirm' | 'form'
+/** Long enough for a second press that was still meant for the dialog. */
+const JUST_CLOSED_MS = 500
+let closedAt = -Infinity
+
+/** Whether a key press can still be meant for a dialog that is gone. */
+export function dialogJustClosed(): boolean {
+  return Date.now() - closedAt < JUST_CLOSED_MS
+}
+
+export type DialogKind ='confirm' | 'form'
 
 export type DialogProps = {
   open: boolean
@@ -66,6 +75,7 @@ export function Dialog({
     ;(focusable[0] ?? root).focus()
 
     return () => {
+      closedAt = Date.now()
       previousFocus.current?.focus()
     }
   }, [open, inline])
