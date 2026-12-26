@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { VENDOR_LOGIN_HINTS, isVendorProvider, type AdapterDescriptor, type AdapterUsageWindow } from '../../shared/adapters'
+import {
+  VENDOR_LOGIN_HINTS,
+  isVendorProvider,
+  type AdapterDescriptor,
+  type AdapterProvider,
+  type AdapterUsageWindow
+} from '../../shared/adapters'
 import type { ChatPreferences, ModelChoice } from '../../shared/chat'
 import type { Chat } from './chat'
 import {
@@ -15,6 +21,11 @@ import { Button, Checkbox, Field, Select, Tabs } from './ui'
 
 /** The entry that leaves a setting to the vendor. */
 const VENDOR_DEFAULT = ''
+
+/** Names the entry that sends no model. The Cursor SDK reads no model from a configuration and takes its automatic one. */
+function ownSettingLabel(provider: AdapterProvider): string {
+  return provider === 'cursor' ? 'Automatic' : `Set in ${providerLabel(provider)}`
+}
 
 function sameChoice(left: ModelChoice | null | undefined, right: ModelChoice | null | undefined): boolean {
   return (
@@ -152,7 +163,9 @@ export function ModelPicker({
       .map(({ id }) => fitChoice({ provider: entry.provider, model: id }, entry, customModels))
   )
   const projectChoice = preferences.projectChoices?.[root]
-  const { context } = chat.state
+  const { context, items } = chat.state
+  // A session that already used a chosen model can keep it when none is sent, so this is not offered there.
+  const offersOwnSetting = items.length === 0 || !choice?.model
 
   const onStep = useRef<(step: 1 | -1) => void>(() => undefined)
   onStep.current = (step) => {
@@ -217,16 +230,21 @@ export function ModelPicker({
             onValueChange={(value) => {
               const next = ready.find(({ provider }) => provider === value)
               if (next && next !== adapter) {
-                choose(fitChoice({ provider: next.provider }, next, customModels))
+                choose({ provider: next.provider })
               }
             }}
           />
           {adapter && choice && listed.length > 0 ? (
             <Select
               label="Model"
-              value={choice.model ?? ''}
-              options={listed.map(({ id, label }) => ({ value: id, label }))}
-              onValueChange={(value) => choose(fitChoice({ ...choice, model: value }, adapter, customModels))}
+              value={choice.model ?? VENDOR_DEFAULT}
+              options={[
+                ...(offersOwnSetting ? [{ value: VENDOR_DEFAULT, label: ownSettingLabel(adapter.provider) }] : []),
+                ...listed.map(({ id, label }) => ({ value: id, label }))
+              ]}
+              onValueChange={(value) =>
+                choose(fitChoice({ ...choice, model: value || undefined }, adapter, customModels))
+              }
             />
           ) : null}
           {choice && model?.efforts?.length ? (

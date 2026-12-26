@@ -318,6 +318,9 @@ describe('createClaudeAdapter', () => {
       fiveHours,
       { label: '7 days, Fable', usedPercent: 100, windowMinutes: 10_080, resetsAt: null }
     ])
+    // The user's own settings pick the model, so each limit can apply.
+    const all = await host.usageLimits('claude', null)
+    expect(all.map(({ label }) => label)).toEqual(['5 hours', '7 days, Opus', '7 days, Sonnet', '7 days, Fable'])
     expect(turns).toEqual([])
   })
 

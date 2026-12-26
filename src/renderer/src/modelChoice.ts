@@ -37,12 +37,18 @@ export function modelsOf(adapter: AdapterDescriptor, customModels: CustomModel[]
   return [...models, ...added.map(({ id, label }) => ({ id, label }))]
 }
 
-/** Replaces what the vendor does not offer now. Without a list of models, the vendor checks the choice itself. */
+/**
+ * Drops what the vendor does not offer now. Without a model, the vendor's own configuration decides about all of it.
+ * Without a list of models, the vendor checks the choice itself.
+ */
 export function fitChoice(choice: ModelChoice, adapter: AdapterDescriptor, customModels?: CustomModel[]): ModelChoice {
   const models = modelsOf(adapter, customModels)
-  const model = models.find(({ id }) => id === choice.model) ?? models[0]
-  if (!model) {
+  if (models.length === 0) {
     return choice
+  }
+  const model = models.find(({ id }) => id === choice.model)
+  if (!model) {
+    return { provider: adapter.provider }
   }
   const effort = model.efforts?.find((level) => level === choice.effort) ?? model.defaultEffort
   const tier = model.serviceTiers?.find(({ id }) => id === choice.serviceTier)
@@ -67,7 +73,7 @@ export function usableChoice(
     return fitChoice(wanted, same, customModels)
   }
   const first = started && wanted ? undefined : ready[0]
-  return first ? fitChoice({ provider: first.provider }, first, customModels) : null
+  return first ? { provider: first.provider } : null
 }
 
 /** What a model without a known default is taken to use. It is the default of the current Claude models. */

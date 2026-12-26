@@ -289,11 +289,12 @@ export function createClaudeAdapter(
   }
 
   function contextWindow(model: string | null): number {
-    // The user can hold every model at the small window.
-    if (!['', '0', 'false'].includes((env.CLAUDE_CODE_DISABLE_1M_CONTEXT ?? '').toLowerCase())) {
+    // The user can hold every model at the small window. Without a model, the user's own settings pick any of them.
+    const held = !['', '0', 'false'].includes((env.CLAUDE_CODE_DISABLE_1M_CONTEXT ?? '').toLowerCase())
+    if (held || model === null) {
       return SMALL_WINDOW
     }
-    return windowByName((resolvedModels.get(model ?? 'default') ?? model ?? '').toLowerCase())
+    return windowByName((resolvedModels.get(model) ?? model).toLowerCase())
   }
 
   async function usageLimits(model: string | null): Promise<AdapterUsageWindow[]> {
@@ -304,7 +305,8 @@ export function createClaudeAdapter(
       (_sdk, query) => query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
       'Claude did not report its usage limits in time.'
     )
-    const name = nameKey(resolvedModels.get(model ?? 'default') ?? model ?? '')
+    // Without a model, the user's own settings pick one that is not known here, so every limit is shown.
+    const name = model === null ? null : nameKey(resolvedModels.get(model) ?? model)
     const reported = [
       ...LIMIT_WINDOWS.map((window) => ({ ...window, limit: limits?.[window.key] })),
       ...(limits?.model_scoped ?? []).map((limit) => ({
@@ -317,7 +319,8 @@ export function createClaudeAdapter(
     const windows = new Map<string, AdapterUsageWindow>()
     for (const { label, minutes, model: only, limit } of reported) {
       // Claude can report the same limit in a field of its own and in the list.
-      if (typeof limit?.utilization !== 'number' || !name.includes(only) || windows.has(label)) {
+      const applies = name === null || name.includes(only)
+      if (typeof limit?.utilization !== 'number' || !applies || windows.has(label)) {
         continue
       }
       const resetsAt = Date.parse(limit.resets_at ?? '') / 1000
