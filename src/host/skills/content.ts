@@ -48,8 +48,14 @@ export function plainEndings(text: string): string {
 
 /** The version in the header of a SKILL.md. The first skills had none, so they count as 0. */
 export function skillVersion(text: string): number {
+  return statedVersion(text) ?? 0
+}
+
+/** Null when the header names no version. */
+export function statedVersion(text: string): number | null {
   const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? ''
-  return Number(/^[ \t]+version:[ \t]*["']?(\d+)["']?[ \t]*\r?$/m.exec(header)?.[1] ?? 0)
+  const version = /^[ \t]+version:[ \t]*["']?(\d+)["']?[ \t]*\r?$/m.exec(header)?.[1]
+  return version === undefined ? null : Number(version)
 }
 
 function ruleVersion(text: string): number {

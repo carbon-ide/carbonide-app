@@ -487,6 +487,32 @@ describe('versions', () => {
     expect(read(root, SCRIPT)).toBe('// other script\n')
   })
 
+  it.each<[string, (root: string) => void]>([
+    ['is a link', (root) => {
+      put(root, 'own.md', OWNED_FILES.find(({ path }) => path === UPDATE)?.text ?? '')
+      mkdirSync(join(root, '.carbon/skills/update'), { recursive: true })
+      symlinkSync('../../../own.md', join(root, UPDATE))
+    }],
+    ['is too large', (root) => put(root, UPDATE, 'x'.repeat(8 * 1024 * 1024))]
+  ])('never removes a different script when the update skill %s', async (_name, putSkill) => {
+    const root = project({ [SCRIPT]: '// other script\n' })
+    putSkill(root)
+    const before = tree(root)
+    const state = await checkSkills(root)
+    expect(state).toMatchObject({ offer: 'none', present: [], notices: [expect.stringContaining(`leaves ${UPDATE} alone`)] })
+    expect(removeSkills(root)).toEqual({ ok: true, changed: [] })
+    expect(tree(root)).toEqual(before)
+  })
+
+  it('never removes a different script when the update skill names no version', async () => {
+    const root = project({ [SCRIPT]: '// other script\n', [UPDATE]: '---\nname: update\n---\n' })
+    const state = await checkSkills(root)
+    expect(state.present).toEqual([UPDATE])
+    expect(state.changes[0]).toMatchObject({ path: SCRIPT, action: 'overwrite' })
+    expect(removeSkills(root)).toEqual({ ok: true, changed: [UPDATE] })
+    expect(read(root, SCRIPT)).toBe('// other script\n')
+  })
+
   it('knows its own script without the update skill, also with Windows line endings', async () => {
     const text = OWNED_FILES.find(({ path }) => path === SCRIPT)?.text ?? ''
     const root = project({ [SCRIPT]: text.replaceAll('\n', '\r\n') })

@@ -30,6 +30,7 @@ import {
   findBlock,
   plainEndings,
   removeBlock,
+  statedVersion,
   type OwnedFile
 } from './content'
 
@@ -53,7 +54,7 @@ type Agents = {
 
 type Owned = {
   file: OwnedFile
-  /** `unknown` is a script with another text, and no update skill next to it that tells its version. */
+  /** `unknown` is a script with another text, and no update skill that could be read and tells its version. */
   found: 'missing' | 'present' | 'unknown' | 'refused'
   /** What is in the file, or null when it is missing or refused. */
   text: string | null
@@ -208,10 +209,11 @@ function isOlder(version: number | null): boolean {
 
 function readAllOwned(root: string): Owned[] {
   const all = OWNED_FILES.map((file) => readOwned(root, file))
-  if (!all.some(({ file, found }) => file.path === UPDATE_SKILL && found === 'missing')) {
+  const skill = all.find(({ file }) => file.path === UPDATE_SKILL)?.text ?? null
+  if (skill !== null && statedVersion(skill) !== null) {
     return all
   }
-  // Without the skill, only its text tells whether the script is Carbonide's own.
+  // Without the version in the skill, only its text tells whether the script is Carbonide's own.
   return all.map((owned): Owned => {
     const { file, text } = owned
     const differs = !file.versionOf && text !== null && plainEndings(text) !== file.text
