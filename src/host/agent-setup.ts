@@ -1,7 +1,8 @@
 import { createHash, type Hash } from 'node:crypto'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { readOpenedFile } from './contained-file'
 
 export const PROJECT_SKILL_DIRS = ['.carbon/skills', '.claude/skills', '.agents/skills', '.cursor/skills', '.codex/skills']
 export const USER_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.cursor/skills', '.codex/skills']
@@ -10,6 +11,8 @@ const USER_FILES = ['.cursor/mcp.json', '.claude/plugins/installed_plugins.json'
 /** A skill folder can hold scripts and examples. More than this many files are not worth the wait. */
 const MAX_ENTRIES = 2000
 const MAX_DEPTH = 4
+/** Vendors keep their history in some of these files, so they can grow to many megabytes. */
+const MAX_FILE_BYTES = 32 * 1024 * 1024
 
 function hashFolder(hash: Hash, dir: string, budget: { left: number }, depth = 0): void {
   let entries: string[]
@@ -39,11 +42,23 @@ function hashFolder(hash: Hash, dir: string, budget: { left: number }, depth = 0
   }
 }
 
+/**
+ * Follows links, because many users keep their settings in a linked folder. A project can link one of these names to a
+ * pipe or a device, which would never end.
+ */
 function readText(path: string): string {
+  let fd: number | undefined
   try {
-    return readFileSync(path, 'utf8')
+    // Without O_NONBLOCK, opening a named pipe would wait for a writer.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    const stat = fstatSync(fd)
+    return stat.isFile() && stat.size <= MAX_FILE_BYTES ? readOpenedFile(fd, stat.size) : ''
   } catch {
     return ''
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
   }
 }
 
