@@ -117,6 +117,8 @@ type Turn = {
   answered: boolean
   /** The message that the agent is writing. Null when its next text starts a new one. */
   reply: HistoryMessage | null
+  /** The tool calls of subagents. The output and the end of a call do not name the subagent. */
+  subagentCalls: Set<string>
   /** The questions that the agent asked, by request id. */
   questions: Map<string, Question>
   /** How many files the answers of each set of questions had so far. */
@@ -675,6 +677,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       cancelled: false,
       answered: false,
       reply: null,
+      subagentCalls: new Set(),
       questions: new Map(),
       files: new Map(),
       permissionMode: request.permissionMode ?? DEFAULT_MODE,
@@ -761,7 +764,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         const lost = chat.history.filter(({ role, text }) => role === 'user' && text === event.unsent).at(-1)
         chat.history = chat.history.filter((message) => message !== lost)
       }
-      if (event.type !== 'subagent' && 'subagentId' in event && event.subagentId) {
+      if (event.type === 'tool' && event.subagentId && event.callId) {
+        turn.subagentCalls.add(event.callId)
+      }
+      const fromSubagent =
+        event.type === 'tool.output' || event.type === 'tool.ended'
+          ? turn.subagentCalls.has(event.callId)
+          : event.type !== 'subagent' && 'subagentId' in event && Boolean(event.subagentId)
+      if (fromSubagent) {
         // The work of a subagent is not part of the conversation, and the agent can be writing next to it.
       } else if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {
         const text = event.type === 'text' ? event.text : (event.explanation ?? '')

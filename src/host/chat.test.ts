@@ -1381,12 +1381,18 @@ describe('switching the model of a thread', () => {
     expect(claude.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Back$/)
   })
 
-  it('hands over no text of a subagent, which can come in the middle of a message', async () => {
+  it('hands over no work of a subagent, which can come in the middle of a message', async () => {
     const claude = vendor('claude', 'ready', (context) => {
       const { sessionId } = context
-      say(context, 'I look ')
+      const call = { sessionId, callId: 'c' }
+      context.emit({ type: 'tool', ...call, name: 'Run', target: 'ls', subagentId: 'a' })
+      say(context, 'I ')
       context.emit({ type: 'text', sessionId, text: 'Subagent notes.', subagentId: 'a' })
-      say(context, 'around.')
+      say(context, 'look ')
+      context.emit({ type: 'tool.output', ...call, text: 'a.ts' })
+      say(context, 'aro')
+      context.emit({ type: 'tool.ended', ...call, status: 'completed' })
+      say(context, 'und.')
     })
     const codex = reporting('codex', 1000)
     const { send, waitFor, events } = await openChat([claude, codex])
