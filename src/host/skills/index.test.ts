@@ -341,6 +341,23 @@ describe('AGENTS.md that is left alone', () => {
     await expectLocked(root)
   })
 
+  it('is not locked by git when the user made the link by hand in a checkout without links', async () => {
+    const source = project({ 'docs/agents.md': '# Shared\n' })
+    symlinkSync('docs/agents.md', join(source, AGENTS))
+    const root = cloneWithoutLinks(source)
+    rmSync(join(root, AGENTS))
+    symlinkSync('docs/agents.md', join(root, AGENTS))
+    const before = tree(root)
+    const link = await skills.agentsLinkInGit(root)
+    expect(link).toEqual({ target: 'docs/agents.md' })
+    expect(await checkSkills(root)).toMatchObject({ paste: null, agentsLocked: null })
+    const changed = [...ALL.slice(0, -1), 'docs/agents.md']
+    expect(addSkills(root, changed, link)).toEqual({ ok: true, changed })
+    expect(read(root, 'docs/agents.md')).toBe(`# Shared\n\n${POINTER_BLOCK}\n`)
+    expect(removeSkills(root, link)).toEqual({ ok: true, changed: [...changed].reverse() })
+    expect(tree(root)).toEqual(before)
+  })
+
   it('is a link in git whose target is a whole document, so there is no text to paste', async () => {
     const source = project({ 'CLAUDE.md': '# Claude\n' })
     symlinkSync('CLAUDE.md', join(source, AGENTS))
