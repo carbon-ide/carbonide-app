@@ -256,10 +256,12 @@ function fitsTurn(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
 }
 
 function takesSteer(thread: ChatThread, draft: Draft, pick: PickChoice): boolean {
-  const { status, changingGoal, turnId, agent } = thread.state
+  const { status, changingGoal, turnId, agent, request } = thread.state
   return (
     status === 'running' &&
     !changingGoal &&
+    // Work without a message, such as compacting, refuses every steer.
+    request !== null &&
     turnId !== null &&
     agent?.capabilities.steer === true &&
     fitsTurn(thread, draft, pick)

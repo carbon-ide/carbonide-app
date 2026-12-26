@@ -425,6 +425,27 @@ describe('follow-ups', () => {
     expect(lines()).toEqual(['Work', 'The agent is busy. The message was queued.'])
   })
 
+  it('queues messages in order while the agent compacts, also when follow-ups steer', async () => {
+    const { api, user, begin, end, nameTurn } = setup({
+      settings: { followUp: 'steer' },
+      capabilities: { compact: true }
+    })
+    await begin()
+    end()
+    await user.type(message(), '/compact{Enter}')
+    nameTurn('turn-2')
+    await user.type(message(), 'First')
+    expect(button('Queue')).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Steer' })).not.toBeInTheDocument()
+    await user.type(message(), '{Enter}')
+    await user.type(message(), 'Second{Enter}')
+    expect(api.steer).not.toHaveBeenCalled()
+    const queued = within(queue()).getAllByRole('listitem')
+    expect(queued).toHaveLength(2)
+    expect(queued[0]).toHaveTextContent('First')
+    expect(queued[1]).toHaveTextContent('Second')
+  })
+
   it('edits and removes queued messages, and does not send one that is being edited', async () => {
     const { api, user, begin, end } = setup()
     await begin()
