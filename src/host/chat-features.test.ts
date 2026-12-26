@@ -308,6 +308,25 @@ describe('skills and MCP servers that change', () => {
     expect(contexts[1]?.reloaded).toBe(false)
     expect(of('warning')[0]?.message).toContain('own copy')
   })
+
+  it('says both when the setup of the user and of the project changed before the same turn', async () => {
+    const { adapter, contexts } = agent()
+    const { root, home, send, of, ended } = await open(adapter)
+    await send('One')
+    await ended(1)
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }))
+    appendFileSync(join(root, '.mcp.json'), '{"mcpServers":{}}')
+    await send('Two')
+    await ended(2)
+    expect(contexts[1]?.reloaded).toBe(true)
+    expect(of('warning').map(({ message }) => message)).toEqual([
+      expect.stringContaining('restarts'),
+      expect.stringContaining('own copy')
+    ])
+    await send('Three')
+    await ended(3)
+    expect(of('warning')).toHaveLength(2)
+  })
 })
 
 describe('the catalog', () => {

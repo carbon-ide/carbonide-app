@@ -379,10 +379,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       )
     } else if (previous?.answered && !run.reused) {
       note(NEW_SESSION)
-    } else if (reloaded) {
-      note(RELOADED)
-    } else if (resuming && previous.setup.project !== projectSetup) {
-      note(PROJECT_SETUP_CHANGED)
+    } else if (resuming) {
+      // Both can change before the same turn, and each has its own effect.
+      if (reloaded) {
+        note(RELOADED)
+      }
+      if (previous.setup.project !== projectSetup) {
+        note(PROJECT_SETUP_CHANGED)
+      }
     }
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed.
     const starting = resuming
