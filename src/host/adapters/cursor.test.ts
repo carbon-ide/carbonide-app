@@ -236,6 +236,40 @@ describe('createCursorAdapter', () => {
     expect(await next('session.ended')).toMatchObject({ reason: 'error', usagePause: { resetsAt: 1_800_000_000 } })
   })
 
+  it.each([
+    'API_KEY_RATE_LIMIT',
+    'FREE_USER_RATE_LIMIT_EXCEEDED',
+    'FREE_USER_USAGE_LIMIT',
+    'GENERIC_RATE_LIMIT_EXCEEDED',
+    'GPT_4_VISION_PREVIEW_RATE_LIMIT',
+    'OPENAI_RATE_LIMIT_EXCEEDED',
+    'PRO_USER_RATE_LIMIT_EXCEEDED',
+    'PRO_USER_USAGE_LIMIT',
+    'RATE_LIMITED',
+    'RATE_LIMITED_CHANGEABLE',
+    'RESOURCE_EXHAUSTED'
+  ])('says that a usage limit ended a run with status error and the code %s', async (code) => {
+    const error = { message: 'Limit reached', code }
+    const fake = fakeSdk(async function* () {}, {}, { wait: async () => ({ id: 'run-1', status: 'error', error }) })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Limit reached',
+      usagePause: { resetsAt: null }
+    })
+  })
+
+  it.each(['SOMETHING_NEW', undefined])('keeps a run that ends with the code %s a plain error', async (code) => {
+    const error = { message: 'It broke', code }
+    const fake = fakeSdk(async function* () {}, {}, { wait: async () => ({ id: 'run-1', status: 'error', error }) })
+    const { start, next } = open(fake.sdk)
+    await start()
+    const ended = await next('session.ended')
+    expect(ended).toMatchObject({ reason: 'error', error: 'It broke' })
+    expect(ended.usagePause).toBeUndefined()
+  })
+
   it('asks about parallel operations one at a time so each can be answered', async () => {
     const decisions: ToolApprovalDecision[] = []
     const fake = fakeSdk(async function* ({ approve }) {

@@ -35,7 +35,21 @@ export function cursorToolResult(message: SDKToolUseMessage): {
   }
 }
 
-const LIMIT_CODES = ['rate_limited', 'resource_exhausted', 'usage_limit']
+/** `@cursor/sdk` 1.7.0 throws a `RateLimitError` for these backend codes. A run that ends with one has only the code. */
+const LIMIT_CODES = [
+  'api_key_rate_limit',
+  'free_user_rate_limit_exceeded',
+  'free_user_usage_limit',
+  'generic_rate_limit_exceeded',
+  'gpt_4_vision_preview_rate_limit',
+  'openai_rate_limit_exceeded',
+  'pro_user_rate_limit_exceeded',
+  'pro_user_usage_limit',
+  'rate_limited',
+  'rate_limited_changeable',
+  'resource_exhausted',
+  'usage_limit'
+]
 
 export function cursorUsagePause(error: unknown): AdapterUsagePause | null {
   const { name, code, rateLimit } = fieldsOf(error)
