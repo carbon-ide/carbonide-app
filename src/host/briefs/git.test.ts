@@ -45,7 +45,10 @@ describe('a link in git without links on disk', () => {
     vi.unstubAllEnvs()
   })
 
-  /** Puts a git first in PATH that notes the arguments of each command, and fails the ones with `failing` in them. */
+  /**
+   * Puts a git first in PATH that notes the arguments of each command, and fails the ones with `failing` in them. The
+   * arguments are matched with a space after them, so `--batch ` does not match `--batch-check`.
+   */
   function noteCommands(failing = 'nothing'): () => string[] {
     const path = process.env.PATH ?? ''
     const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
@@ -56,7 +59,7 @@ describe('a link in git without links on disk', () => {
       tools,
       'git',
       `#!/bin/sh
-case "$*" in *'${failing}'*) echo "$* (failed)" >> '${log}'; exit 128;; esac
+case "$* " in *'${failing}'*) echo "$* (failed)" >> '${log}'; exit 128;; esac
 echo "$*" >> '${log}'
 exec '${real}' "$@"
 `
@@ -105,7 +108,7 @@ exec '${real}' "$@"
     expect(await gitLinkAsFile(root, 'a'.repeat(4 * 1024 * 1024))).toBe('unknown')
   })
 
-  it.skipIf(process.platform === 'win32').each(['ls-files', 'config --type', 'cat-file --batch-check'])(
+  it.skipIf(process.platform === 'win32').each(['ls-files', 'config --type', 'cat-file --batch-check', 'cat-file --batch '])(
     'is unknown when git %s fails in a repository, and only there',
     async (failing) => {
       const root = makeProject({ 'AGENTS.md': 'CLAUDE.md' })
@@ -124,6 +127,14 @@ exec '${real}' "$@"
       expect(await gitLinkAsFile(makeProject(), 'AGENTS.md')).toBeNull()
     }
   )
+
+  it('is unknown when git cannot find the blob of the link', async () => {
+    const root = makeProject()
+    git(root, 'init', '-q')
+    git(root, 'config', 'core.symlinks', 'false')
+    git(root, 'update-index', '--add', '--cacheinfo', `120000,${'a'.repeat(40)},AGENTS.md`)
+    expect(await gitLinkAsFile(root, 'AGENTS.md')).toBe('unknown')
+  })
 
   it('is unknown in a repository, and only there, when git is not installed', async () => {
     const [plain, repository] = [makeProject(), makeProject()]
