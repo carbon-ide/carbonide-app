@@ -123,7 +123,7 @@ export function hasBusySide(state: ThreadsState, thread: Thread): boolean {
   return state.threads.some((entry) => entry.parentId === thread.id && BUSY.includes(statusOf(state, entry)))
 }
 
-/** An empty draft without side chats.A side chat can be reached only through its parent. */
+/** An empty draft without side chats. A side chat can be reached only through its parent. */
 function isUnused(threads: Thread[], thread: Thread): boolean {
   return isEmptyDraft(thread) && !threads.some((entry) => entry.parentId === thread.id && !isEmptyDraft(entry))
 }
