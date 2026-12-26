@@ -803,6 +803,20 @@ describe('commands', () => {
     }
   })
 
+  it.each([
+    ['the agent does not support goals', false],
+    ['the running turn refuses it', true]
+  ])('recalls a goal when %s', async (_name, goals) => {
+    const { api, user, begin } = setup({ capabilities: { goals } })
+    api.control.mockResolvedValue({ ok: false, error: 'Codex did not answer.' })
+    await begin()
+    await user.type(message(), '/goal All tests pass{Enter}')
+    expect(api.control).toHaveBeenCalledTimes(goals ? 1 : 0)
+    expect(message()).toHaveValue('')
+    await user.keyboard('{ArrowUp}')
+    expect(message()).toHaveValue('/goal All tests pass')
+  })
+
   it('starts a turn for a new goal, and pauses only a goal that the agent confirmed', async () => {
     const { api, user, begin, end } = setup({ capabilities: { goals: true } })
     await begin()

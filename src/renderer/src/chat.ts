@@ -565,6 +565,10 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
 
   const setGoal = useCallback<Chat['setGoal']>(
     (objective, paused, draft = EMPTY_DRAFT) => {
+      if (objective && paused === undefined) {
+        // The composer is emptied now, so a goal that is refused can be recalled with its files and chips.
+        history.current = [...history.current, draft]
+      }
       const problem = missing(latest.current, 'goals', 'goals')
       if (problem) {
         note(problem)
@@ -572,10 +576,6 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       }
       if (objective && !paused && latest.current.status === 'idle') {
         // Only a turn makes the agent work, so a goal without one would just sit there.
-        if (paused === undefined) {
-          // The composer is emptied now, so a goal that is refused can be recalled with its files and chips.
-          history.current = [...history.current, draft]
-        }
         const lead = paused === false ? 'Continue with this goal' : 'Work on this goal'
         start({ ...draft, text: `${lead}: ${objective}` }, objective)
         return true
