@@ -337,6 +337,26 @@ describe('createCursorAdapter', () => {
     expect(slow.disposed).toHaveBeenCalledOnce()
   })
 
+  it('fails the start when Cursor refuses the message, and can try again', async () => {
+    const fake = fakeSdk(async function* () {})
+    const refused = Object.assign(new Error('The key is not accepted.'), { name: 'AuthenticationError' })
+    const { host, events, start, next } = open({
+      ...fake.sdk,
+      createAgent: async (options) => ({
+        ...(await fake.sdk.createAgent(options)),
+        send: async () => Promise.reject(refused)
+      })
+    })
+    const error = `The key is not accepted. ${CURSOR_LOGIN_HINT}`
+    await expect(start()).rejects.toThrow(error)
+    expect(events.filter((event) => event.type === 'session.ended')).toMatchObject([{ reason: 'error', error }])
+    expect(fake.disposed).toHaveBeenCalledOnce()
+
+    const { sessionId } = await next('session.started')
+    await expect(host.resume({ sessionId, prompt: 'Again' })).resolves.toMatchObject({ ok: true })
+    expect(await next('session.ended', 1)).toMatchObject({ reason: 'completed' })
+  })
+
   it('stops reading an attached image when the session is cancelled', async () => {
     const fake = fakeSdk(async function* () {})
     const { host, events, start } = open(fake.sdk)

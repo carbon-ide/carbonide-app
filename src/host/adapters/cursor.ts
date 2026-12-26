@@ -394,25 +394,16 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     context: AdapterSessionContext,
     turn: Turn,
     agent: CursorAgent,
+    run: CursorRun,
     conversation: StoredConversation,
-    message: SDKUserMessage,
-    instructions: string,
-    confirm: () => void
+    instructions: string
   ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string }> {
     try {
-      const run = await agent.send(message, { signal: turn.abort.signal })
-      if (turn.cancelled) {
-        // The cancel came before there was a run to stop.
-        await run.cancel()
-        return { reason: 'cancelled' }
-      }
-      turn.run = run
-      confirm()
       const read = createMessageReader(context)
-      for await (const update of turn.run.stream()) {
+      for await (const update of run.stream()) {
         read(update)
       }
-      const result = await turn.run.wait()
+      const result = await run.wait()
       if (turn.cancelled || result.status === 'cancelled') {
         return { reason: 'cancelled' }
       }
@@ -493,24 +484,28 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
           ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
           : context.prompt
 
-      // The start is confirmed only once Cursor has a run, because nothing can be steered before that. It also resolves
-      // when the turn ends without one.
+      // The start is confirmed only once Cursor has a run, because nothing can be steered before that. Without a run the
+      // start fails, so the message counts as not sent.
+      const message: SDKUserMessage = images.length > 0 ? { text, images } : { text }
       signal?.addEventListener('abort', handle.cancel, { once: true })
-      await new Promise<void>((resolve) => {
-        void runTurn(
-          context,
-          turn,
-          agent,
-          conversation,
-          images.length > 0 ? { text, images } : { text },
-          instructions,
-          resolve
-        ).then((ended) => {
-          context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
-          resolve()
-        })
-      })
-      signal?.removeEventListener('abort', handle.cancel)
+      let run: CursorRun
+      try {
+        run = await agent.send(message, { signal: turn.abort.signal })
+        if (turn.cancelled) {
+          // The cancel came before there was a run to stop.
+          await run.cancel()
+          signal?.throwIfAborted()
+        }
+      } catch (error) {
+        await closeAgent(agent)
+        throw new Error(errorText(error))
+      } finally {
+        signal?.removeEventListener('abort', handle.cancel)
+      }
+      turn.run = run
+      void runTurn(context, turn, agent, run, conversation, instructions).then((ended) =>
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
+      )
       return handle
     } catch (error) {
       if (!signal?.aborted) {
