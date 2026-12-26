@@ -628,7 +628,9 @@ describe('several threads', () => {
     })
     const { root, chat, send, chatEvents, runs } = await openChat([agent])
     await Promise.all([send('one', { chatId: 'a', model: 'fake-model' }), send('two', { chatId: 'b' })])
-    const [first, second] = agent.turns.map(({ context }) => context)
+    // Both start at the same time, so either one can be the first.
+    const turnOf = (prompt: string) => agent.turns.find(({ context }) => context.prompt === prompt)?.context
+    const [first, second] = [turnOf('one'), turnOf('two')]
     expect(first?.cwd).not.toBe(second?.cwd)
     expect(first?.model).toBe('fake-model')
     const running = await runs()
