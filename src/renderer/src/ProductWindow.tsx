@@ -65,6 +65,9 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
 /** `listed` is the run in the list at the moment the error arrived, if it was there. */
 type RunError = { run: AgentRunSnapshot; listed: AgentRunSnapshot | undefined; text: string }
 
+/** The run is kept to name it while its review is not on screen. */
+type CopyQuestion = { run: AgentRunSnapshot; text: string }
+
 /** Compares what an error can be about: if the run is listed, its status, if it is settled, and if its copy is left. */
 function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | undefined): boolean {
   return a?.status === b?.status && a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
@@ -107,7 +110,7 @@ export function ProductWindow(): ReactElement {
   /** Why the last action on a run failed, by run. */
   const [runErrors, setRunErrors] = useState<Record<string, RunError>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
-  const [copyQuestions, setCopyQuestions] = useState<Record<string, string>>({})
+  const [copyQuestions, setCopyQuestions] = useState<Record<string, CopyQuestion>>({})
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const chat = useChat(api?.chat, projectRoot)
   const heartbeatCount = useRef<number | null>(null)
@@ -489,6 +492,9 @@ export function ProductWindow(): ReactElement {
   const clearRunError = (runId: string): void =>
     setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
 
+  const clearCopyQuestion = (runId: string): void =>
+    setCopyQuestions((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
+
   const runAction = (
     run: AgentRunSnapshot,
     action: 'stop' | 'accept' | 'discard',
@@ -500,14 +506,14 @@ export function ProductWindow(): ReactElement {
     const work = action === 'discard' ? api?.agentRun.discard(runId, copyQuestionShown) : api?.agentRun[action](runId)
     void work
       ?.then((result) => {
-        if (!result.ok && result.asksAboutCopy) {
-          setCopyQuestions((current) => ({ ...current, [runId]: result.error }))
-          return
-        }
         if (result.ok) {
           return
         }
         const listed = listedRuns.current.find(({ id }) => id === runId)
+        if (result.asksAboutCopy) {
+          setCopyQuestions((current) => ({ ...current, [runId]: { run: listed ?? run, text: result.error } }))
+          return
+        }
         setRunErrors((current) => ({ ...current, [runId]: { run: listed ?? run, listed, text: result.error } }))
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
@@ -561,6 +567,17 @@ export function ProductWindow(): ReactElement {
     run.canonicalRoot === projectRoot ||
     // Its folder cannot be opened, so the run must stay in reach from any project.
     run.projectMissing === true
+
+  /** The errors and questions of runs whose review is not on screen. */
+  const hiddenRunMessages = [
+    ...Object.values(runErrors).map(({ run, text }) => ({ key: `error:${run.id}`, run, text, hide: clearRunError })),
+    ...Object.values(copyQuestions).map(({ run, text }) => ({
+      key: `question:${run.id}`,
+      run,
+      text,
+      hide: clearCopyQuestion
+    }))
+  ].filter(({ run }) => !agentRuns.some((listed) => listed.id === run.id && isRunShown(listed)))
 
   const statusKind = error ? 'error' : projectRoot ? 'ready' : 'idle'
   const statusLabel = error ? 'Needs attention' : projectRoot ? 'Ready' : 'Idle'
@@ -656,7 +673,7 @@ export function ProductWindow(): ReactElement {
               .map((run) => {
                 const busy = busyRunIds.includes(run.id)
                 const runError = runErrors[run.id]?.text
-                const copyQuestion = run.copyKept ? copyQuestions[run.id] : undefined
+                const copyQuestion = run.copyKept ? copyQuestions[run.id]?.text : undefined
                 const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
                 return (
                   <section key={run.id} className="product-shell__run" aria-label="Agent run review">
@@ -731,16 +748,14 @@ export function ProductWindow(): ReactElement {
                   </section>
                 )
               })}
-            {Object.values(runErrors)
-              .filter(({ run }) => !agentRuns.some((listed) => listed.id === run.id && isRunShown(listed)))
-              .map(({ run, text }) => (
-                <div key={run.id} className="product-shell__run">
-                  <p className="product-shell__run-project">
-                    Agent run {run.id} in {run.projectRoot}
-                  </p>
-                  <RunErrorText text={text} onHide={() => clearRunError(run.id)} />
-                </div>
-              ))}
+            {hiddenRunMessages.map(({ key, run, text, hide }) => (
+              <div key={key} className="product-shell__run">
+                <p className="product-shell__run-project">
+                  Agent run {run.id} in {run.projectRoot}
+                </p>
+                <RunErrorText text={text} onHide={() => hide(run.id)} />
+              </div>
+            ))}
           </div>
           {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
           <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />

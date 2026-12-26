@@ -1654,6 +1654,59 @@ describe('ProductWindow', () => {
       expect(review()).toBeInTheDocument()
     })
 
+    it('shows the question about a kept copy after the project was switched, and names the run and its project', async () => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const other = { ...run, id: 'run-2', projectRoot: '/tmp/other-next', canonicalRoot: '/tmp/other-next' }
+      const publish = await showRuns([kept, other])
+      const review = (): HTMLElement => screen.getByRole('region', { name: 'Agent run review' })
+      const open = async (root: string): Promise<void> => {
+        window.carbonide.project.get = vi.fn().mockResolvedValue({ root })
+        // Each heartbeat reads which project is open.
+        await act(async () =>
+          vi.mocked(window.carbonide.host.onHeartbeat).mock.calls.forEach(([listener]) => listener({ at: 11, count: 3 }))
+        )
+        await waitFor(() => expect(review()).toHaveTextContent(root))
+      }
+      await waitFor(() => expect(review()).toHaveTextContent(run.projectRoot))
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const name = 'Agent run run-1 in /tmp/mini-next'
+      let finish: ((result: { ok: false; error: string; asksAboutCopy: true }) => void) | undefined
+      const discard = vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = (): Promise<void> => userEvent.click(within(review()).getByRole('button', { name: 'Remove copy' }))
+      const ask = (): Promise<void> => act(async () => finish?.({ ok: false, error: question, asksAboutCopy: true }))
+
+      await removeCopy()
+      await open('/tmp/other-next')
+      await ask()
+      publish([kept, other])
+      expect(screen.getByText(question)).toBeInTheDocument()
+      expect(screen.getByText(name)).toBeInTheDocument()
+      expect(within(review()).queryByText(question)).not.toBeInTheDocument()
+
+      // In its own project the question moves into the review of the run, and the next click answers it.
+      await open('/tmp/mini-next')
+      expect(within(review()).getByText(question)).toBeInTheDocument()
+      expect(screen.getAllByText(question)).toHaveLength(1)
+      expect(screen.queryByText(name)).not.toBeInTheDocument()
+      await removeCopy()
+      expect(discard).toHaveBeenLastCalledWith('run-1', true)
+
+      // A question that the user hid is no longer shown, so the host must ask again.
+      await open('/tmp/other-next')
+      await ask()
+      await userEvent.click(screen.getByRole('button', { name: 'Hide error' }))
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+      await open('/tmp/mini-next')
+      await removeCopy()
+      expect(discard).toHaveBeenLastCalledWith('run-1', false)
+    })
+
     it('drops an error about Stop once the run stopped by itself', async () => {
       const running = { ...run, status: 'running' as const, changed: [], changes: [] }
       const publish = await showRuns([running])
