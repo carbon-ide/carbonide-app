@@ -577,6 +577,13 @@ describe('permission modes', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'full-access' }))
   })
 
+  it('sends in Supervised while no agent is known, because the rail shows no mode then', async () => {
+    const { api, send } = setup('/tmp/one', { defaultMode: 'full-access' })
+    await send('Work')
+    expect(screen.queryByRole('combobox', { name: /^Permissions for/ })).not.toBeInTheDocument()
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'supervised' }))
+  })
+
   it('warns that a Cursor team can turn off the review of Auto', async () => {
     const agent: ChatAgent = { ...FAKE_AGENT, provider: 'cursor', label: 'Cursor' }
     const { user, unmount } = setup('/tmp/one', { agent, defaultMode: 'auto' })

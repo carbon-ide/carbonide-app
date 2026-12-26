@@ -55,8 +55,12 @@ export type ChatOptions = {
   reopen?: (root: string) => Promise<string | null>
 }
 
+/** Supervised while no agent is known, because the rail cannot show a mode then. */
 export function effectiveMode(wanted: PermissionMode, agent: ChatAgent | null): PermissionMode | null {
-  if (!agent || agent.permissionModes.includes(wanted)) {
+  if (!agent) {
+    return 'supervised'
+  }
+  if (agent.permissionModes.includes(wanted)) {
     return wanted
   }
   return agent.permissionModes.includes('supervised') ? 'supervised' : null
