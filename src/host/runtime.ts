@@ -871,11 +871,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   /** The window can show another project by now, and only the open one may be read or changed. */
   async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
     const open = request.root === currentRoot
+    // The path can be a link that leads to another folder by now, and the user did not open that one.
+    const moved = open && canonicalRoot(request.root) !== canonicalCurrentRoot
     if (request.type === 'skills.check') {
-      return { id, type: 'skills.state', state: open ? await checkSkills(request.root) : null }
+      return { id, type: 'skills.state', state: open && !moved ? await checkSkills(request.root) : null }
     }
-    if (!open) {
-      return { id, type: 'skills.done', result: { ok: false, changed: [], error: 'That project is no longer open.' } }
+    if (!open || moved) {
+      const error = moved
+        ? 'The project path now leads to another folder, so nothing was changed. Open the project again.'
+        : 'That project is no longer open.'
+      return { id, type: 'skills.done', result: { ok: false, changed: [], error } }
     }
     const result = request.type === 'skills.add' ? addSkills(request.root, request.paths) : removeSkills(request.root)
     return { id, type: 'skills.done', result }

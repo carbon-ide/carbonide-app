@@ -18,7 +18,7 @@ import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createFakeAdapter } from './adapters/fake'
 import type { AgentAdapter } from './adapters/types'
-import { commitAll } from './agent-runs.fixtures'
+import { canCreateSymlink, commitAll } from './agent-runs.fixtures'
 import { heapUsed } from './briefs/testkit'
 import { loadCompiledProject } from './compilers'
 import { sourceHash } from './graph/sourceHash'
@@ -174,7 +174,7 @@ function createRecorder(): {
   failures: Array<{ root: string; error: string }>
   runUpdates: Array<{ runs: Array<{ id: string; status: string; projectRoot: string }> }>
   adapterEvents: AdapterEvent[]
-  post: (request: { id: string; type: string; path?: string }) => void
+  post: (request: { id: string; type: string; path?: string } | HostRequest) => void
 } {
   const snapshots: GraphSnapshot[] = []
   const responses: HostResponse[] = []
@@ -226,20 +226,34 @@ function createRecorder(): {
 }
 
 describe('brief skills', () => {
+  const paths = [
+    '.carbon/skills/update/scripts/briefs.mjs',
+    '.carbon/skills/update/SKILL.md',
+    '.carbon/skills/initialize/SKILL.md',
+    '.claude/rules/carbonide-briefs.md',
+    'AGENTS.md'
+  ]
+
+  function askThroughPort(recorder: ReturnType<typeof createRecorder>) {
+    return async (request: HostRequest): Promise<HostResponse | undefined> => {
+      recorder.post(request)
+      const answer = (): HostResponse | undefined => recorder.responses.find(({ id }) => id === request.id)
+      await waitFor(() => answer() !== undefined)
+      return answer()
+    }
+  }
+
   it('are only checked, added and removed in the open project', async () => {
     const [root, other] = [writeNextApp('one'), writeNextApp('other')]
     const host = createHostRuntime({ watch: () => silentWatch() })
     hosts.push(host)
     const recorder = createRecorder()
     host.attachPort(recorder.port)
-    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
-    const ask = async (request: HostRequest): Promise<HostResponse | undefined> => {
-      await host.handleRequest(request)
-      return recorder.responses.at(-1)
-    }
+    // Sent before the project is open, so the check has to wait for its turn.
+    recorder.post({ id: 'open', type: 'project.open', path: root })
+    const ask = askThroughPort(recorder)
+    expect(await ask({ id: 'first', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
 
-    const paths = ['.carbon/skills/update/scripts/briefs.mjs', '.carbon/skills/update/SKILL.md']
-    paths.push('.carbon/skills/initialize/SKILL.md', '.claude/rules/carbonide-briefs.md', 'AGENTS.md')
     expect(await ask({ id: 'a', type: 'skills.check', root: other })).toEqual({ id: 'a', type: 'skills.state', state: null })
     expect(await ask({ id: 'b', type: 'skills.add', root: other, paths })).toMatchObject({ result: { ok: false } })
     expect(existsSync(join(other, 'AGENTS.md'))).toBe(false)
@@ -249,6 +263,32 @@ describe('brief skills', () => {
     expect(existsSync(join(root, 'AGENTS.md'))).toBe(true)
     expect(await ask({ id: 'e', type: 'skills.remove', root })).toMatchObject({ result: { ok: true } })
     expect(existsSync(join(root, '.carbon'))).toBe(false)
+  })
+
+  it.skipIf(!canCreateSymlink())('are left alone when the project path leads to another folder', async () => {
+    const [opened, withSkills, without] = [writeNextApp('one'), writeNextApp('two'), writeNextApp('three')]
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const ask = askThroughPort(recorder)
+    await ask({ id: 'open', type: 'project.open', path: withSkills })
+    expect(await ask({ id: 'add', type: 'skills.add', root: withSkills, paths })).toMatchObject({ result: { ok: true } })
+    symlinkSync(opened, link)
+    await ask({ id: 'open-link', type: 'project.open', path: link })
+    expect(await ask({ id: 'check', type: 'skills.check', root: link })).toMatchObject({ state: { offer: 'add' } })
+
+    const refused = { result: { ok: false, changed: [], error: expect.stringContaining('another folder') } }
+    unlinkSync(link)
+    symlinkSync(without, link)
+    expect(await ask({ id: 'moved-check', type: 'skills.check', root: link })).toMatchObject({ state: null })
+    expect(await ask({ id: 'moved-add', type: 'skills.add', root: link, paths })).toMatchObject(refused)
+    expect(existsSync(join(without, 'AGENTS.md'))).toBe(false)
+    unlinkSync(link)
+    symlinkSync(withSkills, link)
+    expect(await ask({ id: 'moved-remove', type: 'skills.remove', root: link })).toMatchObject(refused)
+    expect(paths.filter((path) => !existsSync(join(withSkills, path)))).toEqual([])
   })
 })
 
