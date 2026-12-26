@@ -9,12 +9,15 @@ import {
   isGraphSnapshot,
   isHeartbeatPayload,
   isProjectChangedEvent,
+  type AdapterDescriptor,
+  type AdapterUsageWindow,
   type BriefSnapshot,
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
   type ChatAnswerRequest,
   type ChatEvent,
+  type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
   type GraphFailedEvent,
@@ -69,6 +72,8 @@ export type HostRuntime = {
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
   discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
+  chatOptions: () => Promise<AdapterDescriptor[]>
+  chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   sendChat: (request: ChatSendRequest) => Promise<ChatResult>
   stopChat: (chatId: string) => Promise<ChatResult>
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
@@ -539,6 +544,14 @@ export function createHostRuntime(options: {
     discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
+    },
+    chatOptions: async () => {
+      const response = await request({ id: randomUUID(), type: 'chat.options' })
+      return response.type === 'chat.options' ? response.adapters : []
+    },
+    chatLimits: async ({ provider, model }) => {
+      const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
+      return response.type === 'chat.limits' ? response.windows : []
     },
     sendChat: async (chat) => {
       startingChats.set(chat.chatId, (startingChats.get(chat.chatId) ?? 0) + 1)

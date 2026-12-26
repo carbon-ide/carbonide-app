@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
@@ -49,6 +50,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       acceptAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       discardAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       onAgentRunsUpdated: () => undefined,
+      chatOptions: async () => [],
+      chatLimits: async () => [],
       sendChat: async () => ({ ok: true }),
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
@@ -209,6 +212,65 @@ describe('layout IPC', () => {
   })
 })
 
+describe('settings IPC', () => {
+  it('saves the chat preferences, and drops what is damaged', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-ipc-'))
+    handlers.clear()
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    const settingsSet = handlers.get(IPC_CHANNELS.settingsSet)
+    const chat = {
+      lastChoice: { provider: 'codex', model: 'gpt', effort: 'high' },
+      projectChoices: { '/tmp/one': { provider: 'claude' } },
+      customModels: [{ provider: 'claude', id: 'claude-next', label: 'Next' }],
+      effortKeys: { increase: 'Alt+E' }
+    }
+    settingsSet?.({}, { chat })
+    expect(readSettings(dir).chat).toEqual(chat)
+
+    settingsSet?.({}, { theme: 'docs', chat: 'damaged' })
+    expect(readSettings(dir)).toMatchObject({ theme: 'docs', chat })
+    settingsSet?.({}, null)
+    expect(readSettings(dir).chat).toEqual(chat)
+
+    settingsSet?.({}, { chat: { ...chat, lastChoice: { provider: 'gone' }, customModels: [null, ...chat.customModels] } })
+    const { lastChoice: _damaged, ...rest } = chat
+    expect(readSettings(dir).chat).toEqual(rest)
+  })
+})
+
+describe('chat options IPC', () => {
+  it('passes on the vendors, and rejects when the host fails', async () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-')), vi.fn())
+    const adapter = { provider: 'codex' as const, available: false, capabilities: EMPTY_CAPABILITIES, login: null }
+    context.host.chatOptions = vi
+      .fn<typeof context.host.chatOptions>()
+      .mockResolvedValueOnce([adapter])
+      .mockRejectedValueOnce(new Error('Host stopped'))
+    handlers.clear()
+    registerIpc(context)
+    const chatOptions = handlers.get(IPC_CHANNELS.chatOptions)
+    await expect(chatOptions?.({})).resolves.toEqual([adapter])
+    await expect(chatOptions?.({})).rejects.toThrow('Host stopped')
+  })
+
+  it('asks the host for limits only when the request is valid', async () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-')), vi.fn())
+    const windows = [{ label: '5 hours', usedPercent: 10, windowMinutes: 300, resetsAt: null }]
+    const chatLimits = vi.fn(async () => windows)
+    context.host.chatLimits = chatLimits
+    handlers.clear()
+    registerIpc(context)
+    const limits = handlers.get(IPC_CHANNELS.chatLimits)
+    for (const invalid of [undefined, null, 'claude', {}, { provider: 'gone' }, { provider: 'claude', model: 7 }]) {
+      await expect(limits?.({}, invalid)).resolves.toEqual([])
+    }
+    expect(chatLimits).not.toHaveBeenCalled()
+    const request = { provider: 'claude', model: 'opus' }
+    await expect(limits?.({}, request)).resolves.toEqual(windows)
+    expect(chatLimits).toHaveBeenCalledExactlyOnceWith(request)
+  })
+})
+
 describe('agent run IPC', () => {
   it('rejects an empty run id and returns a host failure instead of throwing', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-agent-ipc-'))
@@ -273,7 +335,14 @@ describe('chat IPC', () => {
     const request = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Explain /blog/[slug]' }
     await expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, request)).resolves.toEqual({ ok: true })
     expect(sendChat).toHaveBeenCalledWith(request)
-    for (const invalid of [{ ...request, prompt: ' ' }, { ...request, root: '' }, { ...request, provider: 'x' }, null]) {
+    for (const invalid of [
+      { ...request, prompt: ' ' },
+      { ...request, root: '' },
+      { ...request, provider: 'x' },
+      { ...request, model: 'gpt' },
+      { ...request, provider: 'codex', effort: '' },
+      null
+    ]) {
       expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, invalid)).toMatchObject({ ok: false })
     }
     expect(sendChat).toHaveBeenCalledTimes(1)
