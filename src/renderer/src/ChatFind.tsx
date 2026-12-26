@@ -35,10 +35,13 @@ function elementOf(log: HTMLElement | null, item: number | undefined): Element |
 export function ChatFind({
   items,
   log,
+  asked,
   onClose
 }: {
   items: ChatItem[]
   log: RefObject<HTMLElement | null>
+  /** Changes each time the user asks for the search, also when it is open already. */
+  asked: number
   onClose: () => void
 }): ReactElement {
   const [query, setQuery] = useState('')
@@ -52,7 +55,7 @@ export function ChatFind({
 
   useEffect(() => {
     field.current?.querySelector('input')?.focus()
-  }, [])
+  }, [asked])
 
   useEffect(() => {
     const element = elementOf(log.current, item)

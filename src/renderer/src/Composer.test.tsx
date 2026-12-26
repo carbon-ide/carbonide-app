@@ -1066,6 +1066,19 @@ describe('the thread', () => {
     }
   })
 
+  it('goes back to the search field when the find shortcut is used again', async () => {
+    const { user } = setup()
+    await user.keyboard('{Control>}f{/Control}')
+    const search = screen.getByRole('searchbox', { name: 'Find in chat' })
+    await user.keyboard('one')
+    await user.click(message())
+    await user.keyboard('{Control>}f{/Control}')
+    expect(search).toHaveFocus()
+    await user.keyboard('s')
+    expect(search).toHaveValue('ones')
+    expect(message()).toHaveValue('')
+  })
+
   it('leaves the find shortcut alone while a dialog is open', async () => {
     const { files, user } = setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })

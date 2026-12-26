@@ -210,7 +210,8 @@ const TranscriptItem = memo(function TranscriptItem({
 
 export function ChatTranscript({ chat, files, bases, onPreview }: TranscriptProps): ReactElement {
   const { items, asks, answering } = chat.state
-  const [finding, setFinding] = useState(false)
+  /** How often the user asked for the search since it was closed. Zero when it is closed. */
+  const [finding, setFinding] = useState(0)
   const log = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent): void => {
@@ -220,7 +221,7 @@ export function ChatTranscript({ chat, files, bases, onPreview }: TranscriptProp
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
         event.preventDefault()
-        setFinding(true)
+        setFinding((count) => count + 1)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -228,10 +229,10 @@ export function ChatTranscript({ chat, files, bases, onPreview }: TranscriptProp
   }, [])
   return (
     <>
-      {finding ? (
-        <ChatFind items={items} log={log} onClose={() => setFinding(false)} />
+      {finding > 0 ? (
+        <ChatFind items={items} log={log} asked={finding} onClose={() => setFinding(0)} />
       ) : items.length > 0 ? (
-        <Button size="small" kind="ghost" className="chat-rail__find" onClick={() => setFinding(true)}>
+        <Button size="small" kind="ghost" className="chat-rail__find" onClick={() => setFinding(1)}>
           Find
         </Button>
       ) : null}
