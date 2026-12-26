@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR, fileInputHash } from './format'
@@ -311,37 +311,65 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
 /** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */
 export type GitLink = { target: string | null }
 
+/** Null when the path is not such a link. `unknown` when the project uses git and git could not tell. */
+export type GitLinkAnswer = GitLink | null | 'unknown'
+
 /**
  * The path as a link, when git records it as one but `core.symlinks` is false. Git then keeps a plain file on disk, and
- * commits all text in it as the target of the link. Null for every other path, and when git could not tell.
+ * commits all text in it as the target of the link.
  */
-export async function gitLinkAsFile(root: string, path: string): Promise<GitLink | null> {
+export async function gitLinkAsFile(root: string, path: string): Promise<GitLinkAnswer> {
   let link = await recordedLink(root, path)
-  // Without the setting git prints nothing, and then links work.
-  if (!link || firstLine(await runGit(root, ['config', '--type=bool', 'core.symlinks'])) !== 'false') {
+  if (!link || link === 'unknown') {
+    return link
+  }
+  const setting = await runGit(root, ['config', '--type=bool', 'core.symlinks'])
+  // Git answers 1 without the setting, and then links work.
+  if (setting.code !== 0 && setting.code !== 1) {
+    return 'unknown'
+  }
+  if (firstLine(setting) !== 'false') {
     return null
   }
   for (let turn = 0; turn < MAX_LINKS && link.target !== null; turn += 1) {
     const next = await recordedLink(root, link.target)
-    if (!next) {
-      return link
+    if (!next || next === 'unknown') {
+      return next ?? link
     }
     link = next
   }
   return { target: null }
 }
 
+/** Whether this folder or one above it has a `.git`, also one that git cannot use. */
+function hasGitEntry(root: string): boolean {
+  for (let folder = root; ; folder = dirname(folder)) {
+    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) {
+      return true
+    }
+    if (dirname(folder) === folder) {
+      return false
+    }
+  }
+}
+
 /** Where git's index says that the path leads. Null when it records no link there. */
-async function recordedLink(root: string, path: string): Promise<GitLink | null> {
-  const { code, output } = await runGit(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path])
+async function recordedLink(root: string, path: string): Promise<GitLinkAnswer> {
+  const { code, output, noRepository } = await runGit(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path])
+  if (code !== 0) {
+    return noRepository || !hasGitEntry(root) ? null : 'unknown'
+  }
   // `<mode> <id> <stage>\t<path>`, more than once during a conflict.
   const entries = output.toString('utf8').split('\0').filter((entry) => entry.endsWith(`\t${path}`))
   const [id, ...others] = new Set(entries.flatMap((entry) => /^120000 ([0-9a-f]+) /.exec(entry)?.[1] ?? []))
-  if (code !== 0 || !id) {
+  if (!id) {
     return null
   }
   // The size comes first, because a project can record a blob of any size as a link.
   const size = others.length === 0 ? await blobSize(root, id) : null
+  if (size === 'unknown') {
+    return size
+  }
   const blob = size && size <= MAX_LINK_BYTES ? (await readBlobs(root, [id])).blobs.get(id) : undefined
   if (!blob || blob.includes(0)) {
     return { target: null }
@@ -352,11 +380,14 @@ async function recordedLink(root: string, path: string): Promise<GitLink | null>
   return { target: outside ? null : target }
 }
 
-/** The size in bytes, without reading the content. Null when there is no such blob, or when git could not tell. */
-async function blobSize(root: string, id: string): Promise<number | null> {
+/** The size in bytes, without reading the content. Null when there is no such blob, and `unknown` when git failed. */
+async function blobSize(root: string, id: string): Promise<number | null | 'unknown'> {
   const { code, output } = await runGit(root, ['cat-file', '--batch-check'], `${id}\n`)
+  if (code !== 0) {
+    return 'unknown'
+  }
   const size = /^[0-9a-f]+ blob (\d+)$/m.exec(output.toString('utf8'))?.[1]
-  return code === 0 && size !== undefined ? Number(size) : null
+  return size === undefined ? null : Number(size)
 }
 
 /**

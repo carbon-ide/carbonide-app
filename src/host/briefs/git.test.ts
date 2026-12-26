@@ -95,7 +95,33 @@ describe('a link in git without links on disk', () => {
   })
 
   it('gets an answer when the command line is too long to start git', async () => {
-    expect(await gitLinkAsFile(makeProject(), 'a'.repeat(4 * 1024 * 1024))).toBeNull()
+    const root = makeProject()
+    expect(await gitLinkAsFile(root, 'a'.repeat(4 * 1024 * 1024))).toBeNull()
+    git(root, 'init', '-q')
+    expect(await gitLinkAsFile(root, 'a'.repeat(4 * 1024 * 1024))).toBe('unknown')
+  })
+
+  it.skipIf(process.platform === 'win32').each(['ls-files', 'config --type', 'cat-file --batch-check'])(
+    'is unknown when git %s fails in a repository, and only there',
+    async (failing) => {
+      const root = makeProject({ 'AGENTS.md': 'CLAUDE.md' })
+      git(root, 'init', '-q')
+      git(root, 'config', 'core.symlinks', 'false')
+      const id = git(root, 'hash-object', '-w', 'AGENTS.md').trim()
+      git(root, 'update-index', '--add', '--cacheinfo', `120000,${id},AGENTS.md`)
+      expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: 'CLAUDE.md' })
+      noteCommands(failing)
+      expect(await gitLinkAsFile(root, 'AGENTS.md')).toBe('unknown')
+      expect(await gitLinkAsFile(makeProject(), 'AGENTS.md')).toBeNull()
+    }
+  )
+
+  it('is unknown in a repository, and only there, when git is not installed', async () => {
+    const [plain, repository] = [makeProject(), makeProject()]
+    git(repository, 'init', '-q')
+    vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'carbonide-empty-')))
+    expect(await gitLinkAsFile(plain, 'AGENTS.md')).toBeNull()
+    expect(await gitLinkAsFile(join(repository, 'lib'), 'AGENTS.md')).toBe('unknown')
   })
 })
 

@@ -15,7 +15,7 @@ import {
 } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { SkillFileChange, SkillPaste, SkillsResult, SkillsState } from '../../shared/skills'
-import { gitIgnoredPaths, gitLinkAsFile, type GitLink } from '../briefs/git'
+import { gitIgnoredPaths, gitLinkAsFile, type GitLink, type GitLinkAnswer } from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
 import { canonicalRoot } from '../project-teardown'
@@ -68,11 +68,11 @@ type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & { agents: A
  * Tells when git records `AGENTS.md` as a link but has no links on disk here. The functions below need the answer.
  * They do not ask git themselves, so nothing can change between the caller's checks of the folder and their own work.
  */
-export function agentsLinkInGit(folder: string): Promise<GitLink | null> {
+export function agentsLinkInGit(folder: string): Promise<GitLinkAnswer> {
   return gitLinkAsFile(folder, AGENTS_FILE)
 }
 
-export async function checkSkills(root: string, linkInGit: GitLink | null): Promise<SkillsState> {
+export async function checkSkills(root: string, linkInGit: GitLinkAnswer): Promise<SkillsState> {
   // Read before git runs, because the link can be changed in the meantime.
   const folder = canonicalRoot(root)
   const { agents, notices, ...state } = inspect(root, linkInGit)
@@ -85,7 +85,7 @@ export async function checkSkills(root: string, linkInGit: GitLink | null): Prom
 }
 
 /** Writes what is missing or older, but nothing whose path is not in `approved`. */
-export function addSkills(root: string, approved: readonly string[], linkInGit: GitLink | null): SkillsResult {
+export function addSkills(root: string, approved: readonly string[], linkInGit: GitLinkAnswer): SkillsResult {
   const { agents, changes } = inspect(root, linkInGit)
   const changed: string[] = []
   if (changes.some(({ path }) => !approved.includes(path))) {
@@ -108,7 +108,7 @@ export function addSkills(root: string, approved: readonly string[], linkInGit: 
 }
 
 /** Takes out the block and the files that belong to Carbonide. The briefs stay. */
-export function removeSkills(root: string, linkInGit: GitLink | null): SkillsResult {
+export function removeSkills(root: string, linkInGit: GitLinkAnswer): SkillsResult {
   const { agents, present } = inspect(root, linkInGit)
   const changed: string[] = []
   for (const path of removalOrder(present)) {
@@ -140,7 +140,7 @@ function removalOrder(present: readonly string[]): string[] {
 
 // What is there
 
-function inspect(root: string, linkInGit: GitLink | null): Inspection {
+function inspect(root: string, linkInGit: GitLinkAnswer): Inspection {
   const agents = readAgents(root, linkInGit)
   const block = findBlock(agents.text ?? '')
   const damaged = block.status === 'damaged' ? 'its Carbonide markers are damaged, so delete what is left of them first' : null
@@ -244,8 +244,13 @@ function readOwned(root: string, file: OwnedFile): Owned {
     : { file, found: 'present', text: read.text, version: file.versionOf?.(read.text) ?? null, error: '' }
 }
 
-function readAgents(root: string, linkInGit: GitLink | null): Agents {
+function readAgents(root: string, linkInGit: GitLinkAnswer): Agents {
   const full = join(root, AGENTS_FILE)
+  if (linkInGit === 'unknown') {
+    // Pasting could do the same harm as writing, so no file is named for it.
+    const locked = 'git could not tell whether it records it as a link'
+    return { path: AGENTS_FILE, text: null, linked: false, locked, textIn: null }
+  }
   if (linkInGit && !lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) {
     return lockedByGit(root, linkInGit)
   }

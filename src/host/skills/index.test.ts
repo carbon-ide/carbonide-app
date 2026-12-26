@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadProjectInstructions } from '../adapters/instructions'
 import { canCreateSymlink } from '../agent-runs.fixtures'
-import type { GitLink } from '../briefs/git'
+import type { GitLinkAnswer } from '../briefs/git'
 import { commitAll, git, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
 import { OWNED_FILES, POINTER_BLOCK, RULE_FILE, SKILLS_VERSION, skillVersion } from './content'
@@ -76,11 +76,11 @@ async function checkSkills(root: string): ReturnType<typeof skills.checkSkills> 
 }
 
 // Git records no link in most projects here, so these two take that as given.
-function addSkills(root: string, approved: string[], linkInGit: GitLink | null = null): ReturnType<typeof skills.addSkills> {
+function addSkills(root: string, approved: string[], linkInGit: GitLinkAnswer = null): ReturnType<typeof skills.addSkills> {
   return skills.addSkills(root, approved, linkInGit)
 }
 
-function removeSkills(root: string, linkInGit: GitLink | null = null): ReturnType<typeof skills.removeSkills> {
+function removeSkills(root: string, linkInGit: GitLinkAnswer = null): ReturnType<typeof skills.removeSkills> {
   return skills.removeSkills(root, linkInGit)
 }
 
@@ -399,6 +399,23 @@ describe('AGENTS.md that is left alone', () => {
     expect(await checkSkills(root)).toMatchObject({ offer: 'none', present: ALL })
     expect(removeSkills(root, link)).toEqual({ ok: true, changed: REMOVED })
     expect(tree(root)).toEqual(before)
+  })
+
+  it.each([
+    ['there', '# Mine\n'],
+    ['with the block', `# Mine\n\n${POINTER_BLOCK}\n`],
+    ['missing', null]
+  ])('cannot be looked up in git, and is %s', async (_name, text) => {
+    // As in a worktree whose main folder cannot be reached from here.
+    const root = project({ '.git': 'gitdir: /carbonide/nowhere\n', ...(text === null ? {} : { [AGENTS]: text }) })
+    const reason = 'git could not tell whether it records it as a link'
+    expect(await checkSkills(root)).toMatchObject({
+      offer: 'add',
+      paste: null,
+      agentsLocked: { reason, textIn: null },
+      notices: [`Carbonide leaves AGENTS.md alone, because ${reason}.`]
+    })
+    await expectLocked(root)
   })
 
   it('is not AGENTS.md when only CLAUDE.md is a link in git', async () => {
