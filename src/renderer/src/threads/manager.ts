@@ -174,6 +174,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
     set({ threads: state.threads.map((thread) => (thread.id === id ? change(thread) : thread)) })
   }
 
+  function isSeen(id: string): boolean {
+    return id === state.openId || id === state.sideId
+  }
+
   function setLive(id: string, change: Partial<Live>): void {
     set({ live: { ...state.live, [id]: { ...(state.live[id] ?? NOT_LIVE), ...change } } })
   }
@@ -251,11 +255,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...(history.length > 0 ? { history } : {}),
         ...(added.length > 0 ? { added } : {})
       }),
-      (error) =>
+      (error) => {
         // The end of the turn can arrive as an event first. It already said why.
-        updateChat(id, (current) =>
-          current.status === 'idle' ? current : { ...withItem(current, 'error', error), asks: [], status: 'idle' }
-        ),
+        if (find(id)?.running) {
+          const stopped = state.live[id]?.stopping === true
+          updateChat(id, (current) => ({ ...withItem(current, 'error', error), asks: [], status: 'idle' }), {
+            unread: !stopped && !isSeen(id)
+          })
+        }
+      },
       () =>
         update(id, (current) => ({
           ...current,
@@ -295,8 +303,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } else if (event.type === 'chat.started') {
       const { provider, runId, branch }: ChatStartedEvent = event
       update(chatId, (current) => ({ ...current, provider, runId, branch }))
-    } else if (thread.running) {
-      // A turn that was stopped when the project was left can still send events after the user came back.
+    } else if (thread.running || event.type === 'warning') {
+      // A turn that was stopped when the project was left can still send events after the user came back. A warning is
+      // always shown, because a host that restarts sends one to the threads whose turn is over.
       updateChat(chatId, (current) => applyChatEvent(current, event), changesFrom(thread, event))
     }
   }
@@ -309,8 +318,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (event.type !== 'session.ended') {
       return {}
     }
-    const seen = thread.id === state.openId || thread.id === state.sideId
-    const ended = { activeAt: now(), unread: thread.unread || (!seen && event.reason !== 'cancelled') }
+    const ended = { activeAt: now(), unread: thread.unread || (!isSeen(thread.id) && event.reason !== 'cancelled') }
     if (event.reason !== 'error') {
       return ended
     }

@@ -271,6 +271,31 @@ describe('sending', () => {
     expect(openId()).toBe(next)
   })
 
+  it('marks a thread that is not on screen when its turn is refused', async () => {
+    const { manager, api, get, status, openId } = await setup()
+    api.send.mockResolvedValue({ ok: false, error: 'No agent is ready.' })
+    const id = openId()
+    manager.setDraft(id, { text: 'Work' })
+    manager.send(id, 'background')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).items.at(-1)).toEqual({ kind: 'error', text: 'No agent is ready.' })
+    expect(status(id)).toBe('unread')
+
+    manager.open(id)
+    manager.setDraft(id, { text: 'Again' })
+    manager.send(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(status(id)).toBe('idle')
+  })
+
+  it('shows the note of a restarted host in a thread whose turn is over', async () => {
+    const { emit, get, talk } = await setup()
+    const id = await talk('Work')
+    emit(id, { type: 'warning', message: 'The host restarted.' })
+    expect(get(id).items.at(-1)).toEqual({ kind: 'note', text: 'The host restarted.' })
+    expect(get(id).running).toBe(false)
+  })
+
   it('sends the messages of a thread that the user refers to', async () => {
     const { manager, api, talk, openId } = await setup()
     const other = await talk('Pick a color', 'Blue.')
@@ -311,6 +336,15 @@ describe('side chats and forks', () => {
     manager.addSideResult(side)
     expect(get(parent).items.at(-1)).toEqual({ kind: 'side', text: 'It is simpler.' })
     const added = [{ from: 'context', text: 'The user added this result of a side chat:\nIt is simpler.' }]
+    // The agent did not get the first message, and the end of the turn says why before the refusal does.
+    api.send.mockImplementationOnce(async () => {
+      emit(parent, { type: 'session.ended', reason: 'error', error: 'Remove notes.md.' })
+      return { ok: false, error: 'Remove notes.md.' }
+    })
+    manager.setDraft(parent, { text: 'Go on' })
+    manager.send(parent)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(parent).items.filter((item) => item.kind === 'error')).toHaveLength(1)
     manager.setDraft(parent, { text: 'Go on' })
     manager.send(parent)
     await vi.advanceTimersByTimeAsync(0)
