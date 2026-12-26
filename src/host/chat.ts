@@ -376,7 +376,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     // A session that ended with an event already told the user why.
     const reported = !turns.delete(started.sessionId)
-    void reviewRun(started.runId, !began && previous.session?.runId !== started.runId)
+    // An empty run goes away, unless the chat still goes on in it.
+    void reviewRun(started.runId, !began && chat.session?.runId !== started.runId)
     return reported ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
   }
 

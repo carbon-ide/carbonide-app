@@ -393,6 +393,24 @@ describe('a chat turn', () => {
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start'])
   })
 
+  it('leaves no run behind when the start fails again after a cancelled one', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    let starts = 0
+    agent.start = async (context) => {
+      starts += 1
+      if (starts === 1) {
+        context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      }
+      throw new Error('The agent hangs.')
+    }
+    const { send, waitFor, runs } = await openChat([agent])
+    await send('First')
+    expect(await runs()).toHaveLength(1)
+    await send('Second')
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ error: 'The agent hangs.' })
+    expect(await runs()).toEqual([])
+  })
+
   it('goes on in the same run after a Stop before Codex saved the thread', async () => {
     const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-codex-'))
     const codex = createCodexAdapter({
