@@ -40,6 +40,7 @@ import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { loadCompiledProject } from './compilers'
+import { estimateTokens } from './handoff'
 import { folderIdentity, type FolderIdentity } from './run-files'
 import { createHostRuntime, type HostRuntimeOptions } from './runtime'
 
@@ -753,6 +754,72 @@ describe('several threads', () => {
     const second = agent.turns[1]?.context.prompt ?? ''
     expect(second.includes(`(Earlier messages were left out.)\n\n${cut}`)).toBe(true)
     expect(second.includes('Oldest')).toBe(false)
+  })
+
+  describe('in a window that is smaller than the character limit', () => {
+    /** What the vendor's own instructions and the answer need. */
+    const RESERVED = 24_000
+    /** The tags and notes around the messages. */
+    const FRAME = 200
+    const claude = (window: number) =>
+      Object.assign(
+        vendor('claude', 'ready', (context) => say(context, 'Hi')),
+        { contextWindow: () => window }
+      )
+    /** Each character is one token by the estimate. */
+    const messages = (name: string, count: number): ChatMessage[] =>
+      Array.from({ length: count }, (_, index) => ({ from: 'context', text: `${name}${index} ${'字'.repeat(20_000)}` }))
+    const names = (prompt: string) => [...prompt.matchAll(/<message from="\w+">\n(\S+)/g)].map(([, name]) => name)
+
+    it('fits the history and the added context of a new session in the window together', async () => {
+      const agent = claude(200_000)
+      const { send, waitFor } = await openChat([agent])
+      await send('Go on', { provider: 'claude', history: messages('H', 10) })
+      await waitFor('session.ended')
+      const first = agent.turns[0]?.context.prompt ?? ''
+      expect(estimateTokens(first)).toBeLessThanOrEqual(200_000 - RESERVED + FRAME)
+      expect(names(first)).toEqual(['H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9'])
+      expect(first.includes('(Earlier messages were left out.)\n\n<message from="context">\nH2')).toBe(true)
+
+      // The added messages are the newest ones, so they come first.
+      const request = { provider: 'claude' as const, history: messages('H', 9), added: messages('A', 3) }
+      await send('Go on', { ...request, chatId: 'chat-2' })
+      await waitFor('session.ended', 1)
+      const second = agent.turns[1]?.context.prompt ?? ''
+      expect(estimateTokens(second)).toBeLessThanOrEqual(200_000 - RESERVED + FRAME)
+      expect(names(second)).toEqual(['H4', 'H5', 'H6', 'H7', 'H8', 'A0', 'A1', 'A2'])
+      expect(second.endsWith('</message>\n</added_context>\n\nGo on')).toBe(true)
+    })
+
+    it('keeps the character limit when a referred thread needs fewer tokens for its text', async () => {
+      const agent = claude(180_000)
+      const { send, waitFor } = await openChat([agent])
+      const thread: ChatMessage[] = [
+        { from: 'context', text: 'The user refers to the thread "Plan B". Its messages follow.', linked: true },
+        { from: 'context', text: 'x'.repeat(200_000), linked: true }
+      ]
+      const history: ChatMessage[] = [...messages('H', 10), { from: 'user', text: 'Refers' }, ...thread]
+      await send('Go on', { provider: 'claude', history })
+      await waitFor('session.ended')
+      const prompt = agent.turns[0]?.context.prompt ?? ''
+      expect(prompt.length).toBeLessThanOrEqual(200_000 + 1000)
+      expect(prompt.includes('Refers')).toBe(true)
+    })
+
+    it('leaves room for the history when the added context of a handoff fills the window', async () => {
+      const codex = Object.assign(
+        vendor('codex', 'ready', (context) => say(context, 'Hi')),
+        { contextWindow: () => 100_000 }
+      )
+      const { send, waitFor } = await openChat([claude(200_000), codex])
+      await send('First', { provider: 'claude' })
+      await waitFor('session.ended')
+      await send('Go on', { provider: 'codex', added: messages('A', 10) })
+      await waitFor('session.ended', 1)
+      const prompt = codex.turns[0]?.context.prompt ?? ''
+      expect(estimateTokens(prompt)).toBeLessThanOrEqual(100_000 - RESERVED + FRAME)
+      expect(names(prompt)).toEqual(['First', 'Hi', 'A8', 'A9'])
+    })
   })
 
   describe('with a long referred thread', () => {

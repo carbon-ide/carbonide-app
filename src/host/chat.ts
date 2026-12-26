@@ -34,6 +34,8 @@ import {
   historyBudget,
   renderHistory,
   selectMessages,
+  tokensWithin,
+  windowRoom,
   type HistoryMessage
 } from './handoff'
 import { canonicalRoot } from './project-teardown'
@@ -141,6 +143,8 @@ const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
 
 /** The newest messages up to this length are passed on. A longer history would not fit next to the work itself. */
 const MAX_HISTORY_LENGTH = 200_000
+/** The part of the window that added context leaves to the history of a handoff. */
+const HANDOFF_SHARE = 1 / 4
 
 const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
@@ -158,22 +162,38 @@ function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
 }
 
-function transcript(messages: ChatMessage[]): string {
-  const { lines } = selectMessages(toHistory(messages), {
-    limit: MAX_HISTORY_LENGTH,
-    unit: 'characters',
-    leftOut: () => '(Earlier messages were left out.)'
-  })
-  return lines.join('\n\n')
+/** The earlier and the added messages as text. Each stays under the character limit, and both together in `room` tokens. */
+function transcripts(history: HistoryMessage[], added: HistoryMessage[], room: number): [string, string] {
+  const select = (
+    earlier: HistoryMessage[],
+    extra: HistoryMessage[],
+    limit: number,
+    unit: 'characters' | 'tokens'
+  ): [string, string] => {
+    const leftOut = (): string => '(Earlier messages were left out.)'
+    const { lines, addedLines } = selectMessages(earlier, { limit, unit, added: extra, leftOut })
+    return [lines.join('\n\n'), addedLines.join('\n\n')]
+  }
+  const [earlier] = select(history, [], MAX_HISTORY_LENGTH, 'characters')
+  const [, extra] = select([], added, MAX_HISTORY_LENGTH, 'characters')
+  if (estimateTokens(earlier + extra) <= room) {
+    return [earlier, extra]
+  }
+  const fitting = select(history, added, room, 'tokens')
+  // Tokens hold more characters of some scripts than of others, so another choice of messages can be longer.
+  return fitting.every((text) => text.length <= MAX_HISTORY_LENGTH)
+    ? fitting
+    : select(history, added, Math.min(room, tokensWithin(MAX_HISTORY_LENGTH)), 'tokens')
 }
 
-/** The prompt with what its agent has not seen. */
-function fullPrompt({ prompt, added = [] }: ChatSendRequest, history: ChatMessage[] = []): string {
+/** The prompt with what its agent has not seen. `room` is how many tokens that may take. */
+function fullPrompt({ prompt, added = [] }: ChatSendRequest, history: ChatMessage[] = [], room = Infinity): string {
+  const [earlier, extra] = transcripts(toHistory(history), toHistory(added), room)
   return [
     ...(history.length === 0
       ? []
-      : [`<earlier_messages>\n${HISTORY_NOTE}\n\n${transcript(history)}\n</earlier_messages>`]),
-    ...(added.length > 0 ? [`<added_context>\n${transcript(added)}\n</added_context>`] : []),
+      : [`<earlier_messages>\n${HISTORY_NOTE}\n\n${earlier}\n</earlier_messages>`]),
+    ...(added.length > 0 ? [`<added_context>\n${extra}\n</added_context>`] : []),
     prompt
   ].join('\n\n')
 }
@@ -405,11 +425,16 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const passesHistory = !resuming && !handingOff && earlier.length > 0
     // A session that cannot be resumed knows nothing about the request that the prompt goes on with.
     const asked = original && !resuming ? `${original}\n\n${request.prompt}` : request.prompt
-    const whole = fullPrompt({ ...request, prompt: asked })
-    let text = passesHistory ? fullPrompt({ ...request, prompt: asked }, earlier) : whole
+    // A new session has the whole window for it. A handoff adds its history after this, so it keeps a quarter.
+    const room = Math.floor(windowRoom(asked, windowOf(agent)) * (handingOff ? 1 - HANDOFF_SHARE : 1))
+    let text = fullPrompt(
+      { ...request, prompt: asked },
+      passesHistory ? earlier : [],
+      resuming ? undefined : room
+    )
     if (handingOff) {
       try {
-        text = withHistory(chat, whole, agent)
+        text = withHistory(chat, text, agent)
       } catch {
         void reviewRun(run.id, turn, !run.reused)
         return failed('The earlier messages could not be saved for the agent, so the prompt was not sent.')

@@ -53,9 +53,19 @@ export function fitsWindow(usedTokens: number, prompt: string, windowTokens = UN
   return usedTokens + estimateTokens(prompt) + RESERVED_TOKENS <= windowTokens
 }
 
-/** How much history fits next to the whole prompt. */
-export function historyBudget(prompt: string, windowTokens = UNKNOWN_WINDOW_TOKENS): number {
-  return Math.max(0, Math.min(MAX_HISTORY_TOKENS, windowTokens - RESERVED_TOKENS - estimateTokens(prompt)))
+/** What is left of the window next to the whole prompt. */
+export function windowRoom(prompt: string, windowTokens = UNKNOWN_WINDOW_TOKENS): number {
+  return Math.max(0, windowTokens - RESERVED_TOKENS - estimateTokens(prompt))
+}
+
+/** How much history a handoff puts next to the whole prompt. */
+export function historyBudget(prompt: string, windowTokens?: number): number {
+  return Math.min(MAX_HISTORY_TOKENS, windowRoom(prompt, windowTokens))
+}
+
+/** A number of tokens whose text never has more than `length` characters, whatever they are. */
+export function tokensWithin(length: number): number {
+  return Math.floor(length / BYTES_PER_TOKEN)
 }
 
 function withoutAttachments({ text, attachments = [] }: HistoryMessage): string {
@@ -119,12 +129,17 @@ type LinkedThread = {
   least: number
 }
 
-function linkedThreads(messages: HistoryMessage[], unit: Unit): LinkedThread[] {
+/** From `addedFrom` on, the messages belong to the prompt. */
+function linkedThreads(messages: HistoryMessage[], unit: Unit, addedFrom: number): LinkedThread[] {
   const threads: LinkedThread[] = []
   const noteSize = Math.max(sizeOf(LINKED_CUT, unit), sizeOf(LINKED_LEFT_OUT, unit))
   let request: number | null = null
   let current: LinkedThread | null = null
   for (const [index, message] of messages.entries()) {
+    if (index === addedFrom) {
+      request = null
+      current = null
+    }
     if (!message.linked) {
       request = message.role === 'user' ? index : request
       current = null
@@ -213,18 +228,21 @@ function fillThread({ title, messages, need }: LinkedThread, share: number, unit
  * referred threads as well. A referred thread is left out together with the message that refers to it.
  */
 export function selectMessages(
-  messages: HistoryMessage[],
+  history: HistoryMessage[],
   options: {
     limit: number
     unit: Unit
+    /** Messages that are sent with the prompt. They are newer than the history and share the limit with it. */
+    added?: HistoryMessage[]
     /** The line that stands where messages were left out. */
     leftOut: (count: number) => string
     /** Keeps the first request also when messages after it are left out. */
     keepFirst?: boolean
   }
-): { lines: string[]; shortened: boolean } {
-  const { limit, unit, leftOut, keepFirst = false } = options
-  const threads = linkedThreads(messages, unit)
+): { lines: string[]; addedLines: string[]; shortened: boolean } {
+  const { limit, unit, added = [], leftOut, keepFirst = false } = options
+  const messages = [...history, ...added]
+  const threads = linkedThreads(messages, unit, history.length)
   const blocks = new Map<number, string[]>()
   let used = 0
   let shortened = false
@@ -298,26 +316,31 @@ export function selectMessages(
     }
   }
 
-  const lines: string[] = []
-  let missing = 0
-  const noteMissing = (): void => {
-    if (missing > 0) {
-      lines.push(leftOut(missing))
-      shortened = true
-      missing = 0
+  const linesOf = (from: number, to: number): string[] => {
+    const lines: string[] = []
+    let missing = 0
+    const noteMissing = (): void => {
+      if (missing > 0) {
+        lines.push(leftOut(missing))
+        shortened = true
+        missing = 0
+      }
     }
-  }
-  for (const index of messages.keys()) {
-    const kept = blocks.get(index)
-    if (kept) {
-      noteMissing()
-      lines.push(...kept)
-    } else {
-      missing += 1
+    for (let index = from; index < to; index += 1) {
+      const kept = blocks.get(index)
+      if (kept) {
+        noteMissing()
+        lines.push(...kept)
+      } else {
+        missing += 1
+      }
     }
+    noteMissing()
+    return lines
   }
-  noteMissing()
-  return { lines, shortened }
+  const lines = linesOf(0, history.length)
+  const addedLines = linesOf(history.length, messages.length)
+  return { lines, addedLines, shortened }
 }
 
 /** The whole visible history as text, without attachments. */
