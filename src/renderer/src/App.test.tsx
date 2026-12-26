@@ -48,6 +48,8 @@ function stubApi(): void {
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     chat: {
+      options: vi.fn().mockResolvedValue([]),
+      limits: vi.fn().mockResolvedValue([]),
       send: vi.fn(),
       stop: vi.fn(),
       answer: vi.fn(),

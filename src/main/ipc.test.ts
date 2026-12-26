@@ -46,6 +46,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       acceptAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       discardAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       onAgentRunsUpdated: () => undefined,
+      chatOptions: async () => [],
+      chatLimits: async () => [],
       sendChat: async () => ({ ok: true }),
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
@@ -270,7 +272,14 @@ describe('chat IPC', () => {
     const request = { chatId: 'chat-1', root: '/tmp/mini-next', prompt: 'Explain /blog/[slug]' }
     await expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, request)).resolves.toEqual({ ok: true })
     expect(sendChat).toHaveBeenCalledWith(request)
-    for (const invalid of [{ ...request, prompt: ' ' }, { ...request, root: '' }, { ...request, provider: 'x' }, null]) {
+    for (const invalid of [
+      { ...request, prompt: ' ' },
+      { ...request, root: '' },
+      { ...request, provider: 'x' },
+      { ...request, model: 'gpt' },
+      { ...request, provider: 'codex', effort: '' },
+      null
+    ]) {
       expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, invalid)).toMatchObject({ ok: false })
     }
     expect(sendChat).toHaveBeenCalledTimes(1)

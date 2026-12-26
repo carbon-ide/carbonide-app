@@ -21,6 +21,8 @@ function Rail({ api, root }: { api: ChatApi; root: string | null }) {
 function setup(root: string | null = '/tmp/one') {
   const listeners = new Set<(event: ChatEvent) => void>()
   const api = {
+    options: vi.fn<ChatApi['options']>(async () => []),
+    limits: vi.fn<ChatApi['limits']>(async () => []),
     send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
     stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
     answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),

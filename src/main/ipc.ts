@@ -6,7 +6,9 @@ import {
   isChatId,
   isChatSendRequest,
   isLayoutPositions,
+  isModelChoice,
   isThemeName,
+  parseChatPreferences,
   type CarbonideSettings,
   type ChatResult,
   type LayoutLoad,
@@ -160,6 +162,10 @@ export function registerIpc(context: IpcContext): void {
     if (patch && typeof patch === 'object' && isThemeName((patch as SettingsPatch).theme)) {
       nextPatch.theme = (patch as SettingsPatch).theme
     }
+    const chat = parseChatPreferences((patch as SettingsPatch | null)?.chat)
+    if (chat) {
+      nextPatch.chat = chat
+    }
     return updateSettings(context.userDataDir, nextPatch)
   })
 
@@ -231,6 +237,13 @@ export function registerIpc(context: IpcContext): void {
       return { ok: false, error: error instanceof Error ? error.message : 'The host could not answer the chat.' }
     }
   }
+
+  // A host that fails here rejects, so the window can tell that apart from a vendor without models.
+  ipcMain.handle(IPC_CHANNELS.chatOptions, () => context.host.chatOptions())
+
+  ipcMain.handle(IPC_CHANNELS.chatLimits, async (_event, request: unknown) =>
+    isModelChoice(request) ? context.host.chatLimits(request) : []
+  )
 
   ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
     isChatSendRequest(request)

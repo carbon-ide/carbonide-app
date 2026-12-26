@@ -186,6 +186,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     chat: {
+      options: vi.fn().mockResolvedValue([]),
+      limits: vi.fn().mockResolvedValue([]),
       send: vi.fn().mockResolvedValue({ ok: true }),
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
