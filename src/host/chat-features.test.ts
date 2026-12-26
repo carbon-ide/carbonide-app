@@ -2,7 +2,13 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFile
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FAKE_CAPABILITIES, type AdapterCapabilities, type AdapterEvent, type AdapterProvider } from '../shared/adapters'
+import {
+  FAKE_CAPABILITIES,
+  isVendorProvider,
+  type AdapterCapabilities,
+  type AdapterEvent,
+  type AdapterProvider
+} from '../shared/adapters'
 import type { ChatControl, ChatEvent, ChatResult, ChatSendRequest } from '../shared/chat'
 import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
@@ -47,6 +53,8 @@ function agent(capabilities: Partial<AdapterCapabilities> = {}, provider: Adapte
   const adapter: AgentAdapter = {
     provider,
     capabilities: () => ({ ...FAKE_CAPABILITIES, steer: true, attachments: true, goals: true, ...capabilities }),
+    // Without this, the host asks the vendor tool of this computer, which can be signed out or too slow to answer.
+    ...(isVendorProvider(provider) ? { login: async () => ({ provider, state: 'ready' as const, hint: null }) } : {}),
     start: run,
     resume: run
   }
