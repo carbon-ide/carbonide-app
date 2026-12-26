@@ -460,7 +460,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         chat.session.answered = true
         chat.session.setup = started.setup
       }
-      return { ok: true }
+      // The agent did nothing with a message that was stopped this early, so the queue keeps it.
+      return turn.cancelled && !turn.answered ? failed(STOPPED) : { ok: true }
     }
     const began = started.resuming || turn.answered
     const { previous } = started
@@ -476,11 +477,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         publish({ chatId: chat.id, event: agentEvent(chat.agent) })
       }
     }
-    // A session that ended with an event already told the user why.
+    // A session that ended with an event already told the user why. The rail still has to know whether the agent got the
+    // message, because a queued one stays in the queue when it did not.
     const reported = !turns.delete(started.sessionId)
     // An empty run goes away, unless the chat still goes on in it.
     void reviewRun(started.runId, !began && chat.session?.runId !== started.runId)
-    return reported ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
+    return reported && turn.answered ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
   }
 
   function newTurn(chat: Chat, sessionId: string | null = null): Turn {

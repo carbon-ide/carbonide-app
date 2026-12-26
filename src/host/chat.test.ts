@@ -320,7 +320,8 @@ describe('a chat turn', () => {
       }
     }
     const { send, events, runs } = await openChat([broken])
-    await expect(send('Work')).resolves.toEqual({ ok: true })
+    // The queue keeps a message that no agent got.
+    await expect(send('Work')).resolves.toEqual({ ok: false, error: 'The agent crashed.' })
     expect(events('session.ended')).toEqual([expect.objectContaining({ reason: 'error', error: 'The agent crashed.' })])
     expect(await runs()).toEqual([])
     await send('Again')
@@ -388,8 +389,9 @@ describe('a chat turn', () => {
       throw new Error('The start was cancelled.')
     }
     const { send, waitFor } = await openChat([agent])
-    await send('First')
-    await send('Second')
+    // The queue keeps a message that was stopped before the agent did anything.
+    await expect(send('First')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('stopped') })
+    await expect(send('Second')).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 1)
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start'])
   })

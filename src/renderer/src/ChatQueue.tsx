@@ -44,7 +44,9 @@ function QueuedEditor({ entry, chat }: { entry: QueuedMessage; chat: Chat }): Re
 
 /** Messages that wait for the running turn to end. */
 export function ChatQueue({ chat }: { chat: Chat }): ReactElement | null {
-  const { queue, paused, editing } = chat.state
+  const { sending, paused, editing } = chat.state
+  // The transcript already shows the ones that are on their way to the host.
+  const queue = chat.state.queue.filter(({ id }) => !sending.some((sent) => sent.id === id))
   if (queue.length === 0) {
     return null
   }

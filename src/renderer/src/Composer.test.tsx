@@ -349,7 +349,8 @@ describe('follow-ups', () => {
     expect(queue()).toHaveTextContent('Last')
     expect(queue()).not.toHaveTextContent('Next')
     end()
-    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Last' }))
+    // It waits until the host has taken the one before.
+    await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Last' })))
     expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
   })
 
@@ -483,7 +484,84 @@ describe('follow-ups', () => {
     end('cancelled')
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Now' }))
     end()
-    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Later' }))
+    await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Later' })))
+  })
+
+  const waiting = (): Array<string | null> =>
+    [...queue().querySelectorAll('.chat-queue__text')].map((entry) => entry.textContent)
+
+  it.each([
+    ['the host refused', false],
+    ['was stopped before the agent answered', true]
+  ])('keeps a queued message that %s in its place, with its edits', async (_name, stopped) => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    await user.type(message(), 'Frist{Enter}')
+    await user.type(message(), 'Second{Enter}')
+    await user.click(within(queue()).getAllByRole('button', { name: 'Edit' })[0] as HTMLElement)
+    const editor = screen.getByLabelText('Edit queued message')
+    await user.clear(editor)
+    await user.type(editor, 'First')
+    await user.click(button('Save'))
+    let answer: (result: ChatResult) => void = () => undefined
+    api.send.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    end()
+    // On its way it shows in the transcript, and no other message overtakes it.
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' }))
+    expect(lines()).toEqual(['Work', 'First'])
+    expect(waiting()).toEqual(['Second'])
+    if (stopped) {
+      await user.click(button('Stop turn'))
+      end('cancelled')
+    }
+    await act(async () => answer({ ok: false, error: 'The disk is full.' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(waiting()).toEqual(['First', 'Second'])
+    expect(lines()).toEqual(['Work', stopped ? 'Stopped.' : 'The disk is full.'])
+
+    await user.click(button('Resume'))
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' }))
+    end()
+    await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Second' })))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument())
+    expect(api.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('gives a queued message back at once when it is stopped while the skills are read', async () => {
+    const { api, user, begin, end } = setup()
+    await begin()
+    fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    await user.type(message(), 'Last{Enter}')
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    end()
+    expect(waiting()).toEqual(['Last'])
+    await user.click(button('Stop turn'))
+    expect(waiting()).toEqual(['Print $HOME here', 'Last'])
+    // The same message starts again before the first read answers, and that read changes nothing.
+    await user.click(button('Resume'))
+    await act(async () => answer({ files: [], skills: [] }))
+    await waitFor(() => expect(waiting()).toEqual(['Last']))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(lines()).toEqual(['Work', 'Stopped.', 'Print $HOME here'])
+  })
+
+  it('keeps a queued message in its place when the agent refuses to take it now', async () => {
+    const { api, user, begin } = setup()
+    api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+    await begin()
+    await user.type(message(), 'First{Enter}')
+    await user.type(message(), 'Second{Enter}')
+    const sendSecond = () =>
+      user.click(within(queue()).getAllByRole('button', { name: 'Send now' })[1] as HTMLElement)
+    await sendSecond()
+    await waitFor(() => expect(waiting()).toEqual(['First', 'Second']))
+    expect(lines()).toEqual(['Work', 'The agent is busy. The message stays in the queue.'])
+    await sendSecond()
+    await waitFor(() => expect(lines()).toContain('Second'))
+    expect(waiting()).toEqual(['First'])
   })
 })
 

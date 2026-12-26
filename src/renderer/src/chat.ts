@@ -47,6 +47,10 @@ export type ChatState = {
   /** The agent did something between two texts, so the next text is a new message. */
   split: boolean
   queue: QueuedMessage[]
+  /** The queued messages that the host has not taken or refused yet, by id, with their item in the transcript. */
+  sending: Array<{ id: string; item: ChatItem }>
+  /** The message that starts the running turn, until the host took or refused it. */
+  starting: ChatItem | null
   /** Queued messages wait for Resume, because the last turn did not end by itself. */
   paused: boolean
   /** The queued message that the user sent now. It starts as soon as the turn ends, also when the queue is paused. */
@@ -76,6 +80,8 @@ export const EMPTY_CHAT: ChatState = {
   status: 'idle',
   split: false,
   queue: [],
+  sending: [],
+  starting: null,
   paused: false,
   urgent: null,
   editing: null,
@@ -95,6 +101,42 @@ const EMPTY_CATALOG: ChatCatalog = { files: [], skills: [] }
 
 function withItem(state: ChatState, kind: ChatItem['kind'], text: string, more?: Partial<ChatItem>): ChatState {
   return { ...state, items: [...state.items, { kind, text, ...more }], split: true }
+}
+
+function isSending(state: ChatState, item: ChatItem): boolean {
+  return state.sending.some((sent) => sent.item === item)
+}
+
+/** The queued message is on its way to the host. */
+function markSending(state: ChatState, id: string, item: ChatItem): ChatState {
+  return {
+    ...state,
+    sending: [...state.sending, { id, item }],
+    urgent: state.urgent === id ? null : state.urgent,
+    editing: state.editing === id ? null : state.editing
+  }
+}
+
+/** The host refused a queued message, or never got it. It was in the queue all along and is shown there again. */
+function giveBack(state: ChatState, item: ChatItem): ChatState {
+  return isSending(state, item)
+    ? {
+        ...state,
+        items: state.items.filter((other) => other !== item),
+        sending: state.sending.filter((sent) => sent.item !== item)
+      }
+    : state
+}
+
+/** The host took the message, so it leaves the queue. */
+function taken(state: ChatState, item: ChatItem): ChatState {
+  const sent = state.sending.find((other) => other.item === item)
+  return {
+    ...state,
+    starting: state.starting === item ? null : state.starting,
+    queue: sent ? state.queue.filter(({ id }) => id !== sent.id) : state.queue,
+    sending: state.sending.filter((other) => other !== sent)
+  }
 }
 
 export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgentEvent | ChatTurnEvent): ChatState {
@@ -174,6 +216,7 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgent
       asks: [],
       status: 'idle',
       turnId: null,
+      starting: null,
       changingGoal: false,
       split: true,
       // A message that was sent now is why the turn stopped, so the rest of the queue goes on after it.
@@ -323,12 +366,10 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   /** The requests whose answer the host has not taken or refused yet, so a second click sends nothing. */
   const answering = useRef(new Set<string>())
   /**
-   * Marks the turn of each thread whose message still waits for the skills. The host does not know that turn, so it
-   * cannot stop it.
+   * The message of each thread that starts a turn but still waits for the skills. The host does not know that turn, so
+   * it cannot stop it.
    */
-  const unsent = useRef(new Map<string, object>())
-  /** The queued messages that were started, so none starts twice before the rail is drawn again. */
-  const started = useRef(new Set<string>())
+  const unsent = useRef(new Map<string, ChatItem>())
   const history = useRef<Draft[]>([])
   const latest = useRef(rail)
   latest.current = rail
@@ -372,7 +413,6 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     const known = new Set<string>()
     used.current = known
     unsent.current = new Map()
-    started.current = new Set()
     setRail(railOf([]))
     const unsubscribe = api?.onEvent(({ chatId, event }) => {
       if (event.type === 'chat.released') {
@@ -446,9 +486,16 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     [api, root]
   )
 
-  /** `exact` is sent as it is, in place of the thread's own choice. */
+  /**
+   * `exact` is sent as it is, in place of the thread's own choice. `queuedId` names the queued message that the draft
+   * comes from. It leaves the queue only when the host took it.
+   */
   const start = useCallback(
-    (thread: ChatThread, draft: Draft, { goal, exact }: { goal?: string; exact?: ModelChoice } = {}) => {
+    (
+      thread: ChatThread,
+      draft: Draft,
+      { goal, exact, queuedId }: { goal?: string; exact?: ModelChoice; queuedId?: string } = {}
+    ) => {
       if (!api || !root) {
         return
       }
@@ -456,45 +503,57 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       used.current.add(id)
       const { choice, refused } = exact ? { choice: exact, refused: null } : choiceOf(thread, draft, pick.current)
       const chips = refused ? draft.chips.filter((chip) => !chip.model) : draft.chips
-      const { prompt } = toMessage(draft)
-      updateThread(id, (current) => ({
-        state: {
-          ...withItem(refused ? withItem(current.state, 'note', refused) : current.state, 'user', prompt, {
-            files: draft.files,
-            chips
-          }),
-          status: 'running',
-          turnId: null,
-          // Without queued messages there is nothing to resume, and a pause would only hold back later ones.
-          paused: current.state.paused && current.state.queue.length > 0,
-          suggestion: null
-        },
-        choice: choice ?? current.choice,
-        turn: choice ?? current.choice,
-        sent: choice ? { ...current.sent, [choice.provider]: choice } : current.sent
-      }))
-      const turn = {}
-      unsent.current.set(id, turn)
+      const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips }
+      updateThread(id, (current) => {
+        const state = refused ? withItem(current.state, 'note', refused) : current.state
+        return {
+          state: {
+            ...(queuedId ? markSending(state, queuedId, item) : state),
+            items: [...state.items, item],
+            split: true,
+            status: 'running',
+            starting: item,
+            turnId: null,
+            // Without other queued messages there is nothing to resume, and a pause would only hold back later ones.
+            paused: state.paused && state.queue.some((entry) => entry.id !== queuedId),
+            suggestion: null
+          },
+          choice: choice ?? current.choice,
+          turn: choice ?? current.choice,
+          sent: choice ? { ...current.sent, [choice.provider]: choice } : current.sent
+        }
+      })
+      unsent.current.set(id, item)
       const sending = deliver(id, draft, async (message) => {
-        if (unsent.current.get(id) !== turn) {
+        if (unsent.current.get(id) !== item) {
           // Stop already ended this turn in the rail, and another one may run by now.
-          return { ok: true }
+          return { ok: false, error: 'The turn was stopped.' }
         }
         unsent.current.delete(id)
         return api.send({ chatId: id, root, ...message, ...choice, goal })
       })
-      request(id, sending, (current, error) =>
-        // The end of the turn can arrive as an event first. It already said why.
-        current.status === 'idle'
-          ? current
-          : {
-              ...withItem(current, 'error', error),
-              asks: [],
-              status: 'idle',
-              paused: true,
-              // Nothing answered yet, so the next turn may choose another agent.
-              agent: current.cwd ? current.agent : null
-            }
+      request(
+        id,
+        sending,
+        (current, error) => {
+          // A message that comes back waits for Resume, unless the turn stopped for one that the user sent now.
+          const kept = isSending(current, item)
+            ? { ...giveBack(current, item), paused: current.urgent ? current.paused : true }
+            : current
+          // The end of the turn can arrive as an event first. It already said why, and another turn may run by now.
+          return current.starting !== item
+            ? kept
+            : {
+                ...withItem(kept, 'error', error),
+                asks: [],
+                status: 'idle',
+                starting: null,
+                paused: true,
+                // Nothing answered yet, so the next turn may choose another agent.
+                agent: current.cwd ? current.agent : null
+              }
+        },
+        (current) => taken(current, item)
       )
     },
     [api, deliver, request, root, updateThread]
@@ -508,20 +567,33 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   )
 
   const steer = useCallback(
-    ({ id, state: { turnId } }: ChatThread, entry: QueuedMessage) => {
+    ({ id, state: { turnId, queue } }: ChatThread, entry: QueuedMessage) => {
       if (!api || turnId === null) {
         return
       }
       const { draft } = entry
       const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips: draft.chips }
-      updateState(id, (current) => ({ ...current, items: [...current.items, item], split: true }))
+      const queued = queue.includes(entry)
+      updateState(id, (current) => ({
+        ...(queued ? markSending(current, entry.id, item) : current),
+        items: [...current.items, item],
+        split: true
+      }))
       // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
       const sending = deliver(id, draft, (message) => api.steer({ chatId: id, turnId, ...message }))
-      request(id, sending, (current, error) => {
-        // The agent did not get it. The turn may have just ended, so it waits first in the queue.
-        const kept = { ...current, items: current.items.filter((other) => other !== item) }
-        return { ...withItem(kept, 'note', `${error} The message was queued.`), queue: [entry, ...current.queue] }
-      })
+      request(
+        id,
+        sending,
+        (current, error) => {
+          if (queued) {
+            return withItem(giveBack(current, item), 'note', `${error} The message stays in the queue.`)
+          }
+          // The agent did not get it. The turn may have just ended, so it waits first in the queue.
+          const kept = { ...current, items: current.items.filter((other) => other !== item) }
+          return { ...withItem(kept, 'note', `${error} The message was queued.`), queue: [entry, ...current.queue] }
+        },
+        (current) => taken(current, item)
+      )
     },
     [api, deliver, request, updateState]
   )
@@ -532,9 +604,14 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         return
       }
       const { id, state } = latest.current.active
-      if (unsent.current.delete(id)) {
+      const waiting = unsent.current.get(id)
+      if (waiting) {
+        unsent.current.delete(id)
         updateState(id, (current) =>
-          applyChatEvent({ ...current, urgent }, { type: 'session.ended', sessionId: '', reason: 'cancelled' })
+          applyChatEvent(
+            { ...giveBack(current, waiting), urgent },
+            { type: 'session.ended', sessionId: '', reason: 'cancelled' }
+          )
         )
         return
       }
@@ -592,32 +669,28 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     [start, submit]
   )
 
-  const dequeue = useCallback(
-    (threadId: string, id: string) =>
-      updateState(threadId, (current) => ({
+  const removeQueued = useCallback(
+    (id: string) =>
+      updateState(activeId, (current) => ({
         ...current,
         queue: current.queue.filter((entry) => entry.id !== id),
         urgent: current.urgent === id ? null : current.urgent,
         editing: current.editing === id ? null : current.editing
       })),
-    [updateState]
+    [activeId, updateState]
   )
-
-  const removeQueued = useCallback((id: string) => dequeue(activeId, id), [activeId, dequeue])
 
   const sendNow = useCallback(
     (id: string) => {
       const thread = latest.current.active
-      const { status, queue, changingGoal } = thread.state
+      const { status, queue, sending, changingGoal } = thread.state
       const entry = queue.find((queued) => queued.id === id)
-      if (!entry) {
+      if (!entry || sending.some((sent) => sent.id === id)) {
         return
       }
-      if (status === 'idle') {
-        dequeue(thread.id, id)
-        start(thread, entry.draft)
+      if (status === 'idle' && sending.length === 0) {
+        start(thread, entry.draft, { queuedId: id })
       } else if (takesSteer(thread, entry.draft)) {
-        dequeue(thread.id, id)
         steer(thread, entry)
       } else {
         updateState(thread.id, (current) => ({
@@ -631,22 +704,21 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         }
       }
     },
-    [dequeue, start, steer, stopTurn, updateState]
+    [start, steer, stopTurn, updateState]
   )
 
   // The queue of a thread goes on while the rail shows another one.
   useEffect(() => {
     for (const thread of threads) {
-      const { queue, status, paused, urgent, editing } = thread.state
+      const { queue, sending, status, paused, urgent, editing } = thread.state
       const [next] = queue
-      const due = next && status === 'idle' && (!paused || urgent === next.id) && editing !== next.id
-      if (due && !started.current.has(next.id)) {
-        started.current.add(next.id)
-        dequeue(thread.id, next.id)
-        start(thread, next.draft)
+      // One that is still on its way can come back to its place, so the ones after it wait.
+      const free = status === 'idle' && sending.length === 0
+      if (next && free && (!paused || urgent === next.id) && editing !== next.id) {
+        start(thread, next.draft, { queuedId: next.id })
       }
     }
-  }, [dequeue, start, threads])
+  }, [start, threads])
 
   const editQueued = useCallback(
     (id: string | null) => updateState(activeId, (current) => ({ ...current, editing: id })),
