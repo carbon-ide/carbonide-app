@@ -45,6 +45,11 @@ function isNetworkPath(path: string): boolean {
   return /^[\\/]{2}/.test(path)
 }
 
+/** Windows reaches devices through `\??\`, `\\?\`, and `\\.\`, and some of them lead to another computer. */
+const DEVICE_NAMESPACE = /^(?:[\\/]\?\?|[\\/]{2}[?.])[\\/]/
+/** The same start before a plain path on a drive. With `..`, the path could leave the drive again. */
+const DRIVE_PREFIX = /^(?:[\\/]\?\?|[\\/]{2}[?.])[\\/](?=[a-z]:[\\/])(?!.*[\\/]\.\.(?:[\\/]|$))/is
+
 /** The first link on the way from `folder` to `path`, and where the whole path leads through it. */
 async function firstLink(folder: string, path: string): Promise<{ target: string; path: string } | null> {
   const names = relative(folder, path).split(sep).filter(Boolean)
@@ -56,7 +61,7 @@ async function firstLink(folder: string, path: string): Promise<{ target: string
       return null
     }
     if (stats.isSymbolicLink()) {
-      const target = await readlink(at)
+      const target = (await readlink(at)).replace(DRIVE_PREFIX, '')
       return { target, path: resolve(dirname(at), target, ...names.slice(index + 1)) }
     }
   }
@@ -85,7 +90,7 @@ async function reachesNetwork(path: string, bases: string[]): Promise<boolean> {
     if (!link) {
       return false
     }
-    if (refused(link.target)) {
+    if (DEVICE_NAMESPACE.test(link.target) || refused(link.target)) {
       return true
     }
     current = link.path

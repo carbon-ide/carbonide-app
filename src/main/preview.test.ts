@@ -101,6 +101,35 @@ describe('readPreview', () => {
     await expect(preview('local/shot.png')).resolves.toMatchObject({ kind: 'image', outside: true })
   })
 
+  // Elsewhere a backslash is part of a name, so every target is a real file that would open without the check.
+  describe.skipIf(process.platform === 'win32')('a link into the Windows device namespace', () => {
+    function link(target: string) {
+      const { project, preview } = setup()
+      writeFileSync(join(project, target), 'content')
+      symlinkSync(target, join(project, 'shot.png'))
+      return preview('shot.png')
+    }
+
+    it.each([
+      String.raw`\??\GLOBALROOT\Device\Mup\evil\share\shot.png`,
+      String.raw`\\?\GLOBALROOT\Device\Mup\evil\share\shot.png`,
+      String.raw`\\.\GLOBALROOT\Device\Mup\evil\share\shot.png`,
+      String.raw`\??\UNC\evil\share\shot.png`,
+      String.raw`\\?\UNC\evil\share\shot.png`,
+      String.raw`\??\C:shot.png`,
+      String.raw`\\.\C:\..\UNC\evil\share\shot.png`
+    ])('does not open for %s', async (target) => {
+      await expect(link(target)).rejects.toThrow('could not be opened')
+    })
+
+    it.each([String.raw`\??\C:\shot.png`, String.raw`\\?\C:\shot.png`, String.raw`\\.\C:\shot.png`])(
+      'opens for the local drive path %s',
+      async (target) => {
+        await expect(link(target)).resolves.toMatchObject({ kind: 'image' })
+      }
+    )
+  })
+
   it('shows no folder, missing file, network path, or unknown binary file', async () => {
     const { project, preview } = setup()
     mkdirSync(join(project, 'src'))
