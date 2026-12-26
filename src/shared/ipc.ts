@@ -6,8 +6,7 @@ import type {
   AgentRunActionResult,
   AgentRunList,
   AgentRunSnapshot,
-  AgentRunStartResult,
-  DiscardEffects
+  AgentRunStartResult
 } from './agent-runs'
 import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
 import type {
@@ -68,7 +67,7 @@ export type {
 }
 export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice, parseChatPreferences }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
-export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult, DiscardEffects }
+export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
 export type {
   AdapterDescriptor,
@@ -245,12 +244,12 @@ export type CarbonideApi = {
     accept: (runId: string) => Promise<AgentRunActionResult>
     /**
      * `copyQuestionShown` says that the window shows the question about the kept copy. Without it, the host asks.
-     * `effectsShown` is what the warning in the window says about Discard. The host warns when anything is missing.
+     * `discardToken` came with the warning in the window. The host warns again when it is not the current one.
      */
     discard: (
       runId: string,
       copyQuestionShown?: boolean,
-      effectsShown?: DiscardEffects
+      discardToken?: string
     ) => Promise<AgentRunActionResult>
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
@@ -284,7 +283,7 @@ export type HostRequest =
       type: 'agent-run.discard'
       runId: string
       copyQuestionShown?: boolean
-      effectsShown?: DiscardEffects
+      discardToken?: string
     }
   | { id: string; type: 'chat.options' }
   | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
@@ -329,7 +328,7 @@ export type HostResponse =
       type: 'agent-run.rejected'
       error: string
       asksAboutCopy?: boolean
-      discardEffects?: DiscardEffects
+      discardToken?: string
     }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[]; unreadable: string[] | null }
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }

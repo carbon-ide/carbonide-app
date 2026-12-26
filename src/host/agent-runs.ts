@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -27,8 +27,7 @@ import {
   type AgentRunChange,
   type AgentRunIsolation,
   type AgentRunSnapshot,
-  type AgentRunStatus,
-  type DiscardEffects
+  type AgentRunStatus
 } from '../shared/agent-runs'
 import {
   ACCEPT_PROGRESS_NAME,
@@ -73,8 +72,8 @@ const GENERATED_DIRS = new Set(['node_modules', '.git', '.next'])
 /** How a run belongs to an open folder. `moved` is the run's project at a new path, `missing` has no folder left. */
 export type AgentRunRelation = 'own' | 'moved' | 'missing' | 'other'
 
-/** `discardEffects` is set when the error warns about what Discard does. */
-type AgentRunFailure = { ok: false; error: string; discardEffects?: DiscardEffects }
+/** `discardToken` is set when the error warns about what Discard does. */
+type AgentRunFailure = { ok: false; error: string; discardToken?: string }
 
 export type AgentRunAcceptResult =
   | { ok: true; run: AgentRunSnapshot | null; changed: string[] }
@@ -106,12 +105,12 @@ export type AgentRunHost = {
   accept: (runId: string, openRoot: string | null) => AgentRunAcceptResult
   /**
    * Deletes a kept copy with edits that were not accepted only when the user could see the question about it. Deletes
-   * originals and backups only when `effectsShown`, from the warning that the user could see, has all of them.
+   * originals and backups only when `discardToken`, from the warning that the user could see, is the current one.
    */
   discard: (
     runId: string,
     copyQuestionShown?: boolean,
-    effectsShown?: DiscardEffects
+    discardToken?: string
   ) => { ok: true; run: null } | (AgentRunFailure & { asksAboutCopy?: boolean })
 }
 
@@ -1366,18 +1365,6 @@ function unfinishedText(state: AcceptState): string {
   return `${left}Accept again to finish, or discard the run.`
 }
 
-/** True when a warning about the `shown` effects also covers the `current` ones. */
-function hasEffects(shown: DiscardEffects | undefined, current: DiscardEffects): boolean {
-  if (!shown) {
-    return false
-  }
-  const appliedShown =
-    current.applied === null
-      ? shown.applied === null
-      : current.applied.every((path) => shown.applied?.includes(path))
-  return appliedShown && current.backups.every((backup) => shown.backups.includes(backup))
-}
-
 function backupsText(backups: AcceptBackup[], backupRoot: string): string {
   const paths = [...new Set(backups.map((backup) => backup.path))].sort()
   return `The agent's version replaced other changes in ${paths.join(', ')}. The backups are in ${backupRoot}.`
@@ -1675,6 +1662,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
   runsDir = canonicalPath(runsDir)
   const runs = new Map<string, RunRecord>()
+  /** A host that starts can apply files again, so a warning from an earlier host does not count as shown. */
+  const hostId = randomUUID()
   /** The new project folder the user was last asked about, by run. */
   const askedFolders = new Map<string, FolderIdentity & { path: string }>()
   /** Finished runs whose isolated copy could not be removed completely. */
@@ -1966,9 +1955,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   /**
    * What the user must know before Discard: the project files that keep the agent's edits while their originals are
-   * deleted, and the backups that are deleted. Null when there is nothing to warn about.
+   * deleted, and the backups that are deleted. Null when there is nothing to warn about. The token changes with any of
+   * this, also when it is no longer known which files have the edits.
    */
-  function discardWarning(record: RunRecord): { text: string; effects: DiscardEffects } | null {
+  function discardWarning(record: RunRecord): { text: string; token: string } | null {
     const changed = record.accept ? changedInProject(acceptRun(record), record.accept).sort() : []
     const applied = record.acceptUnreadable ? null : changed
     const backups = record.accept?.backups ?? []
@@ -1982,13 +1972,17 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     if (backups.length > 0) {
       text += ` ${backupsText(backups, backupRootFor(record))} Discard deletes these backups too.`
     }
-    return text ? { text, effects: { applied, backups: backups.map((backup) => backup.file) } } : null
+    if (!text) {
+      return null
+    }
+    const effects = JSON.stringify([originals, applied, backups.map((backup) => backup.file)])
+    return { text, token: `${hostId}:${createHash('sha256').update(effects).digest('hex')}` }
   }
 
   function withDiscardWarning(record: RunRecord, error: string): AgentRunFailure {
     const warning = discardWarning(record)
     return warning
-      ? { ok: false, error: `${error}${warning.text}`, discardEffects: warning.effects }
+      ? { ok: false, error: `${error}${warning.text}`, discardToken: warning.token }
       : { ok: false, error }
   }
 
@@ -2326,7 +2320,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       return completeAccept(record, record.accept)
     },
-    discard: (runId, copyQuestionShown = false, effectsShown) => {
+    discard: (runId, copyQuestionShown = false, discardToken) => {
       const record = runs.get(runId)
       if (!record) {
         return { ok: false, error: missingRunText(runId) }
@@ -2337,11 +2331,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       // A run that is already discarded has nothing left to ask about.
       if (record.settled === null) {
         const warning = discardWarning(record)
-        if (warning && !hasEffects(effectsShown, warning.effects)) {
+        if (warning && discardToken !== warning.token) {
           return {
             ok: false,
             error: `This run was not discarded yet.${warning.text} Discard again to delete them.`,
-            discardEffects: warning.effects
+            discardToken: warning.token
           }
         }
         const failed = markSettled(record, 'discarded')

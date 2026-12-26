@@ -684,8 +684,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         const accepted = agentRuns.accept(request.runId, currentRoot)
         if (!accepted.ok) {
           publishRuns()
-          const { error, discardEffects } = accepted
-          send({ id: request.id, type: 'agent-run.rejected', error, ...(discardEffects ? { discardEffects } : {}) })
+          const { error, discardToken } = accepted
+          send({ id: request.id, type: 'agent-run.rejected', error, ...(discardToken ? { discardToken } : {}) })
           return
         }
         publishRuns()
@@ -715,16 +715,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
-        const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.effectsShown)
+        const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.discardToken)
         if (!discarded.ok) {
           publishRuns()
-          const { error, asksAboutCopy, discardEffects } = discarded
+          const { error, asksAboutCopy, discardToken } = discarded
           send({
             id: request.id,
             type: 'agent-run.rejected',
             error,
             ...(asksAboutCopy ? { asksAboutCopy } : {}),
-            ...(discardEffects ? { discardEffects } : {})
+            ...(discardToken ? { discardToken } : {})
           })
           return
         }

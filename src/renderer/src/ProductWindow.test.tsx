@@ -1691,19 +1691,19 @@ describe('ProductWindow', () => {
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
-    it('sends with Discard what the warning on screen says, and nothing once it was hidden or the window reloaded', async () => {
+    it('sends with Discard the token of the warning on screen, and none once it was hidden or the window reloaded', async () => {
       await showRuns([run])
       const error = 'The open project already has the edits in a.txt. Discard deletes the original files.'
-      const discardEffects = { applied: ['a.txt'], backups: ['1/a.txt'] }
-      const discard = vi.fn().mockResolvedValue({ ok: false, error, discardEffects })
-      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error, discardEffects })
+      const discardToken = 'token'
+      const discard = vi.fn().mockResolvedValue({ ok: false, error, discardToken })
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error, discardToken })
       window.carbonide.agentRun.discard = discard
       const click = async (name: string): Promise<void> => userEvent.click(await screen.findByRole('button', { name }))
 
       await click('Accept')
       expect(await screen.findByText(error)).toBeInTheDocument()
       await click('Discard')
-      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardEffects)
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardToken)
       expect(await screen.findByText(error)).toBeInTheDocument()
       await click('Hide error')
       await click('Discard')
@@ -1716,7 +1716,7 @@ describe('ProductWindow', () => {
       expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
       expect(await screen.findByText(error)).toBeInTheDocument()
       await click('Discard')
-      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardEffects)
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardToken)
     })
 
     it('shows an error that arrives after its run left the list', async () => {

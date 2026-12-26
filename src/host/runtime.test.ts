@@ -2502,21 +2502,19 @@ describe('a live session in the folder of a run', () => {
     const saved = readFileSync(record, 'utf8')
     rmSync(record)
     mkdirSync(join(record, 'blocked'), { recursive: true })
-    const effectsShown = { applied: ['reviewed.txt'], backups: [] }
-    expect(await respond({ id: 'accept', type: 'agent-run.accept', runId })).toMatchObject({
-      type: 'agent-run.rejected',
-      discardEffects: effectsShown
-    })
+    const failed = await respond({ id: 'accept', type: 'agent-run.accept', runId })
+    expect(failed).toMatchObject({ type: 'agent-run.rejected', discardToken: expect.any(String) })
+    const { discardToken } = failed as { discardToken?: string }
     rmSync(record, { recursive: true })
     writeFileSync(record, saved)
 
     expect(await respond({ id: 'reloaded', type: 'agent-run.discard', runId })).toMatchObject({
       type: 'agent-run.rejected',
       error: expect.stringContaining('This run was not discarded yet'),
-      discardEffects: effectsShown
+      discardToken
     })
     expect(existsSync(cwd)).toBe(true)
-    expect(await respond({ id: 'shown', type: 'agent-run.discard', runId, effectsShown })).toEqual({
+    expect(await respond({ id: 'shown', type: 'agent-run.discard', runId, discardToken })).toEqual({
       id: 'shown',
       type: 'agent-run.discarded'
     })

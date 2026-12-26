@@ -73,30 +73,13 @@ export type AgentRunStartResult =
   | { ok: true; run: AgentRunSnapshot }
   | { ok: false; error: string }
 
-/** What a warning says about Discard. The window sends it back with Discard, to say what its user was shown. */
-export type DiscardEffects = {
-  /** Project files that keep the agent's edits while their originals are deleted. Null when they are unknown. */
-  applied: string[] | null
-  /** The backups that are deleted, by their path in the backup folder of the run. */
-  backups: string[]
-}
-
 export type AgentRunActionResult =
   | { ok: true; run: AgentRunSnapshot | null }
   /**
    * `asksAboutCopy` marks the question that Remove copy asks before it deletes edits that were not accepted.
-   * `discardEffects` is set when the error warns about what Discard does.
+   * `discardToken` is set when the error warns about what Discard does. The window sends it back with Discard.
    */
-  | { ok: false; error: string; asksAboutCopy?: boolean; discardEffects?: DiscardEffects }
-
-export function isDiscardEffects(value: unknown): value is DiscardEffects {
-  if (!value || typeof value !== 'object') {
-    return false
-  }
-  const { applied, backups } = value as DiscardEffects
-  const isPaths = (paths: unknown): boolean => Array.isArray(paths) && paths.every((path) => typeof path === 'string')
-  return (applied === null || isPaths(applied)) && isPaths(backups)
-}
+  | { ok: false; error: string; asksAboutCopy?: boolean; discardToken?: string }
 
 export function isAgentRunIsolation(value: unknown): value is AgentRunIsolation {
   return typeof value === 'string' && (AGENT_RUN_ISOLATIONS as readonly string[]).includes(value)

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { RUN_NOT_AVAILABLE, type DiscardEffects } from '../shared/agent-runs'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { readAcceptState } from './accept'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost, type AgentRunAcceptResult, type AgentRunHost } from './agent-runs'
@@ -81,9 +81,9 @@ function crashAt(change: number, work: () => unknown): boolean {
 }
 
 /** What the window sends with Discard while it shows this answer. */
-function shownBy(answer: { ok: boolean; discardEffects?: DiscardEffects }): DiscardEffects | undefined {
-  expect(answer).toMatchObject({ ok: false, discardEffects: expect.anything() })
-  return answer.discardEffects
+function shownBy(answer: { ok: boolean; discardToken?: string }): string | undefined {
+  expect(answer).toMatchObject({ ok: false, discardToken: expect.any(String) })
+  return answer.discardToken
 }
 
 /** Clicks Discard twice, so that the second click answers the warning of the first. */
@@ -873,14 +873,32 @@ describe('an interrupted accept', () => {
     writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n', 'c.txt': 'agent\n' })
     stopRun(run)
     const outdated = shownBy(acceptFailingAt(run, 'b.txt'))
-    expect(outdated).toEqual({ applied: ['a.txt'], backups: [] })
     failAt(run, 'c.txt')
 
     const asked = run.host.discard(run.id, false, outdated)
     expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt, b.txt.`)
-    expect(shownBy(asked)).toEqual({ applied: ['a.txt', 'b.txt'], backups: [] })
     expect(readFileSync(join(run.runsDir, run.id, 'start/b.txt'), 'utf8')).toBe('b\n')
     expect(run.host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+  })
+
+  it('warns again when a new host replaced a file that the user had put back after the warning', () => {
+    const project = newProject({ 'a.txt': 'a\n', 'b.txt': 'b\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    writeFileSync(join(project, 'a.txt'), 'user\n')
+    stopRun(run)
+    const failed = acceptFailingAt(run, 'b.txt')
+    expect(backupsOf(run)).toEqual(['user\n'])
+    writeFileSync(join(project, 'a.txt'), 'user\n')
+
+    const host = createHostThatFailsAt(run, 'b.txt', 'renameSync')
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
+    const asked = host.discard(run.id, false, shownBy(failed))
+    expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt.`)
+    expect(backupsOf(run)).toEqual(['user\n'])
+    expect(readFileSync(join(run.runsDir, run.id, 'start/a.txt'), 'utf8')).toBe('a\n')
+    expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+    expect(backupsOf(run)).toEqual([])
   })
 
   it('discards without a question when the user already put the files back', () => {
@@ -903,7 +921,7 @@ describe('an interrupted accept', () => {
       writeFileSync(join(project, 'a.txt'), text({ 4: 'other' }))
     }
     const host = createHostThatFailsAt(run, putBack ? 'a.txt' : 'b.txt', 'renameSync')
-    let shown: DiscardEffects | undefined
+    let shown: string | undefined
     if (!putBack) {
       const asked = host.discard(run.id)
       expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt.`)
@@ -1371,13 +1389,14 @@ describe('an interrupted accept', () => {
     expect(host.list()).toMatchObject([{ settled: 'accepted', backups: ['data'] }])
   })
 
-  it('says that the changed files are unknown when the saved Accept cannot be read, also without backups', () => {
+  it('says that the changed files are unknown when the saved Accept cannot be read, also after a warning that named them', () => {
     const run = prepareHalfApplied()
+    const named = shownBy(run.host.discard(run.id))
     const originals = join(run.runsDir, run.id, 'start')
     writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
     const host = createAgentRunHost({ runsDir: run.runsDir })
     expect(host.list()).toMatchObject([{ acceptUnreadable: true, backups: [] }])
-    const asked = host.discard(run.id)
+    const asked = host.discard(run.id, false, named)
     const error = asked.ok ? '' : asked.error
     expect(error).toContain('This run was not discarded yet')
     expect(error).toContain(`it is unknown which files in the open project already have the agent's edits`)

@@ -66,13 +66,12 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', true, undefined)
   })
 
-  it('passes on what the warning about Discard said', async () => {
+  it('passes on the token of the warning about Discard', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')
-    const effects = { applied: ['a.txt'], backups: ['1/a.txt'] }
 
-    await createCarbonideApi().agentRun.discard('run-1', false, effects)
-    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', false, effects)
+    await createCarbonideApi().agentRun.discard('run-1', false, 'token')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', false, 'token')
   })
 
   it('does not expose APIs outside an Electron preload process', async () => {

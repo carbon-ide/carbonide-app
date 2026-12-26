@@ -304,17 +304,8 @@ describe('agent run IPC', () => {
       await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', shown)
       expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', passed, undefined)
     }
-    // Anything other than the content of a warning counts as not shown.
-    const effects = { applied: ['a.txt'], backups: ['1/a.txt'] }
-    const unknown = { applied: null, backups: [] }
-    for (const [shown, passed] of [
-      [effects, effects],
-      [unknown, unknown],
-      [true, undefined],
-      [null, undefined],
-      [{ applied: ['a.txt'] }, undefined],
-      [{ applied: [1], backups: [] }, undefined]
-    ]) {
+    // Only a string can be the token of a warning.
+    for (const [shown, passed] of [['token', 'token'], [true, undefined], [null, undefined]]) {
       await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', false, shown)
       expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', false, passed)
     }

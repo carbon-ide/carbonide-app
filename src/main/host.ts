@@ -21,7 +21,6 @@ import {
   type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
-  type DiscardEffects,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -68,7 +67,7 @@ export type HostRuntime = {
   discardAgentRun: (
     runId: string,
     copyQuestionShown?: boolean,
-    effectsShown?: DiscardEffects
+    discardToken?: string
   ) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   chatOptions: () => Promise<AdapterDescriptor[]>
@@ -349,7 +348,7 @@ export function createHostRuntime(options: {
   async function settleAgentRun(
     work:
       | { type: 'agent-run.accept' }
-      | { type: 'agent-run.discard'; copyQuestionShown: boolean; effectsShown?: DiscardEffects },
+      | { type: 'agent-run.discard'; copyQuestionShown: boolean; discardToken?: string },
     runId: string
   ): Promise<AgentRunActionResult> {
     const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
@@ -362,12 +361,12 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (response.type === 'agent-run.rejected') {
-        const { error, asksAboutCopy, discardEffects } = response
+        const { error, asksAboutCopy, discardToken } = response
         return {
           ok: false,
           error,
           ...(asksAboutCopy ? { asksAboutCopy: true } : {}),
-          ...(discardEffects ? { discardEffects } : {})
+          ...(discardToken ? { discardToken } : {})
         }
       }
       return { ok: false, error: `The host could not ${action} the agent run.` }
@@ -573,8 +572,8 @@ export function createHostRuntime(options: {
         openAccepts.delete(accept)
       }
     },
-    discardAgentRun: (runId, copyQuestionShown = false, effectsShown) =>
-      settleAgentRun({ type: 'agent-run.discard', copyQuestionShown, effectsShown }, runId),
+    discardAgentRun: (runId, copyQuestionShown = false, discardToken) =>
+      settleAgentRun({ type: 'agent-run.discard', copyQuestionShown, discardToken }, runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     },
