@@ -819,10 +819,8 @@ describe('several threads', () => {
     })
 
     it('keeps the request that refers to it in a handoff', async () => {
-      const answering = (provider: AdapterProvider) => ({
-        ...scripted((context) => say(context, `${provider} answers`)),
-        provider
-      })
+      const answering = (provider: VendorProvider) =>
+        vendor(provider, 'ready', (context) => say(context, `${provider} answers`))
       const codex = answering('codex')
       const { send, waitFor } = await openChat([answering('claude'), codex])
       await send('First', { provider: 'claude' })
