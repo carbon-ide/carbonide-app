@@ -1785,6 +1785,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   /** Says why an action on a run that is not listed did nothing. */
   function missingRunText(runId: string): string {
+    // The id comes from the window, so it is used in a path only when it has the format of a run id.
+    if (!RUN_ID.test(runId)) {
+      return RUN_NOT_AVAILABLE
+    }
     const runDir = join(runsDir, runId)
     // When the folder of all runs could not be read, no run was read. One with a record is still there.
     const kept = unreadable === null ? mayHaveRecord(runDir) : unreadable.includes(runId)

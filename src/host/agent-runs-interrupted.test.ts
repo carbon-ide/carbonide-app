@@ -1377,6 +1377,29 @@ describe('an interrupted accept', () => {
     expect(readTree(run.runsDir)).toEqual(kept)
   })
 
+  it.each([true, false])('looks up no path for an id that is not a run id (runs folder could be read: %s)', (readable) => {
+    const run = prepare()
+    const outside = `${run.runsDir}-outside`
+    writeFiles(outside, { 'run.json': 'damaged' })
+    writeFiles(run.runsDir, { 'other/run.json': 'damaged' })
+    if (!readable) {
+      failRead(run.runsDir)
+    }
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    const looked: string[] = []
+    disk.resolve = (path) => {
+      looked.push(path)
+      return path
+    }
+    for (const id of [`../${basename(outside)}`, `${run.id}/../../${basename(outside)}`, 'other', '.']) {
+      for (const result of [host.accept(id, run.project), host.discard(id), host.stop(id)]) {
+        expect(result).toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
+      }
+    }
+    disk.resolve = null
+    expect(looked).toEqual([])
+  })
+
   it('says that the edits may be applied when the user discards a run that the host accepted by itself', () => {
     const run = prepareHalfApplied()
     const host = createAgentRunHost({ runsDir: run.runsDir })
