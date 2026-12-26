@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
 import type { ChatAgent, ChatResult } from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
@@ -1000,16 +1001,18 @@ describe('usage limits', () => {
     before.publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
     before.manager.setMode(id, 'full-access')
     before.emit(id, limitAt(Date.now() + HOUR))
-    before.manager.flush()
+    before.manager.dispose()
     vi.setSystemTime(Date.now() + 2 * HOUR)
     const after = await setup({ store: memoryStore(before.store.saved), agent: { ...CLAUDE, provider: 'codex' } })
     return { ...after, id }
   }
 
-  it('resumes after a restart only when the agents are known, and then in the mode of the thread', async () => {
+  it('waits for the agents after a restart, and then resumes in the mode of the thread', async () => {
     const { manager, api, get, status, id } = await reopenedAfterReset()
-    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(10_000)
     expect(api.send).not.toHaveBeenCalled()
+    // The model picker asks for them.
+    expect(api.options).not.toHaveBeenCalled()
     expect([status(id), get(id).limit?.resume]).toEqual(['limited', true])
 
     manager.follow({ provider: 'claude', agents: [CLAUDE] })
@@ -1017,6 +1020,53 @@ describe('usage limits', () => {
     expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, provider: 'claude', permissionMode: 'full-access' })
     await vi.advanceTimersByTimeAsync(0)
     expect(get(id).limit).toBeNull()
+  })
+
+  it('asks once more for an agent that was not listed, and resumes in a mode that it offers', async () => {
+    const { manager, api, id } = await reopenedAfterReset()
+    api.options.mockResolvedValueOnce([
+      {
+        provider: 'claude',
+        available: true,
+        login: { provider: 'claude', state: 'ready', hint: null },
+        capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['supervised'], resume: true }
+      }
+    ])
+    manager.follow({ provider: 'codex', agents: [{ ...CLAUDE, provider: 'codex', label: 'Codex' }] })
+    expect(api.send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.options).toHaveBeenCalledOnce()
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, provider: 'claude', permissionMode: 'supervised' })
+  })
+
+  it.each([
+    ['is still not listed', async () => []],
+    ['cannot be asked for', () => Promise.reject(new Error('No answer.'))]
+  ])('lets the host decide about a due thread whose agent %s', async (_name, options) => {
+    const { manager, api, get, id } = await reopenedAfterReset()
+    // The thread is not on screen.
+    manager.newThread()
+    api.options.mockImplementation(options)
+    api.send.mockResolvedValueOnce({ ok: false, error: 'Claude: Log in first.' })
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(api.options).toHaveBeenCalledOnce()
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, provider: 'claude', permissionMode: 'full-access' })
+    expect(get(id).items.at(-1)).toEqual({ kind: 'error', text: 'Claude: Log in first.' })
+    expect(get(id)).toMatchObject({ unread: true, limit: { resume: false } })
+  })
+
+  it('does not resume a thread when the user turns that off while the agents are asked for', async () => {
+    const { manager, api, id } = await reopenedAfterReset()
+    let list: (() => void) | undefined
+    api.options.mockImplementationOnce(() => new Promise((resolve) => (list = () => resolve([]))))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.options).toHaveBeenCalledOnce()
+    manager.setResumeAtReset(id, false)
+    list?.()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.send).not.toHaveBeenCalled()
   })
 
   it('keeps the limit of a resume that the host refuses, so the user can try it again', async () => {

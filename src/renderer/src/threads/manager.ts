@@ -39,6 +39,7 @@ import {
   type ChatAsk,
   type ChatState
 } from '../chatState'
+import { readyAgents } from '../modelChoice'
 import {
   SECTIONS,
   attachmentOf,
@@ -247,6 +248,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   /** Each thread as it was last saved. A thread that changes is a new object. */
   const savedThreads = new Map<string, Thread>()
   let isSaving = false
+  /** The list of agents is asked for again, for threads that are due. */
+  let askingAgents = false
   let restore: (() => void) | null = null
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -469,7 +472,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const choice = choiceOf(thread)
     const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, thread.provider)
     const wanted = wantedMode(thread)
-    const taken = effectiveMode(wanted, taker)
+    // Nobody is there to choose a mode when a thread goes on by itself, so the host decides about the thread's own.
+    const taken = atReset && !taker ? wanted : effectiveMode(wanted, taker)
     const folder = options.folder()
     updateChat(
       id,
@@ -774,7 +778,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
   }
 
-  function sweep(): void {
+  /** `asks` is whether a due thread whose agent is not listed makes it ask for the agents again. */
+  function sweep(asks = true): void {
     const time = now()
     // A side chat that runs or waits to resume keeps its parent from settling, because that would end its resume.
     const kept = new Set(state.threads.filter((side) => side.running || side.limit?.resume).map((side) => side.parentId))
@@ -788,28 +793,70 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (swept.some((thread, index) => thread !== state.threads[index])) {
       set({ threads: swept })
     }
-    resumeReset()
+    resumeReset(asks)
+  }
+
+  /** The limit of the thread was reset, and the thread goes on by itself. */
+  function isDue(thread: Thread): boolean {
+    const { limit, running } = thread
+    return (
+      !running && limit?.resume === true && limit.resetsAt !== null && limit.resetsAt <= now() && canResumeAtReset(thread)
+    )
+  }
+
+  function goOnAtReset(id: string): void {
+    if (goOn(id, null, true)) {
+      resumedAtReset.add(id)
+    }
+  }
+
+  /** Goes on with the threads whose limit was reset, each in its own permission mode. */
+  function resumeReset(asks = false): void {
+    const unlisted: string[] = []
+    for (const thread of state.threads) {
+      const { id, provider } = thread
+      if (!isDue(thread)) {
+        continue
+      }
+      if (agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, provider)) {
+        goOnAtReset(id)
+      } else if (provider) {
+        unlisted.push(id)
+      } else {
+        // Only the host can say which agent this thread has.
+        findAgent(id)
+      }
+    }
+    if (asks && unlisted.length > 0) {
+      void resumeUnlisted(unlisted)
+    }
   }
 
   /**
-   * Goes on with the threads whose limit was reset. Each one waits until its agent is known, because only then it can
-   * run in its own permission mode.
+   * Asks once more for the agents, because one that was not ready when the project opened can be ready now. A thread
+   * whose agent is still not listed goes on anyway, and the host says in the thread why it cannot.
    */
-  function resumeReset(): void {
-    const time = now()
-    for (const thread of state.threads) {
-      const { id, limit, provider, running } = thread
-      if (running || !limit?.resume || limit.resetsAt === null || limit.resetsAt > time || !canResumeAtReset(thread)) {
+  async function resumeUnlisted(ids: string[]): Promise<void> {
+    if (askingAgents) {
+      return
+    }
+    askingAgents = true
+    const agents = readyAgents(await chat.options().catch(() => []))
+    askingAgents = false
+    if (disposed) {
+      return
+    }
+    for (const id of ids) {
+      const thread = find(id)
+      // The user can have changed the thread in the meantime.
+      if (!thread || !isDue(thread)) {
         continue
       }
-      if (!agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, provider)) {
-        if (!provider) {
-          // Only the host can say which agent this thread has.
-          findAgent(id)
-        }
-      } else if (goOn(id, null, true)) {
-        resumedAtReset.add(id)
+      const hostAgent = agents.find(({ provider }) => provider === thread.provider)
+      if (hostAgent) {
+        setLive(id, { hostAgent })
       }
+      goOnAtReset(id)
     }
   }
 
@@ -828,11 +875,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } else {
       openDraft()
     }
-    sweep()
+    // The model picker is only now asking for the agents.
+    sweep(false)
   }
 
   const unsubscribe = chat.onEvent(take)
-  const sweepTimer = setInterval(sweep, SWEEP_MS)
+  const sweepTimer = setInterval(() => sweep(), SWEEP_MS)
   store.load(root).then(
     (loaded) => {
       if (disposed) {
@@ -1203,7 +1251,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const thread = find(id)
       return thread ? threadReference(thread) : ''
     },
-    sweep,
+    sweep: () => sweep(),
 
     flush,
 

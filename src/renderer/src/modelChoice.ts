@@ -9,6 +9,7 @@ import {
 import {
   PROVIDER_LABELS,
   allowsChat,
+  type ChatAgent,
   type ChatApi,
   type CustomModel,
   type ModelChoice
@@ -26,6 +27,15 @@ export function readyVendors(adapters: AdapterDescriptor[]): AdapterDescriptor[]
     ({ provider, available, login, capabilities }) =>
       isVendorProvider(provider) && available && login?.state === 'ready' && allowsChat(capabilities)
   )
+}
+
+export function readyAgents(adapters: AdapterDescriptor[]): ChatAgent[] {
+  return readyVendors(adapters).map(({ provider, capabilities }) => ({
+    provider,
+    label: providerLabel(provider),
+    permissionModes: capabilities.permissionModes,
+    resume: capabilities.resume
+  }))
 }
 
 /** The models that the vendor lists, then the ones that the user added. */
@@ -212,13 +222,7 @@ export function useModelChoices({
   const { choose: chooseForThread, follow } = chat
   // Before the paint, so the rail never shows the permission modes of another agent than the picked one.
   useLayoutEffect(() => {
-    const agents = readyVendors(adapters ?? []).map(({ provider, capabilities }) => ({
-      provider,
-      label: providerLabel(provider),
-      permissionModes: capabilities.permissionModes,
-      resume: capabilities.resume
-    }))
-    follow({ provider: provider ?? null, agents })
+    follow({ provider: provider ?? null, agents: readyAgents(adapters ?? []) })
   }, [adapters, follow, provider])
 
   const choose = useCallback(
