@@ -753,8 +753,8 @@ describe('several threads', () => {
       await send('Go on', { history: [{ from: 'user', text: 'First' }, { from: 'user', text: request }, ...thread] })
       await waitFor('session.ended')
       const prompt = agent.turns[0]?.context.prompt ?? ''
-      expect(names(prompt)).toEqual(['First', 'Refers', 'The user refers', 'B8', 'B9'])
-      expect(prompt.includes(`follow.\n</message>\n\n${NOTE}\n\n<message from="context">\nB8`)).toBe(true)
+      expect(names(prompt)).toEqual(['First', 'Refers', 'The user refers', 'B7', 'B8', 'B9'])
+      expect(prompt.includes(`follow.\n</message>\n\n${NOTE}\n\n<message from="context">\nB7`)).toBe(true)
     })
 
     it('keeps a side chat result in the added context', async () => {
@@ -782,7 +782,7 @@ describe('several threads', () => {
       await send('Go on', { provider: 'codex' })
       await waitFor('session.ended', 2)
       const prompt = codex.turns[0]?.context.prompt ?? ''
-      expect(names(prompt)).toEqual(['First', 'claude', 'Refers', 'The user refers', 'B9', 'claude'])
+      expect(names(prompt)).toEqual(['First', 'claude', 'Refers', 'The user refers', 'B8', 'B9', 'claude'])
       expect(prompt.includes(NOTE)).toBe(true)
     })
   })

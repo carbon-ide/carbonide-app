@@ -160,7 +160,7 @@ function shareRoom(threads: LinkedThread[], room: number): Map<LinkedThread, num
   return shares
 }
 
-/** The title of a referred thread and its newest messages that fit, by their place. */
+/** The title of a referred thread and its newest messages, by their place. The first one that does not fit is cut. */
 function fillThread({ title, messages, need }: LinkedThread, share: number, unit: Unit): Map<number, string[]> {
   const whole = need <= share
   // A message without a line is covered by the note of its thread.
@@ -170,7 +170,7 @@ function fillThread({ title, messages, need }: LinkedThread, share: number, unit
   for (const entry of [...messages].reverse()) {
     if (entry.size > left) {
       // Its end is cut, because its start says who wrote it.
-      const cut = oldest ? null : cutMessage(entry.message, left, unit, 'end')
+      const cut = cutMessage(entry.message, left, unit, 'end')
       if (cut !== null) {
         blocks.set(entry.index, [cut])
         oldest = entry
