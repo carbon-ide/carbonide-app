@@ -9,7 +9,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
@@ -19,6 +19,7 @@ import {
   type VendorProvider
 } from '../shared/adapters'
 import { HOST_MESSAGE, type ChatEvent, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
@@ -331,6 +332,27 @@ describe('a chat turn', () => {
     await send('Second')
     await waitFor('session.ended', 1)
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start'])
+  })
+
+  it('goes on in the same run after a Stop before Codex saved the thread', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-codex-'))
+    const codex = createCodexAdapter({
+      command: process.execPath,
+      args: [resolve(__dirname, 'adapters/fake-codex-app-server.mjs')],
+      env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: join(home, 'messages.jsonl') }
+    })
+    const { root, chat, events, waitFor, runs } = await openChat([codex])
+    const send = (prompt: string) => chat({ type: 'chat.send', chatId: CHAT, root, prompt, provider: 'codex' })
+    await expect(send('unsaved')).resolves.toEqual({ ok: true })
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    const [run] = await runs()
+
+    await expect(send('Go on')).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+    expect(events('text').map(({ text }) => text).join('')).toBe('Hello café')
+    expect(events('session.started').map(({ cwd }) => cwd)).toEqual([run?.cwd, run?.cwd])
+    expect(await runs()).toHaveLength(1)
   })
 
   it('keeps its session when the run cannot be saved, so the message can be sent again', async () => {
