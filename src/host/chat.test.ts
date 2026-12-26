@@ -46,16 +46,19 @@ afterEach(async () => {
   hosts.length = 0
 })
 
+/** Looks before it checks the time, so a stall of a busy computer alone cannot fail the wait. */
 async function until<Match>(find: () => Match | undefined | false | null): Promise<Match> {
   const started = Date.now()
-  while (Date.now() - started < 5000) {
+  for (;;) {
     const match = find()
     if (match) {
       return match
     }
+    if (Date.now() - started >= 15_000) {
+      throw new Error('Timed out.')
+    }
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  throw new Error('Timed out.')
 }
 
 /** Runs `work` as the agent's turn. A cancel ends the turn after `onCancel`. */

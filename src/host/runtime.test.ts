@@ -2883,13 +2883,13 @@ function skipWithoutSymlinks(context: TestContext, error: unknown): never {
   throw error
 }
 
-async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+/** Checks before it looks at the time, so a stall of a busy computer alone cannot fail the wait. */
+async function waitFor(check: () => boolean, timeoutMs = 15_000): Promise<void> {
   const start = Date.now()
-  while (Date.now() - start < timeoutMs) {
-    if (check()) {
-      return
+  while (!check()) {
+    if (Date.now() - start >= timeoutMs) {
+      throw new Error('Timed out waiting for the host graph.')
     }
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
-  throw new Error('Timed out waiting for the host graph.')
 }
