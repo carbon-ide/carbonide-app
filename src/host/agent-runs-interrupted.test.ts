@@ -961,7 +961,10 @@ describe('an interrupted accept', () => {
   })
 
   // Only Linux can say which file or folder a descriptor belongs to.
-  it.runIf(process.platform === 'linux')('keeps the recovery files until the removal of the record is flushed', () => {
+  it.runIf(process.platform === 'linux').each([
+    'Discard',
+    'launch'
+  ])('counts as discarded when the removal of the record is not flushed, and keeps the recovery files until the next %s', (next) => {
     const run = prepare()
     failAt(run, 'app/same.txt')
     const runDir = join(run.runsDir, run.id)
@@ -976,16 +979,24 @@ describe('an interrupted accept', () => {
         throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
       }
     }
-    const failed = run.host.discard(run.id)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const failed = run.host.discard(run.id)
+      expect(failed.ok ? '' : failed.error).toContain('This run was discarded, but the isolated copy could not be removed: EIO')
+      expect(run.host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
+      expect(readTree(runDir)).toEqual(kept)
+      expect(backupsOf(run)).toEqual(backups)
+    }
     disk.before = null
-    expect(failed.ok ? '' : failed.error).toContain('This run was not discarded, because that could not be saved')
-    expect(run.host.list()).toMatchObject([{ settled: null }])
-    expect(readTree(runDir)).toEqual(kept)
-    expect(backupsOf(run)).toEqual(backups)
 
-    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    if (next === 'Discard') {
+      expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(backupsOf(run)).toEqual([])
+    } else {
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      expect(host.list()).toEqual([])
+      expect(host.unreadable()).toEqual([])
+    }
     expect(existsSync(runDir)).toBe(false)
-    expect(backupsOf(run)).toEqual([])
   })
 
   it('says that the run was discarded when only the record of its Accept cannot be deleted', () => {
