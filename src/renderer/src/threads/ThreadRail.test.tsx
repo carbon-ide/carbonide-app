@@ -225,15 +225,28 @@ describe('the open thread', () => {
   it('says what the agent did not get, and sends it with the next message on request', async () => {
     const rail = await setupRail()
     const messages = [{ from: 'context' as const, text: 'A side result', rest: true as const }]
-    rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [{ thread: null, whole: true, messages }] })
+    const color = [{ from: 'context' as const, text: 'Blue', rest: true as const, linked: true as const }]
+    rail.api.send.mockResolvedValueOnce({
+      ok: true,
+      leftOut: [
+        { id: 'result', thread: null, whole: true, messages },
+        { id: 'color', thread: 'Pick a color', whole: false, messages: color }
+      ]
+    })
     const id = await rail.send('Work')
     rail.emit(id, { type: 'session.ended', reason: 'completed' })
     const notice = within(screen.getByRole('region', { name: 'Context that did not fit' }))
     expect(notice.getByText(/Left out: a side chat result\./)).toBeInTheDocument()
-    await rail.user.click(notice.getByRole('button', { name: 'Send the missing part with the next message' }))
-    expect(notice.getByText(/goes with the next message/)).toBeInTheDocument()
+    const result = 'Send the missing part of a side chat result with the next message'
+    const thread = 'Send the missing part of the thread "Pick a color" with the next message'
+    await rail.user.click(notice.getByRole('checkbox', { name: result }))
+    expect(notice.getByRole('checkbox', { name: result })).toBeChecked()
+    expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
     await rail.send('Go on')
     expect(rail.api.send.mock.lastCall?.[0].added).toEqual(messages)
+    expect(notice.queryByRole('checkbox', { name: result })).not.toBeInTheDocument()
+    expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
+    await rail.user.click(notice.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('region', { name: 'Context that did not fit' })).not.toBeInTheDocument()
   })
 

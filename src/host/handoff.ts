@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { AdapterAttachment } from '../shared/adapters'
 import {
   LINKED_SPEAKERS,
@@ -11,7 +12,8 @@ import {
 /**
  * A visible message of a thread. Tool calls and reasoning are never recorded here. `context` came from neither the user
  * nor the agent, for example from another thread. `linked` marks a message of a thread that the user referred to, and
- * `threadId` is on the first message of that thread. `rest` marks what did not fit in an earlier prompt.
+ * `sourceId` names the thread, on its first message, or the side chat result. `rest` marks what did not fit in an earlier
+ * prompt.
  */
 export type HistoryMessage = {
   role: 'user' | 'agent' | 'context'
@@ -19,7 +21,7 @@ export type HistoryMessage = {
   attachments?: AdapterAttachment[]
   linked?: true
   rest?: true
-  threadId?: string
+  sourceId?: string
 }
 
 export type Handoff = {
@@ -294,22 +296,21 @@ function leftOutContext(
   missing: Map<number, string>
 ): LeftOutContext[] {
   const entries: Array<{ index: number; entry: LeftOutContext }> = []
-  const again = (rest = false): { again?: true } => (rest ? { again: true } : {})
-  for (const [index, { role, text, linked, rest }] of messages.entries()) {
+  for (const [index, { role, text, linked, sourceId = randomUUID() }] of messages.entries()) {
     const lost = missing.get(index)
     if (index >= addedFrom && !linked && lost !== undefined) {
       entries.push({
         index,
         entry: {
+          id: sourceId,
           thread: null,
           whole: lost === text,
-          ...again(rest),
-          messages: [{ from: role, text: lost, rest: true }]
+          messages: [{ from: role, text: lost, rest: true, sourceId }]
         }
       })
     }
   }
-  for (const { title, rest, messages: own } of threads) {
+  for (const { title, messages: own } of threads) {
     const index = title?.index ?? own[0]?.index ?? 0
     const lost = own.flatMap(({ index: place, message }): ChatMessage[] => {
       const text = missing.get(place)
@@ -319,17 +320,15 @@ function leftOutContext(
       continue
     }
     const name = title ? linkedThreadTitle(title.message.text) : ''
-    const threadId = title?.message.threadId
-    const id = threadId === undefined ? {} : { threadId }
+    const sourceId = title?.message.sourceId ?? randomUUID()
     const text = linkedThreadIntro(name, 'rest')
-    const intro: ChatMessage = { from: 'context', text, linked: true, rest: true, ...id }
+    const intro: ChatMessage = { from: 'context', text, linked: true, rest: true, sourceId }
     entries.push({
       index,
       entry: {
+        id: sourceId,
         thread: name,
-        ...id,
         whole: own.every(({ index: place, message }) => missing.get(place) === message.text),
-        ...again(rest),
         messages: [intro, ...lost]
       }
     })

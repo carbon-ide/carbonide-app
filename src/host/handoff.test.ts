@@ -310,11 +310,20 @@ describe('selectMessages', () => {
     })
 
     it('names each result and thread, and has the messages that are missing', () => {
-      const results = [side(`One ${'x'.repeat(3000)}`), side(`Two ${'x'.repeat(2500)}`)]
+      const results = [
+        { ...side(`One ${'x'.repeat(3000)}`), sourceId: 'one' },
+        { ...side(`Two ${'x'.repeat(2500)}`), sourceId: 'two' }
+      ]
       const { leftOut } = leftOutOf([...results, ...referred('A', 3, 700)])
       expect(leftOut).toEqual([
-        { thread: null, whole: true, messages: [{ from: 'context', text: results[0]?.text, rest: true }] },
         {
+          id: 'one',
+          thread: null,
+          whole: true,
+          messages: [{ from: 'context', text: results[0]?.text, rest: true, sourceId: 'one' }]
+        },
+        {
+          id: expect.any(String),
           thread: 'A',
           whole: false,
           messages: [
@@ -326,12 +335,14 @@ describe('selectMessages', () => {
       ])
     })
 
-    it('has the id of the thread, also when its rest does not fit again', () => {
+    it('has the id of its source, also when the rest does not fit again', () => {
       const [title, ...messages] = referred('A', 3, 2000)
-      const { leftOut } = leftOutOf([{ ...title!, threadId: 'a' }, ...messages])
-      expect(leftOut).toMatchObject([{ thread: 'A', threadId: 'a' }])
+      const results = ['one', 'two'].map((sourceId) => ({ ...side('x'.repeat(5000)), sourceId }))
+      const { leftOut } = leftOutOf([...results, { ...title!, sourceId: 'a' }, ...messages])
+      const ids = [{ id: 'one' }, { id: 'two' }, { id: 'a', thread: 'A' }]
+      expect(leftOut).toMatchObject(ids)
       const again = leftOut.flatMap((entry) => entry.messages).map(({ from, ...rest }) => ({ role: from, ...rest }))
-      expect(leftOutOf(again, 1000).leftOut).toMatchObject([{ thread: 'A', threadId: 'a' }])
+      expect(leftOutOf(again, 1000).leftOut).toMatchObject(ids)
     })
 
     it('takes room from the rest of an earlier prompt, not from what is new', () => {
@@ -350,7 +361,7 @@ describe('selectMessages', () => {
         expect(added.every((message) => text.includes(message.text))).toBe(true)
         expect(text.length).toBeLessThanOrEqual(LIMIT)
         // The rest is shortened, not dropped, because there is some room for it.
-        expect(leftOut).toMatchObject([{ thread: rest.length > 1 ? 'A' : null, whole: false, again: true }])
+        expect(leftOut).toMatchObject([{ thread: rest.length > 1 ? 'A' : null, whole: false }])
       }
       // Without anything new, it gets all of the room.
       expect(select(asRest(referred('A', 4, 700))).leftOut).toEqual([])
@@ -437,7 +448,7 @@ describe('selectMessages', () => {
       const text = addedLines.join('')
       expect(text.includes(result.text) && text.includes(fresh.text)).toBe(true)
       expect(text.length).toBeLessThanOrEqual(LIMIT)
-      expect(leftOut).toMatchObject([{ thread: 'A', whole: false, again: true }])
+      expect(leftOut).toMatchObject([{ thread: 'A', whole: false }])
     })
 
     it.each(['characters', 'tokens'] as const)('is exactly the part that was cut, in %s', (unit) => {

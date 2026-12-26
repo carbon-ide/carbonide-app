@@ -21,6 +21,7 @@ import {
   type Thread,
   type ThreadDraft,
   type ThreadItem,
+  type ThreadLeftOut,
   type ThreadLink,
   type ThreadStore,
   type ThreadsApi,
@@ -52,7 +53,6 @@ import {
   draftPrompt,
   hasWork,
   historyOf,
-  isPartOf,
   isPrompt,
   isReply,
   linkedThread,
@@ -151,6 +151,8 @@ export function chatState(state: ThreadsState, thread: Thread): ChatState {
 }
 
 type Turn = {
+  /** Its place among all turns and dismissals. */
+  step: number
   /** The provider that runs it. */
   provider: AdapterProvider | null
   /** It reached a usage limit itself. */
@@ -238,6 +240,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
    * change it.
    */
   const turns = new Map<string, Turn>()
+  /** Counts the turns and the dismissals. */
+  let steps = 0
+  /**
+   * The last accepted turn or dismissal that decided about a piece of added context, by the ids of the thread and the
+   * piece. The answer to an earlier turn can come after it and must not change that piece.
+   */
+  const decided = new Map<string, number>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
@@ -477,7 +486,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return false
     }
     resumedAtReset.delete(id)
-    const turn: Turn = { provider: thread.provider, limited: false, stopped: false }
+    const turn: Turn = { step: ++steps, provider: thread.provider, limited: false, stopped: false }
     turns.set(id, turn)
     /** Changes the limit from before this turn. One that the turn itself reached stays. */
     const changeLimit = (change: (limit: NonNullable<Thread['limit']>) => Thread['limit']): void => {
@@ -488,11 +497,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const { undelivered } = thread
     const linkedThreads = links.flatMap((link) => find(link.id) ?? [])
     /** These go with the message as a whole, so what was left out of them before is covered. */
-    const isCovered = ({ threadId }: LeftOutContext): boolean => linkedThreads.some((entry) => entry.id === threadId)
+    const isCovered = (sourceId: string): boolean => linkedThreads.some((entry) => entry.id === sourceId)
     /** What did not fit before and goes with this message. */
-    const rest = thread.leftOut?.send ? thread.leftOut.items.filter((entry) => !isCovered(entry)) : []
-    /** All that goes with this message of what did not fit before. */
-    const resent = (thread.leftOut?.items ?? []).filter((entry) => rest.includes(entry) || isCovered(entry))
+    const rest = (thread.leftOut ?? []).filter((entry) => entry.send && !isCovered(entry.id))
+    /** Names all of the added context that goes with this message. */
+    const sentIds = [
+      ...[...rest, ...linkedThreads].map((entry) => entry.id),
+      ...undelivered.flatMap(({ sourceId }) => sourceId ?? [])
+    ]
     const linked = linkedThreads.flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
     const history = historyOf(
@@ -573,27 +585,32 @@ export function createThreadManager(options: ThreadManagerOptions) {
       },
       (leftOut) => {
         changeLimit(() => null)
+        // A later message took the same context along, or the user dismissed it, before this answer came.
+        const isOver = (sourceId: string): boolean => (decided.get(`${id} ${sourceId}`) ?? 0) > turn.step
+        const sent = sentIds.filter((sourceId) => !isOver(sourceId))
+        const returned = leftOut.filter((entry) => !isOver(entry.id))
+        sent.forEach((sourceId) => decided.set(`${id} ${sourceId}`, turn.step))
         update(id, (current) => {
-          const known = current.leftOut?.items ?? []
-          const kept = known.filter((entry) => !resent.includes(entry))
-          const items = [...kept, ...leftOut]
-          const changed = kept.length < known.length || leftOut.length > 0
-          // The whole of a thread can lack the same part again. The user still waits for that part, so it goes with the
-          // next message that does not refer to the thread. The user did not choose that for anything that is new here.
-          const send =
-            current.leftOut?.send === true &&
-            leftOut.some(isCovered) &&
-            leftOut.every((entry) => isPartOf(known, entry))
+          const known = current.leftOut ?? []
+          const replaced = [...sent, ...returned.map((entry) => entry.id)]
+          const kept = known.filter((entry) => !replaced.includes(entry.id))
+          const items = [
+            ...kept,
+            // The whole of a thread can lack the same part again. The user still waits for that part, so it goes with
+            // the next message that does not refer to the thread. The user did not choose that for anything new.
+            ...returned.map((entry) => ({
+              ...entry,
+              send: isCovered(entry.id) && known.some((before) => before.id === entry.id && before.send)
+            }))
+          ]
           // The user can have dismissed it, or changed the choice, since the message was sent.
-          const sentItems = resent.filter((entry) => known.includes(entry))
+          const sentItems = known.filter((entry) => sent.includes(entry.id))
           // The turn can end before the agent does anything, also before this answer.
           const accepted = {
             ...current,
             undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
-            ...(changed ? { leftOut: items.length > 0 ? { items, send } : undefined } : {}),
-            ...(sentItems.length > 0 && turns.get(id) === turn
-              ? { sentRest: { items: sentItems, send: current.leftOut?.send === true } }
-              : {})
+            leftOut: items.length > 0 ? items : undefined,
+            ...(sentItems.length > 0 && turns.get(id) === turn ? { sentRest: sentItems } : {})
           }
           return settleRest(accepted, state.live[id]?.began ?? false)
         })
@@ -921,7 +938,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function start(saved: ThreadStore): void {
-    const threads = saved.threads.map((thread) => {
+    const threads = saved.threads.map((entry) => {
+      // An earlier version saved side chat results without an id.
+      const undelivered = entry.undelivered.map((message) => ({ sourceId: crypto.randomUUID(), ...message }))
+      const thread = undelivered.length > 0 ? { ...entry, undelivered } : entry
       if (thread.running) {
         const items: ThreadItem[] = [...stopCalls(thread.items), { kind: 'note', text: CUT_OFF }]
         // A thread is saved without what went along once the agent began.
@@ -1265,7 +1285,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       updateChat(parent.id, (current) => withItem(current, { kind: 'side', text: result.text }), {
-        undelivered: [...parent.undelivered, sideResult(result.text)],
+        undelivered: [...parent.undelivered, { ...sideResult(result.text), sourceId: crypto.randomUUID() }],
         activeAt: now(),
         settledAt: null,
         snoozedUntil: null,
@@ -1273,31 +1293,23 @@ export function createThreadManager(options: ThreadManagerOptions) {
       })
     },
 
-    /** Whether the added context that did not fit goes with the next message. */
-    setSendLeftOut: (id: string, send: boolean) =>
-      update(id, (thread) =>
-        thread.leftOut
-          ? {
-              ...thread,
-              leftOut: { ...thread.leftOut, send },
-              // What went with the running turn can come back, and this is the user's latest choice about it.
-              ...(thread.sentRest ? { sentRest: { ...thread.sentRest, send } } : {})
-            }
-          : thread
-      ),
+    /** Whether this piece of the added context that did not fit goes with the next message. */
+    setSendLeftOut: (id: string, sourceId: string, send: boolean) => {
+      const choose = (entries?: ThreadLeftOut[]): ThreadLeftOut[] | undefined =>
+        entries?.map((entry) => (entry.id === sourceId ? { ...entry, send } : entry))
+      // What went with the running turn can come back, and this is the user's latest choice about it.
+      update(id, (thread) => ({ ...thread, leftOut: choose(thread.leftOut), sentRest: choose(thread.sentRest) }))
+    },
     /** What the notice does not show can still come back when the running turn ends early. */
-    dismissLeftOut: (id: string) =>
+    dismissLeftOut: (id: string): void => {
+      const dismissed = (find(id)?.leftOut ?? []).map((entry) => entry.id)
+      steps += 1
+      dismissed.forEach((sourceId) => decided.set(`${id} ${sourceId}`, steps))
       update(id, (thread) => {
-        const dismissed = thread.leftOut?.items ?? []
-        const items = (thread.sentRest?.items ?? []).filter(
-          (item) => !dismissed.some((entry) => isPartOf([item], entry))
-        )
-        return {
-          ...thread,
-          leftOut: undefined,
-          sentRest: thread.sentRest && items.length > 0 ? { ...thread.sentRest, items } : undefined
-        }
-      }),
+        const sentRest = thread.sentRest?.filter((entry) => !dismissed.includes(entry.id))
+        return { ...thread, leftOut: undefined, sentRest: sentRest?.length ? sentRest : undefined }
+      })
+    },
 
     /** Copies the conversation up to and including one reply into a new thread. */
     fork: (id: string, itemIndex: number) => {

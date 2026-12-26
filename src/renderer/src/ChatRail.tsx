@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { PERMISSION_MODES } from '../../shared/adapters'
-import { TOO_MANY_FILES, describeLeftOut } from '../../shared/chat'
+import { TOO_MANY_FILES, describeLeftOut, leftOutName } from '../../shared/chat'
 import { TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
-import type { Thread } from '../../shared/threads'
+import type { Thread, ThreadLeftOut } from '../../shared/threads'
 import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
 import { modeCaution, permissionModeOptions, type ChatReply } from './chat'
 import { EMPTY_CHAT, type ChatAsk, type ChatState, type ChatText } from './chatState'
@@ -442,23 +442,27 @@ function ChatRecovery({
 /** Added context that the agent did not get, which the user can send with the next message. */
 function LeftOutNotice({
   id,
-  leftOut: { items, send },
+  leftOut,
   manager
 }: {
   id: string
-  leftOut: NonNullable<Thread['leftOut']>
+  leftOut: ThreadLeftOut[]
   manager: ThreadManager
 }): ReactElement {
   return (
     <section className="chat-rail__ask" aria-label="Context that did not fit">
-      <p className="chat-rail__item">
-        {describeLeftOut(items)}
-        {send ? ' The missing part goes with the next message.' : ''}
-      </p>
+      <p className="chat-rail__item">{describeLeftOut(leftOut)}</p>
+      {leftOut.map((entry) => (
+        <div key={entry.id}>
+          <Checkbox
+            checked={entry.send}
+            onChange={(event) => manager.setSendLeftOut(id, entry.id, event.target.checked)}
+          >
+            {`Send the missing part of ${leftOutName(entry)} with the next message`}
+          </Checkbox>
+        </div>
+      ))}
       <div className="chat-rail__actions">
-        <Button size="small" kind="secondary" onClick={() => manager.setSendLeftOut(id, !send)}>
-          {send ? 'Do not send the missing part' : 'Send the missing part with the next message'}
-        </Button>
         <Button size="small" kind="ghost" onClick={() => manager.dismissLeftOut(id)}>
           Dismiss
         </Button>

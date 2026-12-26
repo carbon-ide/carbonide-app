@@ -3,7 +3,6 @@ import {
   PROVIDER_LABELS,
   linkedThreadIntro,
   type ChatMessage,
-  type LeftOutContext,
   type ModelChoice
 } from '../../../shared/chat'
 import {
@@ -117,21 +116,9 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
 }
 
 /**
- * Whether `entry` is about the same side chat result or thread as one of `items`. Results have no id, so one counts only
- * when the host says that it was left out before.
- */
-export function isPartOf(items: LeftOutContext[], { again, thread, threadId }: LeftOutContext): boolean {
-  return items.some((item) =>
-    threadId === undefined
-      ? again === true && item.threadId === undefined && item.thread === thread
-      : item.threadId === threadId
-  )
-}
-
-/**
  * Once the agent began to work in the turn, `sentRest` is done. When the turn ends before that, it is offered as before
- * the message again, in place of the parts of it that did not fit. What did not go with the message stays. The items alone do not show `began`, because a question
- * or a step of a plan adds none.
+ * the message again, in place of the parts of it that did not fit. What did not go with the message stays. The items
+ * alone do not show `began`, because a question or a step of a plan adds none.
  */
 export function settleRest(thread: Thread, began: boolean): Thread {
   const { sentRest, leftOut, running } = thread
@@ -142,9 +129,8 @@ export function settleRest(thread: Thread, began: boolean): Thread {
   if (began) {
     return settled
   }
-  const { items, send } = sentRest
-  const others = (leftOut?.items ?? []).filter((entry) => !isPartOf(items, entry))
-  return { ...settled, leftOut: { items: [...items, ...others], send: send || leftOut?.send === true } }
+  const others = (leftOut ?? []).filter(({ id }) => !sentRest.some((entry) => entry.id === id))
+  return { ...settled, leftOut: [...sentRest, ...others] }
 }
 
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
@@ -334,7 +320,7 @@ export function sideResult(text: string): ChatMessage {
 export function linkedThread(thread: Thread): ChatMessage[] {
   const speakers = { ...LINKED_SPEAKERS, context: '' }
   return [
-    { from: 'context', text: linkedThreadIntro(threadTitle(thread)), threadId: thread.id },
+    { from: 'context', text: linkedThreadIntro(threadTitle(thread)), sourceId: thread.id },
     ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }

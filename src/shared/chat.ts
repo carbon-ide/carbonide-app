@@ -23,15 +23,15 @@ export type ChatAttachment = { kind: 'image' | 'file'; path: string }
 /**
  * One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. `linked`
  * marks a message of another thread that the user referred to. Those threads share a part of the room. `rest` marks what
- * did not fit in an earlier prompt. The history has the whole of it already. `threadId` is on the first message of a
- * referred thread, because several threads can have the same title.
+ * did not fit in an earlier prompt. The history has the whole of it already. `sourceId` names what added context comes
+ * from: a side chat result has its own, and the first message of a referred thread has the id of that thread.
  */
 export type ChatMessage = {
   from: 'user' | 'agent' | 'context'
   text: string
   linked?: true
   rest?: true
-  threadId?: string
+  sourceId?: string
 }
 
 /** How the first message of a referred thread starts. The host tells the threads apart by it. */
@@ -60,22 +60,23 @@ export const LINKED_SPEAKERS = {
 
 /** Added context that did not fit in the prompt, or only in part. */
 export type LeftOutContext = {
+  /** The `sourceId` of the thread or the side chat result. It stays the same when this is sent and shortened again. */
+  id: string
   /** The title of the referred thread. Null for a side chat result. */
   thread: string | null
-  threadId?: string
   /** The agent got nothing of it. */
   whole: boolean
-  /** It is part of what did not fit in an earlier prompt already. */
-  again?: true
   /** What the agent did not get, ready to be sent with another message. */
   messages: ChatMessage[]
 }
 
+export function leftOutName({ thread }: LeftOutContext): string {
+  return thread === null ? 'a side chat result' : `the thread "${thread}"`
+}
+
 export function describeLeftOut(leftOut: LeftOutContext[]): string {
   const list = (label: string, whole: boolean): string => {
-    const names = leftOut
-      .filter((entry) => entry.whole === whole)
-      .map(({ thread }) => (thread === null ? 'a side chat result' : `the thread "${thread}"`))
+    const names = leftOut.filter((entry) => entry.whole === whole).map(leftOutName)
     return names.length > 0 ? ` ${label}: ${names.join(', ')}.` : ''
   }
   return `Not all of the added context fit in the message to the agent.${list('Shortened', false)}${list('Left out', true)}`
@@ -243,7 +244,7 @@ export function isChatMessages(value: unknown): value is ChatMessage[] {
         typeof message.text === 'string' &&
         (message.linked === undefined || message.linked === true) &&
         (message.rest === undefined || message.rest === true) &&
-        (message.threadId === undefined || isChatId(message.threadId))
+        (message.sourceId === undefined || isChatId(message.sourceId))
     )
   )
 }
@@ -252,10 +253,9 @@ export function isLeftOutContext(value: unknown): value is LeftOutContext {
   const entry = value as LeftOutContext | null | undefined
   return (
     !!entry &&
+    isChatId(entry.id) &&
     (entry.thread === null || typeof entry.thread === 'string') &&
-    (entry.threadId === undefined || isChatId(entry.threadId)) &&
     typeof entry.whole === 'boolean' &&
-    (entry.again === undefined || entry.again === true) &&
     isChatMessages(entry.messages)
   )
 }

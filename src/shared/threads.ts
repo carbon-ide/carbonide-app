@@ -65,6 +65,9 @@ export type ThreadDraft = {
   citations?: string[]
 }
 
+/** With `send`, it goes with the next message. */
+export type ThreadLeftOut = LeftOutContext & { send: boolean }
+
 /** All times are Unix milliseconds. */
 export type Thread = {
   /** Also the id of its chat in the host. */
@@ -93,13 +96,13 @@ export type Thread = {
   context: ChatMessage[]
   /** Text added since the last message that the agent has not received. */
   undelivered: ChatMessage[]
-  /** Added context that did not fit in the messages so far. With `send`, it goes with the next one. */
-  leftOut?: { items: LeftOutContext[]; send: boolean }
+  /** Added context that did not fit in the messages so far. There is one entry for each id. */
+  leftOut?: ThreadLeftOut[]
   /**
    * The part of `leftOut` that went with the last message, by itself or in the whole of its thread. It goes back there
    * when the agent does nothing with it.
    */
-  sentRest?: Thread['leftOut']
+  sentRest?: ThreadLeftOut[]
   draft: ThreadDraft
   createdAt: number
   activeAt: number
@@ -305,12 +308,10 @@ function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
 
-function isLeftOut(value: unknown): value is NonNullable<Thread['leftOut']> {
+function isLeftOut(value: unknown): value is ThreadLeftOut[] {
   return (
-    isRecord(value) &&
-    typeof value.send === 'boolean' &&
-    Array.isArray(value.items) &&
-    value.items.every(isLeftOutContext)
+    Array.isArray(value) &&
+    value.every((entry) => isRecord(entry) && typeof entry.send === 'boolean' && isLeftOutContext(entry))
   )
 }
 

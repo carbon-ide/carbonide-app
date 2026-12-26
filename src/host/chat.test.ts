@@ -920,15 +920,14 @@ describe('several threads', () => {
       expect(codex.turns[0]?.context.prompt.includes('was sent before')).toBe(false)
     })
 
-    it('tells the missing part of an earlier message from new context, and names its thread', async () => {
+    it('names the missing part of an earlier message by the same id when it does not fit again', async () => {
       const agent = scripted((context) => say(context, 'Hi'))
       const { send, waitFor } = await openChat([agent])
-      const withId = ([title, ...messages]: ChatMessage[], threadId: string) => [{ ...title!, threadId }, ...messages]
+      const withId = ([title, ...messages]: ChatMessage[], sourceId: string) => [{ ...title!, sourceId }, ...messages]
       const first = await send('Go on', { added: withId(thread, 'plan-b') })
       await waitFor('session.ended')
       const lost = (first.ok && first.leftOut) || []
-      expect(lost).toMatchObject([{ thread: 'Plan B', threadId: 'plan-b' }])
-      expect(lost[0]).not.toHaveProperty('again')
+      expect(lost).toMatchObject([{ thread: 'Plan B', id: 'plan-b' }])
 
       const fresh = [
         linked('The user refers to the thread "Plan C". Its messages follow.'),
@@ -939,7 +938,7 @@ describe('several threads', () => {
       await waitFor('session.ended', 1)
       const prompt = agent.turns[1]?.context.prompt ?? ''
       expect(fresh.every(({ text }) => prompt.includes(text))).toBe(true)
-      expect(second.ok && second.leftOut).toMatchObject([{ thread: 'Plan B', threadId: 'plan-b', again: true }])
+      expect(second.ok && second.leftOut).toMatchObject([{ thread: 'Plan B', id: 'plan-b' }])
     })
 
     it('keeps the request that refers to it in a handoff', async () => {
