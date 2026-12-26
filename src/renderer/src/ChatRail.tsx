@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import type { Thread } from '../../shared/threads'
 import { EMPTY_CHAT, type ChatAnswer, type ChatAsk, type ChatState } from './chat'
 import type { ModelChoices } from './modelChoice'
@@ -274,11 +275,19 @@ function ChatInput({
               return
             }
             event.preventDefault()
+            const input = event.currentTarget
+            const start = input.selectionStart ?? text.length
+            const end = input.selectionEnd ?? start
             const known = new Set(draft.threads.map((link) => link.id))
-            manager.setDraft(thread.id, {
-              text: draft.text + pasted.text,
-              threads: [...draft.threads, ...pasted.threads.filter((link) => !known.has(link.id))]
-            })
+            // The new text must be in the field before the cursor is placed, or the cursor would go to its end.
+            flushSync(() =>
+              manager.setDraft(thread.id, {
+                text: text.slice(0, start) + pasted.text + text.slice(end),
+                threads: [...draft.threads, ...pasted.threads.filter((link) => !known.has(link.id))]
+              })
+            )
+            const cursor = start + pasted.text.length
+            input.setSelectionRange(cursor, cursor)
           }}
         />
         {status === 'idle' ? (

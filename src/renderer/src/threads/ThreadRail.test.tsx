@@ -235,6 +235,19 @@ describe('the open thread', () => {
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
   })
 
+  it('pastes the text around a thread reference over the selection', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    const message = screen.getByLabelText<HTMLInputElement>('Message')
+    await rail.user.type(message, 'Do OLD now')
+    message.setSelectionRange(3, 6)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id}) this`)
+    expect(message).toHaveValue('Do this now')
+    expect([message.selectionStart, message.selectionEnd]).toEqual([7, 7])
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+  })
+
   it('cuts a long chip label, so its remove button stays in view', async () => {
     const styles = join(dirname(fileURLToPath(import.meta.url)), '../styles.css')
     const style = document.createElement('style')
