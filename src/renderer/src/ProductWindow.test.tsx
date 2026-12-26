@@ -1489,6 +1489,49 @@ describe('ProductWindow', () => {
       expect(screen.queryByText(question)).not.toBeInTheDocument()
     })
 
+    it('keeps the error of a run until an action on that run starts', async () => {
+      const kept = { ...run, id: 'run-2', settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const publish = await showRuns([run, kept])
+      const [review, keptReview] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const error = 'The edits could not all be applied. Discard deletes the original files and the backups.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+      expect(await within(review!).findByText(error)).toBeInTheDocument()
+
+      // The question about the copy of another run arrives.
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const failure = 'The isolated copy could not be removed.'
+      const discard = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, error: question, asksAboutCopy: true })
+        .mockResolvedValueOnce({ ok: false, error: failure })
+        .mockResolvedValueOnce({ ok: true, run: null })
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = within(keptReview!).getByRole('button', { name: 'Remove copy' })
+      await userEvent.click(removeCopy)
+      expect(await within(keptReview!).findByText(question)).toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+
+      // Later actions on that other run fail and succeed.
+      await userEvent.click(removeCopy)
+      expect(await within(keptReview!).findByText(failure)).toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+      publish([run, kept])
+      expect(within(keptReview!).getByText(failure)).toBeInTheDocument()
+      await userEvent.click(removeCopy)
+      await waitFor(() => expect(removeCopy).not.toBeDisabled())
+      expect(discard).toHaveBeenCalledTimes(3)
+      expect(screen.queryByText(failure)).not.toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+      publish([run])
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+
+      // An action on the run itself removes its error as soon as it starts.
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(new Promise(() => undefined))
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
     it('offers only Discard when the saved state of an accept cannot be read', async () => {
       const unreadable = { ...run, acceptUnreadable: true }
       await showRuns([unreadable])
@@ -1498,7 +1541,7 @@ describe('ProductWindow', () => {
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Discard'])
     })
 
-    it('shows the kind of each change and drops an accept error once the run is finished', async () => {
+    it('shows the kind of each change and drops an accept error once the run is gone', async () => {
       const publish = await showRuns([run])
       const error = 'The edits could not all be applied: The disk is full.'
       window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })

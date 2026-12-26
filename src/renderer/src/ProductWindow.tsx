@@ -80,7 +80,8 @@ export function ProductWindow(): ReactElement {
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
-  const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
+  /** Why the last action on a run failed, by run. */
+  const [runErrors, setRunErrors] = useState<Record<string, string>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
   const [copyQuestions, setCopyQuestions] = useState<Record<string, string>>({})
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
@@ -347,9 +348,9 @@ export function ProductWindow(): ReactElement {
     const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
       setAgentRuns(list.runs)
-      // An error about a run goes away when that run is finished, also when the host finished it after a restart.
-      setRunError((current) =>
-        list.runs.some((run) => run.id === current?.runId && !run.settled) ? current : null
+      // An error can say what the next click deletes, so it stays until an action on the same run or until the run is gone.
+      setRunErrors((current) =>
+        Object.fromEntries(Object.entries(current).filter(([id]) => list.runs.some((run) => run.id === id)))
       )
       // The next Remove copy deletes the edits, so its question stays for as long as the copy is kept.
       setCopyQuestions((current) =>
@@ -456,15 +457,17 @@ export function ProductWindow(): ReactElement {
 
   const runAction = (runId: string, action: 'stop' | 'accept' | 'discard', copyQuestionShown = false): void => {
     setBusyRunIds((current) => (current.includes(runId) ? current : [...current, runId]))
+    setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
     const work = action === 'discard' ? api?.agentRun.discard(runId, copyQuestionShown) : api?.agentRun[action](runId)
     void work
       ?.then((result) => {
         if (!result.ok && result.asksAboutCopy) {
           setCopyQuestions((current) => ({ ...current, [runId]: result.error }))
-          setRunError(null)
           return
         }
-        setRunError(result.ok ? null : { runId, text: result.error })
+        if (!result.ok) {
+          setRunErrors((current) => ({ ...current, [runId]: result.error }))
+        }
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
@@ -611,6 +614,7 @@ export function ProductWindow(): ReactElement {
               )
               .map((run) => {
                 const busy = busyRunIds.includes(run.id)
+                const runError = runErrors[run.id]
                 const copyQuestion = run.copyKept ? copyQuestions[run.id] : undefined
                 const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
                 return (
@@ -648,6 +652,7 @@ export function ProductWindow(): ReactElement {
                         ))}
                       </ul>
                     ) : null}
+                    {runError ? <p className="product-shell__error">{runError}</p> : null}
                     {copyQuestion ? (
                       <p className="product-shell__error" role="alert">
                         {copyQuestion}
@@ -685,7 +690,6 @@ export function ProductWindow(): ReactElement {
                   </section>
                 )
               })}
-            {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
           {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
           <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />
