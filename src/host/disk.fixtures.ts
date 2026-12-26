@@ -7,6 +7,11 @@ type Disk = {
 
 export const disk: Disk = { before: null, resolve: null }
 
+/** For `resolve`: `existsSync` answers false for this path, and other reads fail with another error than ENOENT. */
+export function unreadablePath(path: string): string {
+  return `${path}\0`
+}
+
 const CHANGES = [
   'chmodSync',
   'copyFileSync',

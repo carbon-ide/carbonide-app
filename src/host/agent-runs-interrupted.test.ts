@@ -7,7 +7,7 @@ import { readAcceptState } from './accept'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { canCreateSymlink, git } from './agent-runs.fixtures'
-import { disk } from './disk.fixtures'
+import { disk, unreadablePath } from './disk.fixtures'
 
 vi.mock('node:fs', async (original) => (await import('./disk.fixtures')).watchDisk(await original()))
 
@@ -660,6 +660,35 @@ describe('an interrupted accept', () => {
       expect(accepted).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
       expect(run.host.list()[0]?.warning).toContain('could not be compared with the review')
       expect(existsSync(run.cwd)).toBe(true)
+    })
+
+    it('keeps the copy when only the lookup before the check outside the opened folder fails', () => {
+      const root = newProject({ 'web/a.txt': 'start\n', 'web/z-last.txt': 'start\n' }, { git: true })
+      const project = join(root, 'web')
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n' })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      const copy = dirname(run.cwd)
+      writeFiles(copy, { 'outside.txt': 'later\n' })
+      let applied = false
+      disk.before = (path, operation) => {
+        applied ||= operation === 'renameSync' && path === join(project, 'z-last.txt')
+      }
+      let lookups = 0
+      disk.resolve = (path) => {
+        if (applied && path === copy) {
+          lookups += 1
+          return lookups === 2 ? unreadablePath(path) : path
+        }
+        return path
+      }
+      const accepted = run.host.accept(run.id, project)
+      disk.before = null
+      disk.resolve = null
+      expect(lookups).toBeGreaterThanOrEqual(2)
+      expect(accepted).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+      expect(readFileSync(join(copy, 'outside.txt'), 'utf8')).toBe('later\n')
     })
 
     it('does not list the run any more when the user deleted the copy', () => {

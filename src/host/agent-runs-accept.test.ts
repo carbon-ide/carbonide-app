@@ -27,8 +27,8 @@ import {
   type StartedRun
 } from './accept.fixtures'
 import { createAgentRunHost } from './agent-runs'
-import { canCreateSymlink, git } from './agent-runs.fixtures'
-import { disk } from './disk.fixtures'
+import { canCreateSymlink, commitAll, git } from './agent-runs.fixtures'
+import { disk, unreadablePath } from './disk.fixtures'
 
 vi.mock('node:fs', async (original) => (await import('./disk.fixtures')).watchDisk(await original()))
 
@@ -641,6 +641,64 @@ describe('a run that changes the .gitignore of a submodule', () => {
     expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: { copyKept: true } })
     expect(readFileSync(join(project, 'libs/ui/build/out.js'), 'utf8')).toBe('built\n')
     expect(readFileSync(join(run.cwd, 'libs/ui/build/out.js'), 'utf8')).toBe('later\n')
+  })
+})
+
+describe('a failed lookup while the ignored files are listed', () => {
+  // A chat discards an unchanged run without a question. The review reads the copy twice before this lookup.
+  it.each([
+    { label: 'the submodule', inCopy: false, path: 'libs/ui', failing: 1 },
+    { label: 'its copy', inCopy: true, path: 'libs/ui', failing: 3 },
+    { label: 'its .git', inCopy: false, path: 'libs/ui/.git', failing: 1 }
+  ])('does not call a run with an ignored file unchanged when looking up $label fails', ({ inCopy, path, failing }) => {
+    const child = newProject({ 'index.ts': 'ui\n', '.gitignore': 'dist/\n' }, { git: true })
+    const project = newProject({}, { git: true })
+    git(project, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'libs/ui'])
+    git(project, ['commit', '-m', 'submodule'])
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'libs/ui/dist/out.js': 'built\n' })
+    expect(stopRun(run).changed).toEqual([])
+    const target = join(inCopy ? run.cwd : project, path)
+    let lookups = 0
+    disk.resolve = (current) => {
+      lookups += current === target ? 1 : 0
+      return current === target && lookups === failing ? unreadablePath(current) : current
+    }
+    const unchanged = run.host.unchanged(run.id)
+    disk.resolve = null
+    expect(lookups).toBeGreaterThanOrEqual(failing)
+    expect(unchanged).toBe(false)
+  })
+
+  it.each([false, true])('keeps the copy for a newer file at the path of a nested repository (lookup fails: %s)', (fails) => {
+    const project = newProject({ 'a.txt': START, '.gitignore': 'build/\n' }, { git: true })
+    const nested = join(project, 'vendor')
+    writeFiles(nested, { 'index.ts': 'nested\n' })
+    commitAll(nested)
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'vendor/note.txt': 'agent\n' })
+    stopRun(run)
+    let applied = false
+    disk.before = (path, operation) => {
+      if (!applied && operation === 'renameSync' && path === join(project, 'a.txt')) {
+        applied = true
+        writeFiles(run.cwd, { 'vendor/build/new.js': 'later\n' })
+      }
+    }
+    let lookups = 0
+    disk.resolve = (path) => {
+      if (applied && path === join(nested, '.git')) {
+        lookups += 1
+        return fails ? unreadablePath(path) : path
+      }
+      return path
+    }
+    const accepted = run.host.accept(run.id, project)
+    disk.before = null
+    disk.resolve = null
+    expect(lookups).toBeGreaterThanOrEqual(1)
+    expect(accepted).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+    expect(readFileSync(join(run.cwd, 'vendor/build/new.js'), 'utf8')).toBe('later\n')
   })
 })
 

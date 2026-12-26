@@ -211,11 +211,28 @@ function pathSkipped(relativePath: string): boolean {
   return relativePath.split('/').some((part) => shouldSkipRunEntry(part))
 }
 
+/**
+ * Throws when it is unknown if the entry exists. A wrong list of ignored files can hide edits, and the isolated copy would
+ * then be deleted with them.
+ */
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    // ENOTDIR means that a file is where a parent folder would be.
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      return false
+    }
+    throw error
+  }
+}
+
 function insideNestedGit(repoRoot: string, relativePath: string): boolean {
   let current = dirname(join(repoRoot, relativePath))
   const root = resolve(repoRoot)
   while (resolve(current) !== root && resolve(current).startsWith(`${root}${sep}`)) {
-    if (existsSync(join(current, '.git'))) {
+    if (entryExists(join(current, '.git'))) {
       return true
     }
     current = dirname(current)
@@ -280,7 +297,7 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = '
     const copy = join(treeRoot, submodule)
     const repoPrefix = prefix ? `${prefix}/${submodule}` : submodule
     // An uninitialised submodule is an empty folder. Git then answers from the parent repo.
-    if (!existsSync(checkout) || !existsSync(copy) || !existsSync(join(checkout, '.git'))) {
+    if (!entryExists(checkout) || !entryExists(copy) || !entryExists(join(checkout, '.git'))) {
       continue
     }
     ignored.push(...submoduleIgnoredRepoPaths(checkout, copy, repoPrefix))
@@ -1202,7 +1219,7 @@ function ignoredFilesInCopy(record: RunRecord): string[] {
 }
 
 function extraWorktreeChanges(record: RunRecord): string[] {
-  if (!record.worktreeRoot || !record.worktreeSnapshot || !existsSync(record.worktreeRoot)) {
+  if (!record.worktreeRoot || !record.worktreeSnapshot || lookUpCopy(record) === 'gone') {
     return []
   }
   const prefix = worktreePrefix(record)
