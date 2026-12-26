@@ -39,13 +39,17 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 
 Write in the rail to start a turn, for example to ask for a change or for an explanation of a node. **Stop turn** cancels it. A turn starts only when you send a message, never because of a git update or another project change.
 
-- **Agent.** The first turn of a chat uses the first vendor with a working login, in the order Claude, Codex, Cursor. If none is signed in, the rail says how to sign in. Carbonide does not read, store or pass on credentials.
-- **Edits.** The first turn starts an agent run, and the later turns go on in the same isolated copy. When a turn ends, the run is ready to accept or discard. After that, the next message starts a new run and a new session, which does not know the earlier messages.
+- **Agent.** Pick the provider and model above the message field, and the effort and speed when the model has them. Only vendors with a working login are listed. If none is signed in, you cannot send, and the rail says how to sign in. Carbonide does not read, store or pass on credentials. A new thread uses the project's default model if you set one, otherwise your last choice, otherwise the first vendor that is ready, in the order Claude, Codex, Cursor.
+- **Changing the model.** The transcript stays when you change the model or provider. Another model of the same provider goes on in the same session. Another provider, or a model whose context window may be too small, starts a new session in the same isolated copy. That session gets your first request and the latest messages as text, without tool output, reasoning and attached files. Your new message is never shortened. When messages are left out, the full conversation is in a private file in the temporary folder that the agent can read, though it may ask you first. The file is removed when the project closes.
+- **More model options.** Add a Claude or Codex model that is not listed, by its ID and a display name. Tick other models to send the next message to each of them in a thread of its own.
+- **Usage.** The rail shows how full the context window is and the usage limits of the model when the vendor reports them. Reading the limits starts no turn. Cursor reports neither.
+- **Effort shortcuts.** Set keys that raise or lower the effort in Settings. None are set at first.
+- **Edits.** The first turn starts an agent run, and the later turns go on in the same isolated copy. When a turn ends, the run is ready to accept or discard. After that, the next message starts a new run and a new session, which does not know the earlier messages unless you also changed the provider.
 - **Permissions.** Chat uses accept-edits, or supervised when the vendor has no accept-edits mode. It never uses auto or full access, so a vendor that allows only those is skipped. Requests and questions from the agent appear in the rail.
 - **Instructions.** Besides the project's instruction files, the session is told where `.carbon/skills/initialize` and `.carbon/skills/update` are, if the project has them.
 - **Leaving the project.** Opening another project stops the turn and starts an empty chat. So does closing or reloading the window. The run stays in the run list of its project.
 
-`src/host/chat.ts` runs the turns, and `src/shared/chat.ts` holds the messages between it and the rail.
+`src/host/chat.ts` runs the turns, `src/host/handoff.ts` writes the text for a new session, and `src/shared/chat.ts` holds the messages between it and the rail.
 
 ### Claude
 
