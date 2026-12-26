@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { PERMISSION_MODES } from '../../shared/adapters'
-import { TOO_MANY_FILES } from '../../shared/chat'
+import { TOO_MANY_FILES, describeLeftOut } from '../../shared/chat'
 import { TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
 import type { Thread } from '../../shared/threads'
@@ -439,6 +439,34 @@ function ChatRecovery({
   )
 }
 
+/** Added context that the agent did not get, which the user can send with the next message. */
+function LeftOutNotice({
+  id,
+  leftOut: { items, send },
+  manager
+}: {
+  id: string
+  leftOut: NonNullable<Thread['leftOut']>
+  manager: ThreadManager
+}): ReactElement {
+  return (
+    <section className="chat-rail__ask" aria-label="Context that did not fit">
+      <p className="chat-rail__item">
+        {describeLeftOut(items)}
+        {send ? ' The missing part goes with the next message.' : ''}
+      </p>
+      <div className="chat-rail__actions">
+        <Button size="small" kind="secondary" onClick={() => manager.setSendLeftOut(id, !send)}>
+          {send ? 'Do not send the missing part' : 'Send the missing part with the next message'}
+        </Button>
+        <Button size="small" kind="ghost" onClick={() => manager.dismissLeftOut(id)}>
+          Dismiss
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 const TEXT_INPUT =
   'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
 
@@ -849,6 +877,9 @@ export function ThreadPane({
           onDisplayChange={onDisplayChange}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat} manager={manager} models={models} /> : null}
+        {thread?.leftOut && manager ? (
+          <LeftOutNotice id={thread.id} leftOut={thread.leftOut} manager={manager} />
+        ) : null}
         {lost ? <LostNotice lost={lost} /> : null}
         {children}
       </div>

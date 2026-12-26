@@ -1,4 +1,10 @@
-import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
+import {
+  LINKED_SPEAKERS,
+  PROVIDER_LABELS,
+  linkedThreadIntro,
+  type ChatMessage,
+  type ModelChoice
+} from '../../../shared/chat'
 import {
   EMPTY_DRAFT,
   isDraft,
@@ -107,6 +113,23 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
   return last && isPrompt(last) && last.text === prompt && !hasWork(items.slice(at))
     ? withoutAttempts(items.slice(0, at), prompt)
     : items
+}
+
+/**
+ * Once the turn is over, `sentRest` is done. When the agent did nothing in that turn, it goes with the next message
+ * instead, in place of the parts of it that did not fit.
+ */
+export function settleRest(thread: Thread): Thread {
+  const { sentRest, leftOut, items, running } = thread
+  if (!sentRest || running) {
+    return thread
+  }
+  const settled = { ...thread, sentRest: undefined }
+  if (hasWork(items.slice(Math.max(0, items.findLastIndex(isPrompt))))) {
+    return settled
+  }
+  const others = (leftOut?.items ?? []).filter(({ again }) => !again)
+  return { ...settled, leftOut: { items: [...sentRest, ...others], send: true } }
 }
 
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
@@ -294,9 +317,9 @@ export function sideResult(text: string): ChatMessage {
  * message of this conversation.
  */
 export function linkedThread(thread: Thread): ChatMessage[] {
-  const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
+  const speakers = { ...LINKED_SPEAKERS, context: '' }
   return [
-    { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
+    { from: 'context', text: linkedThreadIntro(threadTitle(thread)), threadId: thread.id },
     ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }

@@ -300,6 +300,81 @@ describe('selectMessages', () => {
     expect(length).toBeLessThanOrEqual(LIMIT)
   })
 
+  describe('what is left out of the added messages', () => {
+    const leftOutOf = (added: HistoryMessage[], limit = LIMIT, unit: 'characters' | 'tokens' = 'characters') =>
+      selectMessages([user('Old', 9000)], { limit, unit, added, leftOut: () => 'left out' })
+    const side = (text: string): HistoryMessage => ({ role: 'context', text })
+
+    it('is empty when all of them fit, also when the history does not', () => {
+      expect(leftOutOf([side('Result'), ...referred('A', 2, 100)]).leftOut).toEqual([])
+    })
+
+    it('names each result and thread, and has the messages that are missing', () => {
+      const results = [side(`One ${'x'.repeat(3000)}`), side(`Two ${'x'.repeat(2500)}`)]
+      const { leftOut } = leftOutOf([...results, ...referred('A', 3, 700)])
+      expect(leftOut).toEqual([
+        { thread: null, whole: true, messages: [{ from: 'context', text: results[0]?.text, rest: true }] },
+        {
+          thread: 'A',
+          whole: false,
+          messages: [
+            expect.objectContaining({ text: expect.stringMatching(/^The user refers to the thread "A"\. .*left out before/) }),
+            { from: 'context', text: `A0 ${'x'.repeat(700)}`, linked: true, rest: true },
+            expect.objectContaining({ text: expect.stringMatching(/^\(The start of this message was sent before\.\)\nx+$/) })
+          ]
+        }
+      ])
+    })
+
+    it('has the id of the thread, also when its rest does not fit again', () => {
+      const [title, ...messages] = referred('A', 3, 2000)
+      const { leftOut } = leftOutOf([{ ...title!, threadId: 'a' }, ...messages])
+      expect(leftOut).toMatchObject([{ thread: 'A', threadId: 'a' }])
+      const again = leftOut.flatMap((entry) => entry.messages).map(({ from, ...rest }) => ({ role: from, ...rest }))
+      expect(leftOutOf(again, 1000).leftOut).toMatchObject([{ thread: 'A', threadId: 'a' }])
+    })
+
+    it('takes room from the rest of an earlier prompt, not from what is new', () => {
+      const asRest = (messages: HistoryMessage[]) => messages.map((message) => ({ ...message, rest: true as const }))
+      const select = (added: HistoryMessage[]) =>
+        selectMessages([], { limit: LIMIT, unit: 'characters', added, leftOut: () => 'left out' })
+      const fresh = referred('B', 4, 600)
+      const freshSide = side(`New ${'x'.repeat(3200)}`)
+      for (const [rest, added] of [
+        [referred('A', 4, 700), fresh],
+        [[side(`Old ${'x'.repeat(3000)}`)], fresh],
+        [referred('A', 4, 700), [freshSide]]
+      ] as const) {
+        const { addedLines, leftOut } = select([...asRest([...rest]), ...added])
+        const text = addedLines.join('')
+        expect(added.every((message) => text.includes(message.text))).toBe(true)
+        expect(text.length).toBeLessThanOrEqual(LIMIT)
+        // The rest is shortened, not dropped, because there is some room for it.
+        expect(leftOut).toMatchObject([{ thread: rest.length > 1 ? 'A' : null, whole: false, again: true }])
+      }
+      // Without anything new, it gets all of the room.
+      expect(select(asRest(referred('A', 4, 700))).leftOut).toEqual([])
+    })
+
+    it.each(['characters', 'tokens'] as const)('is exactly the part that was cut, in %s', (unit) => {
+      const body = Array.from({ length: 5000 }, (_, index) => `${index}\u{1F600}`).join(' ')
+      // Each limit moves the cut, so some of them are inside an emoji.
+      for (let limit = LIMIT; limit < LIMIT + 4; limit += 1) {
+        const result = leftOutOf([side(body)], limit, unit)
+        const kept = result.addedLines.join('').split('was left out.)\n')[1]?.replace('\n</message>', '')
+        const lost = result.leftOut[0]?.messages[0]?.text.replace('\n(The end of this message was sent before.)', '')
+        expect(`${lost}${kept}` === body).toBe(true)
+
+        const speaker = 'The agent wrote in that thread:\n'
+        const [title] = referred('A', 0, 0)
+        const thread = leftOutOf([title!, { role: 'context', text: speaker + body, linked: true }], limit, unit)
+        const start = thread.addedLines.at(-1)?.split(speaker)[1]?.split('\n[The rest')[0]
+        const end = thread.leftOut[0]?.messages[1]?.text.split(`${speaker}(The start of this message was sent before.)\n`)[1]
+        expect(`${start}${end}` === body).toBe(true)
+      }
+    })
+  })
+
   it('never cuts an emoji in half', () => {
     const emoji = '\u{1F600}'.repeat(5000)
     const half = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|\uFFFD/

@@ -5,8 +5,9 @@ import {
   type ChatApi,
   type ChatEvent,
   type ChatMessage,
-  type ChatResult,
+  type ChatSendResult,
   type ChatStartedEvent,
+  type LeftOutContext,
   type ModelChoice
 } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
@@ -56,6 +57,7 @@ import {
   linkedThread,
   newThread,
   renewDraft,
+  settleRest,
   sideCommand,
   sideResult,
   sweepThread,
@@ -387,7 +389,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const next = change(chatState(state, thread))
     set({
       threads: state.threads.map((entry) =>
-        entry.id === id ? { ...entry, items: next.items, running: next.status !== 'idle', ...fields } : entry
+        entry.id === id
+          ? settleRest({ ...entry, items: next.items, running: next.status !== 'idle', ...fields })
+          : entry
       ),
       live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
     })
@@ -434,9 +438,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   /** Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. */
-  function request(work: Promise<ChatResult>, refused: (error: string) => void, accepted: () => void = () => undefined): void {
+  function request(
+    work: Promise<ChatSendResult>,
+    refused: (error: string) => void,
+    accepted: (leftOut: LeftOutContext[]) => void = () => undefined
+  ): void {
     work.then(
-      (result) => !disposed && (result.ok ? accepted() : refused(result.error)),
+      (result) => !disposed && (result.ok ? accepted(result.leftOut ?? []) : refused(result.error)),
       () => !disposed && refused('The host did not answer.')
     )
   }
@@ -475,12 +483,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     }
     const { undelivered } = thread
-    const linked = links.flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
+    const linkedThreads = links.flatMap((link) => find(link.id) ?? [])
+    /** These go with the message as a whole, so what was left out of them before is covered. */
+    const isCovered = ({ threadId }: LeftOutContext): boolean => linkedThreads.some((entry) => entry.id === threadId)
+    /** What did not fit before and goes with this message. */
+    const rest = thread.leftOut?.send ? thread.leftOut.items.filter((entry) => !isCovered(entry)) : []
+    const linked = linkedThreads.flatMap(linkedThread)
     // What is sent as new must not be in the history as well.
     const history = historyOf(
       again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread
     ).filter((message) => !undelivered.some(({ text }) => text === message.text))
-    const added = [...undelivered, ...linked.map((message): ChatMessage => ({ ...message, linked: true }))]
+    // The host gives the rest only the room that everything else leaves, so it does not push out what is new.
+    const added = [
+      ...rest.flatMap(({ messages }) => messages),
+      ...undelivered,
+      ...linked.map((message): ChatMessage => ({ ...message, linked: true }))
+    ]
     const first = isDraft(thread)
     const choice = choiceOf(thread)
     const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, thread.provider)
@@ -548,12 +566,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
         findAgent(id)
       },
-      () => {
+      (leftOut) => {
         changeLimit(() => null)
-        update(id, (current) => ({
-          ...current,
-          undelivered: current.undelivered.filter((message) => !undelivered.includes(message))
-        }))
+        update(id, (current) => {
+          const known = current.leftOut?.items ?? []
+          const kept = known.filter((entry) => !rest.includes(entry) && !isCovered(entry))
+          const items = [...kept, ...leftOut]
+          const changed = kept.length < known.length || leftOut.length > 0
+          // The turn can end before the agent does anything, also before this answer.
+          return settleRest({
+            ...current,
+            undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
+            ...(changed ? { leftOut: items.length > 0 ? { items, send: false } : undefined } : {}),
+            ...(rest.length > 0 && turns.get(id) === turn ? { sentRest: rest } : {})
+          })
+        })
         if (!taker) {
           findAgent(id)
         }
@@ -877,7 +904,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const threads = saved.threads.map((thread) => {
       if (thread.running) {
         const items: ThreadItem[] = [...stopCalls(thread.items), { kind: 'note', text: CUT_OFF }]
-        return { ...thread, running: false, items }
+        return settleRest({ ...thread, running: false, items })
       }
       return thread.parentId === null && isEmptyDraft(thread) ? renewDraft(thread) : thread
     })
@@ -1224,6 +1251,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
         archivedAt: null
       })
     },
+
+    /** Whether the added context that did not fit goes with the next message. */
+    setSendLeftOut: (id: string, send: boolean) =>
+      update(id, (thread) => (thread.leftOut ? { ...thread, leftOut: { ...thread.leftOut, send } } : thread)),
+    dismissLeftOut: (id: string) => update(id, (thread) => ({ ...thread, leftOut: undefined })),
 
     /** Copies the conversation up to and including one reply into a new thread. */
     fork: (id: string, itemIndex: number) => {

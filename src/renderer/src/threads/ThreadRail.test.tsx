@@ -222,6 +222,21 @@ describe('the open thread', () => {
     expect(lines()).toEqual(['Build it', 'Built with a cache.', 'It is faster.'])
   })
 
+  it('says what the agent did not get, and sends it with the next message on request', async () => {
+    const rail = await setupRail()
+    const messages = [{ from: 'context' as const, text: 'A side result', rest: true as const }]
+    rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [{ thread: null, whole: true, messages }] })
+    const id = await rail.send('Work')
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    const notice = within(screen.getByRole('region', { name: 'Context that did not fit' }))
+    expect(notice.getByText(/Left out: a side chat result\./)).toBeInTheDocument()
+    await rail.user.click(notice.getByRole('button', { name: 'Send the missing part with the next message' }))
+    expect(notice.getByText(/goes with the next message/)).toBeInTheDocument()
+    await rail.send('Go on')
+    expect(rail.api.send.mock.lastCall?.[0].added).toEqual(messages)
+    expect(screen.queryByRole('region', { name: 'Context that did not fit' })).not.toBeInTheDocument()
+  })
+
   it('forgets a selected passage when another thread opens', async () => {
     const rail = await setupRail()
     await finished(rail, 'Alpha')
@@ -377,6 +392,24 @@ describe('the open thread', () => {
     await rail.user.click(limit.getByRole('button', { name: 'Resume' }))
     expect(rail.api.send).toHaveBeenCalledTimes(2)
     expect(section('Working').getByText('Work')).toBeInTheDocument()
+  })
+
+  it('says in the snooze menu that the thread still resumes at the reset, and turns that off there', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { preferences: { onLimit: 'resume' } })
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    await act(rail, 'Work', 'Snooze…')
+    const menu = within(list().getByRole('group', { name: 'Snooze' }))
+    expect(menu.getByText(/still resumes when its usage limit resets/)).toBeInTheDocument()
+
+    await rail.user.click(menu.getByRole('button', { name: 'Do not resume at reset' }))
+    expect(menu.queryByText(/still resumes/)).not.toBeInTheDocument()
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    expect(limit.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+    // The menu stays open, so the thread can be snoozed next.
+    await rail.user.click(menu.getByRole('button', { name: 'Until tomorrow' }))
+    expect(section('Snoozed').getByText('Work')).toBeInTheDocument()
   })
 
   it('offers to resume at the reset only while the provider that hit the limit is chosen', async () => {

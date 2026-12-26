@@ -1,8 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dialog } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
+import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
@@ -40,6 +51,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       heartbeat: async () => ({ at: 1, count: 1 }),
       openProject,
       getProject: async () => ({ root: null }),
+      openedFolder: () => null,
       onHeartbeat: () => undefined,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
@@ -422,7 +434,7 @@ describe('threads IPC', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
     const context = contextFor(dir, async () => ({ ok: true, root }))
-    context.host.getProject = async () => ({ root })
+    context.host.openedFolder = (path) => (path === root ? realpathSync(root) : null)
     handlers.clear()
     registerIpc(context)
     const load = async (path: string) => (await handlers.get(IPC_CHANNELS.threadsLoad)?.({}, path)) as ThreadsLoad
@@ -441,11 +453,39 @@ describe('threads IPC', () => {
     expect((await load(root)).store.openThreadId).toBe('b')
   })
 
+  it.skipIf(!canCreateSymlink())('loads the threads of the project that was opened after its link leads elsewhere', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
+    const [one, two] = [1, 2].map(() => realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-open-')))) as [string, string]
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-link-')), 'project')
+    symlinkSync(one, link)
+    const context = contextFor(dir, async () => ({ ok: true, root: link }))
+    context.host.getProject = async () => ({ root: link })
+    const opened = new Map([[link, one], [two, two]])
+    context.host.openedFolder = (path) => opened.get(path) ?? null
+    handlers.clear()
+    registerIpc(context)
+    const load = async (path: string) => (await handlers.get(IPC_CHANNELS.threadsLoad)?.({}, path)) as ThreadsLoad
+    const save = (key: string, openThreadId: string) =>
+      handlers.get(IPC_CHANNELS.threadsSave)?.({}, key, {
+        index: { version: 1, openThreadId, threads: [] },
+        changed: []
+      } satisfies ThreadsChange)
+    save((await load(link)).key, 'of-one')
+    save((await load(two)).key, 'of-two')
+
+    unlinkSync(link)
+    symlinkSync(two, link)
+    expect((await load(link)).store.openThreadId).toBe('of-one')
+    // The project is opened again, so the window shows the other one now.
+    opened.set(link, two)
+    expect((await load(link)).store.openThreadId).toBe('of-two')
+  })
+
   it('asks what to do when the threads of a closing window cannot be saved', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
     const context = contextFor(dir, async () => ({ ok: true, root }))
-    context.host.getProject = async () => ({ root })
+    context.host.openedFolder = () => realpathSync(root)
     handlers.clear()
     registerIpc(context)
     const load = async () => (await handlers.get(IPC_CHANNELS.threadsLoad)?.({}, root)) as ThreadsLoad
