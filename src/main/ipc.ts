@@ -20,6 +20,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
+import { isFolderIdentity } from '../shared/folder'
 import { APP_NAME } from '../shared/shell'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import type { HostRuntime } from './host'
@@ -167,7 +168,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
-    const { theme, chat, chatView, permissionMode } = raw
+    const { theme, chat, chatView, permissionMode, delegateApproval } = raw
     if (isThemeName(theme)) {
       nextPatch.theme = theme
     }
@@ -180,6 +181,12 @@ export function registerIpc(context: IpcContext): void {
     }
     if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
       nextPatch.permissionMode = permissionMode
+    }
+    if (delegateApproval && isAbsoluteAdapterCwd(delegateApproval.root)) {
+      const { root, folder } = delegateApproval
+      if (folder === null || isFolderIdentity(folder)) {
+        nextPatch.delegateApproval = { root, folder }
+      }
     }
     return updateSettings(context.userDataDir, nextPatch)
   })

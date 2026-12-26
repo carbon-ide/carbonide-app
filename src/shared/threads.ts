@@ -22,7 +22,7 @@ export const THREADS_VERSION = 1
 export type ThreadLink = { id: string; title: string }
 
 export type ThreadText = {
-  /** `side` is a result that the user added from a side chat. */
+  /** `side` is a result that the user added from a side chat or a child thread. */
   kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error' | 'side'
   text: string
   /** Absolute paths of the files sent with a user message. */
@@ -32,6 +32,8 @@ export type ThreadText = {
   linked?: ChatMessage[]
   /** A question that the agent asked during a turn, or the answer to it. It is neither a prompt nor a result. */
   asked?: true
+  /** The result comes from a child thread and not from a side chat. */
+  delegated?: true
 }
 
 export type ThreadTool = {
@@ -115,8 +117,10 @@ export type Thread = {
    * resets, but only with that provider.
    */
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
-  /** Set on a side chat. */
+  /** Set on a side chat and on a child thread. */
   parentId: string | null
+  /** The agent of the parent started this child thread. Its permission mode is never wider than that of the parent. */
+  delegated?: true
 }
 
 export type ThreadStore = {
@@ -281,7 +285,8 @@ function isThreadItem(value: unknown): value is ThreadItem {
     (value.files === undefined || isStrings(value.files)) &&
     (value.threads === undefined || isLinks(value.threads)) &&
     (value.linked === undefined || isChatMessages(value.linked)) &&
-    (value.asked === undefined || value.asked === true)
+    (value.asked === undefined || value.asked === true) &&
+    (value.delegated === undefined || value.delegated === true)
   )
 }
 
@@ -339,7 +344,8 @@ export function isThread(value: unknown): value is Thread {
     isTimeOrNull(value.snoozedUntil) &&
     isTimeOrNull(value.archivedAt) &&
     isThreadLimit(value.limit) &&
-    isTextOrNull(value.parentId)
+    isTextOrNull(value.parentId) &&
+    (value.delegated === undefined || value.delegated === true)
   )
 }
 

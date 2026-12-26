@@ -14,6 +14,22 @@ const openRow = (title: string) => list().getByRole('button', { name: new RegExp
 
 type Rail = Awaited<ReturnType<typeof setupRail>>
 
+const run = (id: string): AgentRunSnapshot => ({
+  id,
+  projectRoot: '/tmp/one',
+  cwd: `/runs/${id}`,
+  isolation: 'worktree',
+  warning: null,
+  status: 'review',
+  changed: [],
+  changes: [],
+  canonicalRoot: '/tmp/one',
+  settled: null,
+  copyLeft: false,
+  backups: [],
+  projectMissing: false
+})
+
 async function act(rail: Rail, title: string, action: string): Promise<void> {
   await rail.user.click(list().getByRole('button', { name: `Actions for ${title}` }))
   await rail.user.click(list().getByRole('button', { name: action }))
@@ -116,21 +132,6 @@ describe('the thread list', () => {
 })
 
 describe('the runs to review', () => {
-  const run = (id: string): AgentRunSnapshot => ({
-    id,
-    projectRoot: '/tmp/one',
-    cwd: `/runs/${id}`,
-    isolation: 'worktree',
-    warning: null,
-    status: 'review',
-    changed: [],
-    changes: [],
-    canonicalRoot: '/tmp/one',
-    settled: null,
-    copyLeft: false,
-    backups: [],
-    projectMissing: false
-  })
   const shown = () => screen.getAllByText(/^Isolated copy: /).map((line) => line.textContent?.split('/').at(-1))
 
   it('are not those of threads elsewhere, until the project closes and no other thread can be opened', async () => {
@@ -362,6 +363,50 @@ describe('the open thread', () => {
     await rail.user.click(openRow('One'))
     await previous()
     expect(document.activeElement).toHaveTextContent('Two')
+  })
+
+  it('opens a child thread beside its parent, with its own composer and its own review', async () => {
+    const agent = {
+      provider: 'codex' as const,
+      label: 'Codex',
+      permissionModes: ['supervised' as const, 'full-access' as const],
+      resume: true
+    }
+    const rail = await setupRail('/tmp/one', memoryStore(), { agent, runs: [run('run-parent'), run('run-child')] })
+    const parent = await rail.send('Build it')
+    rail.publish({ chatId: parent, event: { type: 'chat.started', provider: 'codex', runId: 'run-parent', branch: null } })
+    rail.publish({
+      chatId: parent,
+      event: {
+        type: 'chat.delegated',
+        child: { chatId: 'child', title: 'Tests', prompt: 'Test it', permissionMode: 'supervised', provider: 'codex' }
+      }
+    })
+    rail.publish({ chatId: 'child', event: { type: 'chat.started', provider: 'codex', runId: 'run-child', branch: null } })
+    rail.emit(parent, { type: 'session.ended', reason: 'completed' })
+    expect(section('Working').getByText('Build it')).toBeInTheDocument()
+    expect(section('Working').getByText('Child thread: Working')).toBeInTheDocument()
+    expect(screen.getAllByText('Accept')).toHaveLength(1)
+
+    await rail.user.click(screen.getByRole('button', { name: 'Thread: Tests' }))
+    const child = within(screen.getByRole('region', { name: 'Child thread' }))
+    expect(child.getAllByText('Accept')).toHaveLength(1)
+    expect(screen.getAllByText('Accept')).toHaveLength(2)
+    expect(child.getByLabelText('Child message')).toBeInTheDocument()
+
+    await rail.user.click(screen.getByRole('button', { name: 'Stop child threads' }))
+    expect(rail.api.stop).toHaveBeenLastCalledWith('child')
+    rail.emit('child', { type: 'session.ended', reason: 'cancelled' })
+    expect(section('Active').getByText('Build it')).toBeInTheDocument()
+
+    // The parent is Supervised, so the child cannot be anything wider.
+    await rail.user.click(child.getByRole('combobox', { name: 'Child permissions for Codex' }))
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Supervised'])
+    await rail.user.keyboard('{Escape}')
+    await rail.user.click(child.getByRole('button', { name: 'Open in main view' }))
+    expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
+    await rail.user.click(screen.getByRole('button', { name: 'Close child thread' }))
+    expect(screen.getByLabelText('Message')).toBeInTheDocument()
   })
 
   it('offers to go on after a usage limit', async () => {

@@ -9,7 +9,7 @@ import { ModelPicker } from '../ModelPicker'
 import { RunReview } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
-import { besideOf, chatState } from './manager'
+import { besideOf, canStop, chatState } from './manager'
 import { choiceOf } from './model'
 import { ThreadList } from './ThreadList'
 import type { OpenThreads } from './useThreads'
@@ -107,7 +107,7 @@ export function ThreadRail({
   )
   const follow = useCallback<Chat['follow']>((target) => manager?.follow(target), [manager])
   // Escape stops one turn at a time. The side chat was opened last, so it goes first.
-  const running = [side, thread].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
+  const running = [side, thread].find((entry) => entry && state && canStop(state, entry))
   useEscapeToStop(manager && running ? () => manager.stop(running.id) : null)
   const chat: Chat = {
     activeId: threadId,

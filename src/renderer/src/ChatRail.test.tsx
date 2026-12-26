@@ -24,7 +24,8 @@ describe('the chat rail', () => {
       root: '/tmp/one',
       folder: null,
       prompt: 'Explain the Pages node',
-      permissionMode: 'supervised'
+      permissionMode: 'supervised',
+      delegates: true
     })
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
 
