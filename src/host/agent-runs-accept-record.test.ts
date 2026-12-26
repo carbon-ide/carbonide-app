@@ -215,6 +215,27 @@ describe('the saved record of an accept', () => {
   )
 
   // Only Linux can say which file or folder a descriptor belongs to.
+  it.runIf(process.platform === 'linux')('has its progress file on the disk when a file that needs no write comes first', () => {
+    const run = prepare({ 'a.txt': 'a\n', 'b.txt': 'b\n' }, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    writeFiles(run.project, { 'a.txt': 'agent\n' })
+    const runDir = join(run.runsDir, run.id)
+    const log = join(runDir, 'accept-progress.jsonl')
+    let named = false
+    const changes: { named: boolean; lines: number }[] = []
+    disk.before = (path, operation) => {
+      if (operation === 'fsyncSync' && readlinkSync(`/proc/self/fd/${path}`) === runDir) {
+        named = existsSync(log)
+      } else if (operation === 'renameSync' && path.startsWith(run.project)) {
+        changes.push({ named, lines: readFileSync(log, 'utf8').split('\n').filter(Boolean).length })
+      }
+    }
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    disk.before = null
+    // The first line is the one of a.txt, which was not written.
+    expect(changes).toEqual([{ named: true, lines: 2 }])
+  })
+
+  // Only Linux can say which file or folder a descriptor belongs to.
   it.runIf(process.platform === 'linux')('is on the disk after the files it depends on', () => {
     const run = prepare({ 'lib/old/gone.txt': 'start\n' }, { 'lib/a.txt': 'agent\n', 'new/deep/b.txt': 'agent\n' })
     const copies = join(run.runsDir, run.id, 'accept-agent')

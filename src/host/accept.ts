@@ -590,15 +590,12 @@ function saveWriting(run: AcceptRun, state: AcceptState, file: PlannedFile): voi
       throw failed
     }
   }
-  const log = join(run.runDir, ACCEPT_PROGRESS_NAME)
-  const isNew = !existsSync(log)
   // When a flush below fails, the next step saves the whole record again.
   flushedStates.delete(state)
   saveProgress(run, state, file)
-  flushFile(log)
-  if (isNew) {
-    flushFolder(run.runDir)
-  }
+  flushFile(join(run.runDir, ACCEPT_PROGRESS_NAME))
+  // `saveApplied` can create the progress file without a flush, so a file that exists can still lose its name.
+  flushFolder(run.runDir)
   flushedStates.add(state)
 }
 
