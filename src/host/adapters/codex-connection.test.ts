@@ -30,6 +30,24 @@ describe.skipIf(platform === 'win32')('closeAndWait', () => {
     vi.advanceTimersByTime(10_000)
     await expect(gone).resolves.toBe(true)
   })
+
+  it('gives the process time to handle SIGTERM when a stall makes the timers late', async () => {
+    const log = join(mkdtempSync(join(tmpdir(), 'carbonide-codex-stall-')), 'signal')
+    const server = `${STUBBORN_SERVER}
+      process.on('SIGTERM', () => {
+        require('node:fs').writeFileSync(process.argv[1], 'SIGTERM')
+        process.exit()
+      })`
+    const connection = await connectCodex(
+      { command: process.execPath, args: ['-e', server, log], env: { PATH: process.env.PATH } },
+      { onNotification: () => undefined, onRequest: () => undefined, onExit: () => undefined }
+    )
+    const gone = connection.closeAndWait()
+    // Blocks this process for longer than both grace periods together, as a busy computer can.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500)
+    await expect(gone).resolves.toBe(true)
+    expect(existsSync(log) && readFileSync(log, 'utf8')).toBe('SIGTERM')
+  })
 })
 
 function fakeChild(exitCode: number | null = null) {

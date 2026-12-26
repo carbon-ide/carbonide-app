@@ -146,15 +146,17 @@ export async function connectCodex(
     rejectPending(new Error('Codex was stopped.'))
     // The app-server exits when its input ends. The signals are for one that does not.
     child.stdin?.end()
-    const timers = [
-      setTimeout(() => endProcess(child, 'SIGTERM'), EXIT_GRACE_MS),
-      setTimeout(() => {
+    let timer = setTimeout(() => {
+      endProcess(child, 'SIGTERM')
+      // Starts only now. If both timers started together, a busy computer could send both signals at once.
+      timer = setTimeout(() => {
         endProcess(child, 'SIGKILL')
         markSignalsSent()
-      }, EXIT_GRACE_MS * 2)
-    ]
-    timers.forEach((timer) => timer.unref?.())
-    child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
+      }, EXIT_GRACE_MS)
+      timer.unref?.()
+    }, EXIT_GRACE_MS)
+    timer.unref?.()
+    child.once('close', () => clearTimeout(timer))
   }
 
   async function closeAndWait(): Promise<boolean> {
