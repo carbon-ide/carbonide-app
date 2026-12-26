@@ -25,10 +25,11 @@ function linkedPath(target: string, isLink: boolean): string | null {
   } else if (path.startsWith('#') || path.startsWith('//') || (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path) && !/^[^:]+:\d+/.test(path))) {
     return null
   }
-  path = path.replace(/#.*$/, '').replace(/(?::\d+)+$/, '')
   if (!isLink && !isFileUrl) {
-    return path || null
+    // A plain name has no fragment, so a `#` is part of it.
+    return path.replace(/(?::\d+)+$/, '') || null
   }
+  path = path.replace(/#.*$/, '').replace(/(?::\d+)+$/, '')
   try {
     // The fragment is gone by now, so an escaped `#` or `?` is part of the name.
     path = decodeURIComponent(path)
