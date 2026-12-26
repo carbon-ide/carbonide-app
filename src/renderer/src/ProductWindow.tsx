@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { PERMISSION_MODES } from '../../shared/adapters'
 import {
   DEFAULT_SETTINGS,
   type AgentRunSnapshot,
@@ -10,14 +11,17 @@ import {
   type LayoutLoad,
   type LayoutPositions,
   type ProjectChangedEvent,
+  type ProjectOpenResult,
+  type SettingsPatch,
   type ThemeName
 } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
-import { useChat } from './chat'
-import { ChatInput, ChatTranscript } from './ChatRail'
+import { effectiveMode, permissionModeOptions, useChat } from './chat'
+import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
 import {
   Button,
+  Checkbox,
   CommandPalette,
   Console,
   Dialog,
@@ -71,7 +75,6 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   const [runError, setRunError] = useState<{ runId: string; text: string } | null>(null)
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
-  const chat = useChat(api?.chat, projectRoot)
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -341,47 +344,44 @@ export function ProductWindow(): ReactElement {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const openProject = useCallback(async () => {
-    if (!api) {
-      return
-    }
-    const result = await api.project.open()
-    if (!result.ok && 'canceled' in result && result.canceled) {
-      return
-    }
-    if (!result.ok) {
-      setError(result.error)
-      pushLine(result.error)
-      return
-    }
-    setError(null)
-    setProjectRoot(result.root)
-    pushLine(`Opened ${result.root}`)
-    setRecents(await api.project.recents())
-    await loadGraph()
-  }, [api, loadGraph, pushLine])
-
-  const openRecent = useCallback(
-    async (path: string) => {
-      if (!api) {
-        return
-      }
-      const result = await api.project.openPath(path)
+  /** Shows the project that was opened. Returns the reason when none was. */
+  const showOpened = useCallback(
+    async (result: ProjectOpenResult): Promise<string | null> => {
       if (!result.ok) {
-        if (!result.canceled) {
-          setError(result.error)
-          pushLine(result.error)
+        if (result.canceled) {
+          return null
         }
-        return
+        setError(result.error)
+        pushLine(result.error)
+        return result.error
       }
       setError(null)
       setProjectRoot(result.root)
       pushLine(`Opened ${result.root}`)
-      setRecents(await api.project.recents())
+      setRecents((await api?.project.recents()) ?? [])
       await loadGraph()
+      return null
     },
     [api, loadGraph, pushLine]
   )
+
+  const openProject = useCallback(async () => {
+    if (api) {
+      await showOpened(await api.project.open())
+    }
+  }, [api, showOpened])
+
+  const openRecent = useCallback(
+    async (path: string) => (api ? showOpened(await api.project.openPath(path)) : null),
+    [api, showOpened]
+  )
+
+  const defaultMode = (projectRoot && settings.permissionModes[projectRoot]) || 'supervised'
+  const chat = useChat(api?.chat, projectRoot, { defaultMode, reopen: openRecent })
+
+  const saveSettings = (patch: SettingsPatch): void => {
+    void api?.settings.set(patch).then(setSettings)
+  }
 
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
@@ -546,7 +546,11 @@ export function ProductWindow(): ReactElement {
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
           <div className="product-shell__chat-body">
-            <ChatTranscript chat={chat} />
+            <ChatTranscript
+              chat={chat}
+              display={settings.chat.toolDisplay}
+              onDisplayChange={(toolDisplay) => saveSettings({ chat: { toolDisplay } })}
+            />
             {agentRuns
               .filter(
                 (run) =>
@@ -627,6 +631,7 @@ export function ProductWindow(): ReactElement {
             {runError ? <p className="product-shell__error">{runError.text}</p> : null}
           </div>
           <ChatInput chat={chat} enabled={projectRoot !== null} />
+          <ChatAnnouncer chat={chat} preferences={settings.chat} />
         </aside>
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
@@ -657,28 +662,56 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
-        description="Theme is saved on this machine."
+        description="Settings are saved on this machine."
         kind="form"
         confirmLabel="Done"
         cancelLabel="Close"
         onOpenChange={setSettingsOpen}
         onConfirm={() => setSettingsOpen(false)}
       >
-        <Select
-          label="Theme"
-          value={settings.theme}
-          options={[
-            { value: 'graphite', label: 'Graphite' },
-            { value: 'docs', label: 'Docs' }
-          ]}
-          onValueChange={(value) => {
-            const theme = value === 'docs' ? 'docs' : 'graphite'
-            void api?.settings.set({ theme }).then((next) => {
-              setSettings(next)
-              applyTheme(next.theme)
-            })
-          }}
-        />
+        <div className="product-shell__preferences">
+          <Select
+            label="Theme"
+            value={settings.theme}
+            options={[
+              { value: 'graphite', label: 'Graphite' },
+              { value: 'docs', label: 'Docs' }
+            ]}
+            onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
+          />
+          {projectRoot && chat.agent ? (
+            <Select
+              label="Permissions for new chats in this project"
+              value={effectiveMode(defaultMode, chat.agent) ?? ''}
+              placeholder="Choose a permission mode"
+              options={permissionModeOptions(chat.agent)}
+              onValueChange={(value) => {
+                const mode = PERMISSION_MODES.find((entry) => entry === value)
+                if (mode) {
+                  saveSettings({ permissionMode: { root: projectRoot, mode } })
+                }
+              }}
+            />
+          ) : null}
+          <Checkbox
+            checked={settings.chat.announceMessages}
+            onChange={(event) => saveSettings({ chat: { announceMessages: event.target.checked } })}
+          >
+            Read agent messages to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chat.announceSteps}
+            onChange={(event) => saveSettings({ chat: { announceSteps: event.target.checked } })}
+          >
+            Read the current step to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.chat.titleStatus}
+            onChange={(event) => saveSettings({ chat: { titleStatus: event.target.checked } })}
+          >
+            Show the chat status in the window title
+          </Checkbox>
+        </div>
       </Dialog>
     </div>
   )
