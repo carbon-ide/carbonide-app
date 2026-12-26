@@ -17,7 +17,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
-import { isThreadStore, type ThreadTitleResult, type ThreadsLoad } from '../shared/threads'
+import { isThreadStore, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -292,14 +292,35 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.threadsSave, (_event, key: unknown, store: unknown) => saveThreads(key, store))
 
-  ipcMain.on(IPC_CHANNELS.threadsFlush, (event, key: unknown, store: unknown) => {
-    try {
-      saveThreads(key, store)
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : 'The threads could not be saved.')
+  /** The window goes away after this and has the only copy, so a failure is not passed over. */
+  const flushThreads = (key: unknown, store: unknown): ThreadsSaved => {
+    for (;;) {
+      try {
+        saveThreads(key, store)
+        return { ok: true }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'The threads could not be saved.'
+        console.error(message)
+        const choice = dialog.showMessageBoxSync({
+          type: 'error',
+          title: APP_NAME,
+          message: 'The last changes to the threads could not be saved.',
+          detail: `${message}\n\nWithout them, the newest messages and drafts are lost.`,
+          buttons: ['Try again', 'Go on without saving'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true
+        })
+        if (choice !== 0) {
+          return { ok: false, error: message }
+        }
+      }
     }
+  }
+
+  ipcMain.on(IPC_CHANNELS.threadsFlush, (event, key: unknown, store: unknown) => {
     // The window waits for this before it closes.
-    event.returnValue = null
+    event.returnValue = flushThreads(key, store)
   })
 
   ipcMain.handle(IPC_CHANNELS.threadsTitle, async (_event, prompt: unknown): Promise<ThreadTitleResult> => {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -16,7 +16,8 @@ vi.mock('electron', () => ({
   BrowserWindow: class {},
   dialog: {
     showOpenDialog: vi.fn(),
-    showMessageBox: vi.fn()
+    showMessageBox: vi.fn(),
+    showMessageBoxSync: vi.fn()
   },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
@@ -380,8 +381,43 @@ describe('threads IPC', () => {
 
     const event = { returnValue: undefined as unknown }
     handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, { ...EMPTY_THREAD_STORE, openThreadId: 'b' })
-    expect(event.returnValue).toBeNull()
+    expect(event.returnValue).toEqual({ ok: true })
     expect((await load(root)).store.openThreadId).toBe('b')
+  })
+
+  it('asks what to do when the threads of a closing window cannot be saved', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
+    const context = contextFor(dir, async () => ({ ok: true, root }))
+    context.host.getProject = async () => root
+    handlers.clear()
+    registerIpc(context)
+    const load = async () => (await handlers.get(IPC_CHANNELS.threadsLoad)?.({}, root)) as ThreadsLoad
+    const { key } = await load()
+    const flush = (openThreadId: string): unknown => {
+      const event = { returnValue: undefined as unknown }
+      handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, { ...EMPTY_THREAD_STORE, openThreadId })
+      return event.returnValue
+    }
+    const { dialog } = await import('electron')
+    const ask = vi.mocked(dialog.showMessageBoxSync)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    // A file in the place of the folder makes every write fail.
+    const folder = join(dir, 'threads')
+    writeFileSync(folder, '')
+
+    ask.mockReturnValueOnce(1)
+    expect(flush('a')).toEqual({ ok: false, error: expect.any(String) })
+    expect(ask).toHaveBeenCalledOnce()
+
+    ask.mockImplementationOnce(() => {
+      rmSync(folder)
+      return 0
+    })
+    expect(flush('b')).toEqual({ ok: true })
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect((await load()).store.openThreadId).toBe('b')
+    vi.mocked(console.error).mockRestore()
   })
 
   it('saves chat preferences next to the theme', () => {

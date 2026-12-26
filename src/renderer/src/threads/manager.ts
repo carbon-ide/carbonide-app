@@ -48,6 +48,7 @@ import {
 
 export const UNDO_MS = 5000
 const SAVE_DELAY_MS = 300
+const SAVE_RETRY_MS = 5000
 const SWEEP_MS = 15_000
 /** The vendor's clock can be behind, so a limit can hold for a while after its reset. */
 const LIMIT_RETRY_MS = 5 * 60_000
@@ -161,8 +162,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
   let disposed = false
   let released = false
   let saveFailed = false
+  /** Counts the changes to save. Those after `savedRevision` are only in this window until the main process confirms them. */
+  let revision = 0
+  let savedRevision = 0
   let restore: (() => void) | null = null
   let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
   let undoTimer: ReturnType<typeof setTimeout> | undefined
 
   function set(change: Partial<ThreadsState>): void {
@@ -172,6 +177,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const saves = change.threads !== undefined || change.openId !== undefined
     state = { ...state, ...change }
     if (saves && key !== null) {
+      revision += 1
       // Text can stream in many small parts, so they are saved together.
       saveTimer ??= setTimeout(save, SAVE_DELAY_MS)
     }
@@ -184,23 +190,51 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return { version: THREADS_VERSION, openThreadId: state.openId, threads: state.threads }
   }
 
-  function save(): void {
+  function clearSaveTimers(): void {
     clearTimeout(saveTimer)
+    clearTimeout(retryTimer)
     saveTimer = undefined
+    retryTimer = undefined
+  }
+
+  function save(): void {
+    clearSaveTimers()
     if (key === null) {
       return
     }
+    const saving = revision
     store.save(key, snapshot()).then(
       () => {
+        savedRevision = Math.max(savedRevision, saving)
         saveFailed = false
       },
       () => {
+        // A later save can have written these changes too.
+        if (disposed || savedRevision >= saving) {
+          return
+        }
+        retryTimer ??= setTimeout(save, SAVE_RETRY_MS)
         if (!saveFailed) {
           saveFailed = true
-          notice('The threads could not be saved. Carbonide tries again with the next change.')
+          notice('The threads could not be saved. Carbonide keeps trying.')
         }
       }
     )
+  }
+
+  /** Saves what is not confirmed yet before it returns, because this window is about to drop it. */
+  function flush(): void {
+    clearSaveTimers()
+    if (key === null || savedRevision === revision) {
+      return
+    }
+    const result = store.flush(key, snapshot())
+    if (result.ok) {
+      savedRevision = revision
+      saveFailed = false
+    } else {
+      notice(`The last changes to the threads were not saved. ${result.error}`)
+    }
   }
 
   function find(id: string | null): Thread | undefined {
@@ -863,14 +897,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
     sweep,
 
-    /** Saves at once, for a window that is about to close. */
-    flush: () => {
-      if (key !== null && saveTimer !== undefined) {
-        clearTimeout(saveTimer)
-        saveTimer = undefined
-        store.flush(key, snapshot())
-      }
-    },
+    flush,
 
     /** Leaves the project. No window could stop or answer its turns any more. */
     dispose: () => {
@@ -878,9 +905,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         chat.stop(thread.id).catch(() => undefined)
         updateChat(thread.id, (current) => ({ ...withItem(current, 'note', LEFT_PROJECT), asks: [], status: 'idle' }))
       }
-      if (saveTimer !== undefined) {
-        save()
-      }
+      flush()
       clearTimeout(undoTimer)
       clearInterval(sweepTimer)
       unsubscribe()

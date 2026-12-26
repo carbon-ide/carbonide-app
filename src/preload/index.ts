@@ -13,6 +13,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
+import type { ThreadsSaved } from '../shared/threads'
 
 export type { CarbonideApi }
 
@@ -77,10 +78,8 @@ export function createCarbonideApi(): CarbonideApi {
     threads: {
       load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
       save: (key, store) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, store),
-      flush: (key, store) => {
-        // The page is gone before an answer to `invoke` would arrive.
-        ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, store)
-      },
+      // The page is gone before an answer to `invoke` would arrive.
+      flush: (key, store) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, store) as ThreadsSaved,
       title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
     },
     files: {

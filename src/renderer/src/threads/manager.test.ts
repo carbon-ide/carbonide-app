@@ -208,6 +208,40 @@ describe('a restart', () => {
     })
   })
 
+  it('tries a failed save again by itself, and says once that it failed', async () => {
+    const { store, notice, talk } = await setup()
+    await vi.advanceTimersByTimeAsync(1000)
+    store.save.mockRejectedValueOnce(new Error('Full.')).mockRejectedValueOnce(new Error('Full.'))
+    await talk('Work')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('could not be saved'))
+    expect(JSON.stringify(store.saved)).not.toContain('Done.')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(JSON.stringify(store.saved)).toContain('Done.')
+    expect(notice).toHaveBeenCalledOnce()
+    const saves = store.save.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.save).toHaveBeenCalledTimes(saves)
+  })
+
+  it.each(['flush', 'dispose'] as const)('saves what is not confirmed yet on %s, and reports when that fails', async (leave) => {
+    const { manager, store, notice, talk } = await setup()
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.flush()
+    expect(store.flush).not.toHaveBeenCalled()
+
+    // The host never answers this save, so nothing says that it is on the disk.
+    store.save.mockReturnValue(new Promise(() => undefined))
+    await talk('Work')
+    await vi.advanceTimersByTimeAsync(1000)
+    store.flush.mockReturnValueOnce({ ok: false, error: 'Full.' })
+    manager.flush()
+    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Full.'))
+    expect(JSON.stringify(store.saved)).not.toContain('Done.')
+    manager[leave]()
+    expect(JSON.stringify(store.saved)).toContain('Done.')
+  })
+
   it('does not save over threads that could not be read', async () => {
     const store = memoryStore()
     store.load.mockRejectedValueOnce(new Error('No access.'))

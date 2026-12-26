@@ -37,7 +37,10 @@ export function memoryStore(saved: Record<string, ThreadStore> = {}) {
       writable: true
     })),
     save: vi.fn<ThreadsApi['save']>(async (key, store) => write(key, store)),
-    flush: vi.fn<ThreadsApi['flush']>(write),
+    flush: vi.fn<ThreadsApi['flush']>((key, store) => {
+      write(key, store)
+      return { ok: true }
+    }),
     title: vi.fn<ThreadsApi['title']>(async () => ({ ok: true, title: 'A title from the model' }))
   }
 }

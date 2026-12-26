@@ -67,7 +67,9 @@ describe('exposeCarbonideApi', () => {
     const { ipcRenderer } = await import('electron')
     const api = createCarbonideApi()
 
-    api.threads.flush('key', EMPTY_THREAD_STORE)
+    const failed = { ok: false, error: 'The disk is full.' }
+    vi.mocked(ipcRenderer.sendSync).mockReturnValueOnce(failed)
+    expect(api.threads.flush('key', EMPTY_THREAD_STORE)).toEqual(failed)
     expect(ipcRenderer.sendSync).toHaveBeenCalledWith(IPC_CHANNELS.threadsFlush, 'key', EMPTY_THREAD_STORE)
     expect(api.files.pathOf({ name: 'shot.png' } as File)).toBe('/tmp/shot.png')
     expect(api.files.pathOf({ name: 'pasted.png' } as File)).toBeNull()

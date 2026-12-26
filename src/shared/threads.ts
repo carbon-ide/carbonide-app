@@ -96,11 +96,17 @@ export type ThreadsLoad = {
 
 export type ThreadTitleResult = { ok: true; title: string } | { ok: false; error: string }
 
+export type ThreadsSaved = { ok: true } | { ok: false; error: string }
+
 export type ThreadsApi = {
   load: (root: string) => Promise<ThreadsLoad>
+  /** Resolves when the file is written, and rejects when it could not be. */
   save: (key: string, store: ThreadStore) => Promise<void>
-  /** Saves before it returns, for a window that is about to close. */
-  flush: (key: string, store: ThreadStore) => void
+  /**
+   * Saves before it returns, for a project or a window that is about to close. When that fails, the user is asked
+   * whether to try again, so a failure means that they went on without it.
+   */
+  flush: (key: string, store: ThreadStore) => ThreadsSaved
   /** Asks the title model from the settings. */
   title: (prompt: string) => Promise<ThreadTitleResult>
 }
