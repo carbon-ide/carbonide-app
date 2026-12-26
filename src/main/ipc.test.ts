@@ -5,7 +5,7 @@ import { dialog } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { IPC_CHANNELS } from '../shared/ipc'
-import { DEFAULT_CHAT_PREFERENCES, EMPTY_THREAD_STORE, type ThreadsLoad } from '../shared/threads'
+import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
 
@@ -413,6 +413,11 @@ describe('settings IPC', () => {
 })
 
 describe('threads IPC', () => {
+  const opened = (openThreadId: string | null): ThreadsChange => ({
+    index: { version: 1, openThreadId, threads: [] },
+    changed: []
+  })
+
   it('saves only files that were loaded for an opened project', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
@@ -425,13 +430,13 @@ describe('threads IPC', () => {
 
     await expect(load('/tmp/unknown-next')).rejects.toThrow('opened project')
     const { key } = await load(root)
-    expect(() => save('../carbonide-state', EMPTY_THREAD_STORE)).toThrow('not saved')
+    expect(() => save('../carbonide-state', opened(null))).toThrow('not saved')
     expect(() => save(key, { version: 1 })).toThrow('not saved')
-    save(key, { ...EMPTY_THREAD_STORE, openThreadId: 'a' })
+    save(key, opened('a'))
     expect((await load(root)).store.openThreadId).toBe('a')
 
     const event = { returnValue: undefined as unknown }
-    handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, { ...EMPTY_THREAD_STORE, openThreadId: 'b' })
+    handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, opened('b'))
     expect(event.returnValue).toEqual({ ok: true })
     expect((await load(root)).store.openThreadId).toBe('b')
   })
@@ -447,7 +452,7 @@ describe('threads IPC', () => {
     const { key } = await load()
     const flush = (openThreadId: string): unknown => {
       const event = { returnValue: undefined as unknown }
-      handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, { ...EMPTY_THREAD_STORE, openThreadId })
+      handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, opened(openThreadId))
       return event.returnValue
     }
     const { dialog } = await import('electron')

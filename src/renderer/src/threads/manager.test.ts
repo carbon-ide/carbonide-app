@@ -315,6 +315,61 @@ describe('a restart', () => {
     expect(JSON.stringify(store.saved)).toContain('Done.')
   })
 
+  it('saves only the threads that changed, and one save at a time', async () => {
+    const { manager, store, talk } = await setup()
+    const [one, two] = [await talk('One'), await talk('Two')]
+    await vi.advanceTimersByTimeAsync(1000)
+    store.save.mockClear()
+    const sent = () => store.save.mock.calls.map(([, { changed }]) => changed.map(({ id }) => id))
+
+    let finish = (): void => undefined
+    store.save.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    manager.setDraft(one, { text: 'A' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one]])
+    // The first save is still under way, so these wait for the next one.
+    manager.setDraft(two, { text: 'B' })
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.setDraft(two, { text: 'BC' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one]])
+    finish()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one], [two]])
+    expect(store.save.mock.lastCall?.[1].changed[0]?.draft.text).toBe('BC')
+
+    // Only the index changes.
+    manager.open(one)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one], [two], []])
+    expect(store.save.mock.lastCall?.[1].index).toMatchObject({ openThreadId: one, threads: [two, one] })
+  })
+
+  it('saves the last state on dispose while a save is still under way', async () => {
+    const { manager, store, talk } = await setup()
+    const id = await talk('Work')
+    await vi.advanceTimersByTimeAsync(1000)
+    store.save.mockReturnValue(new Promise(() => undefined))
+    manager.setDraft(id, { text: 'A' })
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.setDraft(id, { text: 'AB' })
+    manager.dispose()
+    expect(store.saved['/project']?.threads.find((thread) => thread.id === id)?.draft.text).toBe('AB')
+  })
+
+  it('saves a discarded draft again after an undo', async () => {
+    const { manager, store, openId } = await setup()
+    const id = openId()
+    manager.setDraft(id, { text: 'Later' })
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.discardDraft(id)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(JSON.stringify(store.saved)).not.toContain('Later')
+    manager.undo()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(JSON.stringify(store.saved)).toContain('Later')
+  })
+
   it('does not save over threads that could not be read', async () => {
     const store = memoryStore()
     store.load.mockRejectedValueOnce(new Error('No access.'))

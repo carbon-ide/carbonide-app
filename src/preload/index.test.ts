@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
-import { EMPTY_THREAD_STORE } from '../shared/threads'
+import type { ThreadsChange } from '../shared/threads'
 
 vi.mock('electron', () => ({
   contextBridge: {
@@ -69,8 +69,9 @@ describe('exposeCarbonideApi', () => {
 
     const failed = { ok: false, error: 'The disk is full.' }
     vi.mocked(ipcRenderer.sendSync).mockReturnValueOnce(failed)
-    expect(api.threads.flush('key', EMPTY_THREAD_STORE)).toEqual(failed)
-    expect(ipcRenderer.sendSync).toHaveBeenCalledWith(IPC_CHANNELS.threadsFlush, 'key', EMPTY_THREAD_STORE)
+    const change: ThreadsChange = { index: { version: 1, openThreadId: null, threads: [] }, changed: [] }
+    expect(api.threads.flush('key', change)).toEqual(failed)
+    expect(ipcRenderer.sendSync).toHaveBeenCalledWith(IPC_CHANNELS.threadsFlush, 'key', change)
     expect(api.files.pathOf({ name: 'shot.png' } as File)).toBe('/tmp/shot.png')
     expect(api.files.pathOf({ name: 'pasted.png' } as File)).toBeNull()
   })

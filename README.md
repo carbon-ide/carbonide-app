@@ -67,7 +67,7 @@ The rail lists the threads of the open project, one for each task. Every thread 
 - **Turns.** Alt+Up and Alt+Down move through the turns of a thread.
 - **Titles.** A title comes from the first message. A model writes titles only when you enter an endpoint in the settings that takes OpenAI-style chat completions. It must be on this machine, or use https with your own key in an environment variable whose name ends in `_API_KEY`. Carbonide stores the name of the variable, not the key.
 
-Threads are stored in Carbonide's app data, one file per project, not in the project. A damaged file is set aside with a notice in the console.
+Threads are stored in Carbonide's app data, not in the project. Each project has a folder with one file per thread and a small index, and only the threads that changed are written. A damaged file is set aside with a notice in the console, and the other threads stay.
 
 `src/host/chat.ts` runs the turns, `src/host/handoff.ts` writes the text for a new session, `src/shared/chat.ts` holds the messages between the host and the rail, and `src/renderer/src/threads/manager.ts` holds the threads.
 

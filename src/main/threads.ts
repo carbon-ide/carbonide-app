@@ -1,59 +1,123 @@
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { EMPTY_THREAD_STORE, THREADS_VERSION, isThreadStore, type ThreadStore, type ThreadsLoad } from '../shared/threads'
+import {
+  EMPTY_THREAD_STORE,
+  THREADS_VERSION,
+  isThread,
+  isThreadsIndex,
+  type Thread,
+  type ThreadsChange,
+  type ThreadsLoad
+} from '../shared/threads'
 import { pathExists, projectLayoutHash, setAside, writeJsonFile } from './layout'
 
 const UNREADABLE = 'Saved threads could not be read.'
 
-export function threadsFilePath(userDataDir: string, key: string): string {
-  return join(userDataDir, 'threads', `${key}.json`)
+/** Holds one file for each thread of the project, and the index. */
+export function threadsFolder(userDataDir: string, key: string): string {
+  return join(userDataDir, 'threads', key)
+}
+
+export function threadsIndexPath(folder: string): string {
+  return join(folder, 'index.json')
+}
+
+export function threadFilePath(folder: string, id: string): string {
+  return join(folder, `thread-${id}.json`)
 }
 
 export function readProjectThreads(userDataDir: string, projectRoot: string): ThreadsLoad {
   const key = projectLayoutHash(projectRoot)
-  const path = threadsFilePath(userDataDir, key)
-  const load = (fields: Partial<ThreadsLoad> = {}): ThreadsLoad => {
-    for (const notice of fields.notices ?? []) {
-      console.error(notice)
-    }
-    return { key, store: EMPTY_THREAD_STORE, notices: [], writable: true, ...fields }
+  const folder = threadsFolder(userDataDir, key)
+  const indexPath = threadsIndexPath(folder)
+  const notices: string[] = []
+  let writable = true
+  const report = (notice: string): void => {
+    console.error(notice)
+    notices.push(notice)
   }
-  if (!pathExists(path)) {
-    return load()
+  const setDamagedAside = (path: string): void => {
+    const aside = setAside(path)
+    writable &&= aside !== null
+    report(
+      aside === 'missing'
+        ? `${UNREADABLE} The damaged file at ${path} is no longer there.`
+        : aside
+          ? `${UNREADABLE} The damaged file was set aside at ${aside}.`
+          : `${UNREADABLE} The damaged file at ${path} could not be set aside. Changes to threads will not be saved.`
+    )
   }
-  const saved = parseThreads(path)
-  if (isThreadStore(saved)) {
-    return load({ store: saved })
-  }
-  const version = (saved as { version?: unknown } | null)?.version
+
+  const saved = pathExists(indexPath) ? readJson(indexPath) : null
+  const version = (saved as { version?: unknown } | null | undefined)?.version
   if (typeof version === 'number' && Number.isInteger(version) && version > THREADS_VERSION) {
-    return load({
-      notices: [
-        `Saved threads use a newer format and were left unchanged at ${path}. Changes to threads will not be saved.`
-      ],
-      writable: false
-    })
+    report(
+      `Saved threads use a newer format and were left unchanged at ${folder}. Changes to threads will not be saved.`
+    )
+    return { key, store: EMPTY_THREAD_STORE, notices, writable: false }
   }
-  const aside = setAside(path)
-  if (aside === 'missing') {
-    return load({ notices: [`${UNREADABLE} The damaged file at ${path} is no longer there.`] })
+  const index = isThreadsIndex(saved) ? saved : null
+  if (!index && pathExists(indexPath)) {
+    setDamagedAside(indexPath)
   }
-  return aside
-    ? load({ notices: [`${UNREADABLE} The damaged file was set aside at ${aside}.`] })
-    : load({
-        notices: [
-          `${UNREADABLE} The damaged file at ${path} could not be set aside. Changes to threads will not be saved.`
-        ],
-        writable: false
-      })
+
+  const threads = (index?.threads ?? savedIds(folder)).flatMap((id): Thread[] => {
+    const path = threadFilePath(folder, id)
+    if (!pathExists(path)) {
+      report(`${UNREADABLE} The file at ${path} is missing.`)
+      return []
+    }
+    const thread = readJson(path)
+    if (isThread(thread) && thread.id === id) {
+      return [thread]
+    }
+    setDamagedAside(path)
+    return []
+  })
+  if (!index) {
+    // The threads are still there without their index. Only their order is lost.
+    threads.sort((left, right) => right.createdAt - left.createdAt)
+  }
+  return {
+    key,
+    store: { version: THREADS_VERSION, openThreadId: index?.openThreadId ?? null, threads },
+    notices,
+    writable
+  }
 }
 
-export function writeProjectThreads(userDataDir: string, key: string, store: ThreadStore): void {
-  writeJsonFile(threadsFilePath(userDataDir, key), JSON.stringify(store))
+/** Writes the changed threads before the index, so the index never names a thread that is not saved. */
+export function writeProjectThreads(userDataDir: string, key: string, { index, changed }: ThreadsChange): void {
+  const folder = threadsFolder(userDataDir, key)
+  const indexPath = threadsIndexPath(folder)
+  for (const thread of changed) {
+    writeJsonFile(threadFilePath(folder, thread.id), JSON.stringify(thread))
+  }
+  const previous = pathExists(indexPath) ? readJson(indexPath) : null
+  if (JSON.stringify(previous) === JSON.stringify(index)) {
+    return
+  }
+  writeJsonFile(indexPath, JSON.stringify(index))
+  const kept = new Set(index.threads)
+  for (const id of isThreadsIndex(previous) ? previous.threads : []) {
+    if (!kept.has(id)) {
+      try {
+        rmSync(threadFilePath(folder, id), { force: true })
+      } catch {
+        // The index does not name the thread any more, so a file that stays is not read.
+      }
+    }
+  }
+}
+
+function savedIds(folder: string): string[] {
+  return pathExists(folder)
+    ? readdirSync(folder).flatMap((name) => /^thread-([\w-]+)\.json$/.exec(name)?.[1] ?? [])
+    : []
 }
 
 /** Undefined when the file is not a plain file with JSON in it. */
-function parseThreads(path: string): unknown {
+function readJson(path: string): unknown {
   if (!lstatSync(path).isFile()) {
     return undefined
   }

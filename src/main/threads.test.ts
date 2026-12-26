@@ -1,10 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { EMPTY_DRAFT, EMPTY_THREAD_STORE, isThreadStore, type Thread, type ThreadStore } from '../shared/threads'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  EMPTY_DRAFT,
+  EMPTY_THREAD_STORE,
+  isThreadsChange,
+  type Thread,
+  type ThreadsChange
+} from '../shared/threads'
 import { projectLayoutHash } from './layout'
-import { readProjectThreads, threadsFilePath, writeProjectThreads } from './threads'
+import { readProjectThreads, threadFilePath, threadsFolder, threadsIndexPath, writeProjectThreads } from './threads'
 
 const THREAD: Thread = {
   id: 'thread-1',
@@ -30,54 +36,111 @@ const THREAD: Thread = {
   limit: { resetsAt: 9, resume: true },
   parentId: null
 }
+const OTHER: Thread = { ...THREAD, id: 'thread-2', title: 'Other', createdAt: 2 }
 
-const STORE: ThreadStore = { ...EMPTY_THREAD_STORE, openThreadId: 'thread-1', threads: [THREAD] }
+const change = (ids: string[], changed: Thread[], openThreadId: string | null = null): ThreadsChange => ({
+  index: { version: 1, openThreadId, threads: ids },
+  changed
+})
 
 const temporary = (): string => mkdtempSync(join(tmpdir(), 'carbonide-threads-'))
 
+/** A project with both threads. */
+function saved() {
+  const dir = temporary()
+  const root = temporary()
+  const { key } = readProjectThreads(dir, root)
+  const folder = threadsFolder(dir, key)
+  writeProjectThreads(dir, key, change([THREAD.id, OTHER.id], [THREAD, OTHER], THREAD.id))
+  return { dir, key, folder, load: () => readProjectThreads(dir, root) }
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 describe('project threads', () => {
   it('keeps the threads of each project apart, and reads them back as they were', () => {
-    const dir = temporary()
-    const one = temporary()
-    const { key, store } = readProjectThreads(dir, one)
-    expect(store).toEqual(EMPTY_THREAD_STORE)
-    writeProjectThreads(dir, key, STORE)
-    expect(readProjectThreads(dir, one)).toEqual({ key, store: STORE, notices: [], writable: true })
-    expect(readProjectThreads(dir, temporary()).store.threads).toEqual([])
-    expect(readdirSync(join(dir, 'threads'))).toEqual([`${projectLayoutHash(one)}.json`])
+    const { dir, key, load } = saved()
+    const store = { version: 1, openThreadId: THREAD.id, threads: [THREAD, OTHER] }
+    expect(load()).toEqual({ key, store, notices: [], writable: true })
+    expect(readProjectThreads(dir, temporary()).store).toEqual(EMPTY_THREAD_STORE)
+    expect(readdirSync(join(dir, 'threads'))).toEqual([key])
+  })
+
+  it('writes only the threads that changed, and deletes the file of a removed one', () => {
+    const { dir, key, folder, load } = saved()
+    const fileOf = (id: string): number => statSync(threadFilePath(folder, id)).ino
+    const before = [fileOf(THREAD.id), fileOf(OTHER.id)]
+    const renamed = { ...OTHER, title: 'Renamed' }
+    writeProjectThreads(dir, key, change([OTHER.id, THREAD.id], [renamed]))
+    expect(load().store.threads).toEqual([renamed, THREAD])
+    expect(fileOf(THREAD.id)).toBe(before[0])
+    expect(fileOf(OTHER.id)).not.toBe(before[1])
+
+    writeProjectThreads(dir, key, change([OTHER.id], []))
+    expect(load().store.threads).toEqual([renamed])
+    expect(readdirSync(folder).sort()).toEqual(['index.json', `thread-${OTHER.id}.json`])
   })
 
   it.each([
     ['text that is not JSON', '{nope'],
-    ['a thread without a title', JSON.stringify({ ...STORE, threads: [{ ...THREAD, title: undefined }] })],
-    ['two threads with one id', JSON.stringify({ ...STORE, threads: [THREAD, THREAD] })]
-  ])('sets %s aside', (_name, text) => {
-    const dir = temporary()
-    const root = temporary()
-    const path = threadsFilePath(dir, projectLayoutHash(root))
-    mkdirSync(join(dir, 'threads'))
+    ['a thread without a title', JSON.stringify({ ...THREAD, title: undefined })],
+    ['a thread with another id', JSON.stringify(OTHER)]
+  ])('sets %s aside and keeps the other threads', (_name, text) => {
+    const { folder, load } = saved()
+    const path = threadFilePath(folder, THREAD.id)
     writeFileSync(path, text)
-    const loaded = readProjectThreads(dir, root)
-    expect(loaded).toMatchObject({ store: EMPTY_THREAD_STORE, writable: true })
-    expect(loaded.notices[0]).toContain('set aside')
-    expect(existsSync(path)).toBe(false)
+    const loaded = load()
+    expect(loaded).toMatchObject({ store: { threads: [OTHER] }, writable: true })
+    expect(loaded.notices).toEqual([expect.stringContaining('set aside')])
     expect(readFileSync(`${path}.damaged`, 'utf8')).toBe(text)
   })
+
+  it('says that the file of a thread is missing', () => {
+    const { folder, load } = saved()
+    rmSync(threadFilePath(folder, THREAD.id))
+    expect(load()).toMatchObject({
+      store: { threads: [OTHER] },
+      notices: [expect.stringContaining('missing')],
+      writable: true
+    })
+  })
+
+  it.each(['{nope', JSON.stringify(change([THREAD.id, THREAD.id], []).index)])(
+    'still finds the threads when the index is damaged: %s',
+    (text) => {
+      const { folder, load } = saved()
+      const path = threadsIndexPath(folder)
+      writeFileSync(path, text)
+      const loaded = load()
+      // The newest one is first.
+      expect(loaded).toMatchObject({ store: { openThreadId: null, threads: [OTHER, THREAD] }, writable: true })
+      expect(loaded.notices).toEqual([expect.stringContaining('set aside')])
+      expect(readFileSync(`${path}.damaged`, 'utf8')).toBe(text)
+    }
+  )
 
   it('leaves a newer format alone and says that nothing is saved', () => {
     const dir = temporary()
     const root = temporary()
-    const path = threadsFilePath(dir, projectLayoutHash(root))
-    mkdirSync(join(dir, 'threads'))
-    writeFileSync(path, '{"version":99}')
+    const folder = threadsFolder(dir, projectLayoutHash(root))
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(threadsIndexPath(folder), '{"version":99}')
     expect(readProjectThreads(dir, root)).toMatchObject({ writable: false, store: EMPTY_THREAD_STORE })
-    expect(readFileSync(path, 'utf8')).toBe('{"version":99}')
+    expect(readFileSync(threadsIndexPath(folder), 'utf8')).toBe('{"version":99}')
   })
 
-  it('accepts only complete stores', () => {
-    expect(isThreadStore(STORE)).toBe(true)
-    for (const change of [{ id: '' }, { items: [{ kind: 'other', text: '' }] }, { limit: {} }, { snoozedUntil: 'x' }]) {
-      expect(isThreadStore({ ...STORE, threads: [{ ...THREAD, ...change }] })).toBe(false)
+  it('accepts only complete threads that the index names, and no id that leads out of the folder', () => {
+    expect(isThreadsChange(change([THREAD.id], [THREAD]))).toBe(true)
+    for (const fields of [{ id: '' }, { items: [{ kind: 'other', text: '' }] }, { limit: {} }, { snoozedUntil: 'x' }]) {
+      expect(isThreadsChange({ ...change([THREAD.id], []), changed: [{ ...THREAD, ...fields }] })).toBe(false)
     }
+    expect(isThreadsChange(change([OTHER.id], [THREAD]))).toBe(false)
+    expect(isThreadsChange(change(['../state'], [{ ...THREAD, id: '../state' }]))).toBe(false)
   })
 })

@@ -79,9 +79,9 @@ export function createCarbonideApi(): CarbonideApi {
     },
     threads: {
       load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
-      save: (key, store) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, store),
+      save: (key, change) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, change),
       // The page is gone before an answer to `invoke` would arrive.
-      flush: (key, store) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, store) as ThreadsSaved,
+      flush: (key, change) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, change) as ThreadsSaved,
       title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
     },
     files: {

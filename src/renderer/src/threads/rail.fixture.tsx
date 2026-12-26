@@ -13,10 +13,11 @@ import {
 import {
   DEFAULT_CHAT_PREFERENCES,
   EMPTY_THREAD_STORE,
-  isThreadStore,
+  isThreadsChange,
   type ChatPreferences,
   type ThreadStore,
-  type ThreadsApi
+  type ThreadsApi,
+  type ThreadsChange
 } from '../../../shared/threads'
 import { EffortKeyFields } from '../ModelPicker'
 import { ThreadRail } from './ThreadRail'
@@ -26,12 +27,21 @@ export type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEv
 
 /** Saves like the main process does: as JSON, and only what it can read back. */
 export function memoryStore(saved: Record<string, ThreadStore> = {}) {
-  const write = (key: string, store: ThreadStore): void => {
-    const copy: unknown = JSON.parse(JSON.stringify(store))
-    if (!isThreadStore(copy)) {
+  const write = (key: string, change: ThreadsChange): void => {
+    const copy: unknown = JSON.parse(JSON.stringify(change))
+    if (!isThreadsChange(copy)) {
       throw new Error('The saved threads cannot be read back.')
     }
-    saved[key] = copy
+    const { index, changed } = copy
+    const files = new Map([...(saved[key]?.threads ?? []), ...changed].map((thread) => [thread.id, thread]))
+    const threads = index.threads.map((id) => {
+      const thread = files.get(id)
+      if (!thread) {
+        throw new Error(`The thread ${id} was never saved.`)
+      }
+      return thread
+    })
+    saved[key] = { ...index, threads }
   }
   return {
     saved,
@@ -41,9 +51,9 @@ export function memoryStore(saved: Record<string, ThreadStore> = {}) {
       notices: [],
       writable: true
     })),
-    save: vi.fn<ThreadsApi['save']>(async (key, store) => write(key, store)),
-    flush: vi.fn<ThreadsApi['flush']>((key, store) => {
-      write(key, store)
+    save: vi.fn<ThreadsApi['save']>(async (key, change) => write(key, change)),
+    flush: vi.fn<ThreadsApi['flush']>((key, change) => {
+      write(key, change)
       return { ok: true }
     }),
     title: vi.fn<ThreadsApi['title']>(async () => ({ ok: true, title: 'A title from the model' }))

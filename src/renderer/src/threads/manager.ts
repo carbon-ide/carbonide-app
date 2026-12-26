@@ -20,7 +20,8 @@ import {
   type ThreadItem,
   type ThreadLink,
   type ThreadStore,
-  type ThreadsApi
+  type ThreadsApi,
+  type ThreadsChange
 } from '../../../shared/threads'
 import { NO_TARGET, agentFor, effectiveMode, quoted, type ChatReply, type ChatTarget } from '../chat'
 import {
@@ -76,7 +77,7 @@ const SWEEP_MS = 15_000
 const LIMIT_RETRY_MS = 5 * 60_000
 const LIMIT_GIVE_UP_MS = 30 * 60_000
 
-/** The outputs and diffs of all threads are saved together again and again, so a long one is cut in the saved copy. */
+/** A thread is saved whole again and again while it changes, so a long output or diff is cut in the saved copy. */
 const MAX_SAVED_DETAIL = 10_000
 
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
@@ -241,6 +242,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
   /** Counts the changes to save. Those after `savedRevision` are only in this window until the main process confirms them. */
   let revision = 0
   let savedRevision = 0
+  /** Each thread as it was last saved. A thread that changes is a new object. */
+  const savedThreads = new Map<string, Thread>()
+  let isSaving = false
   let restore: (() => void) | null = null
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -262,11 +266,32 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
   }
 
-  function snapshot(): ThreadStore {
+  /** What the main process does not have yet. `confirm` is for when it has written that. */
+  function unsaved(): { change: ThreadsChange; confirm: () => void } {
+    const { threads } = state
+    const saving = revision
+    const ids = threads.map((thread) => thread.id)
+    const listed = new Set(ids)
+    for (const id of [...savedThreads.keys()]) {
+      if (!listed.has(id)) {
+        // Its file goes away, so an undo has to save the thread again.
+        savedThreads.delete(id)
+      }
+    }
+    const changed = threads.filter((thread) => savedThreads.get(thread.id) !== thread)
     return {
-      version: THREADS_VERSION,
-      openThreadId: state.openId,
-      threads: state.threads.map((thread) => ({ ...thread, items: thread.items.map(savedItem) }))
+      change: {
+        index: { version: THREADS_VERSION, openThreadId: state.openId, threads: ids },
+        changed: changed.map((thread) => ({ ...thread, items: thread.items.map(savedItem) }))
+      },
+      confirm: () => {
+        saveFailed = false
+        // A flush can have saved a later state in the meantime.
+        if (saving > savedRevision) {
+          savedRevision = saving
+          changed.forEach((thread) => savedThreads.set(thread.id, thread))
+        }
+      }
     }
   }
 
@@ -279,18 +304,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
   function save(): void {
     clearSaveTimers()
-    if (key === null) {
+    // What changes during a save goes into the next one.
+    if (key === null || isSaving) {
       return
     }
-    const saving = revision
-    store.save(key, snapshot()).then(
+    const { change, confirm } = unsaved()
+    isSaving = true
+    store.save(key, change).then(
       () => {
-        savedRevision = Math.max(savedRevision, saving)
-        saveFailed = false
+        isSaving = false
+        confirm()
+        if (!disposed && savedRevision !== revision) {
+          saveTimer ??= setTimeout(save, SAVE_DELAY_MS)
+        }
       },
       () => {
-        // A later save can have written these changes too.
-        if (disposed || savedRevision >= saving) {
+        isSaving = false
+        // A flush can have written these changes too.
+        if (disposed || savedRevision === revision) {
           return
         }
         retryTimer ??= setTimeout(save, SAVE_RETRY_MS)
@@ -308,10 +339,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (key === null || savedRevision === revision) {
       return
     }
-    const result = store.flush(key, snapshot())
+    const { change, confirm } = unsaved()
+    const result = store.flush(key, change)
     if (result.ok) {
-      savedRevision = revision
-      saveFailed = false
+      confirm()
     } else {
       notice(`The last changes to the threads were not saved. ${result.error}`)
     }
@@ -805,6 +836,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       key = loaded.writable ? loaded.key : null
+      loaded.store.threads.forEach((thread) => savedThreads.set(thread.id, thread))
       loaded.notices.forEach(notice)
       start(loaded.store)
     },

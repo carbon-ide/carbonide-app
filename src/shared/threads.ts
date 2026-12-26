@@ -118,8 +118,22 @@ export type ThreadStore = {
   threads: Thread[]
 }
 
+/** What is saved next to the threads, which each have a file of their own. */
+export type ThreadsIndex = {
+  version: typeof THREADS_VERSION
+  openThreadId: string | null
+  /** The ids of all threads in their order. */
+  threads: string[]
+}
+
+export type ThreadsChange = {
+  index: ThreadsIndex
+  /** The threads that are new or different since the last save. The other ones in the index stay as they are. */
+  changed: Thread[]
+}
+
 export type ThreadsLoad = {
-  /** Names the saved file. A save uses it, because the project path can lead to another folder by then. */
+  /** Names the saved folder. A save uses it, because the project path can lead to another folder by then. */
   key: string
   store: ThreadStore
   notices: string[]
@@ -132,13 +146,13 @@ export type ThreadsSaved = { ok: true } | { ok: false; error: string }
 
 export type ThreadsApi = {
   load: (root: string) => Promise<ThreadsLoad>
-  /** Resolves when the file is written, and rejects when it could not be. */
-  save: (key: string, store: ThreadStore) => Promise<void>
+  /** Resolves when the files are written, and rejects when one could not be. */
+  save: (key: string, change: ThreadsChange) => Promise<void>
   /**
    * Saves before it returns, for a project or a window that is about to close. When that fails, the user is asked
    * whether to try again, so a failure means that they went on without it.
    */
-  flush: (key: string, store: ThreadStore) => ThreadsSaved
+  flush: (key: string, change: ThreadsChange) => ThreadsSaved
   /** Asks the title model from the settings. */
   title: (prompt: string) => Promise<ThreadTitleResult>
 }
@@ -304,15 +318,24 @@ export function isThread(value: unknown): value is Thread {
   )
 }
 
-export function isThreadStore(value: unknown): value is ThreadStore {
+export function isThreadsIndex(value: unknown): value is ThreadsIndex {
   return (
     isRecord(value) &&
     value.version === THREADS_VERSION &&
     isTextOrNull(value.openThreadId) &&
-    Array.isArray(value.threads) &&
-    value.threads.every(isThread) &&
-    new Set(value.threads.map((thread) => thread.id)).size === value.threads.length
+    isStrings(value.threads) &&
+    // Each id names a file.
+    value.threads.every((id) => /^[\w-]+$/.test(id)) &&
+    new Set(value.threads).size === value.threads.length
   )
+}
+
+export function isThreadsChange(value: unknown): value is ThreadsChange {
+  if (!isRecord(value) || !isThreadsIndex(value.index) || !Array.isArray(value.changed)) {
+    return false
+  }
+  const ids = new Set(value.index.threads)
+  return value.changed.every((thread) => isThread(thread) && ids.has(thread.id))
 }
 
 export function clampListWidth(width: number): number {

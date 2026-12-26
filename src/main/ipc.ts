@@ -21,7 +21,7 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { APP_NAME } from '../shared/shell'
-import { isThreadStore, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
+import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -278,7 +278,7 @@ export function registerIpc(context: IpcContext): void {
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
 
-  /** The files that were read and may be written. The window can name no other one. */
+  /** The folders that were read and may be written. The window can name no other one. */
   const threadKeys = new Set<string>()
 
   ipcMain.handle(IPC_CHANNELS.threadsLoad, async (_event, root: unknown): Promise<ThreadsLoad> => {
@@ -294,20 +294,20 @@ export function registerIpc(context: IpcContext): void {
     return loaded
   })
 
-  const saveThreads = (key: unknown, store: unknown): void => {
-    if (typeof key !== 'string' || !threadKeys.has(key) || !isThreadStore(store)) {
+  const saveThreads = (key: unknown, change: unknown): void => {
+    if (typeof key !== 'string' || !threadKeys.has(key) || !isThreadsChange(change)) {
       throw new Error('The threads were not valid, so they were not saved.')
     }
-    writeProjectThreads(context.userDataDir, key, store)
+    writeProjectThreads(context.userDataDir, key, change)
   }
 
-  ipcMain.handle(IPC_CHANNELS.threadsSave, (_event, key: unknown, store: unknown) => saveThreads(key, store))
+  ipcMain.handle(IPC_CHANNELS.threadsSave, (_event, key: unknown, change: unknown) => saveThreads(key, change))
 
   /** The window goes away after this and has the only copy, so a failure is not passed over. */
-  const flushThreads = (key: unknown, store: unknown): ThreadsSaved => {
+  const flushThreads = (key: unknown, change: unknown): ThreadsSaved => {
     for (;;) {
       try {
-        saveThreads(key, store)
+        saveThreads(key, change)
         return { ok: true }
       } catch (error) {
         const message = error instanceof Error ? error.message : 'The threads could not be saved.'
@@ -329,9 +329,9 @@ export function registerIpc(context: IpcContext): void {
     }
   }
 
-  ipcMain.on(IPC_CHANNELS.threadsFlush, (event, key: unknown, store: unknown) => {
+  ipcMain.on(IPC_CHANNELS.threadsFlush, (event, key: unknown, change: unknown) => {
     // The window waits for this before it closes.
-    event.returnValue = flushThreads(key, store)
+    event.returnValue = flushThreads(key, change)
   })
 
   ipcMain.handle(IPC_CHANNELS.threadsTitle, async (_event, prompt: unknown): Promise<ThreadTitleResult> => {
