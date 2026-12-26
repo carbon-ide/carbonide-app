@@ -82,8 +82,8 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   /** The runs of the last list, to notice when a run is settled or leaves. */
   const listedRuns = useRef<AgentRunSnapshot[]>([])
-  /** Why the last action on a run failed, by run. */
-  const [runErrors, setRunErrors] = useState<Record<string, string>>({})
+  /** Why the last action on a run failed, by run. The run says which project an error is from after it left the list. */
+  const [runErrors, setRunErrors] = useState<Record<string, { run: AgentRunSnapshot; text: string }>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
   const [copyQuestions, setCopyQuestions] = useState<Record<string, string>>({})
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
@@ -467,7 +467,12 @@ export function ProductWindow(): ReactElement {
   const clearRunError = (runId: string): void =>
     setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
 
-  const runAction = (runId: string, action: 'stop' | 'accept' | 'discard', copyQuestionShown = false): void => {
+  const runAction = (
+    run: AgentRunSnapshot,
+    action: 'stop' | 'accept' | 'discard',
+    copyQuestionShown = false
+  ): void => {
+    const runId = run.id
     setBusyRunIds((current) => (current.includes(runId) ? current : [...current, runId]))
     clearRunError(runId)
     const work = action === 'discard' ? api?.agentRun.discard(runId, copyQuestionShown) : api?.agentRun[action](runId)
@@ -481,7 +486,7 @@ export function ProductWindow(): ReactElement {
           clearRunError(runId)
           return
         }
-        setRunErrors((current) => ({ ...current, [runId]: result.error }))
+        setRunErrors((current) => ({ ...current, [runId]: { run, text: result.error } }))
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
@@ -628,7 +633,7 @@ export function ProductWindow(): ReactElement {
               .filter(isRunShown)
               .map((run) => {
                 const busy = busyRunIds.includes(run.id)
-                const runError = runErrors[run.id]
+                const runError = runErrors[run.id]?.text
                 const copyQuestion = run.copyKept ? copyQuestions[run.id] : undefined
                 const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
                 return (
@@ -678,7 +683,7 @@ export function ProductWindow(): ReactElement {
                           kind="secondary"
                           size="small"
                           disabled={busy}
-                          onClick={() => runAction(run.id, 'stop')}
+                          onClick={() => runAction(run, 'stop')}
                         >
                           Stop
                         </Button>
@@ -687,7 +692,7 @@ export function ProductWindow(): ReactElement {
                           kind="primary"
                           size="small"
                           disabled={busy}
-                          onClick={() => runAction(run.id, 'accept')}
+                          onClick={() => runAction(run, 'accept')}
                         >
                           Accept
                         </Button>
@@ -696,7 +701,7 @@ export function ProductWindow(): ReactElement {
                         kind={keptForBackups ? 'secondary' : 'danger'}
                         size="small"
                         disabled={busy}
-                        onClick={() => runAction(run.id, 'discard', copyQuestion !== undefined)}
+                        onClick={() => runAction(run, 'discard', copyQuestion !== undefined)}
                       >
                         {keptForBackups ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
                       </Button>
@@ -704,10 +709,10 @@ export function ProductWindow(): ReactElement {
                   </section>
                 )
               })}
-            {Object.entries(runErrors)
-              .filter(([id]) => !agentRuns.some((run) => run.id === id && isRunShown(run)))
-              .map(([id, text]) => (
-                <p key={id} className="product-shell__error">
+            {Object.values(runErrors)
+              .filter(({ run }) => isRunShown(run) && !agentRuns.some(({ id }) => id === run.id))
+              .map(({ run, text }) => (
+                <p key={run.id} className="product-shell__error">
                   {text}
                 </p>
               ))}

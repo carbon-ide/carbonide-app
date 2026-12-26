@@ -1557,6 +1557,48 @@ describe('ProductWindow', () => {
       expect(screen.getByText(error)).toBeInTheDocument()
     })
 
+    it('shows the error of a run only in its own project', async () => {
+      const other = { ...run, id: 'run-2', projectRoot: '/tmp/other-next', canonicalRoot: '/tmp/other-next' }
+      const publish = await showRuns([run, other])
+      const review = (): HTMLElement => screen.getByRole('region', { name: 'Agent run review' })
+      const open = async (root: string): Promise<void> => {
+        window.carbonide.project.get = vi.fn().mockResolvedValue({ root })
+        // Each heartbeat reads which project is open.
+        await act(async () =>
+          vi.mocked(window.carbonide.host.onHeartbeat).mock.calls.forEach(([listener]) => listener({ at: 11, count: 3 }))
+        )
+        await waitFor(() => expect(review()).toHaveTextContent(root))
+      }
+      await waitFor(() => expect(review()).toHaveTextContent(run.projectRoot))
+      const error = 'The edits could not all be applied. Accept again to finish, or discard the run.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      await userEvent.click(within(review()).getByRole('button', { name: 'Accept' }))
+      expect(await within(review()).findByText(error)).toBeInTheDocument()
+
+      // The run is still listed, but the open project is another one.
+      await open('/tmp/other-next')
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+      await open('/tmp/mini-next')
+      expect(within(review()).getByText(error)).toBeInTheDocument()
+
+      // This error arrives after its run left the list, while the other project is open.
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review()).getByRole('button', { name: 'Accept' }))
+      await open('/tmp/other-next')
+      publish([other])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+      publish([other, { ...run, id: 'run-3' }])
+      await open('/tmp/mini-next')
+      expect(screen.getByText(error)).toBeInTheDocument()
+      expect(within(review()).queryByText(error)).not.toBeInTheDocument()
+    })
+
     it('offers only Discard when the saved state of an accept cannot be read', async () => {
       const unreadable = { ...run, acceptUnreadable: true }
       await showRuns([unreadable])
