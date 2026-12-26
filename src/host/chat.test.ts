@@ -493,6 +493,28 @@ describe('a chat turn', () => {
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume'])
   })
 
+  it('is accepted when it is stopped while it starts, but after the agent did something', async () => {
+    const agent = scripted(() => undefined)
+    agent.start = async (context) => {
+      say(context, 'Hi')
+      await new Promise((resolve) => context.signal?.addEventListener('abort', resolve, { once: true }))
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'cancelled' })
+      return {
+        sessionId: context.sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        cancel: () => undefined
+      }
+    }
+    const { chat, send, waitFor } = await openChat([agent])
+    const sending = send('Work')
+    await waitFor('text')
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await expect(sending).resolves.toEqual({ ok: true })
+    await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
   it.skipIf(!canCreateSymlink())('is refused when the path leads to another folder, until that one is opened', async () => {
     const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
     symlinkSync(initGitProject('one'), link)
