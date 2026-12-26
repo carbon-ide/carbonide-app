@@ -945,6 +945,24 @@ describe('child threads', () => {
     expect(manager.modeLimit(parent)).toBeUndefined()
   })
 
+  it('gives a side chat and a fork of the child no wider mode than the child shows', async () => {
+    const { manager, api, emit, get, delegate, talk, openId } = await setup()
+    const parent = await talk('Build it')
+    manager.setMode(parent, 'full-access')
+    const child = delegate(parent, { provider: 'claude', permissionMode: 'full-access' })
+    emit(child, { type: 'text', text: 'Done.' })
+    emit(child, { type: 'session.ended', reason: 'completed' })
+    manager.setMode(parent, 'supervised')
+    expect(manager.modeOf(child)).toBe('supervised')
+
+    manager.setDraft(child, { text: '/side Why?' })
+    manager.send(child)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Why?', permissionMode: 'supervised' })
+    manager.fork(child, 1)
+    expect(get(openId()).title).toContain('(fork)')
+    expect(manager.modeOf(openId())).toBe('supervised')
+  })
+
   it('is still a child after a restart, and its result can go to the parent', async () => {
     const before = await setup()
     const parent = await before.talk('Build it')

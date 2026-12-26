@@ -527,6 +527,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return limit && isWiderMode(wanted, limit) ? limit : wanted
   }
 
+  /** The mode for a side chat or fork, which has no limit of its own. The stored mode of a child can be wider than its limit. */
+  function copiedMode(thread: Thread): Thread['mode'] {
+    return thread.delegated ? { value: wantedMode(thread), folder: options.folder() } : thread.mode
+  }
+
   /** Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. */
   function request(work: Promise<ChatResult>, refused: (error: string) => void, accepted: () => void = () => undefined): void {
     work.then(
@@ -943,7 +948,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         now: now(),
         parentId: from.parentId ?? from.id,
         context: historyOf(from),
-        mode: from.mode,
+        mode: copiedMode(from),
         draft: asks ? EMPTY_DRAFT : draft
       }),
       choice ?? choiceOf(from)
@@ -1431,7 +1436,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           title: `${threadTitle(thread)} (fork)`,
           branch: thread.branch,
           context: thread.context,
-          mode: thread.mode,
+          mode: copiedMode(thread),
           // A call of the turn that still runs has no result in the fork.
           items: stopCalls(thread.items.slice(0, itemIndex + 1))
         }),
