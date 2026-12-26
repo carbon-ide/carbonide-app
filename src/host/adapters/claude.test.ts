@@ -27,6 +27,8 @@ type FakeSdkOptions = {
   initMode?: string
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
+  /** What the settings files hold. Without it they cannot be read. */
+  configured?: Awaited<ReturnType<ClaudeSdk['resolveSettings']>>['effective']
   script?: (turn: Turn, index: number) => Promise<void> | void
 }
 
@@ -149,11 +151,18 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
     }) as unknown as Query
   }
 
+  const resolveSettings = vi.fn<ClaudeSdk['resolveSettings']>(async () => {
+    if (!settings.configured) {
+      throw new Error('The settings could not be read.')
+    }
+    return { effective: settings.configured }
+  })
   const sdk: ClaudeSdk = {
     query,
+    resolveSettings,
     BUILTIN_TOOL_NAMES: settings.tools ?? ['AskUserQuestion', 'ExitPlanMode', 'Write']
   }
-  return { sdk, calls, turns, interrupt, rewindFiles }
+  return { sdk, calls, turns, interrupt, rewindFiles, resolveSettings }
 }
 
 const signedIn: CommandRunner = async () => ({
@@ -866,20 +875,31 @@ describe('createClaudeAdapter', () => {
     })
   })
 
-  it('names the default model when a session leaves a chosen one, because Claude would keep that', async () => {
-    const { host, calls, waitFor, start } = setup({
-      script: (turn) => {
-        turn.send(assistant([{ type: 'text', text: 'Done' }]))
-        turn.result()
-      }
-    })
+  it.each([
+    ['the account default', {}, {}, 'default'],
+    ['the account default when the settings cannot be read', undefined, {}, 'default'],
+    ['the model in the settings', { model: 'sonnet' }, {}, 'sonnet'],
+    ['the model in the environment', { model: 'sonnet' }, { ANTHROPIC_MODEL: 'gateway' }, 'gateway'],
+    ['the environment in the settings', { env: { ANTHROPIC_MODEL: 'mine' } }, { ANTHROPIC_MODEL: 'gateway' }, 'mine']
+  ])('names %s when a session leaves a chosen model, because Claude would keep that', async (_name, configured, env, expected) => {
+    const { host, calls, resolveSettings, waitFor, start } = setup(
+      {
+        configured,
+        script: (turn) => {
+          turn.send(assistant([{ type: 'text', text: 'Done' }]))
+          turn.result()
+        }
+      },
+      { env: { PATH: '/bin', ...env } }
+    )
     const sessionId = await start({ model: 'small' })
     for (const [index, model] of [undefined, null, null].entries()) {
       await waitFor('session.ended', index + 1)
       await host.resume({ sessionId, prompt: 'Again', model })
     }
     await waitFor('session.ended', 4)
-    expect(calls.slice(-4).map((options) => options.model)).toEqual(['small', 'small', 'default', undefined])
+    expect(calls.slice(-4).map((options) => options.model)).toEqual(['small', 'small', expected, undefined])
+    expect(resolveSettings).toHaveBeenCalledExactlyOnceWith({ cwd: expect.any(String), settingSources: ['user'] })
   })
 
   it('does not resume the id that a failed start reports', async () => {

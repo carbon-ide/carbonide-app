@@ -36,6 +36,10 @@ import type {
 export type ClaudeSdk = {
   query: (params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => Query
   BUILTIN_TOOL_NAMES: readonly string[]
+  resolveSettings: (options: {
+    cwd: string
+    settingSources: SettingSource[]
+  }) => Promise<{ effective: { model?: string; env?: Record<string, string | undefined> } }>
 }
 
 type Conversation = {
@@ -208,6 +212,19 @@ export function createClaudeAdapter(
     }
   }
 
+  /**
+   * The model a new session would get, in Claude's own order. `default` is the account's default, which skips the
+   * user's settings, so it is named only when nothing else is configured.
+   */
+  async function defaultModel(sdk: ClaudeSdk, cwd: string, settingSources: SettingSource[]): Promise<string> {
+    const settings = await sdk.resolveSettings({ cwd, settingSources }).then(
+      ({ effective }) => effective,
+      // Settings that cannot be read must not stop the turn.
+      () => null
+    )
+    return settings?.env?.ANTHROPIC_MODEL || env.ANTHROPIC_MODEL || settings?.model || 'default'
+  }
+
   /** Opens Claude without a prompt, so nothing is sent to a model, and records what it says it supports. */
   async function probe(): Promise<void> {
     const sdk = await loadSdk()
@@ -301,6 +318,8 @@ export function createClaudeAdapter(
     const checkpointId = randomUUID()
     let first: SDKUserMessage
     let sdk: ClaudeSdk
+    let model = context.model
+    const settingSources = context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES
     // The host can cancel only a session that has a handle, so until then the signal stops the start.
     try {
       context.signal?.throwIfAborted()
@@ -310,6 +329,9 @@ export function createClaudeAdapter(
         throw new Error(VENDOR_LOGIN_HINTS.claude)
       }
       sdk = await loadSdk()
+      if (model === null && conversation.modelChosen) {
+        model = await defaultModel(sdk, context.cwd, settingSources)
+      }
       context.signal?.throwIfAborted()
     } catch (error) {
       if (!context.signal?.aborted) {
@@ -455,14 +477,13 @@ export function createClaudeAdapter(
       }
     }
 
-    const model = context.model ?? (conversation.modelChosen ? 'default' : null)
     conversation.modelChosen ||= context.model !== null
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
         cwd: context.cwd,
-        settingSources: context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES,
+        settingSources,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
         permissionMode: openingMode,
         ...(Object.keys(settings).length > 0 ? { settings } : {}),
