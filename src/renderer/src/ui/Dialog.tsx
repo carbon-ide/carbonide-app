@@ -19,7 +19,8 @@ export type DialogProps = {
   description?: string
   kind?: DialogKind
   confirmLabel?: string
-  cancelLabel?: string
+  /** Null leaves the button out, for a dialog that only shows something. */
+  cancelLabel?: string | null
   confirmKind?: ButtonKind
   onConfirm?: () => void
   onCancel?: () => void
@@ -128,9 +129,11 @@ export function Dialog({
         </div>
         {kind === 'form' ? <div className="ui-dialog__body">{children}</div> : null}
         <div className="ui-dialog__footer">
-          <Button kind="secondary" onClick={close}>
-            {cancelLabel}
-          </Button>
+          {cancelLabel === null ? null : (
+            <Button kind="secondary" onClick={close}>
+              {cancelLabel}
+            </Button>
+          )}
           <Button kind={resolvedConfirmKind} onClick={confirm}>
             {resolvedConfirmLabel}
           </Button>
