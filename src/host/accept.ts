@@ -72,28 +72,7 @@ type PlannedFile = {
   asked: { signature: string | null } | null
   /** Name of the temporary file next to the project file. Cleanup removes only this name. */
   temp: string
-  /** The plan that saved the agent's version. Each plan has its own folder, so an earlier one stays complete. */
-  version: number
-  /**
-   * The agent's version from an earlier plan, when the project file already has it. The newer version is combined from
-   * there. The hash is empty when it is unclear what the project file has, and null when the agent had deleted it.
-   * `before` is the hash the project file had before the first version was written. It is missing in an older record, and
-   * when someone else had already made the same edit. `shared` means that Accept has not written the file since then.
-   * `seen` is the hash the project file had when this was decided, so the same content is not judged again.
-   * `own` is the hash of the user's file with the shared edit, right before Accept first wrote a newer version over it.
-   */
-  base: {
-    hash: string | null
-    version: number
-    before?: string | null
-    shared?: boolean
-    seen?: string | null
-    own?: string | null
-  } | null
 }
-
-/** A saved version of a file. Without a hash there was no file. */
-type Version = { hash: string | undefined; path: string }
 
 export type AcceptBackup = {
   path: string
@@ -108,8 +87,6 @@ export type AcceptState = {
   backups: AcceptBackup[]
   left: string[]
   problem: string | null
-  /** The isolated copy changed after this plan was made, so the next Accept makes a new one. */
-  stale: boolean
   /** New with every save of the whole record. Lines of the progress file with another value are older than the record. */
   progress: string | null
 }
@@ -144,32 +121,8 @@ export function startCopyRoot(runDir: string): string {
   return join(runDir, 'start')
 }
 
-function agentCopyRoot(runDir: string, version: number): string {
-  return join(runDir, version === 0 ? 'accept-agent' : `accept-agent-${version}`)
-}
-
-function agentCopy(run: AcceptRun, file: PlannedFile): string {
-  return join(agentCopyRoot(run.runDir, file.version), file.path)
-}
-
-/**
- * The version that both sides are compared with. A project file that was put back to a version without any of the
- * agent's edits uses the starting file, or the edits of the earlier version would look like something the user removed.
- * It is not `certain` when the project file can lack some of the earlier version, so combining from it could lose that.
- */
-function startOf(run: AcceptRun, file: PlannedFile, current: ProjectFile): Version & { certain: boolean } {
-  const { base } = file
-  const started: Version = { hash: run.started[file.path], path: join(startCopyRoot(run.runDir), file.path) }
-  if (base === null || current.signature === started.hash || current.signature === base.before) {
-    return { ...started, certain: true }
-  }
-  const earlier: Version = { hash: base.hash ?? undefined, path: join(agentCopyRoot(run.runDir, base.version), file.path) }
-  // Without a file, or without an earlier version, nothing is combined. The agent's whole version is used then.
-  if (!base.hash || current.kind !== 'file' || current.signature === base.hash || current.signature === base.seen) {
-    return { ...earlier, certain: true }
-  }
-  const edit = findAgentEdit(run, started, earlier, current)
-  return edit === 'open' ? { ...started, certain: true } : { ...earlier, certain: edit === 'applied' }
+function agentCopyRoot(runDir: string): string {
+  return join(runDir, 'accept-agent')
 }
 
 /**
@@ -206,27 +159,10 @@ export function readAcceptState(runDir: string): AcceptState | 'damaged' | 'unre
     }
     const state: AcceptState = {
       finished: raw.finished === true,
-      files: (raw.files as PlannedFile[]).map((file) => ({
-        ...file,
-        ...stepOf(file),
-        // A record of an older version has neither of these.
-        version: isVersion(file.version) ? file.version : 0,
-        base:
-          file.base && isHash(file.base.hash) && isVersion(file.base.version)
-            ? {
-                hash: file.base.hash,
-                version: file.base.version,
-                ...(isHash(file.base.before) ? { before: file.base.before } : {}),
-                ...(file.base.shared === true ? { shared: true } : {}),
-                ...(isHash(file.base.seen) ? { seen: file.base.seen } : {}),
-                ...(isHash(file.base.own) ? { own: file.base.own } : {})
-              }
-            : null
-      })),
+      files: (raw.files as PlannedFile[]).map((file) => ({ ...file, ...stepOf(file) })),
       backups: (raw.backups as AcceptBackup[]).map(({ path, file }) => ({ path, file })),
       left: Array.isArray(raw.left) ? raw.left.filter((path) => typeof path === 'string') : [],
       problem: typeof raw.problem === 'string' ? raw.problem : null,
-      stale: raw.stale === true,
       progress: typeof raw.progress === 'string' ? raw.progress : null
     }
     addProgress(state, progress)
@@ -238,10 +174,6 @@ export function readAcceptState(runDir: string): AcceptState | 'damaged' | 'unre
 
 function isHash(value: unknown): value is string | null {
   return value === null || typeof value === 'string'
-}
-
-function isVersion(value: unknown): value is number {
-  return Number.isSafeInteger(value) && (value as number) >= 0
 }
 
 function isBackup(backup: Partial<AcceptBackup> | null): backup is AcceptBackup {
@@ -349,44 +281,17 @@ function flushFolders(root: string, paths: string[]): void {
 /**
  * Works out every result and saves the plan. It throws, with the project untouched, when a file cannot be applied.
  * The isolated copy can still change, so the agent's files are copied and checked against the review first.
- *
- * `previous` is an unfinished Accept whose isolated copy changed after it was planned. It stays valid until the new plan
- * is saved. `changed` then also has the files of `previous` that the agent put back.
  */
-export function planAccept(
-  run: AcceptRun,
-  isolatedRoot: string,
-  changed: string[],
-  previous: AcceptState | null = null
-): AcceptState {
-  if (previous) {
-    clearUnwritten(run, previous)
-    removeTemps(run, previous)
-  }
-  const version = (previous?.files ?? []).reduce((next, file) => Math.max(next, file.version + 1), 0)
-  const agentRoot = agentCopyRoot(run.runDir, version)
+export function planAccept(run: AcceptRun, isolatedRoot: string, changed: string[]): AcceptState {
+  const agentRoot = agentCopyRoot(run.runDir)
   rmSync(agentRoot, { recursive: true, force: true })
   try {
-    const earlier = new Map(previous?.files.map((file) => [file.path, file]))
-    // The project can still have a file under a spelling that only the earlier plan gave it.
-    const kept = (previous?.files ?? []).flatMap((file) => (file.agent === null ? [] : [[file.path, file.agent]]))
-    const earlierRun: AcceptRun = { ...run, reviewed: { ...run.reviewed, ...Object.fromEntries(kept) } }
     const deletions = changed.filter((path) => !run.reviewed[path]).sort((left, right) => right.length - left.length)
     const deleted = new Set(deletions)
     checkSpellings(run.root, changed.filter((path) => !deleted.has(path)))
     const files: PlannedFile[] = []
     for (const path of [...deletions, ...changed.filter((entry) => !deleted.has(entry))]) {
       const agent = run.reviewed[path] ?? null
-      const known = earlier.get(path)
-      if (known?.agent === agent) {
-        files.push(previous?.finished ? asItIs(run, known) : known)
-        continue
-      }
-      const base = known ? baseAfter(earlierRun, known, agent === (run.started[path] ?? null)) : null
-      if (base === null && agent === (run.started[path] ?? null)) {
-        // The agent put this file back before its edit reached the project.
-        continue
-      }
       if (agent !== null) {
         copyFile(join(isolatedRoot, path), join(agentRoot, path))
         if (hashFile(join(agentRoot, path)) !== agent) {
@@ -401,9 +306,7 @@ export function planAccept(
         applied: null,
         writing: null,
         asked: null,
-        temp: `.carbonide-accept-${randomUUID()}`,
-        version,
-        base
+        temp: `.carbonide-accept-${randomUUID()}`
       }
       const current = readProjectFile(run, file, deleted)
       if (agent !== null || current.signature !== null) {
@@ -414,98 +317,15 @@ export function planAccept(
       }
       files.push(file)
     }
-    // Files that are ignored by now are not part of the review any more. The project keeps what it already has of them.
-    const listed = new Set(changed)
-    for (const file of previous?.files ?? []) {
-      if (!listed.has(file.path) && baseAfter(earlierRun, file, true) !== null) {
-        files.push(asItIs(run, file))
-      }
-    }
-    const state: AcceptState = {
-      finished: false,
-      files,
-      backups: previous?.backups ?? [],
-      left: [],
-      problem: null,
-      stale: false,
-      progress: null
-    }
+    const state: AcceptState = { finished: false, files, backups: [], left: [], problem: null, progress: null }
     // The record depends on these copies, so they reach the disk before it does.
-    flushFolders(
-      agentRoot,
-      files.filter((file) => file.agent !== null && file.version === version).map((file) => file.path)
-    )
+    flushFolders(agentRoot, files.filter((file) => file.agent !== null).map((file) => file.path))
     saveAcceptState(run.runDir, state)
     return state
   } catch (error) {
     rmSync(agentRoot, { recursive: true, force: true })
     throw error
   }
-}
-
-/**
- * What a newer version of the agent is combined from, or null when the project file has no version of the agent yet.
- * `takenBack` means that the agent has no edit in this file any more.
- */
-function baseAfter(run: AcceptRun, file: PlannedFile, takenBack: boolean): PlannedFile['base'] {
-  const written = [file.applied, file.writing].find((step) => step !== null && step.before !== file.result)
-  const isUnwritten = !written && takenBack
-  if (isUnwritten && (file.base === null || file.base.shared)) {
-    // Someone else can have made the same edit. The project file is theirs then, so it stays as it is.
-    return null
-  }
-  // Nothing is written here, so a path that a file or folder still blocks is only empty. A deletion is read like that.
-  const current = readProjectFile(run, { ...file, agent: null })
-  if (takenBack && current.signature === file.base?.own) {
-    // The user put back their file with the shared edit, so it is theirs again.
-    return null
-  }
-  const progress = isUnwritten ? 'open' : progressOf(run, file, current, true)
-  if (progress === 'open') {
-    if (takenBack && file.base?.shared) {
-      // Without the newest version it only has the shared edit, which the user made too.
-      return null
-    }
-    // A file that is back at a version from before the first Accept has no version of the agent any more.
-    const isBack = current.signature === file.base?.before || current.signature === (run.started[file.path] ?? null)
-    return isBack ? null : file.base
-  }
-  const hash = progress === 'applied' ? file.agent : ''
-  const shared = !written && (file.base === null || file.base.shared === true)
-  // The user's own version already had the shared edit, so it is not a version without any edit of the agent.
-  const before = shared ? undefined : file.base ? file.base.before : written?.before
-  const own = file.base?.shared ? written?.before : file.base?.own
-  return {
-    hash,
-    version: file.version,
-    seen: current.signature,
-    ...(before === undefined ? {} : { before }),
-    ...(own === undefined ? {} : { own }),
-    ...(shared ? { shared } : {})
-  }
-}
-
-/** The file counts as applied with the content it has now. */
-function asItIs(run: AcceptRun, file: PlannedFile): PlannedFile {
-  const { signature } = readProjectFile(run, file)
-  return { ...file, result: signature, applied: file.applied ?? file.writing ?? { before: signature }, writing: null }
-}
-
-/** Saves that the isolated copy changed after the plan was made. It throws, with the plan as it was, when it cannot. */
-export function markStale(run: AcceptRun, state: AcceptState, problem: string): void {
-  const next: AcceptState = { ...state, stale: true, problem, left: [] }
-  saveAcceptState(run.runDir, next)
-  Object.assign(state, next)
-}
-
-/** Forgets what was applied, because another project folder is used from now on. */
-export function restartAccept(run: AcceptRun, state: AcceptState): void {
-  state.finished = false
-  state.files = state.files
-    // The agent put these back after their edit was applied. The new folder never had that edit.
-    .filter((file) => file.agent !== (run.started[file.path] ?? null))
-    .map((file) => ({ ...file, result: file.agent, applied: null, writing: null, base: null }))
-  saveAcceptState(run.runDir, state)
 }
 
 /** The runs disk can keep names apart that are one name on the project disk. Those files cannot both be written. */
@@ -563,9 +383,8 @@ export function finishAccept(
         file.asked = { signature: readProjectFile(run, file).signature }
       }
       const paths = unclear.map((file) => file.path).join(', ')
-      const copies = [...new Set(unclear.map((file) => agentCopyRoot(run.runDir, file.version)))].join(' and ')
       throw new Error(
-        `The project changed after the edits were applied, and it is not clear if they are still in ${paths}. Check these files, because the next Accept keeps them as they are. The agent's versions are in ${copies}.`
+        `The project changed after the edits were applied, and it is not clear if they are still in ${paths}. Check these files, because the next Accept keeps them as they are. The agent's versions are in ${agentCopyRoot(run.runDir)}.`
       )
     }
     // After this the isolated copy can be deleted, so a power cut must not take back the new names in the project.
@@ -581,7 +400,7 @@ export function finishAccept(
     const message = error instanceof Error ? error.message : 'The project could not be updated'
     const problem = message.endsWith('.') ? message : `${message}.`
     state.problem = problem
-    state.left = filesLeft(run, state)
+    state.left = state.files.filter((file) => !isDone(run, file)).map((file) => file.path)
     try {
       saveAcceptState(run.runDir, state)
     } catch {
@@ -591,15 +410,11 @@ export function finishAccept(
   }
 }
 
-export function filesLeft(run: AcceptRun, state: AcceptState): string[] {
-  return state.files.filter((file) => !isDone(run, file)).map((file) => file.path)
-}
-
 /** The project files that an unfinished Accept changed, apart from those that are back at their starting version. */
 export function changedInProject(run: AcceptRun, state: AcceptState): string[] {
   const isChanged = (file: PlannedFile): boolean => {
     const written = file.applied ?? (findTemp(run, file, file.path) === null ? file.writing : null)
-    if ((file.base === null || file.base.shared) && (written === null || written.before === file.result)) {
+    if (written === null || written.before === file.result) {
       return false
     }
     try {
@@ -654,7 +469,7 @@ function removeTemp(run: AcceptRun, file: PlannedFile, nextTo: string): void {
   }
 }
 
-export function rootIsSame(run: AcceptRun): boolean {
+function rootIsSame(run: AcceptRun): boolean {
   return canonicalPath(run.root) === run.root && isSameFolder(run.root, run.rootIdentity)
 }
 
@@ -686,8 +501,8 @@ function progressOf(run: AcceptRun, file: PlannedFile, current: ProjectFile, con
   }
   const written = file.applied ?? file.writing
   if (
-    current.signature === written?.before ||
-    current.signature === file.base?.before ||
+    written === null ||
+    current.signature === written.before ||
     current.signature === run.started[file.path]
   ) {
     return 'open'
@@ -696,25 +511,22 @@ function progressOf(run: AcceptRun, file: PlannedFile, current: ProjectFile, con
   if (confirmed && file.asked !== null && file.asked.signature === current.signature) {
     return 'applied'
   }
-  const saved: Version = { hash: file.agent ?? undefined, path: agentCopy(run, file) }
-  const start = startOf(run, file, current)
-  const edit = written === null ? 'open' : findAgentEdit(run, start, saved, current)
-  // The newest edit is not there, and it is unclear if the earlier ones are.
-  return edit === 'open' && !start.certain ? 'unclear' : edit
+  return findAgentEdit(run, file, current)
 }
 
 /**
  * Compares a file that changed after it was applied with the starting file and the agent's version. Being closer to one
  * of them proves nothing, because git can put back a version from before uncommitted changes that the agent replaced.
  */
-function findAgentEdit(run: AcceptRun, from: Version, saved: Version, current: ProjectFile): Progress {
-  if (saved.hash === undefined || current.kind !== 'file') {
+function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile): Progress {
+  if (file.agent === null || current.kind !== 'file') {
     return 'unclear'
   }
-  const { hash: startHash, path: startPath } = from
-  const agentPath = saved.path
+  const startHash = run.started[file.path]
+  const startPath = join(startCopyRoot(run.runDir), file.path)
+  const agentPath = join(agentCopyRoot(run.runDir), file.path)
   const currentPath = join(run.root, current.path)
-  if (hashFile(agentPath) !== saved.hash || (startHash !== undefined && hashFile(startPath) !== startHash)) {
+  if (hashFile(agentPath) !== file.agent || (startHash !== undefined && hashFile(startPath) !== startHash)) {
     return 'unclear'
   }
   const paths = startHash === undefined ? [agentPath, currentPath] : [agentPath, currentPath, startPath]
@@ -808,7 +620,7 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
         saveApplied(run, state, file, current.signature)
         return true
       }
-      if ((outcome.replaced || mayUndoOwnEdit(run, state, file, current)) && !backUp(run, state, file, current)) {
+      if (outcome.replaced && !backUp(run, state, file, current)) {
         continue
       }
       if (outcome.source !== null) {
@@ -853,12 +665,12 @@ function applyFile(run: AcceptRun, state: AcceptState, file: PlannedFile, confir
 
 /** The three-way rules for one file: how it started, the agent's version, and the project file now. */
 function combine(run: AcceptRun, file: PlannedFile, current: ProjectFile): Outcome {
-  const { hash: startHash, path: startPath } = startOf(run, file, current)
+  const startHash = run.started[file.path]
   const changedByOthers = current.signature !== null && current.signature !== startHash
   if (file.agent === null) {
     return { source: null, mode: 0, result: null, replaced: changedByOthers }
   }
-  const agentPath = agentCopy(run, file)
+  const agentPath = join(agentCopyRoot(run.runDir), file.path)
   if (hashFile(agentPath) !== file.agent) {
     throw new Error(`The saved version of ${file.path} is missing or damaged.`)
   }
@@ -871,6 +683,7 @@ function combine(run: AcceptRun, file: PlannedFile, current: ProjectFile): Outco
   const currentPath = join(run.root, current.path)
   const agentContent = hashFile(agentPath, null)
   const currentContent = hashFile(currentPath, null)
+  const startPath = join(startCopyRoot(run.runDir), file.path)
   // A run saved by an older version has no starting content, and a file that is new on both sides never had one.
   if (startHash === undefined || hashFile(startPath) !== startHash) {
     return { ...agentVersion, replaced: agentContent !== currentContent }
@@ -901,47 +714,6 @@ function combine(run: AcceptRun, file: PlannedFile, current: ProjectFile): Outco
     }
   }
   return use(agentPath, true)
-}
-
-/**
- * True when the agent took back or rewrote some of its earlier edit, and the user can have made that part too. Compared
- * with the agent's earlier version it looks like only the agent's own edit, so `combine` does not see that it is lost.
- */
-function mayUndoOwnEdit(run: AcceptRun, state: AcceptState, file: PlannedFile, current: ProjectFile): boolean {
-  const { base } = file
-  const start: Version = { hash: run.started[file.path], path: join(startCopyRoot(run.runDir), file.path) }
-  if (!base?.hash || current.kind !== 'file') {
-    return false
-  }
-  // Without `before` the user had the shared edit, or an older record does not say what they had.
-  if (base.before !== undefined && (base.before === null || base.before === start.hash)) {
-    return false
-  }
-  const earlier = startOf(run, file, current)
-  if (earlier.hash !== base.hash) {
-    return false
-  }
-  // Everything the user had is already in the backup from before the first version was written.
-  const isSaved = state.backups.some(
-    (backup) => backup.path === file.path && signatureAt(join(run.backupRoot, backup.file)) === base.before
-  )
-  if (isSaved) {
-    return false
-  }
-  const agentPath = agentCopy(run, file)
-  const paths = start.hash === undefined ? [earlier.path, agentPath] : [earlier.path, agentPath, start.path]
-  if (file.agent === null || paths.some((path) => !existsSync(path) || lstatSync(path).size > MAX_MERGE_BYTES)) {
-    return true
-  }
-  const [before, after, started = Buffer.alloc(0)] = paths.map((path) => readFileSync(path)) as [Buffer, Buffer, Buffer?]
-  if (![before, after, started].every(canMergeLines)) {
-    return true
-  }
-  const first = countChangedLines(started, before)
-  const second = countChangedLines(before, after)
-  const both = countChangedLines(started, after)
-  // The counts only add up when the newer version still has the whole earlier edit.
-  return first === null || second === null || both === null || both.total !== first.total + second.total
 }
 
 /** Pass the planned deletions while planning. They are applied first, so they do not stand in the way of a new file. */
@@ -1085,23 +857,22 @@ function writeTemp(temp: string, source: string | Buffer, mode: number): void {
   }
 }
 
-function signatureAt(path: string): string | null {
-  try {
-    return lstatSync(path).isSymbolicLink() ? `${LINK_SIGNATURE}${readlinkSync(path)}` : hashFile(path)
-  } catch {
-    return null
-  }
-}
-
 /** Copies the project file away, unless the same content has a recorded backup. Returns false when the file changed. */
 function backUp(run: AcceptRun, state: AcceptState, file: PlannedFile, current: ProjectFile): boolean {
   const source = join(run.root, current.path)
+  const read = (path: string): string | null => {
+    try {
+      return lstatSync(path).isSymbolicLink() ? `${LINK_SIGNATURE}${readlinkSync(path)}` : hashFile(path)
+    } catch {
+      return null
+    }
+  }
   // Several versions of one file can need a backup when an Accept is interrupted, so each goes into the first free set.
   for (let set = 1; ; set += 1) {
     const name = `${set}/${file.path}`
     const dest = join(run.backupRoot, name)
     if (pathPresent(dest)) {
-      if (signatureAt(dest) !== current.signature) {
+      if (read(dest) !== current.signature) {
         continue
       }
     } else {
