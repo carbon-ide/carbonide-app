@@ -66,6 +66,8 @@ export type Chat = {
 /** One chat for the open project. Another project gets a new chat, and events of the old one are ignored. */
 export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const [state, setState] = useState<ChatState>(EMPTY_CHAT)
+  /** Counts the chats that the host forgot. The same path can lead to another folder, so `root` does not show it. */
+  const [released, setReleased] = useState(0)
   const chatId = useRef('')
   const used = useRef(false)
 
@@ -74,9 +76,14 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     chatId.current = id
     used.current = false
     setState(EMPTY_CHAT)
-    const unsubscribe = api?.onEvent((message) => {
-      if (message.chatId === chatId.current) {
-        setState((current) => applyChatEvent(current, message.event))
+    const unsubscribe = api?.onEvent(({ chatId: target, event }) => {
+      if (target !== chatId.current) {
+        return
+      }
+      if (event.type === 'chat.released') {
+        setReleased((count) => count + 1)
+      } else {
+        setState((current) => applyChatEvent(current, event))
       }
     })
     return () => {
@@ -86,7 +93,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         api?.stop(id).catch(() => undefined)
       }
     }
-  }, [api, root])
+  }, [api, root, released])
 
   /** Runs one request and gives its refusal to `refused`, unless the user has left this chat by then. */
   const request = useCallback(

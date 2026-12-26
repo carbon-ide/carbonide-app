@@ -12,7 +12,7 @@ export type ChatHost = {
   answer: (request: ChatAnswerRequest) => ChatResult
   /** Handles an event of a chat's session. Returns false when no chat owns that session. */
   take: (event: AdapterEvent) => boolean
-  /** Forgets the chats of every project but the open one. Whatever their sessions still send is dropped. */
+  /** Forgets the chats of every project but the open one and says so. Whatever their sessions still send is dropped. */
   releaseOthers: (openCanonicalRoot: string | null) => void
 }
 
@@ -294,6 +294,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (chat.canonicalRoot !== openRoot) {
           chat.released = true
           chats.delete(chat.id)
+          publish({ chatId: chat.id, event: { type: 'chat.released' } })
         }
       }
     }

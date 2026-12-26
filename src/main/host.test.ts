@@ -96,10 +96,11 @@ describe('createHostRuntime', () => {
     await expect(sending).resolves.toEqual({ ok: true })
     emit('chat-2', { type: 'session.ended', sessionId: 'chat-2-s', reason: 'completed' })
     emit('chat-1', { type: 'nonsense', sessionId: 'chat-1-s' })
-    expect(events).toHaveLength(3)
+    emit('chat-2', { type: 'chat.released' })
+    expect(events.slice(3)).toEqual([{ chatId: 'chat-2', event: { type: 'chat.released' } }])
 
     child.emit('exit', 1)
-    expect(events.slice(3)).toEqual([
+    expect(events.slice(4)).toEqual([
       { chatId: 'chat-1', event: expect.objectContaining({ type: 'session.ended', reason: 'error' }) }
     ])
   })

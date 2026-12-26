@@ -24,9 +24,12 @@ export type ChatAnswerRequest = {
 
 export type ChatResult = { ok: true } | { ok: false; error: string }
 
+/** The host forgot the chat, because another folder was opened. It can be behind the same path. */
+export type ChatReleasedEvent = { type: 'chat.released' }
+
 export type ChatEvent = {
   chatId: string
-  event: AdapterEvent
+  event: AdapterEvent | ChatReleasedEvent
 }
 
 export type ChatApi = {
@@ -75,6 +78,6 @@ export function isChatEvent(value: unknown): value is ChatEvent {
   if (!value || typeof value !== 'object') {
     return false
   }
-  const event = value as ChatEvent
-  return isChatId(event.chatId) && isAdapterEvent(event.event)
+  const { chatId, event } = value as { chatId?: unknown; event?: { type?: unknown } | null }
+  return isChatId(chatId) && (event?.type === 'chat.released' || isAdapterEvent(event))
 }

@@ -34,6 +34,12 @@ function setup(root: string | null = '/tmp/one') {
   return {
     api,
     user,
+    release: (chatId: string) =>
+      act(() => {
+        for (const listener of [...listeners]) {
+          listener({ chatId, event: { type: 'chat.released' } })
+        }
+      }),
     open: (next: string | null) => view.rerender(<Rail api={api} root={next} />),
     send: async (text: string): Promise<string> => {
       await user.type(screen.getByLabelText('Message'), text)
@@ -181,6 +187,19 @@ describe('the chat rail', () => {
     open('/tmp/one')
     emit(first, { type: 'text', text: 'Late answer' })
     expect(lines()).toEqual([])
+  })
+
+  it('starts an empty chat when the host forgot this one, also at the same path', async () => {
+    const { api, send, emit, release } = setup()
+    const first = await send('Work')
+    emit(first, { type: 'session.ended', reason: 'completed' })
+    release('another-chat')
+    expect(lines()).toEqual(['Work'])
+    release(first)
+    expect(lines()).toEqual([])
+    expect(await send('Hello')).not.toBe(first)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ root: '/tmp/one', prompt: 'Hello' }))
+    expect(lines()).toEqual(['Hello'])
   })
 
   it('takes no message while no project is open', () => {

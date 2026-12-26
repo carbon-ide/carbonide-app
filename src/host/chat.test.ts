@@ -305,16 +305,28 @@ describe('a chat turn', () => {
     expect(await runs()).toHaveLength(1)
   })
 
-  it.skipIf(!canCreateSymlink())('is refused when the project path leads to another folder by then', async () => {
+  it.skipIf(!canCreateSymlink())('is refused when the path leads to another folder, until that one is opened', async () => {
     const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
     symlinkSync(initGitProject('one'), link)
     const agent = scripted((context) => say(context, 'Hi'))
-    const { send, runs } = await openChat([agent], {}, link)
+    const { request, send, waitFor, chatEvents } = await openChat([agent], {}, link)
+    const released = () => chatEvents.filter(({ event }) => event.type === 'chat.released')
+    await send('First')
+    await waitFor('session.ended')
+    await request({ type: 'project.open', path: link })
+    expect(released()).toEqual([])
+
     unlinkSync(link)
     symlinkSync(initGitProject('two'), link)
     await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
-    expect(agent.turns).toEqual([])
-    expect(await runs()).toEqual([])
+    expect(agent.turns).toHaveLength(1)
+
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    expect(released()).toEqual([{ chatId: CHAT, event: { type: 'chat.released' } }])
+    await expect(send('Work', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agent.turns[1]?.kind).toBe('start')
+    expect(readFileSync(join(agent.turns[1]?.context.cwd ?? '', PAGE), 'utf8')).toContain('two')
   })
 })
 
