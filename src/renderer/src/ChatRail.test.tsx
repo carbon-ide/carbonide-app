@@ -613,6 +613,25 @@ describe('a plan', () => {
     expect(api.send.mock.lastCall?.[0].prompt).toBe('> 1. Edit a.ts\n> 2. Test\n\nSkip the test')
     expect(screen.queryByRole('list', { name: 'Cited in your message' })).not.toBeInTheDocument()
   })
+
+  it('stays cited when it was cited while a reply with another plan was on its way', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Plan it')
+    emit(chatId, { type: 'plan', explanation: 'First plan', steps: [] })
+    emit(chatId, { type: 'plan', explanation: 'Second plan', steps: [] })
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'ls' })
+    const [first, second] = screen.getAllByRole('button', { name: 'Cite' })
+    let reply = (_result: ChatResult): void => undefined
+    api.answer.mockReturnValueOnce(new Promise<ChatResult>((resolve) => (reply = resolve)))
+    await user.click(first!)
+    await user.type(screen.getByLabelText('Message'), 'Not this{Enter}')
+    await user.click(second!)
+    await act(async () => reply({ ok: true }))
+    expect(api.answer).toHaveBeenLastCalledWith(expect.objectContaining({ feedback: '> First plan\n\nNot this' }))
+    const cited = within(screen.getByRole('list', { name: 'Cited in your message' }))
+    expect(cited.getAllByRole('listitem')).toHaveLength(1)
+    expect(cited.getByText('Second plan')).toBeInTheDocument()
+  })
 })
 
 describe('going on after a turn that ended early', () => {

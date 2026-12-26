@@ -247,7 +247,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       const sending = api
         .answer({ chatId: chatId.current, requestId, ...reply, ...(feedback ? { feedback } : {}) })
         .finally(() => answering.current.delete(requestId))
-      const clearCitations = forThisChat(setCitations)
+      const updateCitations = forThisChat(setCitations)
       // The agent can ask before its start is confirmed, and the host refuses an answer until then. The request stays
       // so the user can answer again.
       const ok = await request(
@@ -259,7 +259,8 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         }
       )
       if (ok && feedback) {
-        clearCitations([])
+        // What the user cited since then was not sent.
+        updateCitations((current) => current.filter((citation) => !citations.includes(citation)))
       }
       return ok
     },
