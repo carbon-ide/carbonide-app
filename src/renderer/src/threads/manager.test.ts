@@ -413,9 +413,9 @@ describe('sending', () => {
     manager.setDraft(openId(), { text: 'Use it', threads: [{ id: other, title: 'Pick a color' }] })
     manager.send(openId())
     expect(api.send.mock.lastCall?.[0].added).toEqual([
-      { from: 'context', text: 'The user refers to the thread "Pick a color". Its messages follow.' },
-      { from: 'context', text: 'The user wrote in that thread:\nPick a color' },
-      { from: 'context', text: 'The agent wrote in that thread:\nBlue.' }
+      { from: 'context', text: 'The user refers to the thread "Pick a color". Its messages follow.', linked: true },
+      { from: 'context', text: 'The user wrote in that thread:\nPick a color', linked: true },
+      { from: 'context', text: 'The agent wrote in that thread:\nBlue.', linked: true }
     ])
   })
 
@@ -440,7 +440,7 @@ describe('sending', () => {
     const history = [
       { from: 'user', text: 'Use it\nReferred to the thread "Pick a color"' },
       // Marked, so the host can keep them from pushing out the thread's own messages.
-      ...added.map((message) => ({ ...message, linked: true }))
+      ...added
     ]
     expect(after.api.send.mock.lastCall?.[0].history).toEqual(history)
     after.manager.startSide(id, { text: 'Why?' })
@@ -589,7 +589,7 @@ describe('side chats and forks', () => {
     expect(api.send.mock.lastCall?.[0]).toMatchObject({
       chatId: manager.getState().sideId,
       attachments: [{ kind: 'image', path: '/shot.png' }],
-      added: expect.arrayContaining([{ from: 'context', text: expect.stringContaining('Blue.') }])
+      added: expect.arrayContaining([{ from: 'context', text: expect.stringContaining('Blue.'), linked: true }])
     })
 
     manager.setDraft(id, { ...draft, text: '/side' })

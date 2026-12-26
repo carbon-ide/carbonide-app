@@ -299,7 +299,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const history = historyOf(thread).filter(
       (message) => !undelivered.some(({ text }) => text === message.text)
     )
-    const added: ChatMessage[] = [...undelivered, ...linked]
+    const added = [...undelivered, ...linked.map((message): ChatMessage => ({ ...message, linked: true }))]
     const first = isDraft(thread)
     const choice = choiceOf(thread)
     updateChat(
