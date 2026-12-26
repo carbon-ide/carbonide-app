@@ -202,11 +202,15 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
     }))
 }
 
-/** The model a new thread would get: the one in the user's config, or Codex's own default. Reading writes nothing. */
-async function defaultModel(connection: CodexConnection): Promise<string | null> {
+/**
+ * The model a new thread in `cwd` would get: the one in the project's or the user's config, or Codex's own default.
+ * Reading writes nothing.
+ */
+async function defaultModel(connection: CodexConnection, cwd: string): Promise<string | null> {
   try {
     const { config } = await connection.request<{ config: { model?: string | null } }>('config/read', {
-      includeLayers: false
+      includeLayers: false,
+      cwd
     })
     if (config.model) {
       return config.model
@@ -583,7 +587,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
 
       // Opening a thread with a writable sandbox makes Codex mark the project as trusted in the user's
       // config file. The thread opens read-only and the turn sets the sandbox, which writes nothing.
-      const model = context.model ?? (stored?.modelChosen ? await defaultModel(connection) : null)
+      const model = context.model ?? (stored?.modelChosen ? await defaultModel(connection, cwd) : null)
       const overrides = {
         cwd,
         ...(model ? { model } : {}),

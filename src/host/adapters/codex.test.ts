@@ -399,6 +399,8 @@ describe('createCodexAdapter capabilities', () => {
       await codex.host.resume({ sessionId, prompt: 'Again', model })
     }
     await codex.waitFor('session.ended', 3)
+    // Without the folder, Codex leaves out the project's own config.
+    expect(codex.params('config/read')).toMatchObject({ cwd: codex.cwd })
     // Codex keeps the model of the last turn, so it is named only when it changes.
     expect([0, 1, 2].map((nth) => codex.params('thread/resume', nth)?.model)).toEqual([
       'gpt-other',
