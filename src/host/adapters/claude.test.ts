@@ -714,6 +714,26 @@ describe('createClaudeAdapter', () => {
     expect(await waitFor('session.ended', 2)).toMatchObject({ usageLimit: { resetsAt: null } })
   })
 
+  it('does not blame the usage limit when the turn went on after it and failed for another reason', async () => {
+    const rejected = { status: 'rejected', resetsAt: 1_700_000_000 }
+    const { waitFor, start } = setup({
+      script: (turn, index) => {
+        const info = index === 0 ? { ...rejected, isUsingOverage: true, overageStatus: 'allowed' } : rejected
+        turn.send({ type: 'rate_limit_event', rate_limit_info: info })
+        if (index === 1) {
+          turn.send(assistant([{ type: 'text', text: 'Working' }]))
+        }
+        turn.result({ is_error: true, result: 'Overloaded' })
+      }
+    })
+    for (const count of [1, 2]) {
+      await start()
+      const ended = await waitFor('session.ended', count)
+      expect(ended).toMatchObject({ reason: 'error', error: 'Overloaded' })
+      expect(ended).not.toHaveProperty('usageLimit')
+    }
+  })
+
   it('plans first, then asks before leaving plan mode', async () => {
     let answer: unknown
     const { host, calls, waitFor, start } = setup({

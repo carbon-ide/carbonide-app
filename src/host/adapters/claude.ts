@@ -558,6 +558,9 @@ export function createClaudeAdapter(
       }
       if (message.error === 'rate_limit') {
         usageLimit ??= { resetsAt: null }
+      } else if (message.parent_tool_use_id === null) {
+        // Claude got past the limit, so a later failure has another reason.
+        usageLimit = null
       }
       for (const block of message.message.content) {
         if (block.type === 'text' && message.parent_tool_use_id === null) {
@@ -645,9 +648,10 @@ export function createClaudeAdapter(
         }
       } else if (message.type === 'rate_limit_event') {
         // Claude can go on after a refusal, for example with extra usage. The result decides how the turn ended.
-        const { status, resetsAt } = message.rate_limit_info
+        const { status, resetsAt, isUsingOverage, overageStatus } = message.rate_limit_info
+        const goesOn = isUsingOverage || overageStatus === 'allowed' || overageStatus === 'allowed_warning'
         if (status === 'rejected') {
-          usageLimit = { resetsAt: resetsAt ?? null }
+          usageLimit = goesOn ? null : { resetsAt: resetsAt ?? null }
         }
       } else if (message.type === 'result') {
         onResult(message)
