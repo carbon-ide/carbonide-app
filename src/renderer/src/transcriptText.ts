@@ -12,8 +12,8 @@ const LINK =
 const FILE_NAME =
   /\.(?:[cm]?[jt]sx?|json|mdx?|css|scss|html?|ya?ml|toml|txt|csv|zip|pdf|py|rb|go|rs|java|sh|sql|png|jpe?g|gif|webp|svg|avif|mp4|webm|mov)$/i
 
-/** The file that a link names, or null when it leads anywhere else. */
-function linkedPath(target: string): string | null {
+/** The file that a link or a name in the text leads to, or null when it leads anywhere else. Only a link has escapes. */
+function linkedPath(target: string, isLink: boolean): string | null {
   let path = target.trim().replace(/^<|>$/g, '').replace(/\s+"[^"]*"$/, '')
   if (/^file:\/\//i.test(path)) {
     // A file URL has a slash before the drive letter, but a Windows path does not.
@@ -22,6 +22,9 @@ function linkedPath(target: string): string | null {
     return null
   }
   path = path.replace(/#.*$/, '').replace(/(?::\d+)+$/, '')
+  if (!isLink) {
+    return path || null
+  }
   try {
     // The fragment is gone by now, so an escaped `#` or `?` is part of the name.
     path = decodeURIComponent(path)
@@ -38,7 +41,7 @@ export function textParts(text: string): TextPart[] {
   for (const match of text.matchAll(LINK)) {
     const [whole, target, code, bare] = match
     const named = code && !/\s/.test(code) && FILE_NAME.test(code.replace(/(?::\d+)+$/, '')) ? code : bare
-    const path = target ? linkedPath(target) : named ? linkedPath(named) : null
+    const path = target ? linkedPath(target, true) : named ? linkedPath(named, false) : null
     if (!path) {
       continue
     }

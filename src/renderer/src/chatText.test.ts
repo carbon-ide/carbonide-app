@@ -54,7 +54,9 @@ describe('files in a reply', () => {
     ['[notes](file:///C:/app/my%20notes.md)', 'C:/app/my notes.md'],
     ['[notes](file:///c%3A/app/notes.md)', 'c:/app/notes.md'],
     ['[notes](file:///tmp/notes%23draft.md#L3)', '/tmp/notes#draft.md'],
-    ['[notes](docs/100%.md)', 'docs/100%.md']
+    ['[notes](docs/100%.md)', 'docs/100%.md'],
+    ['[users](fixtures/api%2Fusers.json)', 'fixtures/api/users.json'],
+    ['`fixtures/api%2Fusers.json`', 'fixtures/api%2Fusers.json']
   ])('finds the whole path in %s', (text, path) => {
     const parts = textParts(text)
     expect(parts.map((part) => part.text).join('')).toBe(text)
