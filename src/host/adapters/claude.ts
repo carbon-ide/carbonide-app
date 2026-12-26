@@ -29,7 +29,7 @@ import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
-import { detectVendorLogin, envForVendor } from './login'
+import { detectVendorLogin, envForVendor, runVendorCommand } from './login'
 import type {
   AdapterRewindRequest,
   AdapterSessionContext,
@@ -129,6 +129,9 @@ function windowByName(name: string): number {
 
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
+const VERSION_TIMEOUT_MS = 4000
+/** The first Claude Code that reads MCP servers from stdin. An older one exits at startup when a session has any. */
+const MCP_SERVERS_SINCE = [2, 1, 326] as const
 const CANCEL_GRACE_MS = 3000
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
@@ -319,9 +322,28 @@ export function createClaudeAdapter(
     }
   }
 
+  /** The SDK's own binary is new enough. The one that the user installed can be older, or not say its version. */
+  async function takesMcpServers(): Promise<boolean> {
+    const binary = resolveBinary(env)
+    if (binary?.source !== 'path') {
+      return true
+    }
+    const { stdout } = await (options.run ?? runVendorCommand)(binary.path, ['--version'], {
+      timeoutMs: VERSION_TIMEOUT_MS,
+      env: envForVendor('claude', env)
+    })
+    const version = /(\d+)\.(\d+)\.(\d+)/.exec(stdout)?.slice(1).map(Number)
+    const at = MCP_SERVERS_SINCE.findIndex((part, index) => part !== version?.[index])
+    return version !== undefined && (at === -1 || version[at]! > MCP_SERVERS_SINCE[at]!)
+  }
+
   /** Records what Claude says it supports. */
   async function probe(): Promise<void> {
-    capabilities = await withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.')
+    const [declared, mcpServers] = await Promise.all([
+      withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.'),
+      takesMcpServers()
+    ])
+    capabilities = { ...declared, mcpServers: declared.mcpServers && mcpServers }
   }
 
   function contextWindow(model: string | null): number {
