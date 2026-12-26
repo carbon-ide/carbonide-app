@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -155,8 +156,17 @@ export function setAside(path: string): string | 'missing' | null {
 export function writeJsonFile(path: string, json: string): void {
   mkdirSync(dirname(path), { recursive: true })
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
-  writeFileSync(temp, `${json}\n`, { encoding: 'utf8', flag: 'wx' })
-  renameSync(temp, path)
+  try {
+    writeFileSync(temp, `${json}\n`, { encoding: 'utf8', flag: 'wx' })
+    renameSync(temp, path)
+  } catch (error) {
+    try {
+      rmSync(temp, { force: true })
+    } catch {
+      // The first error says why the file was not saved.
+    }
+    throw error
+  }
 }
 
 export function pathExists(path: string): boolean {
