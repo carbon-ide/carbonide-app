@@ -312,6 +312,33 @@ describe('ProductWindow', () => {
     )
   })
 
+  it('keeps the file of an open preview when another project opens', async () => {
+    const { emitHeartbeat } = stubApi()
+    const { api: chat, listeners } = stubChatApi()
+    window.carbonide.chat = chat
+    const files = stubFilesApi()
+    window.carbonide.files = files
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+    const chatId = chat.send.mock.lastCall?.[0].chatId ?? ''
+    act(() => {
+      for (const listener of listeners) {
+        listener({ chatId, event: { type: 'text', sessionId: 's', text: 'See `lib/greet.ts`.' } })
+      }
+    })
+    await user.click(screen.getByRole('button', { name: '`lib/greet.ts`' }))
+    expect(files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'lib/greet.ts', bases: ['/tmp/mini-next'] })
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
+    await act(async () => emitHeartbeat(3))
+    await waitFor(() => expect(screen.getByText('/tmp/other')).toBeInTheDocument())
+    expect(screen.getByRole('dialog', { name: 'greet.ts' })).toBeInTheDocument()
+    expect(files.preview).toHaveBeenCalledOnce()
+  })
+
   it('keeps the chat and its turn while the host cannot say what is open', async () => {
     const { emitHeartbeat } = stubApi()
     const user = userEvent.setup()

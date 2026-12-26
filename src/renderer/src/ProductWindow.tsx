@@ -79,7 +79,8 @@ export function ProductWindow(): ReactElement {
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   /** The changed file of a run that the user is commenting on. */
   const [commenting, setCommenting] = useState<{ runId: string; path: string } | null>(null)
-  const [previewPath, setPreviewPath] = useState<string | null>(null)
+  /** Keeps the folders from when it was opened, so another project does not swap in its own file of that name. */
+  const [preview, setPreview] = useState<{ path: string; bases: string[] } | null>(null)
   const chat = useChat(api?.chat, projectRoot)
   const chatFolder = chat.state.cwd
   // The agent names files in its own copy first. A file it did not change is also in the project.
@@ -87,6 +88,7 @@ export function ProductWindow(): ReactElement {
     () => [chatFolder, projectRoot].filter((folder): folder is string => folder !== null),
     [chatFolder, projectRoot]
   )
+  const openPreview = useCallback((path: string) => setPreview({ path, bases: chatBases }), [chatBases])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
   const layoutRootRef = useRef<string | null>(null)
@@ -566,7 +568,7 @@ export function ProductWindow(): ReactElement {
         <aside className="product-shell__chat" aria-label="Chat">
           <div className="product-shell__chat-tab">Start the first graph</div>
           <div className="product-shell__chat-body">
-            <ChatTranscript chat={chat} files={api?.files} bases={chatBases} onPreview={setPreviewPath} />
+            <ChatTranscript chat={chat} files={api?.files} bases={chatBases} onPreview={openPreview} />
             {agentRuns
               .filter(
                 (run) =>
@@ -673,7 +675,7 @@ export function ProductWindow(): ReactElement {
             enabled={projectRoot !== null}
             files={api?.files}
             settings={chatSettings}
-            onPreview={setPreviewPath}
+            onPreview={openPreview}
           />
         </aside>
       </div>
@@ -754,9 +756,9 @@ export function ProductWindow(): ReactElement {
       </Dialog>
       <FilePreviewDialog
         files={api?.files}
-        path={previewPath}
-        bases={chatBases}
-        onClose={() => setPreviewPath(null)}
+        path={preview?.path ?? null}
+        bases={preview?.bases ?? []}
+        onClose={() => setPreview(null)}
       />
     </div>
   )
