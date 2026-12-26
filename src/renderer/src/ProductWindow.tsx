@@ -6,7 +6,6 @@ import {
   type AgentRunSnapshot,
   type BriefSnapshot,
   type CarbonideSettings,
-  type ChatPreferences,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -17,19 +16,22 @@ import {
   type SettingsPatch,
   type ThemeName
 } from '../../shared/ipc'
+import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import logoMark from './assets/logo-mark.svg'
-import { effectiveMode, modeCaution, permissionModeOptions, useChat } from './chat'
-import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
+import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { GraphCanvas } from './GraphCanvas'
-import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
-import { useModelChoices } from './modelChoice'
+import { EffortKeyFields } from './ModelPicker'
+import { threadSections } from './threads/manager'
+import { messagesOf, threadTitle } from './threads/model'
+import { ThreadRail } from './threads/ThreadRail'
+import { useThreads } from './threads/useThreads'
 import {
-  Button,
   Checkbox,
   CommandPalette,
   Console,
   Dialog,
   EmptyState,
+  Field,
   IconButton,
   Kbd,
   SearchField,
@@ -50,7 +52,12 @@ import {
   StopIcon
 } from './ui/icons/Icon'
 
-const NO_PREFERENCES: ChatPreferences = {}
+const TITLE_FIELDS: Array<{ name: keyof TitlePreferences; label: string; placeholder: string }> = [
+  { name: 'endpoint', label: 'Title endpoint', placeholder: 'http://localhost:11434/v1' },
+  { name: 'model', label: 'Title model', placeholder: 'A small, cheap model' },
+  { name: 'keyVariable', label: 'Environment variable with your key', placeholder: 'MY_API_KEY' },
+  { name: 'instructions', label: 'Title instructions', placeholder: 'Use at most five words' }
+]
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -104,17 +111,18 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   const saving = useRef(Promise.resolve())
+  /** Shows the change at once. The saved copy does not come back into the state, because it can be older than a later change. */
   const savePreferences = useCallback(
     (change: (preferences: ChatPreferences) => ChatPreferences) => {
       if (!api) {
         return
       }
-      setSettings((current) => ({ ...current, chat: change(current.chat ?? {}) }))
+      setSettings((current) => ({ ...current, chat: change(current.chat) }))
       // One at a time and from the saved state, because a save replaces all chat preferences.
       saving.current = saving.current
         .then(async () => {
           const saved = await api.settings.get()
-          await api.settings.set({ chat: change(saved.chat ?? {}) })
+          await api.settings.set({ chat: change(saved.chat) })
         })
         .catch(() => pushLine('The chat preferences could not be saved.'))
     },
@@ -406,21 +414,17 @@ export function ProductWindow(): ReactElement {
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
-  const chat = useChat(api?.chat, projectRoot, { defaultMode, folder: projectFolder, reopen: openRecent })
-  const models = useModelChoices({
-    api: api?.chat,
-    root: projectRoot,
-    chat,
-    preferences: settings.chat ?? NO_PREFERENCES,
-    savePreferences
+  const threads = useThreads(api, projectRoot, settings.chat, pushLine, {
+    defaultMode,
+    folder: projectFolder,
+    reopen: openRecent
   })
-
-  const defaultCaution =
-    projectRoot && chat.agent ? modeCaution(chat.agent, effectiveMode(defaultMode, chat.agent)) : null
+  const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
+  const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
 
   const saveSettings = (patch: SettingsPatch): void => {
-    // A changed model choice can still wait to be saved, so the answer may not have it yet.
-    void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat ?? next.chat })))
+    // Changed chat preferences can still wait to be saved, so the answer may not have them yet.
+    void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat })))
   }
 
   const saveLayout = useCallback(
@@ -477,7 +481,32 @@ export function ProductWindow(): ReactElement {
     return items
   }, [recents])
 
+  // Built only for an open palette, because every part of a reply changes the threads.
+  const threadCommands = useMemo<CommandItem[]>(
+    () =>
+      !paletteOpen || !threads?.manager
+        ? []
+        : threadSections(threads.state).flatMap(({ section, threads: listed }) =>
+            listed.map((thread) => ({
+              id: `thread:${thread.id}`,
+              title: threadTitle(thread),
+              subtitle: section,
+              keywords: [thread.branch ?? '', ...messagesOf(thread.items).map((message) => message.text)].join(' '),
+              group: 'Threads'
+            }))
+          ),
+    [paletteOpen, threads?.manager, threads?.state]
+  )
+
   const onCommand = (id: string): void => {
+    if (id.startsWith('thread:')) {
+      threads?.manager?.open(id.slice('thread:'.length))
+      return
+    }
+    if (id === 'new-thread') {
+      threads?.manager?.newThread()
+      return
+    }
     if (id === 'open') {
       void openProject()
       return
@@ -583,100 +612,27 @@ export function ProductWindow(): ReactElement {
           ) : null}
         </section>
         <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
-        <aside className="product-shell__chat" aria-label="Chat">
-          <div className="product-shell__chat-tab">Start the first graph</div>
-          <ChatThreads chat={chat} models={models} />
-          <div className="product-shell__chat-body">
-            <ChatTranscript
-              key={chat.activeId}
-              chat={chat}
-              models={models}
-              display={settings.chatView.toolDisplay}
-              onDisplayChange={(toolDisplay) => saveSettings({ chatView: { toolDisplay } })}
-            />
-            {agentRuns
-              .filter(
-                (run) =>
-                  !projectRoot ||
-                  run.projectRoot === projectRoot ||
-                  run.canonicalRoot === projectRoot ||
-                  // Its folder cannot be opened, so the run must stay in reach from any project.
-                  run.projectMissing
-              )
-              .map((run) => {
-                const busy = busyRunIds.includes(run.id)
-                const keptForBackups = run.settled === 'accepted' && run.backups.length > 0
-                return (
-                  <section key={run.id} className="product-shell__run" aria-label="Agent run review">
-                    {run.warning ? (
-                      <p className="product-shell__run-warning" role="alert">
-                        {run.warning}
-                      </p>
-                    ) : null}
-                    <p className="product-shell__run-project">{run.projectRoot}</p>
-                    {keptForBackups && !run.copyLeft ? null : (
-                      <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>
-                    )}
-                    <p className="product-shell__run-copy">
-                      {keptForBackups
-                        ? run.copyLeft
-                          ? 'This run is finished. Dismissing this message removes the isolated copy and keeps the backups.'
-                          : 'This run is finished. Dismissing this message keeps the backups.'
-                        : run.settled
-                          ? 'This run is finished. Remove the isolated copy.'
-                          : run.status === 'running'
-                            ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
-                            : run.acceptUnreadable
-                              ? 'This run cannot be accepted. The isolated edits stay here until you discard it.'
-                              : 'Review the isolated edits, then accept or discard.'}
-                    </p>
-                    {run.changes.length > 0 ? (
-                      <ul className="product-shell__run-files">
-                        {run.changes.map((change) => (
-                          <li key={change.path}>
-                            {change.kind} {change.path}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    <div className="product-shell__run-actions">
-                      {run.settled ? null : run.status === 'running' ? (
-                        <Button
-                          kind="secondary"
-                          size="small"
-                          disabled={busy}
-                          onClick={() => runAction(run.id, 'stop')}
-                        >
-                          Stop
-                        </Button>
-                      ) : run.acceptUnreadable ? null : (
-                        <Button
-                          kind="primary"
-                          size="small"
-                          disabled={busy}
-                          onClick={() => runAction(run.id, 'accept')}
-                        >
-                          Accept
-                        </Button>
-                      )}
-                      <Button
-                        kind={keptForBackups ? 'secondary' : 'danger'}
-                        size="small"
-                        disabled={busy}
-                        onClick={() => runAction(run.id, 'discard')}
-                      >
-                        {keptForBackups ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
-                      </Button>
-                    </div>
-                  </section>
-                )
-              })}
-            {runError ? <p className="product-shell__error">{runError.text}</p> : null}
-          </div>
-          {projectRoot ? <ModelPicker chat={chat} models={models} root={projectRoot} /> : null}
-          <ChatInput chat={chat} enabled={projectRoot !== null} models={models} />
-          <ChatAnnouncer chat={chat} preferences={settings.chatView} />
-        </aside>
+        <ThreadRail
+          api={api}
+          root={projectRoot}
+          open={threads}
+          preferences={settings.chat}
+          savePreferences={savePreferences}
+          view={settings.chatView}
+          onViewChange={(chatView) => saveSettings({ chatView })}
+          runs={agentRuns.filter(
+            (run) =>
+              !projectRoot ||
+              run.projectRoot === projectRoot ||
+              run.canonicalRoot === projectRoot ||
+              // Its folder cannot be opened, so the run must stay in reach from any project.
+              run.projectMissing
+          )}
+          busyRunIds={busyRunIds}
+          runError={runError?.text ?? null}
+          onRunAction={runAction}
+          notice={pushLine}
+        />
       </div>
       <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
       <div className="product-shell__console">
@@ -698,8 +654,12 @@ export function ProductWindow(): ReactElement {
       </footer>
       <CommandPalette
         open={paletteOpen}
-        items={commands}
-        placeholder="Find a command"
+        items={
+          threads?.manager
+            ? [...commands, { id: 'new-thread', title: 'New thread', group: 'Threads' }, ...threadCommands]
+            : commands
+        }
+        placeholder="Find a command or a thread"
         onOpenChange={setPaletteOpen}
         onSelect={onCommand}
       />
@@ -723,12 +683,12 @@ export function ProductWindow(): ReactElement {
             ]}
             onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
           />
-          {projectRoot && projectFolder && chat.agent ? (
+          {projectRoot && projectFolder && agent ? (
             <Select
               label="Permissions for new chats in this project"
-              value={effectiveMode(defaultMode, chat.agent) ?? ''}
+              value={effectiveMode(defaultMode, agent) ?? ''}
               placeholder="Choose a permission mode"
-              options={permissionModeOptions(chat.agent)}
+              options={permissionModeOptions(agent)}
               onValueChange={(value) => {
                 const mode = PERMISSION_MODES.find((entry) => entry === value)
                 if (mode) {
@@ -756,7 +716,36 @@ export function ProductWindow(): ReactElement {
           >
             Show the chat status in the window title
           </Checkbox>
-          <EffortKeyFields preferences={models.preferences} savePreferences={savePreferences} />
+          <Select
+            label="When a usage limit stops a thread"
+            value={settings.chat.onLimit}
+            options={[
+              { value: 'ask', label: 'Ask me' },
+              { value: 'resume', label: 'Resume at reset' },
+              { value: 'snooze', label: 'Snooze until reset' }
+            ]}
+            onValueChange={(value) =>
+              savePreferences((saved) => ({ ...saved, onLimit: ON_LIMIT.find((entry) => entry === value) ?? 'ask' }))
+            }
+          />
+          <p className="ui-dialog__description">
+            Thread titles come from the first prompt. To have a model write them, enter a local endpoint, or an https
+            endpoint with the environment variable that holds your own key.
+          </p>
+          {TITLE_FIELDS.map(({ name, label, placeholder }) => (
+            <Field
+              key={name}
+              label={label}
+              placeholder={placeholder}
+              autoComplete="off"
+              value={settings.chat.titles[name]}
+              onChange={(event) => {
+                const { value } = event.target
+                savePreferences((saved) => ({ ...saved, titles: { ...saved.titles, [name]: value } }))
+              }}
+            />
+          ))}
+          <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
         </div>
       </Dialog>
     </div>

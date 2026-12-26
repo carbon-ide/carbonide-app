@@ -240,7 +240,7 @@ describe('createCodexAdapter sessions', () => {
     await codex.start('limit')
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
       reason: 'error',
-      usagePause: { resetsAt: 1_800_000_000 }
+      usagePause: { resetsAt: 1_700_000_500 }
     })
   })
 
@@ -303,6 +303,19 @@ describe('createCodexAdapter sessions', () => {
     await expect(crashed.waitFor('session.ended')).resolves.toMatchObject({
       reason: 'error',
       error: 'Codex stopped before the session finished.'
+    })
+  })
+
+  it.each([
+    ['says when the used up limit resets', 'limit', 1700000500],
+    ['gives no reset time when one of the used up limits has none', 'limit unknown reset', null]
+  ])('%s', async (_name, prompt, resetsAt) => {
+    const codex = setup()
+    await codex.start(prompt)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      error: 'Usage limit reached',
+      usagePause: { resetsAt }
     })
   })
 
@@ -443,6 +456,27 @@ describe('createCodexAdapter capabilities', () => {
     await codex.waitFor('session.ended', 1)
     expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1', cwd: codex.cwd })
     expect(codex.params('turn/start', 1)).toMatchObject({ collaborationMode: { mode: 'default' } })
+  })
+
+  it.each([
+    ['its own default', {}, 'gpt-default'],
+    ['the one in the config', { FAKE_CODEX_MODEL: 'gpt-mine' }, 'gpt-mine']
+  ])('goes back to the default model on request: %s', async (_name, env, expected) => {
+    const codex = setup(env)
+    const sessionId = await codex.start('Go', { model: 'gpt-other' })
+    for (const [index, model] of [undefined, null, null].entries()) {
+      await codex.waitFor('session.ended', index)
+      await codex.host.resume({ sessionId, prompt: 'Again', model })
+    }
+    await codex.waitFor('session.ended', 3)
+    // Without the folder, Codex leaves out the project's own config.
+    expect(codex.params('config/read')).toMatchObject({ cwd: codex.cwd })
+    // Codex keeps the model of the last turn, so it is named only when it changes.
+    expect([0, 1, 2].map((nth) => codex.params('thread/resume', nth)?.model)).toEqual([
+      'gpt-other',
+      expected,
+      undefined
+    ])
   })
 
   it('changes the model and tier of a thread, and clears the tier again', async () => {

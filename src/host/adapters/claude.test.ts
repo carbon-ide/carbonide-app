@@ -27,6 +27,8 @@ type FakeSdkOptions = {
   initMode?: string
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
+  /** What the settings files hold. Without it they cannot be read. */
+  configured?: Awaited<ReturnType<ClaudeSdk['resolveSettings']>>['effective']
   script?: (turn: Turn, index: number) => Promise<void> | void
 }
 
@@ -170,11 +172,18 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
     }) as unknown as Query
   }
 
+  const resolveSettings = vi.fn<ClaudeSdk['resolveSettings']>(async () => {
+    if (!settings.configured) {
+      throw new Error('The settings could not be read.')
+    }
+    return { effective: settings.configured }
+  })
   const sdk: ClaudeSdk = {
     query,
+    resolveSettings,
     BUILTIN_TOOL_NAMES: settings.tools ?? ['AskUserQuestion', 'ExitPlanMode', 'Write']
   }
-  return { sdk, calls, turns, interrupt, rewindFiles }
+  return { sdk, calls, turns, interrupt, rewindFiles, resolveSettings }
 }
 
 const signedIn: CommandRunner = async () => ({
@@ -476,7 +485,8 @@ describe('createClaudeAdapter', () => {
     await host.resume({ sessionId, prompt: 'More', replaceModel: true })
     await waitFor('session.ended', 2)
     expect(calls.at(-1)?.settings).not.toHaveProperty('fastMode')
-    expect(calls.at(-1)).not.toHaveProperty('model')
+    // Claude keeps the chosen model of a session until another one is named, so the default is named.
+    expect(calls.at(-1)).toHaveProperty('model', 'default')
     await expect(start({ model: 'default', serviceTier: 'fast' })).rejects.toThrow('service tier is not available')
   })
 
@@ -898,6 +908,46 @@ describe('createClaudeAdapter', () => {
     })
   })
 
+  it('says when a turn ended because of the usage limit, and when that resets', async () => {
+    const { waitFor, start } = setup({
+      script: (turn, index) => {
+        if (index === 0) {
+          turn.send({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_700_000_000 } })
+        }
+        turn.send(assistant([{ type: 'text', text: 'Limit reached' }], { error: 'rate_limit' }))
+        turn.result({ is_error: true, result: 'Limit reached' })
+      }
+    })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Limit reached',
+      usagePause: { resetsAt: 1_700_000_000 }
+    })
+    await start()
+    expect(await waitFor('session.ended', 2)).toMatchObject({ usagePause: { resetsAt: null } })
+  })
+
+  it('does not blame the usage limit when the turn went on after it and failed for another reason', async () => {
+    const rejected = { status: 'rejected', resetsAt: 1_700_000_000 }
+    const { waitFor, start } = setup({
+      script: (turn, index) => {
+        const info = index === 0 ? { ...rejected, isUsingOverage: true, overageStatus: 'allowed' } : rejected
+        turn.send({ type: 'rate_limit_event', rate_limit_info: info })
+        if (index === 1) {
+          turn.send(assistant([{ type: 'text', text: 'Working' }]))
+        }
+        turn.result({ is_error: true, result: 'Overloaded' })
+      }
+    })
+    for (const count of [1, 2]) {
+      await start()
+      const ended = await waitFor('session.ended', count)
+      expect(ended).toMatchObject({ reason: 'error', error: 'Overloaded' })
+      expect(ended).not.toHaveProperty('usagePause')
+    }
+  })
+
   it('plans first, then asks before leaving plan mode', async () => {
     let answer: unknown
     const { host, calls, waitFor, start } = setup({
@@ -1028,6 +1078,39 @@ describe('createClaudeAdapter', () => {
       ok: false,
       error: 'That checkpoint is no longer available.'
     })
+  })
+
+  it.each([
+    ['the account default', {}, {}, 'default'],
+    ['the account default when the settings cannot be read', undefined, {}, 'default'],
+    ['the model in the settings', { model: 'sonnet' }, {}, 'sonnet'],
+    ['the model in the environment', { model: 'sonnet' }, { ANTHROPIC_MODEL: 'gateway' }, 'gateway'],
+    ['the environment in the settings', { env: { ANTHROPIC_MODEL: 'mine' } }, { ANTHROPIC_MODEL: 'gateway' }, 'mine'],
+    [
+      'the model in the settings when they empty the environment',
+      { env: { ANTHROPIC_MODEL: '' }, model: 'sonnet' },
+      { ANTHROPIC_MODEL: 'gateway' },
+      'sonnet'
+    ]
+  ])('names %s when a session leaves a chosen model, because Claude would keep that', async (_name, configured, env, expected) => {
+    const { host, calls, resolveSettings, waitFor, start } = setup(
+      {
+        configured,
+        script: (turn) => {
+          turn.send(assistant([{ type: 'text', text: 'Done' }]))
+          turn.result()
+        }
+      },
+      { env: { PATH: '/bin', ...env } }
+    )
+    const sessionId = await start({ model: 'small' })
+    for (const [index, model] of [undefined, null, null].entries()) {
+      await waitFor('session.ended', index + 1)
+      await host.resume({ sessionId, prompt: 'Again', model })
+    }
+    await waitFor('session.ended', 4)
+    expect(calls.slice(-4).map((options) => options.model)).toEqual(['small', 'small', expected, undefined])
+    expect(resolveSettings).toHaveBeenCalledExactlyOnceWith({ cwd: expect.any(String), settingSources: ['user'] })
   })
 
   it('does not resume the id that a failed start reports', async () => {

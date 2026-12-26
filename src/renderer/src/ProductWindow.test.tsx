@@ -10,8 +10,10 @@ import {
   type GraphSnapshot,
   type SettingsPatch
 } from '../../shared/ipc'
+import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
+import { lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
@@ -209,6 +211,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       pickFiles: vi.fn().mockResolvedValue([]),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
+    threads: memoryStore(),
+    files: { pathOf: vi.fn().mockReturnValue(null) },
     app: {
       about: vi.fn()
     }
@@ -259,10 +263,33 @@ describe('ProductWindow', () => {
     )
   })
 
+  it('finds a thread by its message text in the command palette, and saves the chat settings', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+    await user.keyboard('{Control>}k{/Control}')
+    await user.keyboard('new thread{Enter}')
+    expect(lines()).toEqual([])
+    await user.keyboard('{Control>}k{/Control}')
+    await user.keyboard('pages node{Enter}')
+    expect(lines()).toEqual(['Explain the Pages node'])
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.type(screen.getByLabelText('Title model'), 'tiny')
+    await waitFor(() =>
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
+        chat: { ...DEFAULT_CHAT_PREFERENCES, titles: { ...DEFAULT_CHAT_PREFERENCES.titles, model: 'tiny' } }
+      })
+    )
+  })
+
   it('saves the chosen model with the other chat preferences', async () => {
     stubApi()
-    const effortKeys = { increase: 'Alt+E' }
-    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...DEFAULT_SETTINGS, chat: { effortKeys } })
+    const chat = { ...DEFAULT_CHAT_PREFERENCES, effortKeys: { increase: 'Alt+E' } }
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...DEFAULT_SETTINGS, chat })
     window.carbonide.chat.options = vi.fn().mockResolvedValue([
       {
         provider: 'claude',
@@ -285,7 +312,7 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('option', { name: 'Haiku' }))
     const lastChoice = { provider: 'claude', model: 'haiku' }
     await waitFor(() =>
-      expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { effortKeys, lastChoice } })
+      expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { ...chat, lastChoice } })
     )
     // The agent does not offer Supervised, so the user has to choose a mode before the first message.
     await user.type(screen.getByLabelText('Message'), 'Hello')
@@ -317,7 +344,7 @@ describe('ProductWindow', () => {
     await act(async () => emitHeartbeat(3))
     expect(unanswered).toHaveBeenCalled()
     expect(window.carbonide.chat.stop).not.toHaveBeenCalled()
-    expect(screen.getByText('Explain the Pages node')).toBeInTheDocument()
+    expect(lines()).toEqual(['Explain the Pages node'])
     expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
 
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
@@ -454,7 +481,8 @@ describe('ProductWindow', () => {
     await user.click(chat.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
     expect(openPath).toHaveBeenLastCalledWith('/tmp/mini-next')
-    expect(chat.getByText('Explain the Pages node')).toBeInTheDocument()
+    const conversation = within(chat.getByRole('log', { name: 'Conversation' }))
+    expect(conversation.getByText('Explain the Pages node')).toBeInTheDocument()
   })
 
   it('lists the recent projects while the host cannot say what is open', async () => {

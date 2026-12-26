@@ -132,7 +132,13 @@ type NotificationParams = {
  */
 type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; stopping: boolean }
 
-type StoredThread = { threadId: string; planned: boolean; unconfirmedRewind?: UnconfirmedRewind }
+type StoredThread = {
+  threadId: string
+  planned: boolean
+  /** The last turn used a model that the user chose. Codex keeps it on resume unless another one is named. */
+  modelChosen: boolean
+  unconfirmedRewind?: UnconfirmedRewind
+}
 
 /** A late rewind drops the newest turns, so nothing may open the thread until the old process is gone. */
 function refuseWhileStopping(stored: StoredThread): void {
@@ -208,6 +214,27 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
         ? { serviceTiers: model.serviceTiers.map((tier) => ({ id: tier.id, label: tier.name ?? tier.id })) }
         : {})
     }))
+}
+
+/**
+ * The model a new thread in `cwd` would get: the one in the project's or the user's config, or Codex's own default.
+ * Reading writes nothing.
+ */
+async function defaultModel(connection: CodexConnection, cwd: string): Promise<string | null> {
+  try {
+    const { config } = await connection.request<{ config: { model?: string | null } }>('config/read', {
+      includeLayers: false,
+      cwd
+    })
+    if (config.model) {
+      return config.model
+    }
+  } catch (error) {
+    if (!(error instanceof CodexRpcError && error.unsupported)) {
+      throw error
+    }
+  }
+  return (await listModels(connection))[0]?.id ?? null
 }
 
 function userInput(prompt: string, attachments: AdapterAttachment[] = []): unknown[] {
@@ -641,9 +668,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
 
       // Opening a thread with a writable sandbox makes Codex mark the project as trusted in the user's
       // config file. The thread opens read-only and the turn sets the sandbox, which writes nothing.
+      const model = context.model ?? (stored?.modelChosen ? await defaultModel(connection, cwd) : null)
       const overrides = {
         cwd,
-        ...(context.model ? { model: context.model } : {}),
+        ...(model ? { model } : {}),
         approvalPolicy: settings.approvalPolicy,
         approvalsReviewer: settings.reviewer,
         sandbox: 'read-only',
@@ -672,7 +700,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
       const collaboration = planned || earlier?.planned
-      threads.set(sessionId, { ...earlier, threadId, planned: planned || (earlier?.planned ?? false) })
+      threads.set(sessionId, {
+        ...earlier,
+        threadId,
+        planned: planned || (earlier?.planned ?? false),
+        modelChosen: context.model !== null || (earlier?.modelChosen ?? false)
+      })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -710,7 +743,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             }
           : {})
       })
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, { threadId, planned, modelChosen: context.model !== null })
       if (context.serviceTier) {
         tiers.set(sessionId, context.serviceTier)
       } else {
@@ -763,7 +796,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     stored: StoredThread,
     turns: number
   ): Promise<void> {
-    const { threadId, planned, unconfirmedRewind: earlier } = stored
+    const { unconfirmedRewind: earlier, ...settled } = stored
+    const { threadId } = settled
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,
       includeTurns: true
@@ -773,7 +807,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list the turns, so the earlier rewind could not be checked.')
     }
     if (earlier && !turnIds.includes(earlier.firstDropped)) {
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, settled)
       if (earlier.turns === turns && earlier.kept === turnIds.length) {
         return
       }
@@ -785,7 +819,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list any turns to rewind.')
     }
     const unconfirmedRewind: UnconfirmedRewind = { turns, firstDropped, kept, stopping: false }
-    threads.set(sessionId, { threadId, planned, unconfirmedRewind })
+    threads.set(sessionId, { ...settled, unconfirmedRewind })
     try {
       await connection.request('thread/rollback', { threadId, numTurns: turns })
     } catch (error) {
@@ -806,7 +840,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         'Codex did not confirm the rewind. Send the same rewind again to finish it. It will not drop more turns.'
       )
     }
-    threads.set(sessionId, { threadId, planned })
+    threads.set(sessionId, settled)
   }
 
   async function control(context: AdapterControlContext, action: AdapterControl): Promise<void> {

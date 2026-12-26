@@ -2,6 +2,7 @@ import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityP
 import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
+  isAdapterDescriptor,
   isBriefSnapshot,
   isAgentRunList,
   isChatEvent,
@@ -30,6 +31,7 @@ import {
   type ProjectChangedEvent,
   type ProjectSnapshot
 } from '../shared/ipc'
+import { isVendorProvider } from '../shared/adapters'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -65,6 +67,7 @@ export type HostRuntime = {
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
   discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
+  /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   sendChat: (request: ChatSendRequest) => Promise<ChatResult>
@@ -85,7 +88,7 @@ const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
-  'The host restarted, so the agent starts again without the earlier messages and edits. Edits that were not accepted or discarded are still in the run list.'
+  'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
 const HOST_RESTART_TRIES = 3
 const STOP_TIMEOUT_MS = 8000
 
@@ -528,7 +531,9 @@ export function createHostRuntime(options: {
     },
     chatOptions: async () => {
       const response = await request({ id: randomUUID(), type: 'chat.options' })
-      return response.type === 'chat.options' ? response.adapters : []
+      const adapters = response.type === 'chat.options' ? response.adapters.filter(isAdapterDescriptor) : []
+      // The test agent is not a vendor, so nobody can choose it.
+      return adapters.filter(({ provider }) => isVendorProvider(provider))
     },
     chatLimits: async ({ provider, model }) => {
       const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })

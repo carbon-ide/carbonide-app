@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   type BriefSnapshot,
@@ -13,6 +13,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
+import type { ThreadsSaved } from '../shared/threads'
 
 export type { CarbonideApi }
 
@@ -75,6 +76,16 @@ export function createCarbonideApi(): CarbonideApi {
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
+    },
+    threads: {
+      load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
+      save: (key, change) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, change),
+      // The page is gone before an answer to `invoke` would arrive.
+      flush: (key, change) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, change) as ThreadsSaved,
+      title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
+    },
+    files: {
+      pathOf: (file: File) => webUtils.getPathForFile(file) || null
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)
