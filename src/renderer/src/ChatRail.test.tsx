@@ -584,6 +584,22 @@ describe('permission modes', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'supervised' }))
   })
 
+  it.each([
+    ['the message was sent', { ok: true as const }],
+    ['the message was refused', { ok: false as const, error: 'Codex does not offer Supervised.' }]
+  ])('goes back to the default once the agent is known after %s', async (_name, result) => {
+    const { api, send } = setup('/tmp/one', { defaultMode: 'full-access' })
+    api.send.mockResolvedValueOnce(result)
+    api.agent.mockImplementation(async () =>
+      api.send.mock.calls.length > 0
+        ? { ok: true, agent: { ...FAKE_AGENT, permissionModes: ['supervised', 'full-access'] } }
+        : { ok: false, error: 'No agent is ready.' }
+    )
+    await send('Work')
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'supervised' }))
+    expect(await picker()).toHaveTextContent('Full access')
+  })
+
   it('warns that a Cursor team can turn off the review of Auto', async () => {
     const agent: ChatAgent = { ...FAKE_AGENT, provider: 'cursor', label: 'Cursor' }
     const { user, unmount } = setup('/tmp/one', { agent, defaultMode: 'auto' })

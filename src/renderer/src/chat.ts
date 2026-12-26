@@ -115,7 +115,8 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     setChatRoot(root)
   }
   const isLost = root === null && chatRoot !== null
-  const mode = effectiveMode(chosenMode ?? defaultMode, agent)
+  const wantedMode = chosenMode ?? defaultMode
+  const mode = effectiveMode(wantedMode, agent)
 
   /** Applies a late result only while its chat is still the one on screen. */
   const forThisChat = useCallback(<Args extends unknown[]>(work: (...args: Args) => void) => {
@@ -199,8 +200,9 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         return
       }
       used.current = true
-      // A later change of the project's default is for new chats.
-      setMode(mode)
+      // A later change of the project's default is for new chats. While no agent is known, Supervised is only for this
+      // message, so the chat keeps the mode that the user wants.
+      setMode(agent ? mode : wantedMode)
       setState((current) => startTurn(current, prompt))
       const refreshAgent = forThisChat(findAgent)
       void request(
@@ -219,7 +221,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         }
       })
     },
-    [agent, api, findAgent, forThisChat, mode, request, root]
+    [agent, api, findAgent, forThisChat, mode, request, root, wantedMode]
   )
 
   const send = useCallback(
