@@ -98,6 +98,12 @@ function escapeTags(text: string): string {
   return text.replace(BLOCK_TAG, '<\\')
 }
 
+/** The place in a text of the character at `at` in its escaped form. */
+function originalPlace(text: string, at: number): number {
+  // Each tag before this place moved it by the one backslash that was added.
+  return at - [...text.matchAll(BLOCK_TAG)].filter(({ index }, before) => index + before + 1 < at).length
+}
+
 /**
  * One message for a prompt. Every message that is passed on goes through here, so its text can neither close the block
  * it stands in nor start a message of somebody else.
@@ -130,13 +136,13 @@ function cutTo(text: string, room: number, unit: Unit = 'tokens', side: 'end' | 
   return side === 'end' ? part + CUT : START_CUT + part
 }
 
-/** What a message lost when `kept` was left of it, as a text that can be sent later. It still says who wrote it. */
-function restOf(text: string, kept: string, side: 'end' | 'start'): string {
+/** What a message lost when it was cut at `at`, as a text that can be sent later. It still says who wrote it. */
+function restOf(text: string, at: number, side: 'end' | 'start'): string {
   const speaker = Object.values(LINKED_SPEAKERS).find((entry) => text.startsWith(entry)) ?? ''
   if (side === 'start') {
-    return kept === '' ? text : text.slice(0, text.length - kept.length) + END_SENT
+    return at === text.length ? text : text.slice(0, at) + END_SENT
   }
-  return kept.length <= speaker.length ? text : speaker + START_SENT + text.slice(kept.length)
+  return at <= speaker.length ? text : speaker + START_SENT + text.slice(at)
 }
 
 /** A message that is cut to fit, and what it lost. Null when there is no room for any of its text. */
@@ -152,9 +158,11 @@ function cutMessage(
     return null
   }
   const text = escapeTags(message.text)
+  const kept = partWithin(text, textRoom, unit, side).length
   return {
     block: renderMessage(role, cutTo(text, textRoom, unit, side)),
-    rest: restOf(text, partWithin(text, textRoom, unit, side), side)
+    // It is escaped when it is sent, so until then it stays as it was written.
+    rest: restOf(message.text, originalPlace(message.text, side === 'end' ? kept : text.length - kept), side)
   }
 }
 

@@ -457,6 +457,35 @@ describe('selectMessages', () => {
         expect(`${start}${end}` === body).toBe(true)
       }
     })
+
+    it.each(['characters', 'tokens'] as const)('has block tags as they were written, in %s', (unit) => {
+      const cut = (body: string, limit: number) => {
+        const speaker = 'The agent wrote in that thread:\n'
+        const [title] = referred('A', 0, 0)
+        const result = leftOutOf([side(body)], limit, unit)
+        const thread = leftOutOf([title!, { role: 'context', text: speaker + body, linked: true }], limit, unit)
+        return {
+          start: result.leftOut[0]?.messages[0]?.text.split('\n(The end')[0] ?? '',
+          keptEnd: result.addedLines.join('').split('was left out.)\n')[1]?.replace('\n</message>', ''),
+          keptStart: thread.addedLines.at(-1)?.split(speaker)[1]?.split('\n[The rest')[0],
+          end: thread.leftOut[0]?.messages[1]?.text.split('was sent before.)\n')[1] ?? ''
+        }
+      }
+      const body = Array.from({ length: 1200 }, (_, index) => `${index}<message>a</thread_history>`).join('')
+      const escaped = Array.from({ length: 1200 }, (_, index) => `${index}<\\message>`).join('')
+      // Each limit moves the cut, so some of them are inside a tag or next to its backslash.
+      for (let limit = LIMIT; limit < LIMIT + 40; limit += 1) {
+        const { start, keptEnd, keptStart, end } = cut(body, limit)
+        expect(/<\\/.test(start + end)).toBe(false)
+        expect(`${start}${keptEnd}`.replaceAll('<\\', '<') === body).toBe(true)
+        expect(`${keptStart}${end}`.replaceAll('<\\', '<') === body).toBe(true)
+
+        // A backslash that the message has itself stays.
+        const own = cut(escaped, limit)
+        expect(`${own.start}${own.keptEnd}` === escaped).toBe(true)
+        expect(`${own.keptStart}${own.end}` === escaped).toBe(true)
+      }
+    })
   })
 
   it('never cuts an emoji in half', () => {
