@@ -432,9 +432,12 @@ function baseAfter(run: AcceptRun, file: PlannedFile): PlannedFile['base'] {
     return file.base
   }
   // Nothing is written here, so a path that a file or folder still blocks is only empty. A deletion is read like that.
-  const progress = progressOf(run, file, readProjectFile(run, { ...file, agent: null }), true)
+  const current = readProjectFile(run, { ...file, agent: null })
+  const progress = progressOf(run, file, current, true)
   if (progress === 'open') {
-    return file.base
+    // A file that is back at a version from before the first Accept has no version of the agent any more.
+    const isBack = current.signature === file.base?.before || current.signature === (run.started[file.path] ?? null)
+    return isBack ? null : file.base
   }
   const { before } = file.base ?? written
   return { hash: progress === 'applied' ? file.agent : '', version: file.version, before }
