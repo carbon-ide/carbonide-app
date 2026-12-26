@@ -23,7 +23,8 @@ function linkedPath(target: string): string | null {
   }
   path = path.replace(/#.*$/, '').replace(/(?::\d+)+$/, '')
   try {
-    path = decodeURI(path)
+    // The fragment is gone by now, so an escaped `#` or `?` is part of the name.
+    path = decodeURIComponent(path)
   } catch {
     // A percent sign can be part of the name.
   }

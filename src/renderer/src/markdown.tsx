@@ -42,7 +42,11 @@ export function Markdown({ text }: { text: string }): ReactElement {
     const heading = /^ {0,3}(#{1,6})\s+(.*)$/.exec(line)
     const list = LIST_ITEM.exec(line)
     if (fence) {
-      const code = take((other) => !other.trim().startsWith(fence), at + 1)
+      // Only a line of at least as many of the same signs, and nothing else, ends the code.
+      const code = take((other) => {
+        const mark = /^\s*(`{3,}|~{3,})\s*$/.exec(other)?.[1]
+        return !mark?.startsWith(fence)
+      }, at + 1)
       blocks.push(<pre key={at}>{code.join('\n')}</pre>)
       at += code.length + 2
     } else if (heading) {

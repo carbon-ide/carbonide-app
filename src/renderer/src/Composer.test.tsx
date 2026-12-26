@@ -24,6 +24,7 @@ import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ChatTranscript } from './ChatRail'
 import { Composer } from './Composer'
 import { FilePreviewDialog } from './FilePreview'
+import { Markdown } from './markdown'
 
 type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
@@ -1073,6 +1074,13 @@ describe('the thread', () => {
     expect(frame).toHaveAttribute('srcdoc', text)
     // Any word in here gives the page a right, and without the attribute it can reach Carbonide.
     expect(frame).toHaveAttribute('sandbox', '')
+  })
+
+  it('ends a code block in a Markdown preview only at a line that is just the fence', () => {
+    const { container } = render(<Markdown text={'```md\n```ts is not the end\nlast\n````  \nAfter'} />)
+    expect(container.querySelector('pre')).toHaveTextContent('```ts is not the end last')
+    expect(container.querySelectorAll('pre')).toHaveLength(1)
+    expect(screen.getByText('After')).toHaveProperty('tagName', 'P')
   })
 
   it('previews an attached file before it is sent', async () => {

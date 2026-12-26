@@ -52,7 +52,9 @@ describe('files in a reply', () => {
     ['[photo](app/(..)(..)photo/[id]/page.tsx)', 'app/(..)(..)photo/[id]/page.tsx'],
     ['([notes](notes.md))', 'notes.md'],
     ['[notes](file:///C:/app/my%20notes.md)', 'C:/app/my notes.md'],
-    ['[notes](file:///c%3A/app/notes.md)', 'c:/app/notes.md']
+    ['[notes](file:///c%3A/app/notes.md)', 'c:/app/notes.md'],
+    ['[notes](file:///tmp/notes%23draft.md#L3)', '/tmp/notes#draft.md'],
+    ['[notes](docs/100%.md)', 'docs/100%.md']
   ])('finds the whole path in %s', (text, path) => {
     const parts = textParts(text)
     expect(parts.map((part) => part.text).join('')).toBe(text)
@@ -117,5 +119,12 @@ describe('messages', () => {
       ['1', '']
     ])
     expect(csvRows('a,b\tc\n', '\t')).toEqual([['a,b', 'c']])
+  })
+
+  it('keeps a quoted empty CSV record, but no blank line', () => {
+    expect(csvRows('name\r\n""\r\n\r\nnext\r\n')).toEqual([['name'], [''], ['next']])
+    expect(csvRows('name\n""')).toEqual([['name'], ['']])
+    expect(csvRows(',\n')).toEqual([['', '']])
+    expect(csvRows('')).toEqual([])
   })
 })

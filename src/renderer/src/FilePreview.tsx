@@ -41,23 +41,32 @@ function useBlobUrl(preview: FilePreview | null): string | null {
   return url
 }
 
-/** Splits CSV into rows. A quoted cell can hold separators, quotes, and line breaks. */
+/** Splits CSV into rows. A quoted cell can hold separators, quotes, and line breaks. Blank lines are left out. */
 export function csvRows(text: string, separator: ',' | '\t' = ','): string[][] {
-  const rows: string[][] = [[]]
+  const rows: string[][] = []
+  let row: string[] = []
+  let blank = true
   const cells =
     separator === ','
       ? /(?:"((?:[^"]|"")*)"|([^,\r\n]*))(,|\r?\n|\r|$)/g
       : /(?:"((?:[^"]|"")*)"|([^\t\r\n]*))(\t|\r?\n|\r|$)/g
   for (const [, quoted, plain, end] of text.matchAll(cells)) {
-    rows.at(-1)?.push(quoted?.replace(/""/g, '"') ?? plain ?? '')
+    row.push(quoted?.replace(/""/g, '"') ?? plain ?? '')
+    // Quotes around nothing are a cell that is empty on purpose.
+    blank &&= quoted === undefined && !plain && end !== separator
+    if (end === separator) {
+      continue
+    }
+    if (!blank) {
+      rows.push(row)
+    }
     if (end === '') {
       break
     }
-    if (end !== separator) {
-      rows.push([])
-    }
+    row = []
+    blank = true
   }
-  return rows.filter((row) => row.length > 1 || row[0])
+  return rows
 }
 
 function PreviewBody({ preview, url }: { preview: FilePreview; url: string | null }): ReactElement | null {
