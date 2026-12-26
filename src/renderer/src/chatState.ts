@@ -161,6 +161,12 @@ export function withItem(state: ChatState, item: ChatItem): ChatState {
   return { ...state, items: [...state.items, item], split: true }
 }
 
+/** Puts notes about a sent message right below it, also when the agent already answers. */
+export function withNotesAfter(state: ChatState, item: ChatItem, notes: string[]): ChatState {
+  const added = notes.map((text): ChatItem => ({ kind: 'note', text }))
+  return { ...state, items: state.items.flatMap((other) => (other === item ? [other, ...added] : [other])) }
+}
+
 function withText(state: ChatState, kind: 'agent' | 'reasoning', text: string): ChatState {
   const last = state.items.at(-1)
   return !state.split && last?.kind === kind

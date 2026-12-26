@@ -16,6 +16,7 @@ import {
   type ChatControl,
   type ChatMessage,
   type ChatResult,
+  type LeftOutSkill,
   type ModelChoice
 } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
@@ -37,6 +38,7 @@ import {
   urgentFirst,
   wholeText,
   withItem,
+  withNotesAfter,
   type ChatAsk,
   type ChatItem,
   type ChatState,
@@ -46,6 +48,7 @@ import {
 import {
   EMPTY_DRAFT,
   draftModel,
+  leftOutNotes,
   namesUnknownSkill,
   toMessage,
   toThread,
@@ -134,8 +137,8 @@ export type Chat = {
   removeQueued: (id: string) => void
   resume: () => void
   stop: () => void
-  /** Resolves true when the host took the answer. */
-  answer: (ask: ChatAsk, reply: ChatReply) => Promise<boolean>
+  /** Resolves true when the host took the answer. The transcript then shows the notes below the feedback. */
+  answer: (ask: ChatAsk, reply: ChatReply, notes?: string[]) => Promise<boolean>
   attach: (ask: ChatAsk) => void
   detach: (ask: ChatAsk, path: string) => void
   /** Set when the project of the threads is no longer open, for example because its folder is missing. */
@@ -178,6 +181,8 @@ export type ChatOptions = {
   folder?: FolderIdentity | null
   /** Opens a project again. Resolves with the reason when it cannot. */
   reopen?: (root: string) => Promise<string | null>
+  /** Gets the skills that the host left out, each time the catalog of a project is read. */
+  onLeftOut?: (root: string, skills: LeftOutSkill[]) => void
 }
 
 /** Supervised while no agent is known, because the rail cannot show a mode then. */
@@ -363,7 +368,7 @@ function newGoalProblem(thread: ChatThread, draft: Draft, target: ChatTarget, pi
  * that is no longer open keeps its threads, because its folder can come back.
  */
 export function useChat(api: ChatApi | undefined, root: string | null, options: ChatOptions = {}): Chat {
-  const { defaultMode = 'supervised', folder = null, reopen } = options
+  const { defaultMode = 'supervised', folder = null, reopen, onLeftOut } = options
   const [rail, setRail] = useState<Rail>(() => railOf([]))
   const { threads, active } = rail
   const { id: activeId, state } = active
@@ -412,8 +417,8 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
   const mode = effectiveMode(active.chosenMode ?? defaultMode, agent)
 
   /** What the rail shows now, for messages that are sent without a click, such as those of the queue. */
-  const latest = useRef({ rail, target, mode, defaultMode, folder, skills: catalog.skills })
-  latest.current = { rail, target, mode, defaultMode, folder, skills: catalog.skills }
+  const latest = useRef({ rail, target, mode, defaultMode, folder, catalog, onLeftOut })
+  latest.current = { rail, target, mode, defaultMode, folder, catalog, onLeftOut }
 
   useEffect(() => {
     setEarlier([])
@@ -530,22 +535,35 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
 
   /** Skills are only loaded with the picker, so a draft that names another one waits until they are read. */
   const deliver = useCallback(
-    async (id: string, draft: Draft, send: (message: ChatMessage) => Promise<ChatResult>): Promise<ChatResult> => {
-      const known = latest.current.skills
-      if (!api || !root || !namesUnknownSkill(draft.text, known)) {
-        return send(toMessage(draft, known))
+    async (
+      id: string,
+      draft: Draft,
+      item: ChatItem,
+      send: (message: ChatMessage) => Promise<ChatResult>
+    ): Promise<ChatResult> => {
+      const sendWith = async (catalog: ChatCatalog): Promise<ChatResult> => {
+        const result = await send(toMessage(draft, catalog.skills))
+        const notes = leftOutNotes(draft.text, catalog)
+        // A message that was refused gets its notes with its next try.
+        if (result.ok && notes.length > 0) {
+          updateState(id, (current) => withNotesAfter(current, item, notes))
+        }
+        return result
+      }
+      const known = latest.current.catalog
+      if (!api || !root || !namesUnknownSkill(draft.text, known.skills)) {
+        return sendWith(known)
       }
       // No skills is an answer too. Only a read that failed leaves the ones from before.
-      const found = await api.catalog(root).then(
-        (catalog) => catalog.skills,
-        () => known
-      )
+      const found = await api.catalog(root).catch(() => known)
       // The user left this chat in the meantime, and nobody could stop a turn that starts now.
-      return used.current.has(id)
-        ? send(toMessage(draft, found))
-        : { ok: false, error: 'The chat was closed.' }
+      if (!used.current.has(id)) {
+        return { ok: false, error: 'The chat was closed.' }
+      }
+      latest.current.onLeftOut?.(root, found.leftOut ?? [])
+      return sendWith(found)
     },
-    [api, root]
+    [api, root, updateState]
   )
 
   /**
@@ -588,7 +606,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         }
       })
       unsent.current.set(id, item)
-      const sending = deliver(id, draft, async (message) => {
+      const sending = deliver(id, draft, item, async (message) => {
         if (unsent.current.get(id) !== item) {
           // Stop already ended this turn in the rail, and another one may run by now.
           return { ok: false, error: 'The turn was stopped.' }
@@ -652,7 +670,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         split: true
       }))
       // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
-      const sending = deliver(id, draft, (message) => api.steer({ chatId: id, turnId, ...message }))
+      const sending = deliver(id, draft, item, (message) => api.steer({ chatId: id, turnId, ...message }))
       void request(
         id,
         sending,
@@ -841,7 +859,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
 
   const { citations } = active
   const answer = useCallback<Chat['answer']>(
-    async (ask, reply) => {
+    async (ask, reply, notes = []) => {
       const { requestId } = ask
       // Two threads can use the same request id.
       const key = `${activeId}:${requestId}`
@@ -869,7 +887,11 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         (current, error) => withItem(settled(current), { kind: 'error', text: error }),
         (current) => {
           const done = finishAsk(settled(current), ask, 'files' in reply ? (reply.files?.length ?? 0) : 0)
-          return feedback ? withItem(done, { kind: 'user', text: feedback }) : done
+          if (!feedback) {
+            return done
+          }
+          const item: ChatItem = { kind: 'user', text: feedback }
+          return withNotesAfter(withItem(done, item), item, notes)
         }
       )
       if (ok && feedback) {
@@ -1044,6 +1066,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
         (found) => {
           if (read === catalogRead.current) {
             setCatalog(found)
+            latest.current.onLeftOut?.(root, found.leftOut ?? [])
           }
         },
         () => undefined

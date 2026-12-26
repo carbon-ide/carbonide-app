@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { PERMISSION_MODES } from '../../shared/adapters'
-import { pathProblem } from '../../shared/chat'
+import { pathProblem, type LeftOutSkill } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   DEFAULT_SETTINGS,
@@ -101,6 +101,8 @@ export function ProductWindow(): ReactElement {
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
   const reportedBriefs = useRef<{ root: string; notices: string[] } | null>(null)
+  /** The left-out skills that the console already named, with their project. */
+  const reportedSkills = useRef(new Set<string>())
   const newestBriefs = useRef<BriefSnapshot | null>(null)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
@@ -416,7 +418,21 @@ export function ProductWindow(): ReactElement {
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
-  const chat = useChat(api?.chat, projectRoot, { defaultMode, folder: projectFolder, reopen: openRecent })
+  const reportLeftOut = (root: string, skills: LeftOutSkill[]): void => {
+    for (const { name, reason } of skills) {
+      const key = JSON.stringify([root, name, reason])
+      if (!reportedSkills.current.has(key)) {
+        reportedSkills.current.add(key)
+        pushLine(`Left out the skill "${name}". ${reason}`)
+      }
+    }
+  }
+  const chat = useChat(api?.chat, projectRoot, {
+    defaultMode,
+    folder: projectFolder,
+    reopen: openRecent,
+    onLeftOut: reportLeftOut
+  })
   const chatFolder = chat.state.cwd
   // The agent names files in its own copy first. A file it did not change is also in the project.
   const chatBases = useMemo(

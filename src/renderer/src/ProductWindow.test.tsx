@@ -333,6 +333,39 @@ describe('ProductWindow', () => {
     )
   })
 
+  it('names each left-out skill in the console once per project', async () => {
+    const { emitHeartbeat } = stubApi()
+    const { api: chat } = stubChatApi()
+    window.carbonide.chat = chat
+    const leftOut = ['review', 'plan'].map((name) => ({ name, reason: `The path of ${name} has a line break.` }))
+    chat.catalog.mockResolvedValue({ files: [], skills: [], leftOut })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    const reported = (): Array<string | null> =>
+      within(screen.getByRole('region', { name: 'Console' }))
+        .queryAllByText(/^Left out/)
+        .map((line) => line.textContent)
+    const once = [
+      'Left out the skill "review". The path of review has a line break.',
+      'Left out the skill "plan". The path of plan has a line break.'
+    ]
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    // The picker reads the catalog, and the message reads it again.
+    await user.type(screen.getByLabelText('Message'), '$x')
+    await waitFor(() => expect(reported()).toEqual(once))
+    await user.type(screen.getByLabelText('Message'), ' go{Enter}')
+    await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+    expect(chat.catalog.mock.calls.length).toBeGreaterThan(1)
+    expect(reported()).toEqual(once)
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
+    await act(async () => emitHeartbeat(3))
+    await waitFor(() => expect(screen.getByText('/tmp/other')).toBeInTheDocument())
+    await user.type(screen.getByLabelText('Message'), '$x')
+    await waitFor(() => expect(reported()).toEqual([...once, ...once]))
+  })
+
   it('keeps the file of an open preview when another project opens', async () => {
     const { emitHeartbeat } = stubApi()
     const { api: chat, listeners } = stubChatApi()

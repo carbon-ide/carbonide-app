@@ -4,6 +4,7 @@ import {
   MESSAGE_LIMIT,
   attachmentsProblem,
   pathProblem,
+  type ChatCatalog,
   type ChatFile,
   type ChatMessage,
   type ChatSkill
@@ -49,7 +50,7 @@ export function withChip(draft: Draft, chip: ContextChip): Draft {
 }
 
 /** The names after a `$`. A name can have spaces, so the longest skill that fits is the one that is meant. */
-function skillNames(text: string, skills: ChatSkill[]): string[] {
+function skillNames(text: string, skills: Array<Pick<ChatSkill, 'name'>>): string[] {
   if (skills.length === 0) {
     return []
   }
@@ -70,6 +71,14 @@ function skillsIn(text: string, skills: ChatSkill[]): string[] {
   return skills
     .filter((skill) => named.has(skill.name))
     .map((skill) => `Use the skill "${skill.name}". Read ${skill.path} and follow it.`)
+}
+
+/** Says which skills that the text names were left out and why, also when another skill has the same name. */
+export function leftOutNotes(text: string, { skills, leftOut = [] }: ChatCatalog): string[] {
+  const named = new Set(skillNames(text, [...skills, ...leftOut]))
+  return leftOut
+    .filter((skill) => named.has(skill.name))
+    .map((skill) => `The skill "${skill.name}" was not used. ${skill.reason}`)
 }
 
 export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = []): ChatMessage {

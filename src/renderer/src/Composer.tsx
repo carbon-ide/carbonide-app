@@ -31,6 +31,7 @@ import {
   draftModel,
   draftProblem,
   isEmptyDraft,
+  leftOutNotes,
   readStash,
   threadChip,
   toMessage,
@@ -397,7 +398,8 @@ export function Composer({
     if (!ready || declining || runCommand(draft.text)) {
       return
     }
-    void chat.answer(approval, { decision: 'deny', feedback: toReply(draft, catalog.skills) }).then((ok) => {
+    const reply = { decision: 'deny' as const, feedback: toReply(draft, catalog.skills) }
+    void chat.answer(approval, reply, leftOutNotes(draft.text, catalog)).then((ok) => {
       // What the user typed since then stays.
       if (ok && latest.current === draft) {
         setRecalled(null)

@@ -1359,6 +1359,57 @@ describe('pickers', () => {
     expect(api.send.mock.lastCall?.[0].context).toBe(context)
   })
 
+  const LEFT_OUT = { name: 'review', reason: 'The path a\uFFFDb/SKILL.md has a line break.' }
+  const NOT_USED = `The skill "review" was not used. ${LEFT_OUT.reason}`
+
+  it.each([
+    ['', [], undefined],
+    [
+      ', also when another skill has its name',
+      [{ name: 'review', description: '', path: '/home/me/review/SKILL.md' }],
+      'Use the skill "review". Read /home/me/review/SKILL.md and follow it.'
+    ]
+  ])('sends a message that names a left-out skill and says why it was not used%s', async (_name, skills, context) => {
+    const { api, user, begin, end, emit } = setup({ settings: { followUp: 'steer' } })
+    api.catalog.mockResolvedValue({ files: [], skills, leftOut: [LEFT_OUT] })
+    await begin()
+    fireEvent.change(message(), { target: { value: '$review this' } })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    await waitFor(() => expect(lines()).toEqual(['Work', '$review this', NOT_USED]))
+    expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: '$review this', context }))
+    end()
+
+    // The agent can answer before the host confirms the start, and the note still belongs to the message.
+    let start: (result: ChatResult) => void = () => undefined
+    api.send.mockReturnValueOnce(new Promise((resolve) => (start = resolve)))
+    fireEvent.change(message(), { target: { value: '$review that' } })
+    await user.click(button('Send'))
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(2))
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: '$review that', context }))
+    emit({ type: 'text', text: 'Done' })
+    await act(async () => start({ ok: true }))
+    expect(lines().slice(-3)).toEqual(['$review that', NOT_USED, 'Done'])
+    end()
+
+    fireEvent.change(message(), { target: { value: 'review $HOME' } })
+    await user.click(button('Send'))
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(3))
+    expect(lines().at(-1)).toBe('review $HOME')
+  })
+
+  it('says in a reply to an approval that a left-out skill was not used', async () => {
+    const { api, user, begin, emit } = setup()
+    api.catalog.mockResolvedValue({ files: [], skills: [], leftOut: [LEFT_OUT] })
+    await begin()
+    emit({ type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    await user.type(message(), '$review this first')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(lines().slice(-2)).toEqual(['$review this first', NOT_USED]))
+    expect(api.answer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ decision: 'deny', feedback: '$review this first' })
+    )
+  })
+
   it('still sends when the skills cannot be read', async () => {
     const { api, user } = setup()
     api.catalog.mockRejectedValue(new Error('The host exited'))

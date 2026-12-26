@@ -2,7 +2,13 @@ import { readdirSync, type Dirent } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { pathProblem, replaceControlCharacters, type ChatCatalog, type ChatSkill } from '../shared/chat'
+import {
+  pathProblem,
+  replaceControlCharacters,
+  type ChatCatalog,
+  type ChatSkill,
+  type LeftOutSkill
+} from '../shared/chat'
 import { PROJECT_SKILL_DIRS, USER_SKILL_DIRS } from './agent-setup'
 import { readSkillHeader } from './adapters/instructions'
 import { RUN_SKIP_DIRS } from './run-files'
@@ -39,8 +45,8 @@ async function projectFiles(root: string): Promise<string[]> {
   return found.slice(0, MAX_FILES)
 }
 
-/** Leaves out a skill whose path cannot be put in a message. Its name in a message is then plain text. */
-function skillsIn(root: string, dirs: string[], absolute: boolean): ChatSkill[] {
+/** A skill whose path cannot be put in a message goes to `leftOut`, so the window can say why it is missing. */
+function skillsIn(root: string, dirs: string[], absolute: boolean, leftOut: LeftOutSkill[]): ChatSkill[] {
   return dirs.flatMap((dir) => {
     let names: string[]
     try {
@@ -57,7 +63,10 @@ function skillsIn(root: string, dirs: string[], absolute: boolean): ChatSkill[] 
       const path = absolute ? join(root, relative) : relative
       if (pathProblem(path) !== null) {
         const shown = replaceControlCharacters(path, '\uFFFD')
-        console.warn(`Left out the skill ${shown}: its path has a line break or another control character.`)
+        leftOut.push({
+          name: header.name,
+          reason: `The path ${shown} has a line break or another control character. Rename the folder to use the skill.`
+        })
         return []
       }
       return [{ ...header, path }]
@@ -68,10 +77,14 @@ function skillsIn(root: string, dirs: string[], absolute: boolean): ChatSkill[] 
 /** A skill of the project comes before a skill of the user with the same name. */
 export async function readChatCatalog(root: string, home: string = homedir()): Promise<ChatCatalog> {
   const skills = new Map<string, ChatSkill>()
-  for (const skill of [...skillsIn(root, PROJECT_SKILL_DIRS, false), ...skillsIn(home, USER_SKILL_DIRS, true)]) {
+  const leftOut: LeftOutSkill[] = []
+  for (const skill of [
+    ...skillsIn(root, PROJECT_SKILL_DIRS, false, leftOut),
+    ...skillsIn(home, USER_SKILL_DIRS, true, leftOut)
+  ]) {
     if (!skills.has(skill.name)) {
       skills.set(skill.name, skill)
     }
   }
-  return { files: await projectFiles(root), skills: [...skills.values()] }
+  return { files: await projectFiles(root), skills: [...skills.values()], leftOut }
 }
