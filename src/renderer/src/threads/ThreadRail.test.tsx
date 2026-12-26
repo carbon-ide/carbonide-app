@@ -244,6 +244,22 @@ describe('the open thread', () => {
     expect(document.activeElement).toHaveTextContent('Two')
   })
 
+  it('starts from the last turn again when another thread opens', async () => {
+    const rail = await setupRail()
+    const previous = () => rail.user.click(screen.getByRole('button', { name: 'Previous turn' }))
+    for (const [first, last] of [['One', 'Two'], ['Three', 'Four']] as const) {
+      const id = await finished(rail, first)
+      await rail.send(last)
+      rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    }
+    await previous()
+    await previous()
+    expect(document.activeElement).toHaveTextContent('Three')
+    await rail.user.click(openRow('One'))
+    await previous()
+    expect(document.activeElement).toHaveTextContent('Two')
+  })
+
   it('offers to go on after a usage limit', async () => {
     const rail = await setupRail()
     const id = await rail.send('Work')

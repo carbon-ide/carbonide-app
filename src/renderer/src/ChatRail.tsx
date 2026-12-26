@@ -376,9 +376,9 @@ export function ThreadPane({
   children
 }: ThreadPaneProps): ReactElement {
   const body = useRef<HTMLDivElement>(null)
-  const turn = useRef<Element | null>(null)
+  const turn = useRef<{ threadId: string | undefined; element: HTMLElement } | null>(null)
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
-  // The pane stays when another thread opens, and the passage does not belong to that one.
+  // The pane and its elements stay when another thread opens, and neither the turn nor the passage belongs to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
   const chat = thread && state ? chatState(state, thread) : EMPTY_CHAT
   const isSide = thread?.parentId != null
@@ -387,11 +387,11 @@ export function ThreadPane({
 
   const goToTurn = (step: 1 | -1): void => {
     const turns = [...(body.current?.querySelectorAll<HTMLElement>('[data-turn]') ?? [])]
-    const at = turn.current ? turns.indexOf(turn.current as HTMLElement) : -1
+    const at = turn.current && turn.current.threadId === thread?.id ? turns.indexOf(turn.current.element) : -1
     // Without a turn to start from, the user is at the end of the transcript.
     const next = turns[at < 0 ? turns.length - 1 : Math.min(turns.length - 1, Math.max(0, at + step))]
     if (next) {
-      turn.current = next
+      turn.current = { threadId: thread?.id, element: next }
       next.scrollIntoView?.({ block: 'start' })
       next.focus({ preventScroll: true })
     }
