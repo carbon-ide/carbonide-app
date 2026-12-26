@@ -89,7 +89,8 @@ export function addBlock(text: string | null, block: string): string {
     return `${block}\n`
   }
   const found = findBlock(text)
-  const eol = /\r?\n/.exec(text)?.[0] ?? '\n'
+  // A line feed after a last carriage return would make one line break of both, and `removeBlock` would take it out.
+  const eol = text.endsWith('\r') ? '\r\n' : (/\r?\n/.exec(text)?.[0] ?? '\n')
   const ownLines = block.replaceAll('\n', eol)
   if (found.status === 'found') {
     return text.slice(0, found.start) + ownLines + text.slice(found.end)
