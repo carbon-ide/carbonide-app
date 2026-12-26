@@ -604,6 +604,31 @@ describe('the model picker', () => {
     expect(await send('Second')).toMatchObject({ provider: 'codex', permissionMode: 'supervised' })
   })
 
+  it('warns about Auto with Cursor for the model that the message names, not for the picked one', async () => {
+    const listed = vendors({ claude: 'ready', cursor: 'ready' }).map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, 'auto' as const] }
+    }))
+    const { api, user, pick, send } = setup({}, {}, async () => listed)
+    api.agents.mockResolvedValue(listed)
+    const caution = /Auto can run everything without review/
+    const name = async (query: string, option: RegExp): Promise<void> => {
+      await user.type(screen.getByLabelText('Message'), query)
+      await user.click(await screen.findByRole('option', { name: option }))
+    }
+    await pick('Permissions for Claude', 'Auto')
+    expect(screen.queryByText(caution)).not.toBeInTheDocument()
+    await name('@composer', /Composer/)
+    expect(screen.getByText(caution)).toBeInTheDocument()
+
+    await pick('Provider', 'Cursor')
+    await name('@opus', /Opus/)
+    expect(screen.queryByText(caution)).not.toBeInTheDocument()
+    await name('@composer', /Composer/)
+    expect(screen.getByText(caution)).toBeInTheDocument()
+    expect(await send('Go')).toMatchObject({ provider: 'cursor', permissionMode: 'auto' })
+  })
+
   it('keeps the mode, requests and citations of each thread apart, and announces the others', async () => {
     const listed = vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => ({
       ...adapter,

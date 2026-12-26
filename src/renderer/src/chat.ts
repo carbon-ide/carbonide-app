@@ -125,6 +125,8 @@ export type Chat = {
   canSteer: (draft: Draft) => boolean
   /** The agent that would get a new goal with this draft supports goals, or is not known yet. */
   takesGoal: (draft: Draft) => boolean
+  /** What the user must know about the mode in which the agent of this draft would run, or null. */
+  cautionFor: (draft: Draft) => string | null
   sendNow: (id: string) => void
   editQueued: (id: string | null) => void
   saveQueued: (id: string, text: string) => void
@@ -1083,6 +1085,10 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     sendToEach,
     canSteer: (draft) => takesSteer(active, draft, pick.current),
     takesGoal: (draft) => newGoalProblem(active, draft, target, pick.current) === null,
+    cautionFor: (draft) => {
+      const { taker } = recipientOf(active, draft, target, pick.current)
+      return taker && modeCaution(taker, effectiveMode(active.chosenMode ?? defaultMode, taker))
+    },
     sendNow,
     editQueued,
     saveQueued,

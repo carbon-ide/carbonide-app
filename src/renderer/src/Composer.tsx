@@ -22,7 +22,7 @@ import {
   type FilesResult
 } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
-import { modeCaution, permissionModeOptions, type Chat, type FollowUp } from './chat'
+import { permissionModeOptions,type Chat, type FollowUp } from './chat'
 import { ChatQueue } from './ChatQueue'
 import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
 import {
@@ -370,7 +370,7 @@ export function Composer({
   // While a turn runs, the message can wait in the queue until an agent is ready again.
   const blocked = (models?.blocked === true || mode === null) && status === 'idle'
   const ready = enabled && !blocked && !empty && reading === 0 && limitProblem === null
-  const caution = enabled && agent ? modeCaution(agent, mode) : null
+  const caution = enabled ? chat.cautionFor(draft) : null
   const named = draftModel(draft)
   /** The other models that get this message, without the one that the message itself names. */
   const others = (models?.extras ?? []).filter(
