@@ -8,7 +8,13 @@ import {
   type AdapterProvider,
   type AdapterUsageWindow
 } from '../../shared/adapters'
-import type { ChatApi, ChatPreferences, CustomModel, ModelChoice } from '../../shared/chat'
+import {
+  chatPermissionMode,
+  type ChatApi,
+  type ChatPreferences,
+  type CustomModel,
+  type ModelChoice
+} from '../../shared/chat'
 import type { Chat } from './chat'
 
 const PROVIDER_LABELS: Record<AdapterProvider, string> = {
@@ -22,9 +28,11 @@ export function providerLabel(provider: AdapterProvider): string {
   return PROVIDER_LABELS[provider]
 }
 
+/** The vendors that can take a message. The host refuses one without a permission mode that chat may use. */
 export function readyVendors(adapters: AdapterDescriptor[]): AdapterDescriptor[] {
   return adapters.filter(
-    ({ provider, available, login }) => isVendorProvider(provider) && available && login?.state === 'ready'
+    ({ provider, available, login, capabilities }) =>
+      isVendorProvider(provider) && available && login?.state === 'ready' && chatPermissionMode(capabilities)
   )
 }
 

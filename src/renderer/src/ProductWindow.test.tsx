@@ -255,6 +255,7 @@ describe('ProductWindow', () => {
         available: true,
         capabilities: {
           ...EMPTY_CAPABILITIES,
+          permissionModes: ['accept-edits'],
           models: [
             { id: 'opus', label: 'Opus' },
             { id: 'haiku', label: 'Haiku' }

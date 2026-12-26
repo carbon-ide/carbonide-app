@@ -3,7 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { VENDOR_PROVIDERS, type AdapterEvent, type AdapterProvider, type PermissionMode } from '../shared/adapters'
-import type { ChatAnswerRequest, ChatEvent, ChatResult, ChatSendRequest, ModelChoice } from '../shared/chat'
+import {
+  chatPermissionMode,
+  type ChatAnswerRequest,
+  type ChatEvent,
+  type ChatResult,
+  type ChatSendRequest,
+  type ModelChoice
+} from '../shared/chat'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
 import {
@@ -90,12 +97,6 @@ type Started = {
   previous: Pick<Chat, 'agent' | 'session'>
   starting: ReturnType<SessionHost['start']>
 }
-
-/**
- * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
- * the user, so neither it nor full access is chosen for them.
- */
-const DEFAULT_MODES: PermissionMode[] = ['accept-edits', 'supervised']
 
 /** Events that arrive even when the agent has not answered. */
 const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
@@ -211,7 +212,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         problems.push(`${label}: ${login.hint ?? 'The login could not be checked.'}`)
         continue
       }
-      const permissionMode = DEFAULT_MODES.find((mode) => capabilities.permissionModes.includes(mode))
+      const permissionMode = chatPermissionMode(capabilities)
       if (available && permissionMode) {
         return { ok: true, agent: { provider, permissionMode } }
       }

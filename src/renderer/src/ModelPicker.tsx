@@ -45,10 +45,13 @@ function choiceLabel({ provider, model }: ModelChoice, { adapters, preferences }
 }
 
 function notReadyText({ provider, available, login }: AdapterDescriptor): string {
-  const hint = login?.hint ?? (isVendorProvider(provider) ? VENDOR_LOGIN_HINTS[provider] : '')
-  return login?.state === 'ready' && !available
-    ? `${providerLabel(provider)} is not available on this computer.`
-    : `${providerLabel(provider)}: ${hint}`
+  const label = providerLabel(provider)
+  if (login?.state === 'ready') {
+    return available
+      ? `${label} allows no permission mode that chat can use.`
+      : `${label} is not available on this computer.`
+  }
+  return `${label}: ${login?.hint ?? (isVendorProvider(provider) ? VENDOR_LOGIN_HINTS[provider] : '')}`
 }
 
 function shortCount(tokens: number): string {

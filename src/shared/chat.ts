@@ -3,12 +3,25 @@ import {
   isAdapterProvider,
   isPermissionDecision,
   isVendorProvider,
+  type AdapterCapabilities,
   type AdapterDescriptor,
   type AdapterEvent,
   type AdapterProvider,
   type AdapterUsageWindow,
-  type PermissionDecision
+  type PermissionDecision,
+  type PermissionMode
 } from './adapters'
+
+/**
+ * Edits stay in the run worktree, so the agent may make them unasked. Auto lets the vendor approve requests instead of
+ * the user, so neither it nor full access is chosen for them.
+ */
+const CHAT_MODES: PermissionMode[] = ['accept-edits', 'supervised']
+
+/** The mode that chat uses with a vendor. Undefined when the vendor allows none that chat may use. */
+export function chatPermissionMode({ permissionModes }: AdapterCapabilities): PermissionMode | undefined {
+  return CHAT_MODES.find((mode) => permissionModes.includes(mode))
+}
 
 /** What the user picked for a thread. Without a model, the vendor's own configuration decides. */
 export type ModelChoice = {

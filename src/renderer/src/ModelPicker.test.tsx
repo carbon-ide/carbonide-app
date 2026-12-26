@@ -44,7 +44,7 @@ function vendors(states: Partial<Record<VendorProvider, AdapterLoginState>>): Ad
     return {
       provider,
       available: true,
-      capabilities: { ...EMPTY_CAPABILITIES, ...CAPABILITIES[provider] },
+      capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['supervised'], ...CAPABILITIES[provider] },
       login: { provider, state, hint: state === 'ready' ? null : `Run the ${provider} login.` }
     }
   })
@@ -160,6 +160,18 @@ describe('the model picker', () => {
     await act(async () => answer?.(vendors({ claude: 'ready' })))
     await send('Second')
     expect(api.send).toHaveBeenLastCalledWith({ chatId, root: ROOT, prompt: 'Second', provider: 'claude' })
+  })
+
+  it('skips a vendor that allows no permission mode for chat, and says so', async () => {
+    const listed = vendors({ codex: 'ready', cursor: 'ready' }).map((adapter) =>
+      adapter.provider === 'codex'
+        ? { ...adapter, capabilities: { ...adapter.capabilities, permissionModes: ['auto' as const, 'full-access' as const] } }
+        : adapter
+    )
+    const { send } = setup({}, {}, async () => listed)
+    expect(await value('Provider')).toBe('Cursor')
+    expect(screen.getByText('Codex allows no permission mode that chat can use.')).toBeInTheDocument()
+    expect(await send('Hello')).toMatchObject({ provider: 'cursor' })
   })
 
   it('cannot send without a login, and says how to sign in', async () => {
