@@ -1800,6 +1800,34 @@ describe('a delegated child thread', () => {
     expect(claude.turns.map(({ context }) => context.permissionMode)).toEqual([expected])
   })
 
+  it.each([
+    ['claude', 'supervised'],
+    ['cursor', 'auto']
+  ] as const)('of Cursor under a parent of %s in Auto starts in %s', async (provider, expected) => {
+    const capabilities = () => ({
+      ...FAKE_CAPABILITIES,
+      permissionModes: ['supervised', 'auto', 'full-access'] as PermissionMode[],
+      mcpServers: true
+    })
+    const work = async (context: AdapterSessionContext): Promise<void> => {
+      if (context.prompt === 'Parent') {
+        await callTool(context, 'delegate_task', { prompt: 'Child task', provider: 'cursor' })
+      }
+    }
+    const adapters = (['claude', 'cursor'] as const).map((name) =>
+      Object.assign(vendor(name, 'ready', work), { capabilities })
+    )
+    const { chat, send, waitFor } = await openChat(adapters)
+    await send('Parent', { provider, delegates: true, permissionMode: 'auto' })
+    const { requestId, detail } = await waitFor('permission')
+    expect(detail).toContain(expected === 'auto' ? 'Cursor, Auto' : 'Cursor, Supervised')
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })
+    const child = await until(() =>
+      adapters[1]?.turns.map(({ context }) => context).find(({ prompt }) => prompt === 'Child task')
+    )
+    expect(child.permissionMode).toBe(expected)
+  })
+
   it('does not start when its agent offers only wider modes than the parent', async () => {
     const claude = Object.assign(vendor('claude', 'ready'), {
       capabilities: () => ({ ...FAKE_CAPABILITIES, permissionModes: ['auto', 'full-access'] as PermissionMode[] })

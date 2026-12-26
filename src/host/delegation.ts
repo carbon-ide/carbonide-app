@@ -111,7 +111,11 @@ export function createDelegation(options: DelegationOptions) {
     if (choice.model && !named && !customModels && models.length > 0 && !models.some(({ id }) => id === choice.model)) {
       return `${label} has no model "${choice.model}". It has ${models.map(({ id }) => id).join(', ')}.`
     }
-    const permissionMode = widestMode(permissionModes, turn.permissionMode)
+    // A Cursor team can turn the review of Auto off, which Carbonide cannot see. Only a parent that runs in Cursor's own
+    // Auto is no stricter than that.
+    const unsure = choice.provider === 'cursor' && turn.agent.provider !== 'cursor' && turn.permissionMode === 'auto'
+    const offered = unsure ? permissionModes.filter((mode) => mode !== 'auto') : permissionModes
+    const permissionMode = widestMode(offered, turn.permissionMode)
     if (!permissionMode) {
       const limit = PERMISSION_MODE_LABELS[turn.permissionMode]
       return `${label} offers no permission mode that is as strict as ${limit}, which this thread uses.`
