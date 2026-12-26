@@ -67,6 +67,43 @@ describe('a restore', () => {
     expect(has('new.txt')).toBe(false)
   })
 
+  it('keeps the rules inside a folder that the checkpoint ignored', () => {
+    const { cwd, save, restore, write, read } = openWith({ '.gitignore': 'playground/\n' })
+    mkdirSync(join(cwd, 'playground/deep'), { recursive: true })
+    write('playground/.gitignore', '.env\n')
+    write('playground/.env', 'KEY=1\n')
+    write('playground/deep/.gitignore', 'x\n')
+    save('before')
+    write('.gitignore', '')
+    expect(restore('before')).toEqual({ ok: true })
+    expect(read('.gitignore')).toBe('playground/\n')
+    expect([read('playground/.gitignore'), read('playground/deep/.gitignore')]).toEqual(['.env\n', 'x\n'])
+    expect(read('playground/.env')).toBe('KEY=1\n')
+  })
+
+  it('keeps rules that only a nested rule of the checkpoint ignored', () => {
+    const { cwd, save, restore, write, read } = openWith({ 'lib/.gitignore': 'local/\n' })
+    mkdirSync(join(cwd, 'lib/local'))
+    write('lib/local/.gitignore', '.env\n')
+    save('before')
+    rmSync(join(cwd, 'lib/.gitignore'))
+    expect(restore('before')).toEqual({ ok: true })
+    expect([read('lib/.gitignore'), read('lib/local/.gitignore')]).toEqual(['local/\n', '.env\n'])
+  })
+
+  it('removes a newer folder that newer rules ignore, with rules of its own on each level', () => {
+    const { cwd, save, restore, write, has, workspace } = openWith({ '.gitignore': '.env\n' })
+    save('before')
+    write('.gitignore', '.env\n/demo/\n')
+    mkdirSync(join(cwd, 'demo/deep/logs'), { recursive: true })
+    write('demo/.gitignore', 'deep/\n')
+    write('demo/deep/.gitignore', 'logs/\n')
+    write('demo/deep/logs/a.log', 'x\n')
+    expect(restore('before')).toEqual({ ok: true })
+    expect(has('demo')).toBe(false)
+    expect(workspace().readTree().files.sort()).toEqual(['.gitignore', PAGE, 'package.json'])
+  })
+
   it('puts back a folder that became a file, also with rules of its own in it', () => {
     const { cwd, save, restore, write, read, leftovers } = openWith({ 'lib/.gitignore': 'x\n', 'lib/a.txt': 'a\n' })
     save('before')

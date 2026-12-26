@@ -137,6 +137,11 @@ function isIgnoreRules(path: string): boolean {
   return path === '.gitignore' || path.endsWith('/.gitignore')
 }
 
+/** How many folders a path is in. */
+function depthOf(path: string): number {
+  return path.split('/').length - 1
+}
+
 export function createCheckpoints(): Checkpoints {
   /** The object of each file that git already has, by the hash of the file. */
   const known = new Map<string, Map<string, string>>()
@@ -369,12 +374,28 @@ export function createCheckpoints(): Checkpoints {
       }
     }
 
-    // The rules of the checkpoint decide what is ignored, so they go back before the other files are listed. A file that
-    // they do not ignore and that is not in the checkpoint is newer than it.
-    replace(new Set(current.keys()), isIgnoreRules)
-    const { files, links } = run.readTree()
-    const listed = [...files, ...Object.keys(links)].filter((path) => !isGitName(path))
-    replace(new Set(listed), (path) => !isIgnoreRules(path))
+    const listFiles = (): Set<string> => {
+      const { files, links } = run.readTree()
+      return new Set([...files, ...Object.keys(links)].filter((path) => !isGitName(path)))
+    }
+
+    // The rules of the checkpoint decide what is ignored, so they go back before the other files. A file that they do not
+    // ignore and that is not in the checkpoint is newer than it. The rules of a folder can also ignore the .gitignore
+    // files below it, so the outer ones go first and the files are listed again after each level.
+    let known = new Set(current.keys())
+    let done = -1
+    for (;;) {
+      const wrong = [...changed.map(([path]) => path), ...[...known].filter((path) => !target.has(path))]
+      const depths = wrong.filter(isIgnoreRules).map(depthOf).filter((depth) => depth > done)
+      if (depths.length === 0) {
+        break
+      }
+      const level = depths.reduce((least, depth) => Math.min(least, depth))
+      replace(known, (path) => isIgnoreRules(path) && depthOf(path) === level)
+      known = listFiles()
+      done = level
+    }
+    replace(known, (path) => !isIgnoreRules(path))
   }
 
   return {
