@@ -717,6 +717,25 @@ describe('pickers', () => {
     )
   })
 
+  it.each([
+    ['uses no skill that is gone', async () => ({ files: [], skills: [] }), undefined],
+    [
+      'keeps the known skills when the read fails',
+      async () => Promise.reject(new Error('The host exited')),
+      'Use the skill "update". Read .carbon/skills/update/SKILL.md and follow it.'
+    ]
+  ])('%s when a message makes it read them again', async (_name, read, context) => {
+    const { api, user } = setup()
+    api.catalog.mockResolvedValueOnce({ files: [], skills: SKILLS })
+    await user.type(message(), '$up')
+    await screen.findByRole('option', { name: /update/ })
+    api.catalog.mockImplementation(read)
+    fireEvent.change(message(), { target: { value: '$update and print $HOME' } })
+    await user.click(button('Send'))
+    await waitFor(() => expect(api.send).toHaveBeenCalledOnce())
+    expect(api.send.mock.lastCall?.[0].context).toBe(context)
+  })
+
   it('still sends when the skills cannot be read', async () => {
     const { api, user } = setup()
     api.catalog.mockRejectedValue(new Error('The host exited'))

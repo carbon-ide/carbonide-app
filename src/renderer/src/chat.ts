@@ -424,13 +424,14 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       if (!api || !root || !namesUnknownSkill(draft.text, known)) {
         return send(toMessage(draft, known))
       }
+      // No skills is an answer too. Only a read that failed leaves the ones from before.
       const found = await api.catalog(root).then(
         (catalog) => catalog.skills,
-        () => []
+        () => known
       )
       // The user left this chat in the meantime, and nobody could stop a turn that starts now.
       return used.current.has(id)
-        ? send(toMessage(draft, found.length > 0 ? found : known))
+        ? send(toMessage(draft, found))
         : { ok: false, error: 'The chat was closed.' }
     },
     [api, root]

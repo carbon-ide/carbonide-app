@@ -396,7 +396,7 @@ describe('chat IPC', () => {
     await expect(call(channel, valid)).resolves.toEqual({ ok: false, error: 'The host exited' })
   })
 
-  it('reads the catalog, and does not take a failed list of agents for an empty one', async () => {
+  it('does not take a failed catalog or list of agents for an empty one', async () => {
     const { host, call } = setup()
     const catalog = { files: ['app/'], skills: [] }
     const getChatCatalog = vi.fn(async () => catalog)
@@ -405,7 +405,7 @@ describe('chat IPC', () => {
     expect(getChatCatalog).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next')
     await expect(call(IPC_CHANNELS.chatCatalog, 7)).resolves.toEqual({ files: [], skills: [] })
     getChatCatalog.mockRejectedValueOnce(new Error('The host exited'))
-    await expect(call(IPC_CHANNELS.chatCatalog, '/tmp/mini-next')).resolves.toEqual({ files: [], skills: [] })
+    await expect(call(IPC_CHANNELS.chatCatalog, '/tmp/mini-next')).rejects.toThrow('The host exited')
 
     await expect(call(IPC_CHANNELS.chatAgents)).resolves.toEqual([])
     host.listAgents = async () => {

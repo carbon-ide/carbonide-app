@@ -283,12 +283,11 @@ export function registerIpc(context: IpcContext): void {
       : ({ ok: false, error: 'That action is not valid.' } satisfies ChatResult)
   )
 
-  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> => {
-    const empty: ChatCatalog = { files: [], skills: [] }
-    return typeof root === 'string' && root ? context.host.getChatCatalog(root).catch(() => empty) : empty
-  })
+  // A failure of these two reaches the renderer, because an empty list would say that there are no skills or agents.
+  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> =>
+    typeof root === 'string' && root ? context.host.getChatCatalog(root) : { files: [], skills: [] }
+  )
 
-  // A failure reaches the renderer, because an empty list would say that this computer has no agents.
   ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())
 
   ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
