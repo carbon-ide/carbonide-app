@@ -150,6 +150,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const turns = new Map<string, symbol>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
+  /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
+  let answerPlaces: Array<{ id: string; at: number }> = []
   let state = EMPTY_STATE
   let key: string | null = null
   let disposed = false
@@ -643,7 +645,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       // A later session has to know the question and the answer. The agent can react before the host confirms the
       // answer, and its reaction comes after them.
-      const at = find(id)?.items.length ?? 0
+      const place = { id, at: find(id)?.items.length ?? 0 }
+      answerPlaces.push(place)
       const noted: ThreadItem[] =
         ask.type === 'question' && 'answer' in reply
           ? [
@@ -660,13 +663,26 @@ export function createThreadManager(options: ThreadManagerOptions) {
       // so the user can answer again.
       request(
         chat.answer({ chatId: id, requestId, ...reply }),
-        (error) => updateChat(id, (current) => withItem(settled(current), 'error', error)),
-        () =>
+        (error) => {
+          answerPlaces = answerPlaces.filter((entry) => entry !== place)
+          updateChat(id, (current) => withItem(settled(current), 'error', error))
+        },
+        () => {
+          const { at } = place
+          const order = answerPlaces.indexOf(place)
+          answerPlaces = answerPlaces.filter((entry) => entry !== place)
+          // Another answer can be confirmed first, so those that belong after this one move along.
+          answerPlaces.forEach((entry, index) => {
+            if (entry.id === id && (entry.at > at || (entry.at === at && index >= order))) {
+              entry.at += noted.length
+            }
+          })
           updateChat(id, (current) => ({
             ...settled(current),
             items: [...current.items.slice(0, at), ...noted, ...current.items.slice(at)],
             asks: current.asks.filter((entry) => entry.requestId !== requestId)
           }))
+        }
       )
     },
 

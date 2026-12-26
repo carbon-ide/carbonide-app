@@ -430,6 +430,44 @@ describe('sending', () => {
   })
 })
 
+describe('answers that wait for the host at the same time', () => {
+  it.each([
+    ['in the order they were given', [0, 1, 2]],
+    ['in another order', [2, 0, 1]]
+  ])('stay in the order they were given when the host confirms them %s', async (_name, order) => {
+    const { manager, api, emit, get, talk } = await setup()
+    const id = await talk('Style the card', null)
+    const settle: Array<() => void> = []
+    const answer = (requestId: string, ok = true): void => {
+      const question = { type: 'question', requestId, prompt: `${requestId}?` } as const
+      emit(id, question)
+      api.answer.mockReturnValueOnce(
+        new Promise((resolve) => {
+          settle.push(() => resolve(ok ? { ok } : { ok, error: 'Refused.' }))
+        })
+      )
+      manager.answer(id, { ...question, sessionId: 's' }, { answer: `${requestId}!` })
+    }
+    answer('a')
+    answer('refused', false)
+    answer('b')
+    emit(id, { type: 'text', text: 'I see.' })
+    for (const index of order) {
+      settle[index]?.()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(get(id).items.map((item) => item.text)).toEqual([
+      'Style the card',
+      'a?',
+      'a!',
+      'b?',
+      'b!',
+      'I see.',
+      'Refused.'
+    ])
+  })
+})
+
 describe('side chats and forks', () => {
   it('keeps a side chat out of its parent until the user adds the result', async () => {
     const { manager, api, emit, get, section, talk, openId } = await setup()
