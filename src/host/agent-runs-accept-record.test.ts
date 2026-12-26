@@ -1,7 +1,7 @@
-import { appendFileSync, existsSync, readFileSync, readlinkSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readAcceptState } from './accept'
+import { readAcceptState, saveAcceptState, type AcceptState } from './accept'
 import { newProject, readTree, startRun, stopRun, writeFiles, type Files, type StartedRun } from './accept.fixtures'
 import { createAgentRunHost } from './agent-runs'
 import { disk } from './disk.fixtures'
@@ -69,6 +69,50 @@ describe('the saved record of an accept', () => {
     expect(readAcceptState(runDir)).toEqual(before)
     expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
     expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+  })
+
+  // Only Linux can say which file or folder a descriptor belongs to.
+  it.runIf(process.platform === 'linux')('keeps the progress until the folder of the new record is flushed', () => {
+    const run = prepare({ 'a.txt': 'a\n', 'b.txt': 'b\n' }, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    let stopped = false
+    disk.before = (path, operation) => {
+      stopped ||= operation === 'renameSync' && path === join(run.project, 'b.txt')
+      if (stopped) {
+        throw new Error('The app stopped.')
+      }
+    }
+    run.host.accept(run.id, run.project)
+    disk.before = null
+    const runDir = join(run.runsDir, run.id)
+    const record = join(runDir, 'accept.json')
+    const log = join(runDir, 'accept-progress.jsonl')
+    const earlier = readFileSync(record)
+    const lines = readFileSync(log, 'utf8')
+    const state = readAcceptState(runDir) as AcceptState
+    const files = structuredClone(state.files)
+
+    let failures = 0
+    disk.before = (path, operation) => {
+      // The disk reports the failure only once.
+      if (failures === 0 && operation === 'fsyncSync' && readlinkSync(`/proc/self/fd/${path}`) === runDir) {
+        failures += 1
+        throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
+      }
+    }
+    saveAcceptState(runDir, state)
+    disk.before = null
+    expect(failures).toBe(1)
+    expect(readFileSync(log, 'utf8')).toBe(lines)
+    expect(readAcceptState(runDir)).toEqual(state)
+
+    // A power cut can take back the rename. The earlier record still finds its steps then.
+    const latest = readFileSync(record)
+    writeFileSync(record, earlier)
+    expect(readAcceptState(runDir)).toMatchObject({ files })
+    writeFileSync(record, latest)
+
+    saveAcceptState(runDir, state)
+    expect(existsSync(log)).toBe(false)
   })
 
   // Only Linux can say which file or folder a descriptor belongs to.

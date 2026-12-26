@@ -33,9 +33,9 @@ import {
   pathPresent,
   removeEmptyParents,
   removeFileOrLink,
+  replaceJson,
   RUN_SKIP_DIRS,
   sameDirectoryEntry,
-  writeJson,
   type FolderIdentity
 } from './run-files'
 
@@ -247,12 +247,14 @@ function isSafePath(path: unknown): path is string {
 
 export function saveAcceptState(runDir: string, state: AcceptState): void {
   const progress = randomUUID()
-  writeJson(join(runDir, ACCEPT_STATE_NAME), { ...state, progress })
+  replaceJson(join(runDir, ACCEPT_STATE_NAME), { ...state, progress })
   state.progress = progress
   try {
+    // A power cut can still bring back the earlier record, which needs these lines. So they stay when this flush fails.
+    flushFolder(runDir)
     rmSync(join(runDir, ACCEPT_PROGRESS_NAME), { force: true })
   } catch {
-    // Its lines name the earlier record, so they are ignored.
+    // The lines name the earlier record, so the new one ignores them.
   }
 }
 
