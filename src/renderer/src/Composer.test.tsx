@@ -927,6 +927,22 @@ describe('follow-ups', () => {
     await waitFor(() => expect(sent(api)).toEqual(['Work', 'B', 'A']))
   })
 
+  it('sends a message queued during a compaction by itself after an earlier one was refused', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    await begin()
+    end()
+    api.control.mockResolvedValueOnce({ ok: false, error: 'Nothing to compact.' })
+    await user.type(message(), '/compact{Enter}')
+    await waitFor(() => expect(lines()).toContain('Nothing to compact.'))
+    await user.type(message(), '/compact{Enter}')
+    expect(api.control).toHaveBeenCalledTimes(2)
+    await user.type(message(), 'A{Enter}')
+    expect(waiting()).toEqual(['A'])
+    expect(sent(api)).toEqual(['Work'])
+    end()
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'A']))
+  })
+
   /** Sends A now, and its start is refused. B still waits in the queue. */
   const failStart = async ({ api, user, begin, end }: ReturnType<typeof setup>) => {
     await begin()

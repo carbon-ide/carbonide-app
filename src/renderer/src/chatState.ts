@@ -302,7 +302,9 @@ export function startWork(state: ChatState, request: ChatRequest | null = null):
     step: null,
     outcome: null,
     recovery: null,
-    suggestion: null
+    suggestion: null,
+    // With an empty queue there is nothing to resume, and a pause would only hold back later messages.
+    paused: state.paused && state.queue.length > 0
   }
 }
 
