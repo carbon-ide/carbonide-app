@@ -1537,12 +1537,13 @@ describe('commands', () => {
   })
 
   it.each([
-    ['is accepted', { ok: true }, 'The goal was cleared.'],
-    ['is refused', { ok: false, error: 'Codex did not answer.' }, 'Codex did not answer.']
-  ] as const)('queues messages while a goal changes between turns, and sends them when it %s', async (_name, result, said) => {
-    const { api, user, begin, emit, end } = setup({
+    ['is accepted', true, { ok: true }, 'The goal was cleared.'],
+    ['is refused', true, { ok: false, error: 'Codex did not answer.' }, 'Codex did not answer.'],
+    ['is accepted by an agent that cannot be steered', false, { ok: true }, 'The goal was cleared.']
+  ] as const)('queues messages while a goal changes between turns, and sends them when it %s', async (_name, steer, result, said) => {
+    const { api, user, begin, emit, end, nameTurn } = setup({
       settings: { followUp: 'steer' },
-      capabilities: { goals: true }
+      capabilities: { goals: true, steer }
     })
     await begin()
     emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
@@ -1555,6 +1556,8 @@ describe('commands', () => {
         })
     )
     await user.type(message(), '/goal clear{Enter}')
+    // The host names a goal change like a turn.
+    nameTurn('turn-2')
     await user.type(message(), 'Fix the header{Enter}')
     await user.click(button('Send now'))
     expect(api.send).toHaveBeenCalledOnce()
