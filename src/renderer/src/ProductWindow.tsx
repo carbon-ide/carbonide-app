@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { PERMISSION_MODES } from '../../shared/adapters'
+import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   DEFAULT_SETTINGS,
   type AgentRunSnapshot,
@@ -59,6 +60,7 @@ export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
+  const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
@@ -219,11 +221,10 @@ export function ProductWindow(): ReactElement {
     if (!api) {
       return
     }
-    // Another folder can be at the same path by now, and then the saved permission mode is not for it.
-    const [snapshot, latest] = await Promise.all([api.project.get(), api.settings.get()])
-    setSettings(latest)
+    const snapshot = await api.project.get()
     if (!snapshot.unknown) {
       setProjectRoot(snapshot.root)
+      setProjectFolder(snapshot.folder ?? null)
     }
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
@@ -357,12 +358,9 @@ export function ProductWindow(): ReactElement {
         pushLine(result.error)
         return result.error
       }
-      const latest = await api?.settings.get()
-      if (latest) {
-        setSettings(latest)
-      }
       setError(null)
       setProjectRoot(result.root)
+      setProjectFolder(result.folder ?? null)
       pushLine(`Opened ${result.root}`)
       setRecents((await api?.project.recents()) ?? [])
       await loadGraph()
@@ -382,7 +380,9 @@ export function ProductWindow(): ReactElement {
     [api, showOpened]
   )
 
-  const defaultMode = (projectRoot && settings.permissionModes[projectRoot]?.mode) || 'supervised'
+  const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
+  // Another folder can be at the path that the mode was saved for.
+  const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
   const chat = useChat(api?.chat, projectRoot, { defaultMode, reopen: openRecent })
 
   const defaultCaution =
@@ -688,7 +688,7 @@ export function ProductWindow(): ReactElement {
             ]}
             onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
           />
-          {projectRoot && chat.agent ? (
+          {projectRoot && projectFolder && chat.agent ? (
             <Select
               label="Permissions for new chats in this project"
               value={effectiveMode(defaultMode, chat.agent) ?? ''}
@@ -697,7 +697,7 @@ export function ProductWindow(): ReactElement {
               onValueChange={(value) => {
                 const mode = PERMISSION_MODES.find((entry) => entry === value)
                 if (mode) {
-                  saveSettings({ permissionMode: { root: projectRoot, mode } })
+                  saveSettings({ permissionMode: { root: projectRoot, mode, folder: projectFolder } })
                 }
               }}
             />

@@ -1,6 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { canonicalPath, folderIdentity, isSameFolder } from '../host/run-files'
 import {
   DEFAULT_SETTINGS,
   parseSettings,
@@ -24,15 +23,6 @@ export function readSettings(userDataDir: string): CarbonideSettings {
   }
 }
 
-/** The settings for the window. A mode that was saved for a folder that is no longer at its path is left out. */
-export function settingsForWindow(settings: CarbonideSettings): CarbonideSettings {
-  const saved = Object.entries(settings.permissionModes)
-  return {
-    ...settings,
-    permissionModes: Object.fromEntries(saved.filter(([root, { folder }]) => isSameFolder(canonicalPath(root), folder)))
-  }
-}
-
 export function writeSettings(userDataDir: string, settings: CarbonideSettings): void {
   const filePath = settingsPath(userDataDir)
   mkdirSync(dirname(filePath), { recursive: true })
@@ -52,7 +42,6 @@ export function updateSettings(
 ): CarbonideSettings {
   const current = readSettings(userDataDir)
   const { permissionMode } = patch
-  const folder = permissionMode ? folderIdentity(canonicalPath(permissionMode.root)) : null
   const next: CarbonideSettings = {
     theme: patch.theme ?? current.theme,
     lastProjectPath:
@@ -60,10 +49,12 @@ export function updateSettings(
     recentProjects: patch.recentProjects ?? current.recentProjects,
     windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds,
     chat: { ...current.chat, ...patch.chat },
-    permissionModes:
-      permissionMode && folder
-        ? { ...current.permissionModes, [permissionMode.root]: { mode: permissionMode.mode, folder } }
-        : current.permissionModes
+    permissionModes: permissionMode
+      ? {
+          ...current.permissionModes,
+          [permissionMode.root]: { mode: permissionMode.mode, folder: permissionMode.folder }
+        }
+      : current.permissionModes
   }
   writeSettings(userDataDir, next)
   return next

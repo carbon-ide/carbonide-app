@@ -33,6 +33,7 @@ import {
   isPermissionMode
 } from './adapters'
 
+import { isFolderIdentity, type FolderIdentity } from './folder'
 import type { ChatAgentResult, ChatAnswerRequest, ChatApi, ChatEvent, ChatResult, ChatSendRequest } from './chat'
 import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest } from './chat'
 
@@ -98,12 +99,14 @@ export type HeartbeatPayload = {
 
 export type ProjectSnapshot = {
   root: string | null
+  /** The folder that was at the path when the project was opened. */
+  folder?: FolderIdentity | null
   /** The host did not answer, for example while it opens a project, so `root` does not say what is open. */
   unknown?: true
 }
 
 export type ProjectOpenResult =
-  | { ok: true; root: string }
+  | { ok: true; root: string; folder?: FolderIdentity | null }
   | { ok: false; canceled: true }
   | { ok: false; canceled: false; error: string }
 
@@ -160,13 +163,13 @@ export type CarbonideSettings = {
 /** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
 export type SavedPermissionMode = {
   mode: PermissionMode
-  folder: { ino: string; birthtime: string | null }
+  folder: FolderIdentity
 }
 
 export type SettingsPatch = {
   theme?: ThemeName
   chat?: Partial<ChatPreferences>
-  permissionMode?: { root: string; mode: PermissionMode }
+  permissionMode?: { root: string } & SavedPermissionMode
 }
 
 export type CarbonideApi = {
@@ -262,9 +265,9 @@ export type HostRequest =
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
-  | { id: string; type: 'project.opened'; root: string }
+  | { id: string; type: 'project.opened'; root: string; folder: FolderIdentity | null }
   | { id: string; type: 'project.rejected'; error: string; code?: string }
-  | { id: string; type: 'project.state'; root: string | null }
+  | { id: string; type: 'project.state'; root: string | null; folder: FolderIdentity | null }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
@@ -329,13 +332,9 @@ export function readChatPreferences(value: unknown): Partial<ChatPreferences> {
   return read
 }
 
-function isSavedPermissionMode(value: unknown): value is SavedPermissionMode {
+export function isSavedPermissionMode(value: unknown): value is SavedPermissionMode {
   const { mode, folder } = (value && typeof value === 'object' ? value : {}) as Partial<SavedPermissionMode>
-  return (
-    isPermissionMode(mode) &&
-    typeof folder?.ino === 'string' &&
-    (folder.birthtime === null || typeof folder.birthtime === 'string')
-  )
+  return isPermissionMode(mode) && isFolderIdentity(folder)
 }
 
 function readPermissionModes(value: unknown): Record<string, SavedPermissionMode> {

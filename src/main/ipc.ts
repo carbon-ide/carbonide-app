@@ -6,7 +6,7 @@ import {
   isChatId,
   isChatSendRequest,
   isLayoutPositions,
-  isPermissionMode,
+  isSavedPermissionMode,
   isThemeName,
   readChatPreferences,
   type CarbonideSettings,
@@ -21,7 +21,7 @@ import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
-import { forgetLastProject, readSettings, rememberOpenedProject, settingsForWindow, updateSettings } from './persist'
+import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 
 export type IpcContext = {
   userDataDir: string
@@ -31,7 +31,7 @@ export type IpcContext = {
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
   try {
-    if ((await context.host.getProject()) === root) {
+    if ((await context.host.getProject()).root === root) {
       return true
     }
   } catch {
@@ -66,7 +66,7 @@ export async function openProjectPath(
       return fail(result.error)
     }
     rememberProject(context, result.root)
-    return { ok: true, root: result.root }
+    return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
   }
@@ -101,11 +101,11 @@ export function registerIpc(context: IpcContext): void {
     return openProjectPath(context, path)
   })
 
-  ipcMain.handle(IPC_CHANNELS.projectGet, async () => {
+  ipcMain.handle(IPC_CHANNELS.projectGet, async (): Promise<ProjectSnapshot> => {
     try {
-      return { root: await context.host.getProject() } satisfies ProjectSnapshot
+      return await context.host.getProject()
     } catch {
-      return { root: null, unknown: true } satisfies ProjectSnapshot
+      return { root: null, unknown: true }
     }
   })
 
@@ -156,7 +156,7 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.settingsGet, () => {
-    return settingsForWindow(readSettings(context.userDataDir))
+    return readSettings(context.userDataDir)
   })
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
@@ -168,10 +168,10 @@ export function registerIpc(context: IpcContext): void {
     if (chat) {
       nextPatch.chat = readChatPreferences(chat)
     }
-    if (permissionMode && isAbsoluteAdapterCwd(permissionMode.root) && isPermissionMode(permissionMode.mode)) {
-      nextPatch.permissionMode = { root: permissionMode.root, mode: permissionMode.mode }
+    if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
+      nextPatch.permissionMode = permissionMode
     }
-    return settingsForWindow(updateSettings(context.userDataDir, nextPatch))
+    return updateSettings(context.userDataDir, nextPatch)
   })
 
   ipcMain.handle(IPC_CHANNELS.agentRunStart, async () => {
@@ -315,7 +315,7 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
           opened.code === 'not-next'
         ) {
           const live = await context.host.getProject().catch(() => undefined)
-          if (live !== settings.lastProjectPath) {
+          if (live?.root !== settings.lastProjectPath) {
             // Another project can be saved while the host answers.
             forgetLastProject(context.userDataDir, settings.lastProjectPath)
           }

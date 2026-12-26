@@ -131,6 +131,8 @@ function briefsOf(root: string, fields: Partial<BriefSnapshot> = {}): BriefSnaps
   return { root, hostId: 'host-a', settled: true, briefs: {}, marks: [], revision: 1, notices: [], ...fields }
 }
 
+const FOLDER = { ino: '1', birthtime: '1' }
+
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
   emitHeartbeat: (count: number) => void
 } {
@@ -149,10 +151,10 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     project: {
       open: vi.fn().mockImplementation(async () => {
         openRoot = '/tmp/mini-next'
-        return { ok: true, root: openRoot }
+        return { ok: true, root: openRoot, folder: FOLDER }
       }),
       openPath: vi.fn(),
-      get: vi.fn().mockImplementation(async () => ({ root: openRoot })),
+      get: vi.fn().mockImplementation(async () => ({ root: openRoot, folder: openRoot ? FOLDER : null })),
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined),
       ...overrides
@@ -180,7 +182,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
           permissionModes: permissionMode
             ? {
                 ...settings.permissionModes,
-                [permissionMode.root]: { mode: permissionMode.mode, folder: { ino: '1', birthtime: null } }
+                [permissionMode.root]: { mode: permissionMode.mode, folder: permissionMode.folder }
               }
             : settings.permissionModes
         }
@@ -291,7 +293,7 @@ describe('ProductWindow', () => {
     expect(dialog.getAllByRole('option').map((option) => option.textContent)).toEqual(['Supervised', 'Full access'])
     await user.click(dialog.getByRole('option', { name: 'Full access' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
-      permissionMode: { root: '/tmp/mini-next', mode: 'full-access' }
+      permissionMode: { root: '/tmp/mini-next', mode: 'full-access', folder: FOLDER }
     })
     for (const [name, key] of [
       ['Read agent messages to a screen reader', 'announceMessages'],
@@ -318,7 +320,7 @@ describe('ProductWindow', () => {
       ok: true,
       agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised', 'full-access'], resume: true }
     })
-    const saved = { mode: 'full-access', folder: { ino: '1', birthtime: null } }
+    const saved = { mode: 'full-access', folder: FOLDER }
     window.carbonide.settings.get = vi
       .fn()
       .mockResolvedValue({ ...DEFAULT_SETTINGS, permissionModes: { '/tmp/mini-next': saved } })
@@ -327,11 +329,33 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     expect(await screen.findByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
 
-    window.carbonide.settings.get = vi.fn().mockResolvedValue(DEFAULT_SETTINGS)
+    const opened = { root: '/tmp/mini-next', folder: { ino: '2', birthtime: '2' } }
+    window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, ...opened })
+    window.carbonide.project.get = vi.fn().mockResolvedValue(opened)
     await user.click(screen.getByRole('button', { name: 'Open folder' }))
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Supervised')
     )
+  })
+
+  it('keeps a setting that is changed while a heartbeat waits for the host', async () => {
+    const { emitHeartbeat } = stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    let answer: ((snapshot: { root: null }) => void) | undefined
+    window.carbonide.project.get = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve
+        })
+    )
+    await act(async () => emitHeartbeat(3))
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const box = screen.getByRole('checkbox', { name: 'Show the chat status in the window title' })
+    await user.click(box)
+    expect(box).toBeChecked()
+    await act(async () => answer?.({ root: null }))
+    expect(box).toBeChecked()
   })
 
   it('opens the project of a chat again once its folder is back', async () => {

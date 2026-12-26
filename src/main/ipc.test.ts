@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dialog } from 'electron'
@@ -33,7 +33,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       stop: async () => undefined,
       heartbeat: async () => ({ at: 1, count: 1 }),
       openProject,
-      getProject: async () => null,
+      getProject: async () => ({ root: null }),
       onHeartbeat: () => undefined,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
@@ -122,7 +122,7 @@ describe('layoutRootAllowed', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
     rememberOpenedProject(dir, '/tmp/previous-next')
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
-    context.host.getProject = async () => '/tmp/mini-next'
+    context.host.getProject = async () => ({ root: '/tmp/mini-next' })
 
     await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
     await expect(layoutRootAllowed(context, '/tmp/previous-next')).resolves.toBe(true)
@@ -144,7 +144,7 @@ describe('layoutRootAllowed', () => {
   it('still allows the open project when recents could not be saved', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
-    context.host.getProject = async () => '/tmp/mini-next'
+    context.host.getProject = async () => ({ root: '/tmp/mini-next' })
 
     await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
     await expect(layoutRootAllowed(context, '/etc')).resolves.toBe(false)
@@ -172,7 +172,7 @@ describe('layout IPC', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-ipc-'))
     const unknown = mkdtempSync(join(tmpdir(), 'carbonide-unknown-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
-    context.host.getProject = async () => '/tmp/mini-next'
+    context.host.getProject = async () => ({ root: '/tmp/mini-next' })
     handlers.clear()
     registerIpc(context)
 
@@ -193,7 +193,7 @@ describe('layout IPC', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-ipc-'))
     const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
     const context = contextFor(dir, async () => ({ ok: true, root }))
-    context.host.getProject = async () => root
+    context.host.getProject = async () => ({ root })
     handlers.clear()
     registerIpc(context)
 
@@ -314,39 +314,19 @@ describe('settings IPC', () => {
     const set = (patch: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, patch)
     set({ chat: { toolDisplay: 'zen', titleStatus: true } })
     set({ chat: { toolDisplay: 'loud', announceSteps: 'yes' } })
-    const one = mkdtempSync(join(tmpdir(), 'carbonide-one-'))
-    const two = mkdtempSync(join(tmpdir(), 'carbonide-two-'))
-    set({ permissionMode: { root: one, mode: 'auto' } })
-    set({ permissionMode: { root: two, mode: 'accept-edits' } })
-    set({ permissionMode: { root: two, mode: 'root' } })
-    set({ permissionMode: { root: join(two, 'missing'), mode: 'auto' } })
-    set({ permissionMode: { root: 'relative', mode: 'auto' } })
+    // The folders do not exist, because the main process must not wait for a disk that is offline.
+    const folder = { ino: '1', birthtime: '2' }
+    set({ permissionMode: { root: '/tmp/one', mode: 'auto', folder } })
+    set({ permissionMode: { root: '/tmp/two', mode: 'accept-edits', folder } })
+    set({ permissionMode: { root: '/tmp/two', mode: 'root', folder } })
+    set({ permissionMode: { root: '/tmp/two', mode: 'full-access' } })
+    set({ permissionMode: { root: 'relative', mode: 'auto', folder } })
+    const permissionModes = { '/tmp/one': { mode: 'auto', folder }, '/tmp/two': { mode: 'accept-edits', folder } }
     expect(readSettings(dir)).toMatchObject({
-      chat: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false },
-      permissionModes: { [one]: { mode: 'auto' }, [two]: { mode: 'accept-edits' } }
+      chat: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false }
     })
-    expect(Object.keys(readSettings(dir).permissionModes)).toHaveLength(2)
-  })
-
-  it('gives a saved mode only to the folder it was saved for', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-ipc-'))
-    handlers.clear()
-    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
-    const call = (channel: string, patch?: unknown): unknown => handlers.get(channel)?.({}, patch)
-    const root = join(mkdtempSync(join(tmpdir(), 'carbonide-replaced-')), 'project')
-    mkdirSync(root)
-    const saved = { permissionModes: { [root]: { mode: 'full-access' } } }
-    expect(call(IPC_CHANNELS.settingsSet, { permissionMode: { root, mode: 'full-access' } })).toMatchObject(saved)
-    expect(call(IPC_CHANNELS.settingsGet)).toMatchObject(saved)
-
-    renameSync(root, `${root}-old`)
-    mkdirSync(root)
-    expect(call(IPC_CHANNELS.settingsGet)).toHaveProperty('permissionModes', {})
-    expect(call(IPC_CHANNELS.settingsSet, { theme: 'docs' })).toHaveProperty('permissionModes', {})
-
-    rmdirSync(root)
-    renameSync(`${root}-old`, root)
-    expect(call(IPC_CHANNELS.settingsGet)).toMatchObject(saved)
+    expect(readSettings(dir).permissionModes).toEqual(permissionModes)
+    expect(handlers.get(IPC_CHANNELS.settingsGet)?.({})).toMatchObject({ permissionModes })
   })
 })
 
@@ -439,7 +419,7 @@ describe('restoreLastProject', () => {
     }))
     const getProject = vi.fn(async () => {
       rememberOpenedProject(dir, '/tmp/mini-next')
-      return null
+      return { root: null }
     })
     context.host.getProject = getProject
 
@@ -461,7 +441,7 @@ describe('restoreLastProject', () => {
       error: 'This folder is not a Next.js app.',
       code: 'not-next'
     }))
-    context.host.getProject = async () => '/tmp/not-next'
+    context.host.getProject = async () => ({ root: '/tmp/not-next' })
 
     await restoreLastProject(context)
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/not-next')
