@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
@@ -1230,7 +1230,7 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false)
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
   })
 
   it('hides Accept until a run is ready for review and filters other projects', async () => {
@@ -1549,7 +1549,7 @@ describe('ProductWindow', () => {
     expect(review).not.toHaveTextContent('Stop')
     expect(review).not.toHaveTextContent('Discard')
     await user.click(screen.getByRole('button', { name: 'Remove copy' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled', false)
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled', false, undefined)
   })
 
   describe('after an accept', () => {
@@ -1594,7 +1594,7 @@ describe('ProductWindow', () => {
       expect(review).toHaveTextContent('keeps the backups')
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
       await userEvent.click(within(review).getByRole('button', { name: 'Dismiss' }))
-      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false)
+      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
     })
 
     it('says that dismissing also removes an isolated copy that is still there', async () => {
@@ -1629,7 +1629,7 @@ describe('ProductWindow', () => {
       const removeCopy = within(review!).getByRole('button', { name: 'Remove copy' })
       await userEvent.click(removeCopy)
       expect(await within(review!).findByText(question)).toBeInTheDocument()
-      expect(discard).toHaveBeenLastCalledWith('run-1', false)
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
 
       // Another run changes, and an action on it fails.
       publish([kept, { ...other, changed: ['a.txt'] }])
@@ -1639,7 +1639,7 @@ describe('ProductWindow', () => {
       expect(within(review!).getByText(question)).toBeInTheDocument()
 
       await userEvent.click(removeCopy)
-      expect(discard).toHaveBeenLastCalledWith('run-1', true)
+      expect(discard).toHaveBeenLastCalledWith('run-1', true, undefined)
       const removed = { ...kept, copyKept: false }
       publish([removed, other])
       expect(screen.queryByText(question)).not.toBeInTheDocument()
@@ -1689,6 +1689,34 @@ describe('ProductWindow', () => {
       window.carbonide.agentRun.accept = vi.fn().mockReturnValue(new Promise(() => undefined))
       await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
       expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('sends with Discard what the warning on screen says, and nothing once it was hidden or the window reloaded', async () => {
+      await showRuns([run])
+      const error = 'The open project already has the edits in a.txt. Discard deletes the original files.'
+      const discardEffects = { applied: ['a.txt'], backups: ['1/a.txt'] }
+      const discard = vi.fn().mockResolvedValue({ ok: false, error, discardEffects })
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error, discardEffects })
+      window.carbonide.agentRun.discard = discard
+      const click = async (name: string): Promise<void> => userEvent.click(await screen.findByRole('button', { name }))
+
+      await click('Accept')
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardEffects)
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Hide error')
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      cleanup()
+      render(<ProductWindow />)
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardEffects)
     })
 
     it('shows an error that arrives after its run left the list', async () => {
@@ -1853,7 +1881,7 @@ describe('ProductWindow', () => {
       expect(screen.getAllByText(question)).toHaveLength(1)
       expect(screen.queryByText(name)).not.toBeInTheDocument()
       await removeCopy()
-      expect(discard).toHaveBeenLastCalledWith('run-1', true)
+      expect(discard).toHaveBeenLastCalledWith('run-1', true, undefined)
 
       // A question that the user hid is no longer shown, so the host must ask again.
       await open('/tmp/other-next')
@@ -1862,7 +1890,7 @@ describe('ProductWindow', () => {
       expect(screen.queryByText(question)).not.toBeInTheDocument()
       await open('/tmp/mini-next')
       await removeCopy()
-      expect(discard).toHaveBeenLastCalledWith('run-1', false)
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
     })
 
     it('drops an error about Stop once the run stopped by itself', async () => {

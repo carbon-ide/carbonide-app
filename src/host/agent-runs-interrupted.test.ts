@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { RUN_NOT_AVAILABLE, type DiscardEffects } from '../shared/agent-runs'
 import { readAcceptState } from './accept'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
-import { createAgentRunHost, type AgentRunHost } from './agent-runs'
+import { createAgentRunHost, type AgentRunAcceptResult, type AgentRunHost } from './agent-runs'
 import { canCreateSymlink, git } from './agent-runs.fixtures'
 import { disk, unreadablePath } from './disk.fixtures'
 
@@ -78,6 +78,17 @@ function crashAt(change: number, work: () => unknown): boolean {
     disk.before = null
   }
   return crashed
+}
+
+/** What the window sends with Discard while it shows this answer. */
+function shownBy(answer: { ok: boolean; discardEffects?: DiscardEffects }): DiscardEffects | undefined {
+  expect(answer).toMatchObject({ ok: false, discardEffects: expect.anything() })
+  return answer.discardEffects
+}
+
+/** Clicks Discard twice, so that the second click answers the warning of the first. */
+function discardTwice(host: AgentRunHost, runId: string): ReturnType<AgentRunHost['discard']> {
+  return host.discard(runId, false, shownBy(host.discard(runId)))
 }
 
 /** The next launch finishes a recorded Accept. One without a record never changed the project, so Accept is clicked again. */
@@ -745,12 +756,22 @@ describe('an interrupted accept', () => {
     return host
   }
 
-  function failAt(run: StartedRun & { project: string }, path: string, failing = 'renameSync'): string {
+  function acceptFailingAt(
+    run: StartedRun & { project: string },
+    path: string,
+    failing = 'renameSync'
+  ): Extract<AgentRunAcceptResult, { ok: false }> {
     failDisk(run, path, failing)
     const accepted = run.host.accept(run.id, run.project)
     disk.before = null
-    expect(accepted.ok).toBe(false)
-    return accepted.ok ? '' : accepted.error
+    if (accepted.ok) {
+      throw new Error('The accept did not fail.')
+    }
+    return accepted
+  }
+
+  function failAt(run: StartedRun & { project: string }, path: string, failing = 'renameSync'): string {
+    return acceptFailingAt(run, path, failing).error
   }
 
   it('keeps the run, says what is left, and finishes on the next Accept when the disk is full', () => {
@@ -786,8 +807,8 @@ describe('an interrupted accept', () => {
 
   it('warns before each new set of backups is deleted, and then discards', () => {
     const run = prepare()
-    failAt(run, 'app/same.txt')
     // The failed Accept named the first backups. Another try makes a new one that nobody was told about.
+    const shown = shownBy(acceptFailingAt(run, 'app/same.txt'))
     writeFileSync(join(run.project, 'app/same.txt'), text({ 2: 'later' }))
     disk.before = (target, operation) => {
       if (operation === 'renameSync' && target === join(run.project, 'app/same.txt')) {
@@ -796,17 +817,16 @@ describe('an interrupted accept', () => {
     }
     const host = createAgentRunHost({ runsDir: run.runsDir })
     disk.before = null
-    const first = host.discard(run.id)
+    const first = host.discard(run.id, false, shown)
     expect(first.ok ? '' : first.error).toContain('app/same.txt')
     expect(backupsOf(run, 'app/same.txt').sort()).toEqual([text({ 2: 'later' }), text({ 2: 'other' })])
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.discard(run.id, false, shownBy(first))).toEqual({ ok: true, run: null })
     expect(backupsOf(run)).toEqual([])
   })
 
-  it('names the files that keep the edits, and asks once before it deletes their originals', () => {
+  it('names the files that keep the edits, and asks before it deletes their originals', () => {
     const run = prepareHalfApplied()
     const originals = join(run.runsDir, run.id, 'start')
-    // The message of the failed Accept can be lost, so a restart asks again.
     const host = createHostThatFailsAt(run, 'last.txt', 'renameSync')
     const asked = host.discard(run.id)
     const error = asked.ok ? '' : asked.error
@@ -815,7 +835,7 @@ describe('an interrupted accept', () => {
     expect(error).toContain(originals)
     expect(error).not.toContain('last.txt')
     expect(readFileSync(join(originals, 'code.ts'), 'utf8')).toBe(CODE)
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
     expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
   })
 
@@ -824,8 +844,43 @@ describe('an interrupted accept', () => {
     const project = run.host.list()[0]?.canonicalRoot ?? ''
     writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
     stopRun(run)
-    expect(failAt({ ...run, project }, 'b.txt')).toContain(`already has the agent's edits in a.txt.`)
-    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    const failed = acceptFailingAt({ ...run, project }, 'b.txt')
+    expect(failed.error).toContain(`already has the agent's edits in a.txt.`)
+    expect(run.host.discard(run.id, false, shownBy(failed))).toEqual({ ok: true, run: null })
+  })
+
+  it('warns until the window says what it showed, because a reload loses the message while the host lives on', () => {
+    const run = prepare()
+    const failed = acceptFailingAt(run, 'gone.txt', 'unlinkSync')
+    const kept = readTree(join(run.runsDir, run.id))
+    const backups = backupsOf(run)
+    expect(backups).not.toEqual([])
+    // The reloaded window has shown nothing, however often the host answered before.
+    const asked = run.host.discard(run.id)
+    expect(run.host.discard(run.id)).toEqual(asked)
+    expect(asked.ok ? '' : asked.error).toContain('This run was not discarded yet')
+    expect(shownBy(asked)).toEqual(shownBy(failed))
+    expect(readTree(join(run.runsDir, run.id))).toEqual(kept)
+    expect(backupsOf(run)).toEqual(backups)
+
+    expect(run.host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('warns again with the current files when more were applied after the warning', () => {
+    const project = newProject({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n', 'c.txt': 'agent\n' })
+    stopRun(run)
+    const outdated = shownBy(acceptFailingAt(run, 'b.txt'))
+    expect(outdated).toEqual({ applied: ['a.txt'], backups: [] })
+    failAt(run, 'c.txt')
+
+    const asked = run.host.discard(run.id, false, outdated)
+    expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt, b.txt.`)
+    expect(shownBy(asked)).toEqual({ applied: ['a.txt', 'b.txt'], backups: [] })
+    expect(readFileSync(join(run.runsDir, run.id, 'start/b.txt'), 'utf8')).toBe('b\n')
+    expect(run.host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
   })
 
   it('discards without a question when the user already put the files back', () => {
@@ -848,20 +903,22 @@ describe('an interrupted accept', () => {
       writeFileSync(join(project, 'a.txt'), text({ 4: 'other' }))
     }
     const host = createHostThatFailsAt(run, putBack ? 'a.txt' : 'b.txt', 'renameSync')
+    let shown: DiscardEffects | undefined
     if (!putBack) {
       const asked = host.discard(run.id)
       expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt.`)
+      shown = shownBy(asked)
     }
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.discard(run.id, false, shown)).toEqual({ ok: true, run: null })
     expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text(putBack ? { 4: 'other' } : { 1: 'agent', 4: 'other' }))
   })
 
-  it('discards at once when a message already said that every backup would be deleted', () => {
+  it('discards at once when the window showed that every backup would be deleted', () => {
     const run = prepare()
-    const error = failAt(run, 'app/same.txt')
-    expect(error).toContain('gone.txt')
-    expect(error).toContain('Discard deletes these backups too')
-    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    const failed = acceptFailingAt(run, 'app/same.txt')
+    expect(failed.error).toContain('gone.txt')
+    expect(failed.error).toContain('Discard deletes these backups too')
+    expect(run.host.discard(run.id, false, shownBy(failed))).toEqual({ ok: true, run: null })
     expect(run.host.list()).toEqual([])
   })
 
@@ -877,7 +934,7 @@ describe('an interrupted accept', () => {
     const warned = host.discard(run.id)
     expect(warned.ok ? '' : warned.error).toContain('gone.txt')
     expect(backupsOf(run)).toEqual(['gone, other\n'])
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.discard(run.id, false, shownBy(warned))).toEqual({ ok: true, run: null })
     expect(backupsOf(run)).toEqual([])
   })
 
@@ -889,7 +946,7 @@ describe('an interrupted accept', () => {
         throw new Error('EBUSY')
       }
     }
-    const first = run.host.discard(run.id)
+    const first = discardTwice(run.host, run.id)
     expect(first.ok ? '' : first.error).toContain('This run was discarded, but the isolated copy could not be removed')
     expect(backupsOf(run)).toEqual([])
 
@@ -998,7 +1055,7 @@ describe('an interrupted accept', () => {
     const kept = readTree(join(run.runsDir, run.id))
     const backups = backupsOf(run)
     failRecord(run)
-    const failed = run.host.discard(run.id)
+    const failed = discardTwice(run.host, run.id)
     disk.before = null
     expect(failed.ok ? '' : failed.error).toContain('This run was not discarded, because that could not be saved: ENOSPC')
     expect(run.host.list()).toMatchObject([{ settled: null, copyLeft: false }])
@@ -1006,7 +1063,9 @@ describe('an interrupted accept', () => {
     expect(backups).not.toEqual([])
     expect(backupsOf(run)).toEqual(backups)
 
-    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    // The failure repeats the warning, so the next click is only a retry.
+    expect(failed.ok ? '' : failed.error).toContain('Discard deletes these backups too')
+    expect(run.host.discard(run.id, false, shownBy(failed))).toEqual({ ok: true, run: null })
     expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
     expect(backupsOf(run)).toEqual([])
   })
@@ -1020,7 +1079,7 @@ describe('an interrupted accept', () => {
         throw new Error('ENOSPC: no space left on device')
       }
     }
-    const discarded = run.host.discard(run.id)
+    const discarded = discardTwice(run.host, run.id)
     disk.before = null
     expect(discarded).toEqual({ ok: true, run: null })
     expect(run.host.list()).toEqual([])
@@ -1050,7 +1109,7 @@ describe('an interrupted accept', () => {
       }
     }
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const failed = run.host.discard(run.id)
+      const failed = attempt === 0 ? discardTwice(run.host, run.id) : run.host.discard(run.id)
       expect(failed.ok ? '' : failed.error).toContain('This run was discarded, but the isolated copy could not be removed: EIO')
       expect(run.host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
       expect(readTree(runDir)).toEqual(kept)
@@ -1077,7 +1136,7 @@ describe('an interrupted accept', () => {
         throw new Error('EBUSY: resource busy or locked')
       }
     }
-    const discarded = run.host.discard(run.id)
+    const discarded = discardTwice(run.host, run.id)
     disk.before = null
     expect(discarded.ok ? '' : discarded.error).toContain('This run was discarded, but the isolated copy could not be removed')
     expect(run.host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
@@ -1097,7 +1156,7 @@ describe('an interrupted accept', () => {
         throw new Error('EBUSY: resource busy or locked')
       }
     }
-    const discarded = run.host.discard(run.id)
+    const discarded = discardTwice(run.host, run.id)
     expect(discarded.ok ? '' : discarded.error).toContain('This run was discarded, but the isolated copy could not be removed')
     // A launch that cannot remove it either leaves it for the next one.
     expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
@@ -1204,9 +1263,7 @@ describe('an interrupted accept', () => {
       expect(readTree(outside)).toEqual(before)
       expect(host.accept(run.id, run.project).ok).toBe(false)
       expect(readTree(outside)).toEqual(before)
-      while (!host.discard(run.id).ok) {
-        // The first Discard names the backups.
-      }
+      expect(discardTwice(host, run.id).ok).toBe(true)
       expect(readTree(outside)).toEqual(before)
     }
   )
@@ -1255,7 +1312,7 @@ describe('an interrupted accept', () => {
       expect(asked.ok ? '' : asked.error).toContain('app/same.txt, gone.txt')
       expect(asked.ok ? '' : asked.error).toContain('Discard again to delete them')
       expect(backupsOf(run)).toEqual(backups)
-      expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
       expect(backupsOf(run)).toEqual([])
       expect(readTree(run.project)).toEqual(project)
     })
@@ -1314,7 +1371,7 @@ describe('an interrupted accept', () => {
     expect(host.list()).toMatchObject([{ settled: 'accepted', backups: ['data'] }])
   })
 
-  it('says once that the changed files are unknown when the saved Accept cannot be read, also without backups', () => {
+  it('says that the changed files are unknown when the saved Accept cannot be read, also without backups', () => {
     const run = prepareHalfApplied()
     const originals = join(run.runsDir, run.id, 'start')
     writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
@@ -1326,7 +1383,7 @@ describe('an interrupted accept', () => {
     expect(error).toContain(`it is unknown which files in the open project already have the agent's edits`)
     expect(error).toContain(originals)
     expect(readFileSync(join(originals, 'code.ts'), 'utf8')).toBe(CODE)
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
     expect(existsSync(originals)).toBe(false)
     expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
   })

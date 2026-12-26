@@ -302,7 +302,21 @@ describe('agent run IPC', () => {
     // Only a real true says that the window showed the question about a kept copy.
     for (const [shown, passed] of [[true, true], [undefined, false], ['yes', false]]) {
       await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', shown)
-      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', passed)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', passed, undefined)
+    }
+    // Anything other than the content of a warning counts as not shown.
+    const effects = { applied: ['a.txt'], backups: ['1/a.txt'] }
+    const unknown = { applied: null, backups: [] }
+    for (const [shown, passed] of [
+      [effects, effects],
+      [unknown, unknown],
+      [true, undefined],
+      [null, undefined],
+      [{ applied: ['a.txt'] }, undefined],
+      [{ applied: [1], backups: [] }, undefined]
+    ]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', false, shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', false, passed)
     }
 
     context.host.stopAgentRun = async () => {

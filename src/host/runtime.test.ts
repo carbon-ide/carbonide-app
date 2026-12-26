@@ -2493,6 +2493,36 @@ describe('a live session in the folder of a run', () => {
     expect(existsSync(cwd)).toBe(false)
   })
 
+  it('discards a run with applied edits only when the request has the current warning', async () => {
+    const { runId, cwd, runsDir, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // The edits are applied, but the Accept cannot be saved.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    const effectsShown = { applied: ['reviewed.txt'], backups: [] }
+    expect(await respond({ id: 'accept', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.rejected',
+      discardEffects: effectsShown
+    })
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+
+    expect(await respond({ id: 'reloaded', type: 'agent-run.discard', runId })).toMatchObject({
+      type: 'agent-run.rejected',
+      error: expect.stringContaining('This run was not discarded yet'),
+      discardEffects: effectsShown
+    })
+    expect(existsSync(cwd)).toBe(true)
+    expect(await respond({ id: 'shown', type: 'agent-run.discard', runId, effectsShown })).toEqual({
+      id: 'shown',
+      type: 'agent-run.discarded'
+    })
+    expect(existsSync(cwd)).toBe(false)
+  })
+
   it('ends before Stop reviews the edits', async () => {
     const { runId, respond, work, ended } = await startLiveRun()
     await work('session')

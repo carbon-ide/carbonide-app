@@ -21,6 +21,7 @@ import {
   type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
+  type DiscardEffects,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -64,7 +65,11 @@ export type HostRuntime = {
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
-  discardAgentRun: (runId: string, copyQuestionShown?: boolean) => Promise<AgentRunActionResult>
+  discardAgentRun: (
+    runId: string,
+    copyQuestionShown?: boolean,
+    effectsShown?: DiscardEffects
+  ) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
@@ -342,7 +347,9 @@ export function createHostRuntime(options: {
    * host exits before it answers, its new run list says what happened.
    */
   async function settleAgentRun(
-    work: { type: 'agent-run.accept' } | { type: 'agent-run.discard'; copyQuestionShown: boolean },
+    work:
+      | { type: 'agent-run.accept' }
+      | { type: 'agent-run.discard'; copyQuestionShown: boolean; effectsShown?: DiscardEffects },
     runId: string
   ): Promise<AgentRunActionResult> {
     const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
@@ -355,7 +362,13 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (response.type === 'agent-run.rejected') {
-        return { ok: false, error: response.error, ...(response.asksAboutCopy ? { asksAboutCopy: true } : {}) }
+        const { error, asksAboutCopy, discardEffects } = response
+        return {
+          ok: false,
+          error,
+          ...(asksAboutCopy ? { asksAboutCopy: true } : {}),
+          ...(discardEffects ? { discardEffects } : {})
+        }
       }
       return { ok: false, error: `The host could not ${action} the agent run.` }
     } catch (error) {
@@ -560,8 +573,8 @@ export function createHostRuntime(options: {
         openAccepts.delete(accept)
       }
     },
-    discardAgentRun: (runId, copyQuestionShown = false) =>
-      settleAgentRun({ type: 'agent-run.discard', copyQuestionShown }, runId),
+    discardAgentRun: (runId, copyQuestionShown = false, effectsShown) =>
+      settleAgentRun({ type: 'agent-run.discard', copyQuestionShown, effectsShown }, runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
     },

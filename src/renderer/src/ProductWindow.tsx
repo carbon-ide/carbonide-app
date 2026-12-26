@@ -7,6 +7,7 @@ import {
   type BriefSnapshot,
   type CarbonideSettings,
   type ChatPreferences,
+  type DiscardEffects,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -61,8 +62,16 @@ function formatHeartbeat(payload: HeartbeatPayload | null): string {
   return `Host ${payload.count}`
 }
 
-/** `listed` is the run in the list at the moment the error arrived, if it was there. */
-type RunError = { run: AgentRunSnapshot; listed: AgentRunSnapshot | undefined; text: string }
+/**
+ * `listed` is the run in the list at the moment the error arrived, if it was there. `discardEffects` is what the text
+ * says about Discard.
+ */
+type RunError = {
+  run: AgentRunSnapshot
+  listed: AgentRunSnapshot | undefined
+  text: string
+  discardEffects?: DiscardEffects
+}
 
 /** The run is kept to name it while its review is not on screen. */
 type CopyQuestion = { run: AgentRunSnapshot; text: string }
@@ -505,9 +514,14 @@ export function ProductWindow(): ReactElement {
     copyQuestionShown = false
   ): void => {
     const runId = run.id
+    // Only a warning that is still on screen counts as shown. After a reload or Hide error, the host warns again.
+    const effectsShown = runErrors[runId]?.discardEffects
     setBusyRunIds((current) => (current.includes(runId) ? current : [...current, runId]))
     clearRunError(runId)
-    const work = action === 'discard' ? api?.agentRun.discard(runId, copyQuestionShown) : api?.agentRun[action](runId)
+    const work =
+      action === 'discard'
+        ? api?.agentRun.discard(runId, copyQuestionShown, effectsShown)
+        : api?.agentRun[action](runId)
     void work
       ?.then((result) => {
         if (result.ok) {
@@ -518,7 +532,8 @@ export function ProductWindow(): ReactElement {
           setCopyQuestions((current) => ({ ...current, [runId]: { run: listed ?? run, text: result.error } }))
           return
         }
-        setRunErrors((current) => ({ ...current, [runId]: { run: listed ?? run, listed, text: result.error } }))
+        const { error: text, discardEffects } = result
+        setRunErrors((current) => ({ ...current, [runId]: { run: listed ?? run, listed, text, discardEffects } }))
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }

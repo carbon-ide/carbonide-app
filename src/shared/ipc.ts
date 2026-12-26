@@ -6,7 +6,8 @@ import type {
   AgentRunActionResult,
   AgentRunList,
   AgentRunSnapshot,
-  AgentRunStartResult
+  AgentRunStartResult,
+  DiscardEffects
 } from './agent-runs'
 import { isAgentRunList, isAgentRunSnapshot } from './agent-runs'
 import type {
@@ -67,7 +68,7 @@ export type {
 }
 export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice, parseChatPreferences }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
-export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
+export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult, DiscardEffects }
 export { isAgentRunList, isAgentRunSnapshot }
 export type {
   AdapterDescriptor,
@@ -242,8 +243,15 @@ export type CarbonideApi = {
     stop: (runId: string) => Promise<AgentRunActionResult>
     list: () => Promise<AgentRunList>
     accept: (runId: string) => Promise<AgentRunActionResult>
-    /** `copyQuestionShown` says that the window shows the question about the kept copy. Without it, the host asks. */
-    discard: (runId: string, copyQuestionShown?: boolean) => Promise<AgentRunActionResult>
+    /**
+     * `copyQuestionShown` says that the window shows the question about the kept copy. Without it, the host asks.
+     * `effectsShown` is what the warning in the window says about Discard. The host warns when anything is missing.
+     */
+    discard: (
+      runId: string,
+      copyQuestionShown?: boolean,
+      effectsShown?: DiscardEffects
+    ) => Promise<AgentRunActionResult>
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
   chat: ChatApi
@@ -271,7 +279,13 @@ export type HostRequest =
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
-  | { id: string; type: 'agent-run.discard'; runId: string; copyQuestionShown?: boolean }
+  | {
+      id: string
+      type: 'agent-run.discard'
+      runId: string
+      copyQuestionShown?: boolean
+      effectsShown?: DiscardEffects
+    }
   | { id: string; type: 'chat.options' }
   | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
@@ -310,7 +324,13 @@ export type HostResponse =
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
-  | { id: string; type: 'agent-run.rejected'; error: string; asksAboutCopy?: boolean }
+  | {
+      id: string
+      type: 'agent-run.rejected'
+      error: string
+      asksAboutCopy?: boolean
+      discardEffects?: DiscardEffects
+    }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[]; unreadable: string[] | null }
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }

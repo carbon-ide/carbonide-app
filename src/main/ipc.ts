@@ -20,7 +20,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
-import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { isDiscardEffects, RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { APP_NAME } from '../shared/shell'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
@@ -229,19 +229,26 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.agentRunDiscard, async (_event, runId: unknown, copyQuestionShown: unknown) => {
-    if (typeof runId !== 'string' || runId.trim().length === 0) {
-      return { ok: false, error: RUN_NOT_AVAILABLE }
-    }
-    try {
-      return await context.host.discardAgentRun(runId, copyQuestionShown === true)
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : 'The host could not discard the agent run.'
+  ipcMain.handle(
+    IPC_CHANNELS.agentRunDiscard,
+    async (_event, runId: unknown, copyQuestionShown: unknown, effectsShown: unknown) => {
+      if (typeof runId !== 'string' || runId.trim().length === 0) {
+        return { ok: false, error: RUN_NOT_AVAILABLE }
+      }
+      try {
+        return await context.host.discardAgentRun(
+          runId,
+          copyQuestionShown === true,
+          isDiscardEffects(effectsShown) ? effectsShown : undefined
+        )
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'The host could not discard the agent run.'
+        }
       }
     }
-  })
+  )
 
   const chatRequest = async (work: () => Promise<ChatResult>): Promise<ChatResult> => {
     try {
