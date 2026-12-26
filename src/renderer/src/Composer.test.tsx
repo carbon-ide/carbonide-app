@@ -954,6 +954,46 @@ describe('the thread', () => {
     expect(screen.queryByRole('search')).not.toBeInTheDocument()
   })
 
+  it('keeps the match marked when the reply grows into a link, without scrolling again', async () => {
+    const marks = new Map<string, { range: Range }>()
+    vi.stubGlobal('CSS', { highlights: marks })
+    vi.stubGlobal('Highlight', class {
+      constructor(readonly range: Range) {}
+    })
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    try {
+      const { user, begin, emit } = setup()
+      await begin()
+      emit({ type: 'text', text: 'See `router.ts' })
+      await user.keyboard('{Control>}f{/Control}')
+      await user.type(screen.getByRole('searchbox', { name: 'Find in chat' }), 'router')
+      scroll.mockClear()
+      emit({ type: 'text', text: '` now' })
+      expect(button('`router.ts`')).toBeInTheDocument()
+      expect(marks.get('chat-find')?.range.toString()).toBe('router')
+      expect(button('`router.ts`')).toContainElement(
+        marks.get('chat-find')?.range.startContainer.parentElement as HTMLElement
+      )
+      expect(scroll).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('leaves the find shortcut alone while a dialog is open', async () => {
+    const { files, user } = setup()
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await user.click(await attached('a.txt'))
+    const dialog = screen.getByRole('dialog')
+    await user.keyboard('{Control>}f{/Control}')
+    expect(screen.queryByRole('search')).not.toBeInTheDocument()
+    expect(dialog).toContainElement(document.activeElement as HTMLElement)
+    await user.keyboard('{Escape}{Control>}f{/Control}')
+    expect(screen.getByRole('search')).toBeInTheDocument()
+  })
+
   it('shows images and videos from the agent, and opens a linked file read-only', async () => {
     const { files, user, begin, emit } = setup()
     const data = new Uint8Array([1])

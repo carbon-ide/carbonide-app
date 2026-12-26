@@ -214,6 +214,10 @@ export function ChatTranscript({ chat, files, bases, onPreview }: TranscriptProp
   const log = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (document.querySelector('[aria-modal="true"]')) {
+        // The search is behind the dialog and would take the focus out of it.
+        return
+      }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
         event.preventDefault()
         setFinding(true)

@@ -28,6 +28,10 @@ function rangeOf(element: Element, { start, length }: FindMatch): Range | null {
   return null
 }
 
+function elementOf(log: HTMLElement | null, item: number | undefined): Element | null {
+  return item === undefined ? null : (log?.querySelector(`[data-item="${item}"]`) ?? null)
+}
+
 export function ChatFind({
   items,
   log,
@@ -44,28 +48,38 @@ export function ChatFind({
   const at = matches.length > 0 ? index % matches.length : 0
   const match = matches[at]
   const { item, start, length } = match ?? {}
+  const text = item === undefined ? undefined : items[item]?.text
 
   useEffect(() => {
     field.current?.querySelector('input')?.focus()
   }, [])
 
   useEffect(() => {
-    const element = item === undefined ? null : log.current?.querySelector(`[data-item="${item}"]`)
-    if (!element || item === undefined || start === undefined || length === undefined) {
+    const element = elementOf(log.current, item)
+    if (!element) {
       return
     }
     element.setAttribute('data-found', 'true')
     element.scrollIntoView?.({ block: 'center' })
-    const range = rangeOf(element, { item, start, length })
+    return () => element.removeAttribute('data-found')
+  }, [item, length, log, start])
+
+  // A reply that still grows can turn the match into a link, which replaces the text nodes of the range. This does not
+  // scroll, so the view stays where the user left it.
+  useEffect(() => {
+    const element = elementOf(log.current, item)
     const marks = typeof CSS === 'undefined' ? undefined : CSS.highlights
+    if (!element || !marks || item === undefined || start === undefined || length === undefined) {
+      return
+    }
+    const range = rangeOf(element, { item, start, length })
     if (range) {
-      marks?.set(HIGHLIGHT, new Highlight(range))
+      marks.set(HIGHLIGHT, new Highlight(range))
     }
     return () => {
-      element.removeAttribute('data-found')
-      marks?.delete(HIGHLIGHT)
+      marks.delete(HIGHLIGHT)
     }
-  }, [item, length, log, start])
+  }, [item, length, log, start, text])
 
   const step = (by: 1 | -1): void => {
     if (matches.length > 0) {
