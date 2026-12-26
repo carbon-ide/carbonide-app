@@ -303,9 +303,16 @@ export type HostRequest =
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
-  | { id: string; type: 'project.opened'; root: string; folder: FolderIdentity | null }
+  /** `canonicalRoot` is where `root` led when the project was opened. A link can lead elsewhere since then. */
+  | { id: string; type: 'project.opened'; root: string; canonicalRoot: string; folder: FolderIdentity | null }
   | { id: string; type: 'project.rejected'; error: string; code?: string }
-  | { id: string; type: 'project.state'; root: string | null; folder: FolderIdentity | null }
+  | {
+      id: string
+      type: 'project.state'
+      root: string | null
+      canonicalRoot: string | null
+      folder: FolderIdentity | null
+    }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }

@@ -54,6 +54,8 @@ export type HostRuntime = {
     onLateOpen?: (root: string) => void
   ) => Promise<HostOpenResult>
   getProject: () => Promise<ProjectSnapshot>
+  /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
+  openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
@@ -101,6 +103,8 @@ export function createHostRuntime(options: {
   let stopped = false
   let stopping: Promise<void> = Promise.resolve()
   let openRoot: string | null = null
+  /** Where each opened path led at that time, by path. */
+  const openedFolders = new Map<string, string>()
   const pending = new Map<string, Pending>()
   /** Opens that timed out here but that the Host may still finish, by request id. */
   const lateOpens = new Map<string, (root: string) => void>()
@@ -219,6 +223,10 @@ export function createHostRuntime(options: {
     }
 
     if (typeof envelope.id === 'string') {
+      const answer = envelope as HostResponse
+      if ((answer.type === 'project.opened' || answer.type === 'project.state') && answer.root && answer.canonicalRoot) {
+        openedFolders.set(answer.root, answer.canonicalRoot)
+      }
       const waiter = pending.get(envelope.id)
       if (waiter) {
         pending.delete(envelope.id)
@@ -480,6 +488,7 @@ export function createHostRuntime(options: {
     },
     openProject,
     getProject: readProject,
+    openedFolder: (root) => openedFolders.get(root) ?? null,
     onHeartbeat: (listener) => {
       heartbeatListeners.add(listener)
     },

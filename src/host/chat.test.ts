@@ -563,12 +563,18 @@ describe('a chat turn', () => {
     await request({ type: 'project.open', path: link })
     expect(released()).toEqual([])
 
+    const canonicalRoot = realpathSync(link)
     unlinkSync(link)
     symlinkSync(initGitProject('two'), link)
+    // The window chooses the saved threads by the folder that was opened.
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: link, canonicalRoot })
     await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
     expect(agent.turns).toHaveLength(1)
 
-    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({
+      type: 'project.opened',
+      canonicalRoot: realpathSync(link)
+    })
     expect(released()).toEqual([{ chatId: CHAT, event: { type: 'chat.released' } }])
     await expect(send('Work', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 1)
