@@ -608,6 +608,21 @@ describe('pickers', () => {
     expect(screen.queryByRole('option', { name: /page-one\.ts/ })).not.toBeInTheDocument()
   })
 
+  it('reads the files again when the host releases the chat while the picker is open', async () => {
+    const { api, user, begin, release } = setup()
+    await begin()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    api.catalog.mockResolvedValueOnce({ files: ['page-new.ts'], skills: [] })
+    await user.type(message(), '@pa')
+    release()
+    expect(await screen.findByRole('option', { name: /page-new\.ts/ })).toBeInTheDocument()
+    await act(async () => answer({ files: ['page-old.ts'], skills: [] }))
+    expect(screen.getByRole('option', { name: /page-new\.ts/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /page-old\.ts/ })).not.toBeInTheDocument()
+    expect(api.catalog).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ['another project opened', '/tmp/two'],
     ['the host released the chat', null]

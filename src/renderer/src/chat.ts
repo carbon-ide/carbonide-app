@@ -331,6 +331,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const loadingAgents = useRef(false)
   /** Counts the reads of the catalog, so a slow one does not replace a newer one or reach another project. */
   const catalogRead = useRef(0)
+  /** Counts the releases that emptied the catalog. */
+  const [releases, setReleases] = useState(0)
 
   useEffect(() => {
     setEarlier([])
@@ -376,6 +378,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         setEarlier([])
         catalogRead.current += 1
         setCatalog(EMPTY_CATALOG)
+        setReleases((count) => count + 1)
         return
       }
       updateThread(chatId, (thread) => {
@@ -806,7 +809,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         () => undefined
       )
     }
-  }, [api, root])
+    // After a release this is a new function, so an open picker reads the catalog again.
+  }, [api, releases, root])
 
   const loadAgents = useCallback(() => {
     if (api && !loadingAgents.current) {
