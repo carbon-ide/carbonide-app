@@ -321,6 +321,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
+    /** The turn that was reported last. */
+    let reportedTurn: string | null = null
     let goalActive = false
     /** Goal changes Codex has not answered yet. The session stays open until there are none. */
     let goalRequests = 0
@@ -376,7 +378,16 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }, GOAL_GRACE_MS)
     }
 
+    /** Codex can report a turn first with its start, its end, or the reply to `turn/start`. */
+    function reportTurn(turnId: string): void {
+      if (reportedTurn !== turnId) {
+        reportedTurn = turnId
+        emit({ type: 'turn.started', sessionId, turnId })
+      }
+    }
+
     function turnCompleted(turn: TurnRef): void {
+      reportTurn(turn.id)
       finishedTurns.add(turn.id)
       turnStarted = true
       if (activeTurn === turn.id) {
@@ -419,6 +430,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       if (method === 'turn/started' && params.turn) {
         activeTurn = params.turn.id
+        reportTurn(activeTurn)
         turnStarted = true
         clearTimeout(waitTimer)
       } else if (method === 'turn/completed' && params.turn) {
@@ -669,6 +681,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       starting = false
       if (!ended && !finishedTurns.has(startedTurn.turn.id)) {
         activeTurn = startedTurn.turn.id
+        reportTurn(activeTurn)
         turnStarted = true
       }
       if (context.goal && !ended) {

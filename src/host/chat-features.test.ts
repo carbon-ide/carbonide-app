@@ -103,6 +103,7 @@ async function open(adapter: AgentAdapter) {
     chat,
     events,
     of,
+    turnIds: () => events.flatMap((event) => (event.type === 'chat.turn' ? [event.turnId] : [])),
     ended,
     send: (prompt: string, fields: Partial<ChatSendRequest> = {}) =>
       chat({ type: 'chat.send', chatId: 'chat-1', root, prompt, provider: adapter.provider, ...fields }),
@@ -174,39 +175,67 @@ describe('attachments', () => {
 describe('steer', () => {
   it('gives a message with its files to the running turn', async () => {
     const { adapter, steer } = agent()
-    const { chat, send } = await open(adapter)
+    const { chat, send, turnIds } = await open(adapter)
     const { image, notes } = files()
     await send('wait')
+    const [turnId = ''] = turnIds()
     const attachments = [
       { kind: 'image' as const, path: image },
       { kind: 'file' as const, path: notes }
     ]
-    await expect(chat({ type: 'chat.steer', chatId: 'chat-1', prompt: 'Also this', attachments })).resolves.toEqual({
-      ok: true
-    })
+    await expect(
+      chat({ type: 'chat.steer', chatId: 'chat-1', turnId, prompt: 'Also this', attachments })
+    ).resolves.toEqual({ ok: true })
     expect(steer).toHaveBeenCalledExactlyOnceWith(`Also this\n\nAttached file: ${notes}`, [{ kind: 'image', path: image }])
+  })
+
+  it('is refused when the message was written for another turn', async () => {
+    const { adapter, contexts, steer } = agent()
+    const { chat, send, ended, turnIds } = await open(adapter)
+    const steering = (turnId = '') => chat({ type: 'chat.steer', chatId: 'chat-1', turnId, prompt: 'Also this' })
+    const refused = { ok: false, error: expect.stringContaining('another turn') }
+    await send('Hello')
+    await ended(1)
+    await send('wait')
+    expect(turnIds()).toHaveLength(2)
+    await expect(steering(turnIds()[0])).resolves.toMatchObject(refused)
+
+    const begin = (turnId: string): void => {
+      const context = contexts.at(-1)
+      context?.emit({ type: 'turn.started', sessionId: context.sessionId, turnId })
+    }
+    // The first turn that the vendor names is the one that the message started.
+    begin('vendor-1')
+    expect(turnIds()).toHaveLength(2)
+    await expect(steering(turnIds()[1])).resolves.toEqual({ ok: true })
+    // The next one began in the same session, for example for a goal.
+    begin('vendor-2')
+    expect(turnIds()).toHaveLength(3)
+    await expect(steering(turnIds()[1])).resolves.toMatchObject(refused)
+    expect(steer).toHaveBeenCalledOnce()
+    await expect(steering(turnIds()[2])).resolves.toEqual({ ok: true })
   })
 
   it('is refused with a reason when a file cannot be looked at', async () => {
     const { adapter, steer } = agent()
-    const { chat, send } = await open(adapter)
+    const { chat, send, turnIds } = await open(adapter)
     await send('wait')
+    const [turnId = ''] = turnIds()
     // A name this long is an error of its own, not a missing file.
     const attachments = [{ kind: 'file' as const, path: join(tmpdir(), 'x'.repeat(5000)) }]
-    await expect(chat({ type: 'chat.steer', chatId: 'chat-1', prompt: 'Also this', attachments })).resolves.toMatchObject({
-      ok: false,
-      error: expect.stringContaining('Remove it from the message')
-    })
+    await expect(
+      chat({ type: 'chat.steer', chatId: 'chat-1', turnId, prompt: 'Also this', attachments })
+    ).resolves.toMatchObject({ ok: false, error: expect.stringContaining('Remove it from the message') })
     expect(steer).not.toHaveBeenCalled()
   })
 
   it('is refused without a running turn or without support', async () => {
     const { adapter } = agent({ steer: false })
-    const { chat, send } = await open(adapter)
-    const steering = { type: 'chat.steer', chatId: 'chat-1', prompt: 'Also this' } as const
+    const { chat, send, turnIds } = await open(adapter)
+    const steering = { type: 'chat.steer', chatId: 'chat-1', turnId: 'none', prompt: 'Also this' } as const
     await expect(chat(steering)).resolves.toMatchObject({ ok: false, error: 'No turn is running.' })
     await send('wait')
-    await expect(chat(steering)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('steering') })
+    await expect(chat({ ...steering, turnId: turnIds()[0] ?? '' })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('steering') })
   })
 })
 

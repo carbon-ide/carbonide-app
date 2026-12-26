@@ -96,6 +96,10 @@ type Chat = {
 
 type Turn = {
   chat: Chat
+  /** What a steered message has to name. It changes when the agent goes on to another turn by itself. */
+  id: string
+  /** The turn that the vendor reported last, when it reports them. */
+  vendorTurn: string | null
   /** Null until the session is registered, which happens after the login check. */
   sessionId: string | null
   runId: string | null
@@ -147,6 +151,7 @@ const RELOADED = 'Skills, plugins, or MCP servers changed, so the agent restarts
 const PROJECT_SETUP_CHANGED =
   "The project's skills, plugins, or MCP servers changed. The agent works in its own copy of the project, so it gets them after you accept or discard its edits, or in a new chat."
 const NO_TURN = 'No turn is running.'
+const OTHER_TURN = 'The agent went on to another turn before it got the message.'
 const TURN_RUNNING = 'Wait for the current turn to finish, or stop it first.'
 
 function failed(error: string): { ok: false; error: string } {
@@ -178,6 +183,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   const turns = new Map<string, Turn>()
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
+
+  function publishTurn({ chat, id }: Turn): void {
+    if (!chat.released) {
+      publish({ chatId: chat.id, event: { type: 'chat.turn', turnId: id } })
+    }
+  }
 
   /** Undefined when it is not known, so the handoff assumes a small one. */
   function windowOf(agent: Agent): number | undefined {
@@ -388,6 +399,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         note(PROJECT_SETUP_CHANGED)
       }
     }
+    publishTurn(turn)
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed.
     const starting = resuming
       ? sessions.resume({ sessionId, prompt: text, ...options, replaceModel: true, reloaded })
@@ -474,6 +486,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   function newTurn(chat: Chat, sessionId: string | null = null): Turn {
     const turn: Turn = {
       chat,
+      id: randomUUID(),
+      vendorTurn: null,
       sessionId,
       runId: null,
       cancelled: false,
@@ -490,6 +504,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   async function controlIdle(chat: Chat, sessionId: string, control: ChatControlRequest['control']): Promise<ChatResult> {
     const turn = newTurn(chat, sessionId)
     turns.set(sessionId, turn)
+    publishTurn(turn)
     let result: ChatResult
     try {
       result = await sessions.control(sessionId, control)
@@ -524,6 +539,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const turn = chat?.turn
       if (!chat?.agent || !turn?.sessionId) {
         return failed(NO_TURN)
+      }
+      if (request.turnId !== turn.id) {
+        return failed(OTHER_TURN)
       }
       const prepared = prepareMessage(request, chat.agent.capabilities.attachments)
       if (!prepared.ok) {
@@ -619,6 +637,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return false
       }
       const { chat } = turn
+      if (event.type === 'turn.started') {
+        // The first one is the turn that the message started.
+        if (turn.vendorTurn !== null && turn.vendorTurn !== event.turnId) {
+          turn.id = randomUUID()
+          publishTurn(turn)
+        }
+        turn.vendorTurn = event.turnId
+        return true
+      }
       turn.began ||= event.type === 'session.started'
       if (!SILENT_EVENTS.has(event.type)) {
         turn.answered = true

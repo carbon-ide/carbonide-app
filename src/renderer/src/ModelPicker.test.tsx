@@ -373,6 +373,7 @@ describe('the model picker', () => {
     await pick('Model', 'Haiku')
     const { chatId = '' } = (await send('Work')) ?? {}
     emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
     await user.type(screen.getByLabelText('Message'), 'Use tabs{Control>}{Enter}{/Control}')
     expect(api.steer).toHaveBeenCalledOnce()
     await pick('Model', 'Opus')

@@ -487,6 +487,10 @@ describe('createCodexAdapter capabilities', () => {
     })
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
     expect(codex.text()).toContain('goal work')
+    // The goal runs in a turn of its own.
+    const turns = codex.events.flatMap((event) => (event.type === 'turn.started' ? [event.turnId] : []))
+    expect(turns).toHaveLength(2)
+    expect(new Set(turns).size).toBe(2)
   })
 
   it.each([

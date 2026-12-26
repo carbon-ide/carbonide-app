@@ -8,6 +8,7 @@ import type {
   ChatFile,
   ChatMessage,
   ChatResult,
+  ChatTurnEvent,
   ModelChoice
 } from '../../shared/chat'
 import {
@@ -54,6 +55,8 @@ export type ChatState = {
   editing: string | null
   agent: Omit<ChatAgentEvent, 'type'> | null
   sessionId: string | null
+  /** The running turn, once the host named it. Only a message that names it can join it. */
+  turnId: string | null
   /** The folder the agent works in. */
   cwd: string | null
   instructions: string[]
@@ -78,6 +81,7 @@ export const EMPTY_CHAT: ChatState = {
   editing: null,
   agent: null,
   sessionId: null,
+  turnId: null,
   cwd: null,
   instructions: [],
   usage: null,
@@ -93,7 +97,10 @@ function withItem(state: ChatState, kind: ChatItem['kind'], text: string, more?:
   return { ...state, items: [...state.items, { kind, text, ...more }], split: true }
 }
 
-export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgentEvent): ChatState {
+export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgentEvent | ChatTurnEvent): ChatState {
+  if (event.type === 'chat.turn') {
+    return { ...state, turnId: event.turnId }
+  }
   if (event.type === 'text') {
     const last = state.items.at(-1)
     return !state.split && last?.kind === 'agent'
@@ -166,6 +173,7 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgent
       ...state,
       asks: [],
       status: 'idle',
+      turnId: null,
       changingGoal: false,
       split: true,
       // A message that was sent now is why the turn stopped, so the rest of the queue goes on after it.
@@ -253,6 +261,7 @@ function missing(state: ChatState, capability: 'compact' | 'goals', what: string
 function takesSteer({ state, choice, turn }: ChatThread, draft: Draft): boolean {
   return (
     state.status === 'running' &&
+    state.turnId !== null &&
     !state.changingGoal &&
     state.agent?.capabilities.steer === true &&
     !draftModel(draft) &&
@@ -318,8 +327,6 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
    * cannot stop it.
    */
   const unsent = useRef(new Map<string, object>())
-  /** Marks the newest turn of each thread, so a message for an earlier one does not join it. */
-  const newestTurn = useRef(new Map<string, object>())
   /** The queued messages that were started, so none starts twice before the rail is drawn again. */
   const started = useRef(new Set<string>())
   const history = useRef<Draft[]>([])
@@ -365,7 +372,6 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
     const known = new Set<string>()
     used.current = known
     unsent.current = new Map()
-    newestTurn.current = new Map()
     started.current = new Set()
     setRail(railOf([]))
     const unsubscribe = api?.onEvent(({ chatId, event }) => {
@@ -458,6 +464,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
             chips
           }),
           status: 'running',
+          turnId: null,
           // Without queued messages there is nothing to resume, and a pause would only hold back later ones.
           paused: current.state.paused && current.state.queue.length > 0,
           suggestion: null
@@ -468,7 +475,6 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       }))
       const turn = {}
       unsent.current.set(id, turn)
-      newestTurn.current.set(id, turn)
       const sending = deliver(id, draft, async (message) => {
         if (unsent.current.get(id) !== turn) {
           // Stop already ended this turn in the rail, and another one may run by now.
@@ -502,19 +508,15 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   )
 
   const steer = useCallback(
-    (id: string, entry: QueuedMessage) => {
-      if (!api) {
+    ({ id, state: { turnId } }: ChatThread, entry: QueuedMessage) => {
+      if (!api || turnId === null) {
         return
       }
       const { draft } = entry
       const item: ChatItem = { kind: 'user', text: toMessage(draft).prompt, files: draft.files, chips: draft.chips }
       updateState(id, (current) => ({ ...current, items: [...current.items, item], split: true }))
-      const turn = newestTurn.current.get(id)
-      const sending = deliver(id, draft, async (message) =>
-        turn === newestTurn.current.get(id)
-          ? api.steer({ chatId: id, ...message })
-          : { ok: false, error: 'The turn ended before the message was ready.' }
-      )
+      // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
+      const sending = deliver(id, draft, (message) => api.steer({ chatId: id, turnId, ...message }))
       request(id, sending, (current, error) => {
         // The agent did not get it. The turn may have just ended, so it waits first in the queue.
         const kept = { ...current, items: current.items.filter((other) => other !== item) }
@@ -568,7 +570,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       if (thread.state.status === 'idle') {
         start(thread, draft)
       } else if (followUp === 'steer' && takesSteer(thread, draft)) {
-        steer(thread.id, entry)
+        steer(thread, entry)
       } else {
         updateState(thread.id, (current) => ({ ...current, queue: [...current.queue, entry] }))
       }
@@ -616,7 +618,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         start(thread, entry.draft)
       } else if (takesSteer(thread, entry.draft)) {
         dequeue(thread.id, id)
-        steer(thread.id, entry)
+        steer(thread, entry)
       } else {
         updateState(thread.id, (current) => ({
           ...current,
@@ -726,9 +728,8 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       note(problem)
       return
     }
-    newestTurn.current.set(id, {})
     // The end arrives as `session.ended`, like the end of a turn.
-    updateState(id, (current) => ({ ...current, status: 'running', suggestion: null }))
+    updateState(id, (current) => ({ ...current, status: 'running', turnId: null, suggestion: null }))
     control(id, { type: 'compact' }, (current) => ({ ...current, status: 'idle' }))
   }, [control, note, updateState])
 

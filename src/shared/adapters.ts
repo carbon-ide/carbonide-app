@@ -164,6 +164,8 @@ export type PermissionDecision = 'allow' | 'deny'
 
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
+  /** The vendor began a turn. Only an adapter whose session can go on to another turn by itself sends it. */
+  | { type: 'turn.started'; sessionId: string; turnId: string }
   | { type: 'text'; sessionId: string; text: string }
   /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
   | { type: 'warning'; sessionId: string; message: string }
@@ -465,6 +467,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   }
   if (event.type === 'session.started') {
     return isAdapterProvider(event.provider) && typeof event.cwd === 'string' && event.cwd.length > 0
+  }
+  if (event.type === 'turn.started') {
+    return typeof event.turnId === 'string' && event.turnId.length > 0
   }
   if (event.type === 'text') {
     return typeof event.text === 'string'

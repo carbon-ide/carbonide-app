@@ -88,7 +88,11 @@ export type ChatSendRequest = ChatMessage & Partial<ModelChoice> & {
   goal?: string
 }
 
-export type ChatSteerRequest = ChatMessage & { chatId: string }
+export type ChatSteerRequest = ChatMessage & {
+  chatId: string
+  /** The turn that the message was written for, from `chat.turn`. The host refuses it when another one runs by then. */
+  turnId: string
+}
 
 export type ChatControl =
   | { type: 'compact' }
@@ -117,9 +121,12 @@ export type ChatAgentEvent = {
   capabilities: AdapterCapabilities
 }
 
+/** Names the turn that runs now. An agent that works on a goal can go on to another one in the same session. */
+export type ChatTurnEvent = { type: 'chat.turn'; turnId: string }
+
 export type ChatEvent = {
   chatId: string
-  event: AdapterEvent | ChatReleasedEvent | ChatAgentEvent
+  event: AdapterEvent | ChatReleasedEvent | ChatAgentEvent | ChatTurnEvent
 }
 
 export type ChatSkill = {
@@ -281,7 +288,7 @@ export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
     return false
   }
   const request = value as ChatSteerRequest
-  return isChatId(request.chatId) && isChatMessage(request)
+  return isChatId(request.chatId) && isNonEmptyString(request.turnId) && isChatMessage(request)
 }
 
 export function isChatControlRequest(value: unknown): value is ChatControlRequest {
@@ -363,6 +370,9 @@ export function isChatEvent(value: unknown): value is ChatEvent {
   const { chatId, event } = value as { chatId?: unknown; event?: { type?: unknown } | null }
   if (!isChatId(chatId)) {
     return false
+  }
+  if (event?.type === 'chat.turn') {
+    return isNonEmptyString((event as Partial<ChatTurnEvent>).turnId)
   }
   return event?.type === 'chat.agent'
     ? isChatAgentEvent(event as Partial<ChatAgentEvent>)

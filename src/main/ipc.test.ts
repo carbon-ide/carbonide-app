@@ -374,8 +374,8 @@ describe('chat IPC', () => {
     [
       IPC_CHANNELS.chatSteer,
       'steerChat',
-      { chatId: 'chat-1', prompt: 'Use tabs', attachments: [{ kind: 'file', path: '/tmp/a.txt' }] },
-      { chatId: 'chat-1', prompt: ' ' }
+      { chatId: 'chat-1', turnId: 't', prompt: 'Use tabs', attachments: [{ kind: 'file', path: '/tmp/a.txt' }] },
+      { chatId: 'chat-1', prompt: 'Use tabs' }
     ],
     [
       IPC_CHANNELS.chatControl,

@@ -66,11 +66,19 @@ function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Parti
         listener({ chatId: chatId(), event: { ...event, sessionId: 's' } as AdapterEvent })
       }
     })
+  /** The host names the turn that runs now. */
+  const nameTurn = (turnId: string): void =>
+    act(() => {
+      for (const listener of listeners) {
+        listener({ chatId: chatId(), event: { type: 'chat.turn', turnId } })
+      }
+    })
   return {
     api,
     files,
     user,
     emit,
+    nameTurn,
     openProject: (root: string) => rerender(rail(root)),
     /** The host lets go of the chat, although the project stays open. */
     release: () =>
@@ -96,6 +104,7 @@ function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Parti
           })
         }
       })
+      nameTurn('turn-1')
     }
   }
 }
@@ -714,18 +723,23 @@ describe('pickers', () => {
     expect(lines()).toEqual([])
   })
 
-  it('queues a steered message when another turn runs by the time the skills are read', async () => {
-    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' } })
+  it('names the turn that a steered message was written for, also when another one runs by then', async () => {
+    const { api, user, begin, end, nameTurn } = setup({ settings: { followUp: 'steer' } })
+    api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent went on to another turn.' })
     await begin()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
     fireEvent.keyDown(message(), { key: 'Enter' })
-    end()
-    await user.type(message(), 'Something else{Enter}')
+    // An agent with a goal goes on to its next turn by itself.
+    nameTurn('turn-2')
     await act(async () => answer({ files: [], skills: [] }))
-    expect(api.steer).not.toHaveBeenCalled()
+    expect(api.steer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ turnId: 'turn-1', prompt: 'Print $HOME here' })
+    )
     expect(queue()).toHaveTextContent('Print $HOME here')
+    await user.type(message(), 'Now{Enter}')
+    expect(api.steer).toHaveBeenLastCalledWith(expect.objectContaining({ turnId: 'turn-2', prompt: 'Now' }))
     end()
     await waitFor(() =>
       expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Print $HOME here' }))
