@@ -222,7 +222,8 @@ export function createClaudeAdapter(
       // Settings that cannot be read must not stop the turn.
       () => null
     )
-    return settings?.env?.ANTHROPIC_MODEL || env.ANTHROPIC_MODEL || settings?.model || 'default'
+    // Claude writes the environment of the settings over its own, so an empty value there cancels the inherited one.
+    return (settings?.env?.ANTHROPIC_MODEL ?? env.ANTHROPIC_MODEL) || settings?.model || 'default'
   }
 
   /** Opens Claude without a prompt, so nothing is sent to a model, and records what it says it supports. */

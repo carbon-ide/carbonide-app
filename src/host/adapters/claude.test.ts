@@ -880,7 +880,13 @@ describe('createClaudeAdapter', () => {
     ['the account default when the settings cannot be read', undefined, {}, 'default'],
     ['the model in the settings', { model: 'sonnet' }, {}, 'sonnet'],
     ['the model in the environment', { model: 'sonnet' }, { ANTHROPIC_MODEL: 'gateway' }, 'gateway'],
-    ['the environment in the settings', { env: { ANTHROPIC_MODEL: 'mine' } }, { ANTHROPIC_MODEL: 'gateway' }, 'mine']
+    ['the environment in the settings', { env: { ANTHROPIC_MODEL: 'mine' } }, { ANTHROPIC_MODEL: 'gateway' }, 'mine'],
+    [
+      'the model in the settings when they empty the environment',
+      { env: { ANTHROPIC_MODEL: '' }, model: 'sonnet' },
+      { ANTHROPIC_MODEL: 'gateway' },
+      'sonnet'
+    ]
   ])('names %s when a session leaves a chosen model, because Claude would keep that', async (_name, configured, env, expected) => {
     const { host, calls, resolveSettings, waitFor, start } = setup(
       {
