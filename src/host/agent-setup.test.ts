@@ -1,50 +1,116 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { folderSetup, userSetup } from './agent-setup'
+import { agentSetup, loadsProjectServers, projectSetup } from './agent-setup'
+import { initGitProject } from './agent-runs.fixtures'
 
-const folder = (): string => mkdtempSync(join(tmpdir(), 'carbonide-setup-'))
+const folder = (): string => realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-setup-')))
 
-describe('folderSetup', () => {
-  it('changes with a settings file, also behind a link out of the project', () => {
+function write(root: string, path: string, text: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true })
+  writeFileSync(join(root, path), text)
+}
+
+const CONFIG = '.codex/config.toml'
+const server = (command: string): string => `[mcp_servers.docs]\ncommand = "${command}"\n`
+const trusted = (root: string, level = 'trusted'): string => `[projects."${root}"]\ntrust_level = "${level}"\n`
+
+describe('projectSetup', () => {
+  it('changes with an MCP server of Codex, also behind a link out of the project, and with nothing else there', () => {
     const root = folder()
-    const shared = join(folder(), 'mcp.json')
-    const empty = folderSetup(root)
-    writeFileSync(shared, '{}')
-    symlinkSync(shared, join(root, '.mcp.json'))
-    const linked = folderSetup(root)
-    expect(linked).not.toBe(empty)
-    writeFileSync(shared, '{"mcpServers":{}}')
-    expect(folderSetup(root)).not.toBe(linked)
+    const shared = join(folder(), 'config.toml')
+    const empty = projectSetup(root)
+    writeFileSync(shared, 'model = "gpt"')
+    mkdirSync(join(root, '.codex'))
+    symlinkSync(shared, join(root, CONFIG))
+    expect(projectSetup(root)).toEqual(empty)
+    writeFileSync(shared, server('server-a'))
+    expect(projectSetup(root).servers).not.toBe(empty.servers)
+    expect(projectSetup(root).skills).toBe(empty.skills)
   })
 
   it.skipIf(process.platform === 'win32')('reads no device, pipe, or huge file', () => {
-    const empty = folderSetup(folder())
-    const device = folder()
-    symlinkSync('/dev/null', join(device, '.mcp.json'))
-    expect(folderSetup(device)).toBe(empty)
-    const pipe = folder()
-    execFileSync('mkfifo', [join(pipe, '.mcp.json')])
-    expect(folderSetup(pipe)).toBe(empty)
-    const huge = folder()
-    writeFileSync(join(huge, '.mcp.json'), '')
-    truncateSync(join(huge, '.mcp.json'), 33 * 1024 * 1024)
-    expect(folderSetup(huge)).toBe(empty)
+    const empty = projectSetup(folder())
+    const withConfig = (create: (path: string) => void): string => {
+      const root = folder()
+      mkdirSync(join(root, '.codex'))
+      create(join(root, CONFIG))
+      return root
+    }
+    const device = withConfig((path) => symlinkSync('/dev/zero', path))
+    expect(projectSetup(device).servers).toBe(empty.servers)
+    const pipe = withConfig((path) => execFileSync('mkfifo', [path]))
+    expect(projectSetup(pipe).servers).toBe(empty.servers)
+    const huge = withConfig((path) => {
+      writeFileSync(path, server('server-a'))
+      truncateSync(path, 33 * 1024 * 1024)
+    })
+    expect(projectSetup(huge).servers).toBe(empty.servers)
   })
 })
 
-describe('userSetup', () => {
-  it('changes with the MCP servers but not with a counter in the same file', () => {
-    const home = folder()
-    const write = (value: unknown): void => writeFileSync(join(home, '.claude.json'), JSON.stringify(value))
-    write({ numStartups: 1 })
-    const before = userSetup(home)
-    write({ numStartups: 2 })
-    expect(userSetup(home)).toBe(before)
-    write({ numStartups: 2, mcpServers: { docs: {} } })
-    expect(userSetup(home)).not.toBe(before)
+describe('loadsProjectServers', () => {
+  it('is true only for Codex in a project that it trusts', () => {
+    const [root, home] = [folder(), folder()]
+    expect(loadsProjectServers('codex', root, home)).toBe(false)
+    write(home, CONFIG, trusted(root))
+    expect(loadsProjectServers('codex', root, home)).toBe(true)
+    expect(loadsProjectServers('claude', root, home)).toBe(false)
+    expect(loadsProjectServers('cursor', root, home)).toBe(false)
+    write(home, CONFIG, trusted(root, 'untrusted'))
+    expect(loadsProjectServers('codex', root, home)).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')('takes the trust of the main checkout for a git worktree', () => {
+    const [root, home, tree] = [realpathSync(initGitProject('trust')), folder(), join(folder(), 'tree')]
+    execFileSync('git', ['worktree', 'add', '--detach', tree], { cwd: root, stdio: 'ignore' })
+    write(home, CONFIG, trusted(root))
+    expect(loadsProjectServers('codex', tree, home)).toBe(true)
+  })
+})
+
+describe('agentSetup', () => {
+  it.each([
+    ['a skill of Claude', '.claude/skills/a/SKILL.md', 'x', ['claude']],
+    ['a skill for several agents', '.agents/skills/a/SKILL.md', 'x', ['codex']],
+    ['a plugin of Claude', '.claude/plugins/installed_plugins.json', '{"a":1}', ['claude']],
+    ['an MCP server of Claude', '.claude.json', '{"mcpServers":{"docs":{}}}', ['claude']],
+    ['an MCP server of Codex', CONFIG, server('server-a'), ['codex']],
+    ['an MCP server of Cursor', '.cursor/mcp.json', '{"mcpServers":{"docs":{}}}', []]
+  ])('changes with %s of the user only for the agent that loads it', (_name, path, text, loadedBy) => {
+    const [cwd, home] = [folder(), folder()]
+    write(home, '.claude.json', '{}')
+    const setups = () => (['claude', 'codex', 'cursor'] as const).map((provider) => agentSetup(provider, cwd, home))
+    const before = setups()
+    write(home, path, text)
+    const after = setups()
+    expect(['claude', 'codex', 'cursor'].filter((_, index) => before[index] !== after[index])).toEqual(loadedBy)
+  })
+
+  it('changes with the brief skills of the project for every agent, and with its MCP servers only for Codex', () => {
+    const [cwd, home] = [folder(), folder()]
+    write(home, CONFIG, trusted(cwd))
+    const setups = () => (['claude', 'codex', 'cursor'] as const).map((provider) => agentSetup(provider, cwd, home))
+    const empty = setups()
+    write(cwd, '.mcp.json', '{"mcpServers":{"docs":{}}}')
+    write(cwd, '.cursor/mcp.json', '{"mcpServers":{"docs":{}}}')
+    write(cwd, '.claude/skills/a/SKILL.md', 'x')
+    expect(setups()).toEqual(empty)
+    write(cwd, CONFIG, server('server-a'))
+    const servers = setups()
+    expect(servers.map((setup, index) => setup !== empty[index])).toEqual([false, true, false])
+    write(cwd, '.carbon/skills/update/SKILL.md', 'x')
+    expect(setups().map((setup, index) => setup !== servers[index])).toEqual([true, true, true])
+  })
+
+  it('does not change with a counter in the same file', () => {
+    const [cwd, home] = [folder(), folder()]
+    write(home, '.claude.json', '{"numStartups":1}')
+    const before = agentSetup('claude', cwd, home)
+    write(home, '.claude.json', '{"numStartups":2}')
+    expect(agentSetup('claude', cwd, home)).toBe(before)
   })
 
   it.each([
@@ -52,15 +118,14 @@ describe('userSetup', () => {
     ['a quoted table', '["mcp_servers".docs]\ncommand = "server-a"'],
     ['a dotted key', 'mcp_servers.docs.command = "server-a"'],
     ['an inline table', 'mcp_servers = { docs = { command = "server-a" } }']
-  ])('changes with an MCP server of Codex in %s, but not with another setting', (_name, server) => {
-    const home = folder()
-    mkdirSync(join(home, '.codex'))
+  ])('changes with an MCP server of Codex in %s, but not with another setting', (_name, table) => {
+    const [cwd, home] = [folder(), folder()]
     const setupOf = (toml: string): string => {
-      writeFileSync(join(home, '.codex/config.toml'), toml)
-      return userSetup(home)
+      write(home, CONFIG, toml)
+      return agentSetup('codex', cwd, home)
     }
-    const before = setupOf(`model = "gpt"\n${server}`)
-    expect(setupOf(`model = "other"\n${server}\n[projects."/tmp/one"]\ntrust_level = "trusted"`)).toBe(before)
-    expect(setupOf(`model = "gpt"\n${server.replace('server-a', 'server-b')}`)).not.toBe(before)
+    const before = setupOf(`model = "gpt"\n${table}`)
+    expect(setupOf(`model = "other"\n${table}\n[projects."/tmp/one"]\ntrust_level = "trusted"`)).toBe(before)
+    expect(setupOf(`model = "gpt"\n${table.replace('server-a', 'server-b')}`)).not.toBe(before)
   })
 })

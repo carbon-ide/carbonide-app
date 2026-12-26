@@ -1,8 +1,8 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FAKE_CAPABILITIES, type AdapterCapabilities, type AdapterEvent } from '../shared/adapters'
+import { FAKE_CAPABILITIES, type AdapterCapabilities, type AdapterEvent, type AdapterProvider } from '../shared/adapters'
 import type { ChatControl, ChatEvent, ChatResult, ChatSendRequest } from '../shared/chat'
 import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
@@ -19,7 +19,7 @@ afterEach(async () => {
 })
 
 /** Ends each turn at once, unless the prompt says to wait. */
-function agent(capabilities: Partial<AdapterCapabilities> = {}) {
+function agent(capabilities: Partial<AdapterCapabilities> = {}, provider: AdapterProvider = 'fake') {
   const contexts: AdapterSessionContext[] = []
   const steer = vi.fn(async () => ({ ok: true as const }))
   const setGoal = vi.fn(async () => undefined)
@@ -45,7 +45,7 @@ function agent(capabilities: Partial<AdapterCapabilities> = {}) {
     }
   }
   const adapter: AgentAdapter = {
-    provider: 'fake',
+    provider,
     capabilities: () => ({ ...FAKE_CAPABILITIES, steer: true, attachments: true, goals: true, ...capabilities }),
     start: run,
     resume: run
@@ -364,7 +364,7 @@ describe('goals and compacting', () => {
 
 describe('skills and MCP servers that change', () => {
   it('restarts the agent with them and says so once', async () => {
-    const { adapter, contexts } = agent()
+    const { adapter, contexts } = agent({}, 'claude')
     const { home, send, of, ended } = await open(adapter)
     await send('One')
     await ended(1)
@@ -389,7 +389,7 @@ describe('skills and MCP servers that change', () => {
   })
 
   it('tells the agent again when it did not take the turn after the change', async () => {
-    const { adapter, contexts } = agent()
+    const { adapter, contexts } = agent({}, 'claude')
     const { home, send, ended } = await open(adapter)
     await send('One')
     await ended(1)
@@ -403,31 +403,88 @@ describe('skills and MCP servers that change', () => {
     expect(contexts.map((context) => context.reloaded)).toEqual([undefined, true, true, false])
   })
 
-  it('says when a change in the project waits for the next run', async () => {
-    const { adapter, contexts } = agent()
-    const { root, send, of, ended } = await open(adapter)
+  const SERVER = '[mcp_servers.docs]\ncommand = "docs"\n'
+  const trust = (home: string, root: string): void => {
+    mkdirSync(join(home, '.codex'))
+    writeFileSync(join(home, '.codex/config.toml'), `[projects."${realpathSync(root)}"]\ntrust_level = "trusted"\n`)
+  }
+  const addSkill = (root: string): void => {
+    mkdirSync(join(root, '.claude/skills/review'), { recursive: true })
+    writeFileSync(join(root, '.claude/skills/review/SKILL.md'), '# Review')
+  }
+
+  it.each([
+    ['claude', '.mcp.json', '{"mcpServers":{"docs":{"command":"docs"}}}'],
+    ['cursor', '.cursor/mcp.json', '{"mcpServers":{"docs":{"command":"docs"}}}'],
+    ['codex', '.codex/config.toml', SERVER]
+  ] as const)('says nothing about MCP servers that %s does not load', async (provider, file, text) => {
+    const { adapter, contexts } = agent({}, provider)
+    const { root, home, send, of, ended } = await open(adapter)
+    if (provider !== 'codex') {
+      // Without this, Codex does not trust the project, and the trust of Codex says nothing about the others.
+      trust(home, root)
+    }
     await send('One')
     await ended(1)
-    appendFileSync(join(root, '.mcp.json'), '{"mcpServers":{}}')
+    mkdirSync(join(root, file, '..'), { recursive: true })
+    writeFileSync(join(root, file), text)
+    // Cursor does not load the user's own servers either.
+    mkdirSync(join(home, '.cursor'))
+    writeFileSync(join(home, '.cursor/mcp.json'), '{"mcpServers":{"docs":{"command":"docs"}}}')
     await send('Two')
     await ended(2)
     expect(contexts[1]?.reloaded).toBe(false)
-    expect(of('warning')[0]?.message).toContain('own copy')
+    expect(of('warning')).toEqual([])
   })
 
-  it('says both when the setup of the user and of the project changed before the same turn', async () => {
-    const { adapter, contexts } = agent()
-    const { root, home, send, of, ended } = await open(adapter)
+  it.each(['claude', 'cursor', 'codex'] as const)('says when a skill of the project waits for the next run of %s', async (provider) => {
+    const { adapter, contexts } = agent({}, provider)
+    const { root, send, of, ended } = await open(adapter)
     await send('One')
     await ended(1)
-    writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }))
-    appendFileSync(join(root, '.mcp.json'), '{"mcpServers":{}}')
+    addSkill(root)
+    await send('Two')
+    await ended(2)
+    expect(contexts[1]?.reloaded).toBe(false)
+    expect(of('warning').map(({ message }) => message)).toEqual([
+      expect.stringMatching(/^The project's skills changed\. .* own copy/)
+    ])
+  })
+
+  it('names plugins and MCP servers only for an agent that loads them again', async () => {
+    const { adapter } = agent({}, 'cursor')
+    const start = adapter.start
+    adapter.start = async (context) => {
+      // The agent writes a brief skill into its own copy, which the session is told about.
+      mkdirSync(join(context.cwd, '.carbon/skills/update'), { recursive: true })
+      writeFileSync(join(context.cwd, '.carbon/skills/update/SKILL.md'), '# Update')
+      return start(context)
+    }
+    const { send, of, ended } = await open(adapter)
+    await send('One')
+    await ended(1)
+    await send('Two')
+    await ended(2)
+    expect(of('warning').map(({ message }) => message)).toEqual([
+      'Skills changed, so the agent restarts with them. It keeps the conversation.'
+    ])
+  })
+
+  it('says both when the setup of the user and of a trusted project changed before the same turn', async () => {
+    const { adapter, contexts } = agent({}, 'codex')
+    const { root, home, send, of, ended } = await open(adapter)
+    trust(home, root)
+    await send('One')
+    await ended(1)
+    appendFileSync(join(home, '.codex/config.toml'), SERVER)
+    mkdirSync(join(root, '.codex'))
+    writeFileSync(join(root, '.codex/config.toml'), SERVER)
     await send('Two')
     await ended(2)
     expect(contexts[1]?.reloaded).toBe(true)
     expect(of('warning').map(({ message }) => message)).toEqual([
       expect.stringContaining('restarts'),
-      expect.stringContaining('own copy')
+      expect.stringMatching(/^The project's MCP servers changed\. .* own copy/)
     ])
     await send('Three')
     await ended(3)

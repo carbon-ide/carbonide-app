@@ -28,7 +28,7 @@ import {
 } from '../shared/chat'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
-import { folderSetup, userSetup } from './agent-setup'
+import { agentSetup, loadsProjectServers, projectSetup, type ProjectSetup } from './agent-setup'
 import { prepareMessage, type PreparedMessage } from './chat-message'
 import {
   buildHandoff,
@@ -75,8 +75,11 @@ type ReadyAgent = ChatAgent & { capabilities: AdapterCapabilities }
 /** The vendor of a chat with the model that its last turn asked for. */
 type Agent = ReadyAgent & ModelChoice
 
-/** What the skills, plugins, and MCP servers looked like for the last turn that the agent took. */
-type Setup = { agent: string; project: string }
+/**
+ * What the skills, plugins, and MCP servers looked like for the last turn that the agent took: the ones that the agent
+ * loads, and the ones in the project, which can differ from its copy.
+ */
+type Setup = { agent: string; project: ProjectSetup }
 
 type Question = Extract<AdapterEvent, { type: 'question' }>
 
@@ -172,13 +175,20 @@ const STOPPED = 'The turn was stopped before the agent started.'
 const OTHER_PROJECT = 'Another project was opened before the turn started, so it was not sent.'
 const NEW_SESSION =
   'The edits of the earlier turns were accepted or discarded, so the agent starts again without the earlier messages.'
-const RELOADED = 'Skills, plugins, or MCP servers changed, so the agent restarts with them. It keeps the conversation.'
-const PROJECT_SETUP_CHANGED =
-  "The project's skills, plugins, or MCP servers changed. The agent works in its own copy of the project, so it gets them after you accept or discard its edits, or in a new chat."
 const NO_TURN = 'No turn is running.'
 const OTHER_TURN = 'The agent went on to another turn before it got the message.'
 const CONTROL_RUNNING = 'The agent takes no message while it runs a command such as /compact.'
 const TURN_RUNNING = 'Wait for the current turn to finish, or stop it first.'
+
+/** Says what the agent loads again. Cursor gets no plugins or MCP servers from the setup of the user or the project. */
+function reloadedNote(provider: AdapterProvider): string {
+  const changed = provider === 'cursor' ? 'Skills' : 'Skills, plugins, or MCP servers'
+  return `${changed} changed, so the agent restarts with them. It keeps the conversation.`
+}
+
+function projectNote(changed: string[]): string {
+  return `The project's ${changed.join(' and ')} changed. The agent works in its own copy of the project, so it can use them only after you accept or discard its edits, or in a new chat.`
+}
 
 function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
@@ -420,11 +430,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     turn.sessionId = sessionId
     turn.runId = run.id
     turns.set(sessionId, turn)
-    const projectSetup = folderSetup(chat.root)
+    const offered = projectSetup(chat.root)
     const setup: Setup = {
-      agent: `${folderSetup(run.cwd)} ${userSetup(home)}`,
+      agent: agentSetup(provider, run.cwd, home),
       // A new session in the same copy still lacks what changed in the project, so the next turn has to say so.
-      project: handingOff && run.reused && previous ? previous.setup.project : projectSetup
+      project: handingOff && run.reused && previous ? previous.setup.project : offered
     }
     const reloaded = resuming && previous.setup.agent !== setup.agent
     if (before?.provider !== provider) {
@@ -460,10 +470,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     } else if (resuming) {
       // Both can change before the same turn, and each has its own effect.
       if (reloaded) {
-        note(RELOADED)
+        note(reloadedNote(provider))
       }
-      if (previous.setup.project !== projectSetup) {
-        note(PROJECT_SETUP_CHANGED)
+      const { skills, servers } = previous.setup.project
+      const changed = [
+        ...(skills !== offered.skills ? ['skills'] : []),
+        ...(servers !== offered.servers && loadsProjectServers(provider, run.cwd, home) ? ['MCP servers'] : [])
+      ]
+      if (changed.length > 0) {
+        note(projectNote(changed))
       }
     }
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed.

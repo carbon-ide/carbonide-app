@@ -1,14 +1,27 @@
 import { createHash, type Hash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readdirSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'smol-toml'
+import type { AdapterProvider } from '../shared/adapters'
+import { checkoutRoot, mainCheckoutRoot } from './adapters/claude-rules'
 import { readOpenedFile } from './contained-file'
 
 export const PROJECT_SKILL_DIRS = ['.carbon/skills', '.claude/skills', '.agents/skills', '.cursor/skills', '.codex/skills']
 export const USER_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.cursor/skills', '.codex/skills']
-const PROJECT_FILES = ['.mcp.json', '.cursor/mcp.json', '.codex/config.toml', '.claude/settings.json']
-const USER_FILES = ['.cursor/mcp.json', '.claude/plugins/installed_plugins.json']
+const CODEX_CONFIG = '.codex/config.toml'
+/** Every session is told where these skills are. */
+const TOLD_SKILL_DIRS = ['.carbon/skills/initialize', '.carbon/skills/update']
+/**
+ * The skill folders that each agent reads by itself when it starts. Chat never loads the project settings of Claude and
+ * Cursor, and Cursor does not get the user's either.
+ */
+const LOADED_SKILL_DIRS: Record<AdapterProvider, { project: string[]; user: string[] }> = {
+  claude: { project: [], user: ['.claude/skills'] },
+  codex: { project: ['.agents/skills', '.codex/skills'], user: ['.agents/skills', '.codex/skills'] },
+  cursor: { project: [], user: [] },
+  fake: { project: [], user: [] }
+}
 /** A skill folder can hold scripts and examples. More than this many files are not worth the wait. */
 const MAX_ENTRIES = 2000
 const MAX_DEPTH = 4
@@ -73,12 +86,12 @@ function jsonFields(path: string, fields: string[]): string {
   }
 }
 
-/** The parts of a Codex config that set up MCP servers, plugins, and skills, in any form that TOML allows. */
-function codexSetup(toml: string): string {
+/** These fields of a Codex config, in any form that TOML allows. */
+function codexFields(toml: string, fields: string[]): string {
   try {
     const parsed = parse(toml, { integersAsBigInt: 'asNeeded' })
     return JSON.stringify(
-      ['mcp_servers', 'plugins', 'skills', 'marketplaces'].map((field) => parsed[field] ?? null),
+      fields.map((field) => parsed[field] ?? null),
       // JSON has no form for a large integer.
       (_key, value: unknown) => (typeof value === 'bigint' ? String(value) : value)
     )
@@ -88,31 +101,66 @@ function codexSetup(toml: string): string {
   }
 }
 
-/** Changes when the skills, plugins, or MCP servers in a folder change. */
-export function folderSetup(root: string): string {
+function hashFolders(root: string, dirs: string[]): string {
   const hash = createHash('sha256')
   const budget = { left: MAX_ENTRIES }
-  for (const dir of PROJECT_SKILL_DIRS) {
+  for (const dir of dirs) {
     hashFolder(hash, join(root, dir), budget)
-  }
-  for (const file of PROJECT_FILES) {
-    hash.update(`${file}\0${readText(join(root, file))}\n`)
   }
   return hash.digest('hex')
 }
 
-/** Changes when the user's own skills, plugins, or MCP servers change. It reads no login. */
-export function userSetup(home: string = homedir()): string {
-  const hash = createHash('sha256')
-  const budget = { left: MAX_ENTRIES }
-  for (const dir of USER_SKILL_DIRS) {
-    hashFolder(hash, join(home, dir), budget)
+/** The MCP servers that only Codex loads from a project, and only from one that it trusts. */
+function projectServers(root: string): string {
+  return codexFields(readText(join(root, CODEX_CONFIG)), ['mcp_servers'])
+}
+
+/** What a project offers to the agents. Each part changes when its files change. */
+export type ProjectSetup = { skills: string; servers: string }
+
+/** The message can point any agent to any of these skills, so they count for all agents. */
+export function projectSetup(root: string): ProjectSetup {
+  return { skills: hashFolders(root, PROJECT_SKILL_DIRS), servers: projectServers(root) }
+}
+
+/** Whether an agent that works in `cwd` loads the MCP servers of the project. */
+export function loadsProjectServers(provider: AdapterProvider, cwd: string, home: string = homedir()): boolean {
+  if (provider !== 'codex') {
+    return false
   }
-  for (const file of USER_FILES) {
-    hash.update(`${file}\0${readText(join(home, file))}\n`)
+  try {
+    const { projects } = parse(readText(join(home, CODEX_CONFIG)), { integersAsBigInt: 'asNeeded' })
+    const trust = projects as Record<string, { trust_level?: unknown } | undefined> | undefined
+    const folder = realpathSync(cwd)
+    const checkout = checkoutRoot(folder)
+    // A git worktree has the trust of its main checkout. A `.git` file is not followed on Windows, because it can name a
+    // network share.
+    const main = checkout && process.platform !== 'win32' ? mainCheckoutRoot(checkout) : null
+    const levels = [folder, checkout, main].flatMap((path) => (path && trust?.[path]?.trust_level) || [])
+    return levels[0] === 'trusted'
+  } catch {
+    return false
   }
-  hash.update(jsonFields(join(home, '.claude.json'), ['mcpServers']))
-  hash.update(jsonFields(join(home, '.claude/settings.json'), ['enabledPlugins']))
-  hash.update(codexSetup(readText(join(home, '.codex/config.toml'))))
-  return hash.digest('hex')
+}
+
+/**
+ * Changes when the skills, plugins, or MCP servers change that the agent loads when it starts in `cwd`. It reads no
+ * login.
+ */
+export function agentSetup(provider: AdapterProvider, cwd: string, home: string = homedir()): string {
+  const { project, user } = LOADED_SKILL_DIRS[provider]
+  const parts = [hashFolders(cwd, [...TOLD_SKILL_DIRS, ...project]), hashFolders(home, user)]
+  if (provider === 'claude') {
+    parts.push(
+      readText(join(home, '.claude/plugins/installed_plugins.json')),
+      jsonFields(join(home, '.claude.json'), ['mcpServers']),
+      jsonFields(join(home, '.claude/settings.json'), ['enabledPlugins'])
+    )
+  } else if (provider === 'codex') {
+    parts.push(
+      codexFields(readText(join(home, CODEX_CONFIG)), ['mcp_servers', 'plugins', 'skills', 'marketplaces']),
+      loadsProjectServers(provider, cwd, home) ? projectServers(cwd) : codexFields('', ['mcp_servers'])
+    )
+  }
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }

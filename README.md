@@ -52,7 +52,7 @@ Write in the rail to start a turn, for example to ask for a change or for an exp
 - **Accessibility.** A screen reader hears when a turn starts, needs approval, asks something, and ends. **Settings** can add agent messages and the current step, and show the chat status in the window title. From a thread that is not on screen, only its start, its requests and its end are read.
 - **Instructions.** Besides the project's instruction files, the session is told where `.carbon/skills/initialize` and `.carbon/skills/update` are, if the project has them.
 - **Leaving the project.** Opening another project stops the turn and starts an empty chat. So does closing or reloading the window. The run stays in the run list of its project. The text in the composer stays too, but its attachments and context are removed.
-- **Skills, plugins, and MCP servers.** When yours change, the agent restarts with them on the next message and keeps the conversation. The project's own reach the agent only with a new run, because it works in an isolated copy. Accept or discard its edits, or start a new chat.
+- **Skills, plugins, and MCP servers.** When the ones that the agent loads from your own setup change, it restarts with them on the next message and keeps the conversation. Claude and Codex each load their own, and Cursor loads none. From a project, chat never loads the MCP servers or plugins of Claude and Cursor, not even in a new run. Codex loads the MCP servers in the project's `.codex/config.toml` when you told Codex to trust the project. These servers and the project's skills reach the agent only with a new run, because it works in an isolated copy. Accept or discard its edits, or start a new chat.
 
 #### Composer
 
