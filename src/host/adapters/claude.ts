@@ -39,6 +39,10 @@ import type {
 export type ClaudeSdk = {
   query: (params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => Query
   BUILTIN_TOOL_NAMES: readonly string[]
+  resolveSettings: (options: {
+    cwd: string
+    settingSources: SettingSource[]
+  }) => Promise<{ effective: { model?: string; env?: Record<string, string | undefined> } }>
 }
 
 type Conversation = {
@@ -48,6 +52,8 @@ type Conversation = {
   resumeAt: string | null
   lastEntry: string | null
   checkpoints: Array<{ id: string; keep: string | null }>
+  /** The last answers came from a model that the user chose. Claude keeps it on resume unless another one is named. */
+  modelChosen: boolean
 }
 
 type Ask = { requestId: string; settle: (answer: string | null) => void }
@@ -266,6 +272,20 @@ export function createClaudeAdapter(
     }
   }
 
+  /**
+   * The model a new session would get, in Claude's own order. `default` is the account's default, which skips the
+   * user's settings, so it is named only when nothing else is configured.
+   */
+  async function defaultModel(sdk: ClaudeSdk, cwd: string, settingSources: SettingSource[]): Promise<string> {
+    const settings = await sdk.resolveSettings({ cwd, settingSources }).then(
+      ({ effective }) => effective,
+      // Settings that cannot be read must not stop the turn.
+      () => null
+    )
+    // Claude writes the environment of the settings over its own, so an empty value there cancels the inherited one.
+    return (settings?.env?.ANTHROPIC_MODEL ?? env.ANTHROPIC_MODEL) || settings?.model || 'default'
+  }
+
   /** Opens Claude without a prompt, so nothing is sent to a model. */
   async function withQuietQuery<Result>(
     read: (sdk: ClaudeSdk, query: Query) => Promise<Result>,
@@ -419,6 +439,8 @@ export function createClaudeAdapter(
     const checkpointId = randomUUID()
     let first: SDKUserMessage
     let sdk: ClaudeSdk
+    let model = context.model
+    const settingSources = context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES
     // The host can cancel only a session that has a handle, so until then the signal stops the start.
     try {
       context.signal?.throwIfAborted()
@@ -428,6 +450,9 @@ export function createClaudeAdapter(
         throw new Error(VENDOR_LOGIN_HINTS.claude)
       }
       sdk = await loadSdk()
+      if (model === null && conversation.modelChosen) {
+        model = await defaultModel(sdk, context.cwd, settingSources)
+      }
       context.signal?.throwIfAborted()
     } catch (error) {
       if (!context.signal?.aborted) {
@@ -585,13 +610,14 @@ export function createClaudeAdapter(
     }
 
     const claude = claudeProcess(options.killAfterMs)
+    conversation.modelChosen ||= context.model !== null
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
         ...claude.options,
         cwd: context.cwd,
-        settingSources: context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES,
+        settingSources,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
         permissionMode: openingMode,
         ...(Object.keys(settings).length > 0 ? { settings } : {}),
@@ -601,7 +627,7 @@ export function createClaudeAdapter(
         includePartialMessages: true,
         enableFileCheckpointing: true,
         extraArgs: { 'replay-user-messages': null },
-        ...(context.model ? { model: context.model } : {}),
+        ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
         ...(context.mcpServers ? { mcpServers: context.mcpServers } : {}),
         ...(conversation.claudeSessionId ? { resume: conversation.claudeSessionId } : {}),
@@ -704,6 +730,12 @@ export function createClaudeAdapter(
       }
       if (message.error === 'rate_limit') {
         usagePause ??= { resetsAt: null }
+      } else if (message.parent_tool_use_id === null) {
+        // Claude got past the limit, so a later failure has another reason.
+        usagePause = null
+      }
+      if (!message.error && message.parent_tool_use_id === null) {
+        conversation.modelChosen = context.model !== null
       }
       const { model, usage } = message.message
       if (message.parent_tool_use_id === null && usage) {
@@ -828,8 +860,10 @@ export function createClaudeAdapter(
           emit({ type: 'reasoning', sessionId, text: event.delta.thinking })
         }
       } else if (message.type === 'rate_limit_event') {
-        const { status, resetsAt } = message.rate_limit_info
-        usagePause = status === 'rejected' ? { resetsAt: resetsAt ?? null } : null
+        // Claude can go on after a refusal, for example with extra usage. The result decides how the turn ended.
+        const { status, resetsAt, isUsingOverage, overageStatus } = message.rate_limit_info
+        const goesOn = isUsingOverage || overageStatus === 'allowed' || overageStatus === 'allowed_warning'
+        usagePause = status === 'rejected' && !goesOn ? { resetsAt: resetsAt ?? null } : null
       } else if (message.type === 'assistant') {
         onAssistantMessage(message)
       } else if (message.type === 'user') {
@@ -979,7 +1013,8 @@ export function createClaudeAdapter(
         claudeSessionId: null,
         resumeAt: null,
         lastEntry: null,
-        checkpoints: []
+        checkpoints: [],
+        modelChosen: false
       }
       conversations.set(context.sessionId, conversation)
       return runTurn(context, conversation)

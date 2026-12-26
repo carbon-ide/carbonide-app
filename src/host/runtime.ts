@@ -546,7 +546,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'chat.send') {
-      send({ id: request.id, type: 'chat.done', result: await chat.send(request) })
+      const { id, type: _type, ...message } = request
+      send({ id, type: 'chat.done', result: await chat.send(message) })
       return
     }
 

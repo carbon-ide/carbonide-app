@@ -124,11 +124,15 @@ async function runTurn(text) {
   })
   if (text.includes('hold')) return
   if (text.includes('crash')) process.exit(3)
-  if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
   if (text.includes('limit')) {
-    notify('account/rateLimits/updated', { rateLimits: { primary: { usedPercent: 100, resetsAt: 1800000000 } } })
-    return endTurn('failed', { message: 'You hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
+    const primary = { usedPercent: 100, windowDurationMins: 300, resetsAt: 1700000500 }
+    const secondary = text.includes('unknown reset')
+      ? { usedPercent: 100, windowDurationMins: 10080, resetsAt: null }
+      : { usedPercent: 60, windowDurationMins: 10080, resetsAt: 1700009000 }
+    notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary, secondary } })
+    return endTurn('failed', { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' })
   }
+  if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
   if (text.includes('activity')) {
     const reason = (kind, params) =>
       notify(`item/reasoning/${kind}`, { threadId: thread, turnId: activeTurn, itemId: 'r-1', ...params })
@@ -260,6 +264,7 @@ const methods = {
           ],
           nextCursor: 'next'
         },
+  'config/read': () => ({ config: { model: process.env.FAKE_CODEX_MODEL ?? null } }),
   'account/rateLimits/read': () => ({
     rateLimits: { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1700000000 } }
   }),

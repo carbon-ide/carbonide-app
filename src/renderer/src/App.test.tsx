@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import { App } from './App'
 import { Galleries, shouldShowGalleries } from './Galleries'
+import { memoryStore } from './threads/rail.fixture'
 
 function stubApi(): void {
   window.carbonide = {
@@ -53,6 +54,8 @@ function stubApi(): void {
       pickFiles: vi.fn(),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
+    threads: memoryStore(),
+    files: { pathOf: vi.fn() },
     app: {
       about: vi.fn()
     }

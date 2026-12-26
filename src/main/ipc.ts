@@ -22,9 +22,12 @@ import {
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { APP_NAME } from '../shared/shell'
+import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { requestThreadTitle } from './thread-title'
+import { readProjectThreads, writeProjectThreads } from './threads'
 
 export type IpcContext = {
   userDataDir: string
@@ -165,13 +168,13 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
-    const { theme, chatView, permissionMode } = raw
+    const { theme, chat, chatView, permissionMode } = raw
     if (isThemeName(theme)) {
       nextPatch.theme = theme
     }
-    const chat = parseChatPreferences(raw.chat)
-    if (chat) {
-      nextPatch.chat = chat
+    // Something damaged must not reset what is saved.
+    if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
+      nextPatch.chat = parseChatPreferences(chat)
     }
     if (chatView) {
       nextPatch.chatView = readChatView(chatView)
@@ -282,6 +285,69 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  /** The folders that were read and may be written. The window can name no other one. */
+  const threadKeys = new Set<string>()
+
+  ipcMain.handle(IPC_CHANNELS.threadsLoad, async (_event, root: unknown): Promise<ThreadsLoad> => {
+    if (typeof root !== 'string' || root.length === 0 || !(await layoutRootAllowed(context, root))) {
+      throw new Error('Thread reads must name an opened project.')
+    }
+    const loaded = readProjectThreads(context.userDataDir, root)
+    if (loaded.writable) {
+      threadKeys.add(loaded.key)
+    } else {
+      threadKeys.delete(loaded.key)
+    }
+    return loaded
+  })
+
+  const saveThreads = (key: unknown, change: unknown): void => {
+    if (typeof key !== 'string' || !threadKeys.has(key) || !isThreadsChange(change)) {
+      throw new Error('The threads were not valid, so they were not saved.')
+    }
+    writeProjectThreads(context.userDataDir, key, change)
+  }
+
+  ipcMain.handle(IPC_CHANNELS.threadsSave, (_event, key: unknown, change: unknown) => saveThreads(key, change))
+
+  /** The window goes away after this and has the only copy, so a failure is not passed over. */
+  const flushThreads = (key: unknown, change: unknown): ThreadsSaved => {
+    for (;;) {
+      try {
+        saveThreads(key, change)
+        return { ok: true }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'The threads could not be saved.'
+        console.error(message)
+        const choice = dialog.showMessageBoxSync({
+          type: 'error',
+          title: APP_NAME,
+          message: 'The last changes to the threads could not be saved.',
+          detail: `${message}\n\nWithout them, the newest messages and drafts are lost.`,
+          buttons: ['Try again', 'Go on without saving'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true
+        })
+        if (choice !== 0) {
+          return { ok: false, error: message }
+        }
+      }
+    }
+  }
+
+  ipcMain.on(IPC_CHANNELS.threadsFlush, (event, key: unknown, change: unknown) => {
+    // The window waits for this before it closes.
+    event.returnValue = flushThreads(key, change)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.threadsTitle, async (_event, prompt: unknown): Promise<ThreadTitleResult> => {
+    if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+      return { ok: false, error: 'There is no message to make a title from.' }
+    }
+    return requestThreadTitle(readSettings(context.userDataDir).chat.titles, prompt)
+  })
 
   ipcMain.handle(IPC_CHANNELS.chatAgent, async (_event, chatId: unknown): Promise<ChatAgentResult> => {
     if (!isChatId(chatId)) {

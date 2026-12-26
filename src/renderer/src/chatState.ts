@@ -1,25 +1,14 @@
-import type { AdapterEvent, AdapterUsagePause, SubagentStatus } from '../../shared/adapters'
+import type { AdapterEvent, AdapterUsagePause } from '../../shared/adapters'
 import { MAX_ANSWER_FILES } from '../../shared/chat'
+import type { ThreadItem, ThreadSubagent, ThreadText, ThreadTool } from '../../shared/threads'
 
-export type ChatTool = {
-  kind: 'tool'
-  callId: string | null
-  name: string
-  target: string | null
-  /** The subagent that made the call. */
-  subagentId: string | null
-  /** `stopped` is a call that still ran when the turn ended. */
-  status: 'running' | 'completed' | 'error' | 'stopped'
-  output: string
-  exitCode: number | null
-  diff: string | null
-}
+export type ChatTool = ThreadTool
 
-export type ChatSubagent = { kind: 'subagent'; id: string; status: SubagentStatus; text: string }
+export type ChatSubagent = ThreadSubagent
 
-export type ChatText = { kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error'; text: string }
+export type ChatText = ThreadText
 
-export type ChatItem = ChatText | ChatTool | ChatSubagent
+export type ChatItem = ThreadItem
 
 export type ChatAsk = Extract<AdapterEvent, { type: 'permission' | 'question' }>
 
@@ -130,7 +119,20 @@ function requestOf({ prompt, original }: ChatState): string {
   return prompt === CONTINUE_PROMPT ? original : `${original}\n\n${prompt}`
 }
 
-function endTurn(state: ChatState, outcome: ChatState['outcome'], pause: AdapterUsagePause | null = null): ChatState {
+/** Calls and subagents that still ran when their turn ended get no result any more. */
+export function stopCalls(items: ChatItem[]): ChatItem[] {
+  return items.map((item) =>
+    (item.kind === 'tool' || item.kind === 'subagent') && item.status === 'running'
+      ? { ...item, status: 'stopped' }
+      : item
+  )
+}
+
+export function endTurn(
+  state: ChatState,
+  outcome: ChatState['outcome'],
+  pause: AdapterUsagePause | null = null
+): ChatState {
   // A turn that the user did not stop can be cut off too, for example when the project folder goes missing.
   const cutOff = outcome === 'error' || (outcome === 'cancelled' && state.status === 'running')
   const unsent = state.unsent.join('\n\n')
@@ -139,11 +141,7 @@ function endTurn(state: ChatState, outcome: ChatState['outcome'], pause: Adapter
   const original = again ? state.original : requestOf(state)
   return {
     ...state,
-    items: state.items.map((item) =>
-      (item.kind === 'tool' || item.kind === 'subagent') && item.status === 'running'
-        ? { ...item, status: 'stopped' }
-        : item
-    ),
+    items: stopCalls(state.items),
     asks: [],
     files: {},
     sentFiles: {},

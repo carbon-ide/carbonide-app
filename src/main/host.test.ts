@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
 import { createHostRuntime, type HostChild } from './host'
@@ -134,7 +135,7 @@ describe('createHostRuntime', () => {
     expect(events.slice(2)).toEqual([
       {
         chatId: 'chat-1',
-        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('without the earlier messages') }
+        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('earlier messages as text') }
       }
     ])
     // The new host never knew this chat, so its exit has nothing to add.
@@ -195,6 +196,35 @@ describe('createHostRuntime', () => {
     await sends[1]
     runtime.stopAllChats()
     expect(requests()).toHaveLength(3)
+  })
+
+  it('lists the vendors for chat with their models, and says why one is not ready', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const listed = runtime.chatOptions()
+    const { request } = port2.sent[0] as { request: { id: string; type: string } }
+    expect(request.type).toBe('chat.options')
+    const models = [{ id: 'opus', label: 'Opus', efforts: ['low'] }]
+    const adapter = (provider: string, available: boolean, state: string | null, hint: string | null = null) => ({
+      provider,
+      available,
+      capabilities: { ...EMPTY_CAPABILITIES, models },
+      login: state === null ? null : { provider, state, hint }
+    })
+    const adapters = [
+      adapter('claude', true, 'ready'),
+      adapter('codex', true, 'missing', 'Run `codex login`.'),
+      adapter('cursor', false, 'ready'),
+      adapter('fake', true, null),
+      { provider: 'claude' }
+    ]
+    port2.emit('message', { data: { id: request.id, type: 'chat.options', adapters } })
+    // The rail reads the reason from the login. The test agent and a damaged entry are left out.
+    await expect(listed).resolves.toEqual(adapters.slice(0, 3))
   })
 
   it('asks the host to shut down, and kills it only when it does not exit in time', async () => {
