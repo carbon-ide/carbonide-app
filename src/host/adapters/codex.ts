@@ -8,6 +8,8 @@ import {
   type AdapterEvent,
   type AdapterMcpServers,
   type AdapterModel,
+  type AdapterUsageLimit,
+  type AdapterUsageWindow,
   type PermissionMode
 } from '../../shared/adapters'
 import {
@@ -194,6 +196,12 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
     }))
 }
 
+/** Work can go on when the last of the used up windows resets. */
+function limitReset(windows: AdapterUsageWindow[]): number | null {
+  const resets = windows.flatMap((window) => (window.usedPercent >= 100 ? (window.resetsAt ?? []) : []))
+  return resets.length > 0 ? Math.max(...resets) : null
+}
+
 function userInput(prompt: string, attachments: AdapterAttachment[] = []): unknown[] {
   const lines = [prompt]
   const images: unknown[] = []
@@ -301,11 +309,21 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
-    function finish(reason: 'completed' | 'cancelled' | 'error', error?: string): void {
+    function finish(
+      reason: 'completed' | 'cancelled' | 'error',
+      error?: string,
+      usageLimit?: AdapterUsageLimit
+    ): void {
       if (ended) {
         return
       }
-      emit({ type: 'session.ended', sessionId, reason, ...(error ? { error } : {}) })
+      emit({
+        type: 'session.ended',
+        sessionId,
+        reason,
+        ...(error ? { error } : {}),
+        ...(usageLimit ? { usageLimit } : {})
+      })
       ended = true
       clearTimeout(waitTimer)
       prompts.clear()
@@ -356,7 +374,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           'error',
           turn.error?.codexErrorInfo === 'unauthorized'
             ? VENDOR_LOGIN_HINTS.codex
-            : (turn.error?.message ?? 'Codex could not finish the turn.')
+            : (turn.error?.message ?? 'Codex could not finish the turn.'),
+          turn.error?.codexErrorInfo === 'usageLimitExceeded' ? { resetsAt: limitReset(usageWindows(limits)) } : undefined
         )
         return
       }

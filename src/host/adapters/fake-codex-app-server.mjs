@@ -116,6 +116,12 @@ async function runTurn(text) {
   })
   if (text.includes('hold')) return
   if (text.includes('crash')) process.exit(3)
+  if (text.includes('limit')) {
+    const primary = { usedPercent: 100, windowDurationMins: 300, resetsAt: 1700000500 }
+    const secondary = { usedPercent: 60, windowDurationMins: 10080, resetsAt: 1700009000 }
+    notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary, secondary } })
+    return endTurn('failed', { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' })
+  }
   if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
   if (text.includes('command')) {
     const item = { type: 'commandExecution', id: 'i-1', command: 'npm test' }

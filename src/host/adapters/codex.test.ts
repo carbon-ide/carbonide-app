@@ -245,6 +245,16 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
+  it('says when the used up limit resets', async () => {
+    const codex = setup()
+    await codex.start('limit')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      error: 'Usage limit reached',
+      usageLimit: { resetsAt: 1700000500 }
+    })
+  })
+
   it('drops an approval Codex withdraws and refuses a request it does not know', async () => {
     const codex = setup()
     const sessionId = await codex.start('withdraw unknown')

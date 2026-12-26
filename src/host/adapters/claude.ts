@@ -17,6 +17,7 @@ import {
   isAdapterEffort,
   type AdapterCapabilities,
   type AdapterQuestionOption,
+  type AdapterUsageLimit,
   type PermissionMode,
   type SubagentStatus
 } from '../../shared/adapters'
@@ -355,6 +356,7 @@ export function createClaudeAdapter(
     let checkpointed = false
     let streamedText = false
     let failure: string | null = null
+    let usageLimit: AdapterUsageLimit | null = null
 
     /** Shows one request at a time and waits for the user. Resolves null when nobody can answer any more. */
     function ask(signal: AbortSignal, show: (requestId: string) => void): Promise<string | null> {
@@ -498,7 +500,7 @@ export function createClaudeAdapter(
       if (cancelled) {
         emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
       } else if (error !== null) {
-        emit({ type: 'session.ended', sessionId, reason: 'error', error })
+        emit({ type: 'session.ended', sessionId, reason: 'error', error, ...(usageLimit ? { usageLimit } : {}) })
       } else {
         emit({ type: 'session.ended', sessionId, reason: 'completed' })
       }
@@ -553,6 +555,9 @@ export function createClaudeAdapter(
     function onAssistantMessage(message: Extract<SDKMessage, { type: 'assistant' }>): void {
       if (message.error === 'authentication_failed' || message.error === 'oauth_org_not_allowed') {
         failure = VENDOR_LOGIN_HINTS.claude
+      }
+      if (message.error === 'rate_limit') {
+        usageLimit ??= { resetsAt: null }
       }
       for (const block of message.message.content) {
         if (block.type === 'text' && message.parent_tool_use_id === null) {
@@ -637,6 +642,12 @@ export function createClaudeAdapter(
           checkpointed = true
           conversation.checkpoints.push({ id: checkpointId, keep: opensConversation ? null : keep })
           emit({ type: 'checkpoint', sessionId, checkpointId })
+        }
+      } else if (message.type === 'rate_limit_event') {
+        // Claude can go on after a refusal, for example with extra usage. The result decides how the turn ended.
+        const { status, resetsAt } = message.rate_limit_info
+        if (status === 'rejected') {
+          usageLimit = { resetsAt: resetsAt ?? null }
         }
       } else if (message.type === 'result') {
         onResult(message)

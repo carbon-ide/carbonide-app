@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 import type {
   AgentOptions,
+  RateLimitError,
   SDKMessage,
   SDKToolUseMessage,
   SDKUserMessage,
@@ -15,6 +16,7 @@ import {
   type AdapterAttachment,
   type AdapterLoginStatus,
   type AdapterModel,
+  type AdapterUsageLimit,
   type InstructionFile,
   type PermissionDecision,
   type PermissionMode
@@ -142,6 +144,15 @@ function errorText(error: unknown): string {
     return error.name === 'AuthenticationError' ? `${error.message} ${CURSOR_LOGIN_HINT}` : error.message
   }
   return 'The Cursor adapter failed.'
+}
+
+/** Compared by name, because the SDK is loaded only when it is needed. */
+function usageLimitOf(error: unknown): { usageLimit?: AdapterUsageLimit } {
+  if (!(error instanceof Error) || error.name !== 'RateLimitError') {
+    return {}
+  }
+  const { rateLimit } = error as Error & Pick<RateLimitError, 'rateLimit'>
+  return { usageLimit: { resetsAt: rateLimit?.reset ?? null } }
 }
 
 function instructionText(files: InstructionFile[]): string {
@@ -356,7 +367,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     conversation: StoredConversation,
     message: SDKUserMessage,
     instructions: string
-  ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string }> {
+  ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string; usageLimit?: AdapterUsageLimit }> {
     try {
       turn.run = await agent.send(message, { signal: turn.abort.signal })
       const read = createMessageReader(context)
@@ -373,7 +384,9 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       conversation.instructions = instructions
       return { reason: 'completed' }
     } catch (error) {
-      return turn.cancelled ? { reason: 'cancelled' } : { reason: 'error', error: errorText(error) }
+      return turn.cancelled
+        ? { reason: 'cancelled' }
+        : { reason: 'error', error: errorText(error), ...usageLimitOf(error) }
     } finally {
       // Stops the commands the agent left running, so none outlives the run in its worktree.
       await closeAgent(agent)

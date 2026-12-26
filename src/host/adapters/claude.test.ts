@@ -694,6 +694,26 @@ describe('createClaudeAdapter', () => {
     })
   })
 
+  it('says when a turn ended because of the usage limit, and when that resets', async () => {
+    const { waitFor, start } = setup({
+      script: (turn, index) => {
+        if (index === 0) {
+          turn.send({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_700_000_000 } })
+        }
+        turn.send(assistant([{ type: 'text', text: 'Limit reached' }], { error: 'rate_limit' }))
+        turn.result({ is_error: true, result: 'Limit reached' })
+      }
+    })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Limit reached',
+      usageLimit: { resetsAt: 1_700_000_000 }
+    })
+    await start()
+    expect(await waitFor('session.ended', 2)).toMatchObject({ usageLimit: { resetsAt: null } })
+  })
+
   it('plans first, then asks before leaving plan mode', async () => {
     let answer: unknown
     const { host, calls, waitFor, start } = setup({

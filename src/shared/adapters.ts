@@ -139,6 +139,9 @@ export type AdapterUsageWindow = {
   resetsAt: number | null
 }
 
+/** `resetsAt` is in Unix seconds, and null when the vendor does not say. */
+export type AdapterUsageLimit = { resetsAt: number | null }
+
 export type AdapterQuestionOption = {
   label: string
   description: string
@@ -201,7 +204,14 @@ export type AdapterEvent =
   | { type: 'checkpoint'; sessionId: string; checkpointId: string }
   /** `trigger` is absent when the vendor does not say what started it. */
   | { type: 'compacted'; sessionId: string; trigger?: 'manual' | 'auto' }
-  | { type: 'session.ended'; sessionId: string; reason: 'completed' | 'cancelled' | 'error'; error?: string }
+  | {
+      type: 'session.ended'
+      sessionId: string
+      reason: 'completed' | 'cancelled' | 'error'
+      error?: string
+      /** Set when the turn failed because the account reached its usage limit. */
+      usageLimit?: AdapterUsageLimit
+    }
 
 export const EMPTY_CAPABILITIES: AdapterCapabilities = {
   permissionModes: [],
@@ -526,7 +536,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (event.type === 'session.ended') {
     return (
       (event.reason === 'completed' || event.reason === 'cancelled' || event.reason === 'error') &&
-      (event.error === undefined || typeof event.error === 'string')
+      (event.error === undefined || typeof event.error === 'string') &&
+      (event.usageLimit === undefined || (!!event.usageLimit && isNullableNumber(event.usageLimit.resetsAt)))
     )
   }
   return false
