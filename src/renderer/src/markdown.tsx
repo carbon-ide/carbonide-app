@@ -32,8 +32,11 @@ export function Markdown({ text }: { text: string }): ReactElement {
   const lines = text.split(/\r?\n/)
   const blocks: ReactNode[] = []
   const take = (matches: (line: string) => boolean, from: number): string[] => {
-    const end = lines.findIndex((line, index) => index >= from && !matches(line))
-    return lines.slice(from, end < 0 ? undefined : end)
+    let end = from
+    while (end < lines.length && matches(lines[end] ?? '')) {
+      end += 1
+    }
+    return lines.slice(from, end)
   }
   let at = 0
   while (at < lines.length) {

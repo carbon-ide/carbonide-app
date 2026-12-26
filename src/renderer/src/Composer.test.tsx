@@ -1129,6 +1129,17 @@ describe('the thread', () => {
     expect(screen.getByText('After')).toHaveProperty('tagName', 'P')
   })
 
+  it('does not read a long Markdown preview from its start again for each block', () => {
+    const findIndex = vi.spyOn(Array.prototype, 'findIndex')
+    const text = Array.from({ length: 300 }, (_, index) => `Line ${index}\nmore`).join('\n\n')
+    const { container } = render(<Markdown text={text} />)
+    const scans = findIndex.mock.contexts.filter((lines) => (lines as unknown[]).length === 899)
+    findIndex.mockRestore()
+    expect(scans).toEqual([])
+    expect(container.querySelectorAll('p')).toHaveLength(300)
+    expect(container.querySelector('p:last-child')).toHaveTextContent('Line 299 more')
+  })
+
   it('previews an attached file before it is sent', async () => {
     const { files, user } = setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/data.csv')], errors: [] })
