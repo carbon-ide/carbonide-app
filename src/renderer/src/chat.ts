@@ -132,6 +132,10 @@ export function applyChatEvent(state: ChatState, event: AdapterEvent | ChatAgent
     return { ...state, usage: event.windows }
   }
   if (event.type === 'goal') {
+    if (event.status === 'failed') {
+      // The agent refused this goal, so the one from before still counts for pause and resume.
+      return state
+    }
     return { ...state, goal: event.objective ? { objective: event.objective, status: event.status } : null }
   }
   if (event.type === 'suggestion') {
@@ -587,9 +591,12 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       // The end of the session can arrive as an event first, and a queued message may have started by then.
       const settled = (current: ChatState): ChatState =>
         holds && current.changingGoal ? { ...current, status: 'idle', changingGoal: false } : current
+      const before = latest.current.goal
+      const requested = objective ? { objective, status: paused ? 'paused' : 'active' } : null
       control({ type: 'goal', objective, paused }, settled, (current) =>
         withItem(
-          { ...settled(current), goal: objective ? { objective, status: paused ? 'paused' : 'active' } : null },
+          // What the agent reported in the meantime is newer than this request.
+          { ...settled(current), goal: current.goal === before ? requested : current.goal },
           'note',
           !objective ? 'The goal was cleared.' : paused ? 'The goal is paused.' : `Goal: ${objective}`
         )

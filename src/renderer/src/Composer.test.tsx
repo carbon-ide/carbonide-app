@@ -827,6 +827,29 @@ describe('commands', () => {
     expect(api.control).not.toHaveBeenCalled()
   })
 
+  it('keeps the confirmed goal when the agent refuses a new one', async () => {
+    const { api, user, begin, emit } = setup({ capabilities: { goals: true } })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    emit({ type: 'goal', objective: 'Ship it', status: 'failed' })
+    await user.type(message(), '/goal pause{Enter}')
+    expect(api.control).toHaveBeenLastCalledWith(
+      expect.objectContaining({ control: { type: 'goal', objective: 'All tests pass', paused: true } })
+    )
+  })
+
+  it('keeps what the agent reported about the goal before it confirmed the request', async () => {
+    const { api, user, begin, emit } = setup({ capabilities: { goals: true } })
+    await begin()
+    let settle: (result: ChatResult) => void = () => undefined
+    api.control.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
+    await user.type(message(), '/goal All tests pass{Enter}')
+    emit({ type: 'goal', objective: 'All tests pass', status: 'complete' })
+    await act(async () => settle({ ok: true }))
+    await user.type(message(), '/context{Enter}')
+    expect(lines().at(-1)).toContain('Goal: All tests pass (complete)')
+  })
+
   it('follows the goal that the agent reports', async () => {
     const { api, user, begin, emit, end } = setup({ capabilities: { goals: true } })
     await begin()
