@@ -163,14 +163,16 @@ export function Composer({
   const query = trigger?.query
   const { earlier, agents, catalog } = chat
   const provider = models?.choice?.provider
+  const takesGoal = chat.takesGoal(draft)
   const options = useMemo(
     () =>
       menuOptions(
         kind === null ? null : { kind, query: query ?? '', start: 0 },
         { state, root, earlier, agents, catalog },
-        provider
+        provider,
+        takesGoal
       ),
-    [agents, catalog, earlier, kind, provider, query, root, state]
+    [agents, catalog, earlier, kind, provider, query, root, state, takesGoal]
   )
   const active = options[Math.min(activeOption, options.length - 1)]
   useEffect(() => setActiveOption(0), [kind, query])

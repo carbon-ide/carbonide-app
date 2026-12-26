@@ -34,7 +34,12 @@ export function triggerAt(text: string, caret: number): MenuTrigger | null {
   return { kind: word[1] === '@' ? '@' : '$', query, start: caret - query.length - 1 }
 }
 
-type Command = { command: string; detail: string; takesText?: boolean; available?: (state: ChatState) => boolean }
+type Command = {
+  command: string
+  detail: string
+  takesText?: boolean
+  available?: (state: ChatState, takesGoal: boolean) => boolean
+}
 
 const COMMANDS: Command[] = [
   {
@@ -45,12 +50,7 @@ const COMMANDS: Command[] = [
   { command: 'clear', detail: 'Start an empty chat' },
   { command: 'fork', detail: 'Go on in a new chat with this conversation' },
   { command: 'context', detail: 'Show what the agent works with' },
-  {
-    command: 'goal',
-    detail: 'Set a goal for the agent',
-    takesText: true,
-    available: ({ agent }) => !agent || agent.capabilities.goals === true
-  },
+  { command: 'goal', detail: 'Set a goal for the agent', takesText: true, available: (_state, takesGoal) => takesGoal },
   { command: 'goal pause', detail: 'Keep the goal, but stop working on it', available: ({ goal }) => goal !== null },
   { command: 'goal resume', detail: 'Work on the goal again', available: ({ goal }) => goal !== null },
   { command: 'goal clear', detail: 'Remove the goal', available: ({ goal }) => goal !== null },
@@ -88,7 +88,9 @@ export function menuOptions(
   trigger: MenuTrigger | null,
   { state, root, earlier, agents, catalog }: Pick<Chat, 'state' | 'root' | 'earlier' | 'agents' | 'catalog'>,
   /** The provider that the model picker shows. */
-  picked?: AdapterProvider
+  picked?: AdapterProvider,
+  /** The agent that would get the message can work on a goal. */
+  takesGoal = true
 ): MenuOption[] {
   if (!trigger) {
     return []
@@ -96,7 +98,7 @@ export function menuOptions(
   const { kind, query } = trigger
   if (kind === '/') {
     return COMMANDS.filter(
-      ({ command, available }) => command.startsWith(query.toLowerCase()) && (available?.(state) ?? true)
+      ({ command, available }) => command.startsWith(query.toLowerCase()) && (available?.(state, takesGoal) ?? true)
     ).map(({ command, detail, takesText }) => {
       const shown = { key: command, label: `/${command}`, detail }
       return takesText ? { ...shown, type: 'insert', text: `/${command} ` } : { ...shown, type: 'command', command }

@@ -240,7 +240,8 @@ export function useModelChoices({
       provider,
       label: providerLabel(provider),
       permissionModes: capabilities.permissionModes,
-      resume: capabilities.resume
+      resume: capabilities.resume,
+      goals: capabilities.goals === true
     }))
     follow({ provider: provider ?? null, agents })
   }, [adapters, follow, provider])

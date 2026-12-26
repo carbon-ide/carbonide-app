@@ -130,6 +130,8 @@ export type ChatAgent = {
   permissionModes: PermissionMode[]
   /** Whether a turn that ended early can go on in the same conversation. */
   resume: boolean
+  /** Whether it can work on a goal. Absent when that is not known. */
+  goals?: boolean
 }
 
 export type ChatAgentResult = { ok: true; agent: ChatAgent } | { ok: false; error: string }

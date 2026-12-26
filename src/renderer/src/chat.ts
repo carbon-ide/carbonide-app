@@ -123,6 +123,8 @@ export type Chat = {
   sendToEach: (draft: Draft, followUp: FollowUp, others: ModelChoice[]) => void
   /** The running turn can take this message. */
   canSteer: (draft: Draft) => boolean
+  /** The agent that would get a new goal with this draft supports goals, or is not known yet. */
+  takesGoal: (draft: Draft) => boolean
   sendNow: (id: string) => void
   editQueued: (id: string | null) => void
   saveQueued: (id: string, text: string) => void
@@ -321,6 +323,34 @@ function agentFor(
   }
   const listed = agents.find((agent) => agent.provider === provider)
   return listed ?? (hostAgent?.provider === provider ? hostAgent : null)
+}
+
+/** Who gets a message that starts a turn now. `taker` is null while that agent is not known. */
+function recipientOf(
+  thread: ChatThread,
+  draft: Draft,
+  { agents, provider }: ChatTarget,
+  pick: PickChoice
+): ReturnType<typeof choiceOf> & { taker: ChatAgent | null } {
+  const chosen = choiceOf(thread, draft, pick)
+  return { ...chosen, taker: agentFor(thread, agents, chosen.choice?.provider ?? provider) }
+}
+
+/** Why a new goal cannot be set, or null. An agent that is not known yet gets it, and the host checks it. */
+function newGoalProblem(thread: ChatThread, draft: Draft, target: ChatTarget, pick: PickChoice): string | null {
+  const { turn, state } = thread
+  const { status, agent } = state
+  if (status !== 'idle') {
+    // The goal goes to the turn that runs, also when another agent was picked for the next message. While that turn
+    // starts with another agent than before, the host has not named it yet.
+    return turn && turn.provider !== agent?.provider ? null : missing(state, 'goals', 'goals')
+  }
+  const { choice, taker } = recipientOf(thread, draft, target, pick)
+  const provider = choice?.provider ?? taker?.provider ?? agent?.provider
+  if (!provider || provider === agent?.provider) {
+    return missing(state, 'goals', 'goals')
+  }
+  return taker?.goals === false ? `${taker.label} does not support goals.` : null
 }
 
 /**
@@ -534,8 +564,9 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       const { id } = thread
       const { target, defaultMode, folder } = latest.current
       used.current.add(id)
-      const { choice, refused } = exact ? { choice: exact, refused: null } : choiceOf(thread, draft, pick.current)
-      const taker = agentFor(thread, target.agents, choice?.provider ?? target.provider)
+      const { choice, refused, taker } = exact
+        ? { choice: exact, refused: null, taker: agentFor(thread, target.agents, exact.provider) }
+        : recipientOf(thread, draft, target, pick.current)
       const wanted = thread.chosenMode ?? defaultMode
       const mode = effectiveMode(wanted, taker)
       const item = sentItem(draft, refused)
@@ -924,12 +955,16 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       }
       const thread = latest.current.rail.active
       const { id, state } = thread
-      const problem = missing(state, 'goals', 'goals')
+      const holds = state.status === 'idle'
+      // A turn that starts for the goal goes to the picked agent. Any other change is for the conversation that has it.
+      const problem =
+        objective && !paused
+          ? newGoalProblem(thread, draft, latest.current.target, pick.current)
+          : missing(state, 'goals', 'goals')
       if (problem) {
         note(problem)
         return false
       }
-      const holds = state.status === 'idle'
       if (objective && !paused && holds) {
         if (!latest.current.mode) {
           note('Choose a permission mode first.')
@@ -1047,6 +1082,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     root: chatRoot,
     sendToEach,
     canSteer: (draft) => takesSteer(active, draft, pick.current),
+    takesGoal: (draft) => newGoalProblem(active, draft, target, pick.current) === null,
     sendNow,
     editQueued,
     saveQueued,

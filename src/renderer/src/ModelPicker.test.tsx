@@ -372,6 +372,73 @@ describe('the model picker', () => {
     expect(await send('More')).toMatchObject({ provider: 'codex', model: 'gpt' })
   })
 
+  describe('a new goal', () => {
+    const LABELS = { claude: 'Claude', codex: 'Codex' }
+    const withGoals = () =>
+      vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => ({
+        ...adapter,
+        capabilities: { ...adapter.capabilities, goals: adapter.provider === 'codex' }
+      }))
+    const agentWithGoals = (provider: 'claude' | 'codex'): ChatEvent['event'] => ({
+      type: 'chat.agent',
+      provider,
+      label: LABELS[provider],
+      capabilities: { ...EMPTY_CAPABILITIES, goals: provider === 'codex' }
+    })
+    const message = (): HTMLElement => screen.getByLabelText('Message')
+
+    it.each([
+      ['claude', 'codex'],
+      ['codex', 'claude']
+    ] as const)('goes by the picked agent after a turn with %s', async (first, second) => {
+      const { api, user, pick, send, emit } = setup({}, {}, async () => withGoals())
+      await pick('Provider', LABELS[first])
+      const { chatId = '' } = (await send('Work')) ?? {}
+      emit(chatId, agentWithGoals(first))
+      emit(chatId, ended)
+      await pick('Provider', LABELS[second])
+      await user.type(message(), '/go')
+      expect(screen.queryAllByRole('option', { name: /^\/goal/ })).toHaveLength(second === 'codex' ? 1 : 0)
+      await user.type(message(), 'al All tests pass{Enter}')
+      if (second === 'codex') {
+        expect(api.send).toHaveBeenLastCalledWith(
+          expect.objectContaining({ provider: 'codex', goal: 'All tests pass' })
+        )
+      } else {
+        expect(api.send).toHaveBeenCalledOnce()
+        expect(screen.getByText('Claude does not support goals.')).toBeInTheDocument()
+      }
+    })
+
+    it('goes by the agent of a model that the message names', async () => {
+      const { api, user } = setup({}, {}, async () => withGoals())
+      api.agents.mockResolvedValue(withGoals())
+      expect(await value('Provider')).toBe('Claude')
+      await user.type(message(), '/go')
+      expect(screen.queryByRole('option', { name: /^\/goal/ })).not.toBeInTheDocument()
+      await user.clear(message())
+      await user.type(message(), '@gpt')
+      await user.click(await screen.findByRole('option', { name: /GPT/ }))
+      await user.type(message(), '/go')
+      expect(screen.getByRole('option', { name: /^\/goal/ })).toBeInTheDocument()
+      await user.type(message(), 'al All tests pass{Enter}')
+      expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex', goal: 'All tests pass' }))
+    })
+
+    it('goes to the running agent while a turn runs, also after another one was picked', async () => {
+      const { api, user, pick, send, emit } = setup({}, {}, async () => withGoals())
+      await pick('Provider', 'Codex')
+      const { chatId = '' } = (await send('Work')) ?? {}
+      emit(chatId, agentWithGoals('codex'))
+      emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+      await pick('Provider', 'Claude')
+      await user.type(message(), '/goal All tests pass{Enter}')
+      expect(api.control).toHaveBeenCalledWith(
+        expect.objectContaining({ control: { type: 'goal', objective: 'All tests pass' } })
+      )
+    })
+  })
+
   it('queues a message for a model that was picked during the turn, instead of steering', async () => {
     const { api, pick, send, emit, user } = setup({ claude: 'ready' })
     await pick('Model', 'Haiku')
