@@ -3,7 +3,9 @@ import type { FilePreview, FilesApi, PreviewResult } from '../../shared/chat'
 import { Markdown } from './markdown'
 import { Dialog } from './ui'
 
+/** Together these allow at most 50,000 cells, because each one is an element of the page. */
 const MAX_ROWS = 500
+const MAX_COLUMNS = 100
 
 /** Null while the file is read. */
 function usePreview(files: FilesApi | undefined, path: string | null, bases: string[]): PreviewResult | null {
@@ -88,18 +90,22 @@ function PreviewBody({ preview, url }: { preview: FilePreview; url: string | nul
   }
   if (preview.kind === 'csv') {
     const rows = csvRows(preview.text, /\.tsv$/i.test(preview.name) ? '\t' : ',')
+    const columns = rows.slice(0, MAX_ROWS).reduce((most, row) => Math.max(most, row.length), 0)
     return (
       <>
         <table className="file-preview__table">
           <tbody>
             {rows.slice(0, MAX_ROWS).map((row, index) => (
               <tr key={index}>
-                {row.map((cell, column) => (index === 0 ? <th key={column}>{cell}</th> : <td key={column}>{cell}</td>))}
+                {row
+                  .slice(0, MAX_COLUMNS)
+                  .map((cell, column) => (index === 0 ? <th key={column}>{cell}</th> : <td key={column}>{cell}</td>))}
               </tr>
             ))}
           </tbody>
         </table>
         {rows.length > MAX_ROWS ? <p>Only the first {MAX_ROWS} rows are shown.</p> : null}
+        {columns > MAX_COLUMNS ? <p>Only the first {MAX_COLUMNS} columns are shown.</p> : null}
       </>
     )
   }

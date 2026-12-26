@@ -1160,5 +1160,22 @@ describe('the thread', () => {
     await user.click(button('Attach files'))
     await user.click(await attached('data.csv'))
     expect(await screen.findByRole('cell', { name: '1,5' })).toBeInTheDocument()
+    expect(screen.queryByText(/^Only the first/)).not.toBeInTheDocument()
+  })
+
+  it('shows only the first columns and rows of a large CSV, and says so', async () => {
+    const { files, user } = setup()
+    const text = `${','.repeat(20_000)}\n${'a,b\n'.repeat(600)}`
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/wide.csv')], errors: [] })
+    files.preview.mockResolvedValueOnce({
+      ok: true,
+      preview: { kind: 'csv', path: '/tmp/wide.csv', name: 'wide.csv', outside: true, text, truncated: false }
+    })
+    await user.click(button('Attach files'))
+    await user.click(await attached('wide.csv'))
+    expect(await screen.findByText('Only the first 100 columns are shown.')).toBeInTheDocument()
+    expect(screen.getByText('Only the first 500 rows are shown.')).toBeInTheDocument()
+    expect(document.querySelectorAll('th')).toHaveLength(100)
+    expect(document.querySelectorAll('td')).toHaveLength(499 * 2)
   })
 })
