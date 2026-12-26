@@ -167,7 +167,7 @@ export function registerIpc(context: IpcContext): void {
     }
     const chat = (patch as SettingsPatch | null)?.chat
     // Something damaged must not reset what is saved.
-    if (chat && typeof chat === 'object') {
+    if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
       nextPatch.chat = parseChatPreferences(chat)
     }
     return updateSettings(context.userDataDir, nextPatch)

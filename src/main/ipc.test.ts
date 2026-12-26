@@ -391,6 +391,9 @@ describe('threads IPC', () => {
     handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: { listHidden: true } })
     handlers.get(IPC_CHANNELS.settingsSet)?.({}, { theme: 'docs' })
     expect(readSettings(dir)).toMatchObject({ theme: 'docs', chat: { listHidden: true, listWidth: 220 } })
+    // A damaged patch does not reset what is saved.
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: [] })
+    expect(readSettings(dir).chat.listHidden).toBe(true)
   })
 })
 
