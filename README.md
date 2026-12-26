@@ -43,7 +43,7 @@ Write in the rail to start a turn, for example to ask for a change or for an exp
 - **Edits.** The first turn starts an agent run, and the later turns go on in the same isolated copy. When a turn ends, the run is ready to accept or discard. After that, the next message starts a new run and a new session, which does not know the earlier messages.
 - **Permissions.** Chat uses accept-edits, or supervised when the vendor has no accept-edits mode. It never uses auto or full access, so a vendor that allows only those is skipped. Requests and questions from the agent appear in the rail.
 - **Instructions.** Besides the project's instruction files, the session is told where `.carbon/skills/initialize` and `.carbon/skills/update` are, if the project has them.
-- **Leaving the project.** Opening another project stops the turn and starts an empty chat. So does closing or reloading the window. The run stays in the run list of its project.
+- **Leaving the project.** Opening another project stops the turn and starts an empty chat. So does closing or reloading the window. The run stays in the run list of its project. The text in the composer stays too, but its attachments and context are removed.
 
 - **Skills, plugins, and MCP servers.** When yours change, the agent restarts with them on the next message and keeps the conversation. The project's own reach the agent only with a new run, because it works in an isolated copy. Accept or discard its edits, or start a new chat.
 

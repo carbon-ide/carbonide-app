@@ -15,7 +15,8 @@ import {
   type ChatApi,
   type ChatCatalog,
   type ChatResult,
-  type FilesApi
+  type FilesApi,
+  type FilesResult
 } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
 import { useChat } from './chat'
@@ -210,6 +211,43 @@ describe('attachments', () => {
       paste({ text })
     }
     expect(files.describe).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['the caret moved', 'ab', [2, 2], 'a/tmp/a.txtb', 12],
+    ['text was added behind it', 'abc', [3, 3], 'a/tmp/a.txtbc', 13],
+    ['text was added before it', 'xab', [1, 1], 'xa/tmp/a.txtb', 1],
+    ['that place was edited', 'b', [0, 1], '/tmp/a.txtb', 10]
+  ] as const)('puts a pasted path where it was pasted when %s', async (_name, value, [start, end], result, caret) => {
+    const { files } = setup()
+    let answer: (result: FilesResult) => void = () => undefined
+    files.describe.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'ab' } })
+    message().setSelectionRange(1, 1)
+    paste({ text: '/tmp/a.txt' })
+    fireEvent.change(message(), { target: { value } })
+    message().setSelectionRange(start, end)
+    await act(async () => answer({ files: [fileOf('/tmp/a.txt')], errors: [] }))
+    expect(message()).toHaveValue(result)
+    expect(message().selectionStart).toBe(caret)
+  })
+
+  it('keeps the text but no attachment when another project opens, also one that is still read', async () => {
+    const { api, files, user, openProject } = setup()
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/one/secret.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('secret.txt')
+    let answer: (result: FilesResult) => void = () => undefined
+    files.pick.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await user.click(button('Attach files'))
+    await user.type(message(), 'Explain')
+    openProject('/tmp/two')
+    await act(async () => answer({ files: [fileOf('/tmp/one/late.txt')], errors: [] }))
+    expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+    await user.type(message(), '{Enter}')
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ root: '/tmp/two', prompt: 'Explain', attachments: undefined })
+    )
   })
 
   it('refuses files that are too large or too many, and says why', async () => {

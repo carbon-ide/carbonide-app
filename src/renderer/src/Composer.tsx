@@ -48,6 +48,17 @@ import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
  */
 const ONE_PATH = /^(?:~?\/(?![\\/])|[A-Za-z]:[\\/])[^\n]*$/
 
+type Selection = { start: number; end: number }
+
+/** Where a selection is after the text was edited, or null when the edit touched it. */
+function movedSelection(before: string, after: string, { start, end }: Selection): Selection | null {
+  if (after.startsWith(before.slice(0, end))) {
+    return { start, end }
+  }
+  const moved = after.length - before.length
+  return start + moved >= 0 && after.endsWith(before.slice(start)) ? { start: start + moved, end: end + moved } : null
+}
+
 export type ComposerProps = {
   chat: Chat
   enabled: boolean
@@ -82,14 +93,19 @@ export function Composer({
   const nextCaret = useRef<number | null>(null)
   const latest = useRef(draft)
   latest.current = draft
+  const openRoot = useRef(root)
+  openRoot.current = root
   const inputId = useId()
   const menuId = useId()
 
   useEffect(() => {
     setStash(readStash(root))
     setStashOpen(false)
-    // Chips name files and conversations of the project that was open.
-    setDraft((current) => (current.chips.length > 0 ? { ...current, chips: [] } : current))
+    // Files and chips were chosen for the agent of the project that was open.
+    setDraft((current) =>
+      current.files.length + current.chips.length > 0 ? { ...current, files: [], chips: [] } : current
+    )
+    setRecalled(null)
   }, [root])
 
   useEffect(() => {
@@ -140,10 +156,17 @@ export function Composer({
     setProblem(null)
   }
 
-  const insertText = (text: string): void => {
-    const start = input.current?.selectionStart ?? latest.current.text.length
-    const end = input.current?.selectionEnd ?? start
-    nextCaret.current = start + text.length
+  /** `pasted` is the message and its selection at the time of the paste, when the text comes later than that. */
+  const insertText = (text: string, pasted?: Selection & { value: string }): void => {
+    const caret = input.current?.selectionStart ?? latest.current.text.length
+    const selected = { start: caret, end: input.current?.selectionEnd ?? caret }
+    // When the user edited that very place, nothing is replaced and the text goes to the caret.
+    const { start, end } = pasted
+      ? (movedSelection(pasted.value, latest.current.text, pasted) ?? { start: caret, end: caret })
+      : selected
+    // A caret that the user moved away stays where it is in the message.
+    nextCaret.current =
+      caret < start ? caret : caret > end ? caret + text.length - (end - start) : start + text.length
     setRecalled(null)
     setDraft((current) => ({ ...current, text: current.text.slice(0, start) + text + current.text.slice(end) }))
   }
@@ -170,12 +193,18 @@ export function Composer({
     }
   }
 
-  const reads = async (work: () => Promise<void>): Promise<void> => {
+  /** Changes the draft with what `read` found, unless another project was opened by then. */
+  const reads = async (read: () => Promise<() => void>): Promise<void> => {
+    const applyIfOpen = (apply: () => void): void => {
+      if (openRoot.current === root) {
+        apply()
+      }
+    }
     setReading((count) => count + 1)
     try {
-      await work()
+      applyIfOpen(await read())
     } catch {
-      setProblem('The files could not be read.')
+      applyIfOpen(() => setProblem('The files could not be read.'))
     } finally {
       setReading((count) => count - 1)
     }
@@ -197,7 +226,8 @@ export function Composer({
             : await filesApi.save(name, new Uint8Array(await file.arrayBuffer()))
         )
       }
-      addFiles({ files: results.flatMap((result) => result.files), errors: results.flatMap((result) => result.errors) })
+      const files = results.flatMap((result) => result.files)
+      return () => addFiles({ files, errors: results.flatMap((result) => result.errors) })
     })
   }
 
@@ -220,7 +250,10 @@ export function Composer({
       value.length - (selectionEnd - selectionStart) + text.length > MESSAGE_LIMIT
     ) {
       event.preventDefault()
-      void reads(async () => addFiles(await filesApi.save('pasted-text.txt', bytes)))
+      void reads(async () => {
+        const saved = await filesApi.save('pasted-text.txt', bytes)
+        return () => addFiles(saved)
+      })
       return
     }
     const path = text.trim()
@@ -229,22 +262,24 @@ export function Composer({
       void reads(async () => {
         const result = await filesApi.describe([path]).catch((): FilesResult => ({ files: [], errors: [] }))
         const folder = result.files.filter((file) => file.kind === 'folder')
-        if (folder.length > 0) {
-          addFiles({ files: folder, errors: [] })
-        } else {
-          insertText(text)
-        }
+        return () =>
+          folder.length > 0
+            ? addFiles({ files: folder, errors: [] })
+            : insertText(text, { value, start: selectionStart, end: selectionEnd })
       })
     }
   }
 
   const pasteInline = (): void => {
-    navigator.clipboard.readText().then(insertText, () => setProblem('The clipboard could not be read.'))
+    navigator.clipboard.readText().then((text) => insertText(text), () => setProblem('The clipboard could not be read.'))
   }
 
   const pick = (what: 'files' | 'folder'): void => {
     if (filesApi) {
-      void reads(async () => addFiles(await filesApi.pick(what)))
+      void reads(async () => {
+        const picked = await filesApi.pick(what)
+        return () => addFiles(picked)
+      })
     }
   }
 
