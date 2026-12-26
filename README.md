@@ -40,12 +40,28 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 Write in the rail to start a turn, for example to ask for a change or for an explanation of a node. **Stop turn** cancels it. A turn starts only when you send a message, never because of a git update or another project change.
 
 - **Agent.** The first turn of a chat uses the first vendor with a working login, in the order Claude, Codex, Cursor. If none is signed in, the rail says how to sign in. Carbonide does not read, store or pass on credentials.
-- **Edits.** The first turn starts an agent run, and the later turns go on in the same isolated copy. When a turn ends, the run is ready to accept or discard. After that, the next message starts a new run and a new session, which does not know the earlier messages.
+- **Edits.** The first turn starts an agent run, and the later turns go on in the same isolated copy. When a turn ends, the run is ready to accept or discard. After that, the next message starts a new run and a new session, which gets the earlier messages as text.
 - **Permissions.** Chat uses accept-edits, or supervised when the vendor has no accept-edits mode. It never uses auto or full access, so a vendor that allows only those is skipped. Requests and questions from the agent appear in the rail.
 - **Instructions.** Besides the project's instruction files, the session is told where `.carbon/skills/initialize` and `.carbon/skills/update` are, if the project has them.
-- **Leaving the project.** Opening another project stops the turn and starts an empty chat. So does closing or reloading the window. The run stays in the run list of its project.
+- **Leaving the project.** Opening another project stops the running turns. So does closing or reloading the window. The threads and their runs are there again when you open the project.
 
-`src/host/chat.ts` runs the turns, and `src/shared/chat.ts` holds the messages between it and the rail.
+### Threads
+
+The rail lists the threads of the open project, one for each task. Every thread is a chat with its own agent run, so several can work at once in separate copies, and the open project changes only when you accept.
+
+- **List.** Threads are in Pinned, Active, Working, Snoozed, Settled, and Archived. The button next to a thread opens its actions. Drag pinned threads to reorder them, or use **Move up** and **Move down**. Drop files on a thread to attach them to its next message. The search looks at titles, branches, and message text, and so does the command palette.
+- **Sending.** **Send in background** leaves a new draft open, and **Send and go to next** opens the next thread. Pick several models to send one message to each. Each gets its own thread. A thread that has started keeps its vendor, so picking another vendor starts a new thread.
+- **Snooze and settle.** A snoozed thread comes back at its time, or earlier when the agent needs an approval or an answer, when a turn fails, or when you write in it. A thread settles after 7 days without use, unless it is pinned or set to **Never settle by itself**. A new message brings it back. Most of these actions can be undone for 5 seconds.
+- **Usage limits.** A thread that reaches the limit of its account can resume now, resume at the reset, or be snoozed until then. The settings hold the default. Resuming by itself needs Carbonide to be open with that project.
+- **Side chats.** Start a message with `/side` or `/btw`, or select a passage and choose **Ask in side chat**. The side chat knows the conversation so far and opens next to it. Nothing goes back to the thread until you choose **Add result to thread**.
+- **Forks.** **Fork from here** copies the conversation up to that reply into a new thread. The fork starts from the open project, without the edits that the first thread has not had accepted.
+- **References.** **Copy thread reference** gives a link that becomes a chip when you paste it into a message. The agent then gets the messages of that thread.
+- **Turns.** Alt+Up and Alt+Down move through the turns of a thread.
+- **Titles.** A title comes from the first message. A model writes titles only when you enter an endpoint in the settings that takes OpenAI-style chat completions. It must be on this machine, or use https with your own key in an environment variable whose name ends in `_API_KEY`. Carbonide stores the name of the variable, not the key.
+
+Threads are stored in Carbonide's app data, one file per project, not in the project. A damaged file is set aside with a notice in the console.
+
+`src/host/chat.ts` runs the turns, `src/shared/chat.ts` holds the messages between it and the rail, and `src/renderer/src/threads/manager.ts` holds the threads.
 
 ### Claude
 

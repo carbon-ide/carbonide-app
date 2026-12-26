@@ -1,0 +1,726 @@
+import type { AdapterEvent, AdapterProvider } from '../../../shared/adapters'
+import type { ChatApi, ChatEvent, ChatMessage, ChatResult, ChatStartedEvent } from '../../../shared/chat'
+import {
+  EMPTY_DRAFT,
+  EMPTY_THREAD_STORE,
+  THREADS_VERSION,
+  type OnLimit,
+  type Thread,
+  type ThreadDraft,
+  type ThreadLink,
+  type ThreadStore,
+  type ThreadsApi
+} from '../../../shared/threads'
+import { applyChatEvent, withItem, type ChatAnswer, type ChatAsk, type ChatState } from '../chat'
+import {
+  SECTIONS,
+  attachmentOf,
+  compareThreads,
+  draftPrompt,
+  isDraft,
+  isEmptyDraft,
+  linkedThread,
+  messagesOf,
+  newThread,
+  sideCommand,
+  sideResult,
+  sweepThread,
+  threadReference,
+  threadSection,
+  threadStatus,
+  threadTitle,
+  titleFrom,
+  type ThreadSection,
+  type ThreadStatus
+} from './model'
+
+export const UNDO_MS = 5000
+const SAVE_DELAY_MS = 300
+const SWEEP_MS = 15_000
+
+const RESUME_PROMPT = 'Continue from where you stopped.'
+const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
+const LEFT_PROJECT = 'Stopped, because the project was closed.'
+
+/** What only matters while the app runs. */
+type Live = Pick<ChatState, 'asks' | 'answering' | 'split'> & { stopping: boolean }
+
+const NOT_LIVE: Live = { asks: [], answering: [], split: true, stopping: false }
+
+export type ThreadsState = {
+  /** False until the saved threads are read. */
+  ready: boolean
+  threads: Thread[]
+  live: Record<string, Live>
+  openId: string | null
+  /** The side chat that is open next to its parent. */
+  sideId: string | null
+  /** The last action that can still be undone. */
+  undo: string | null
+}
+
+export type ThreadTarget = { provider: AdapterProvider; model: string | null }
+
+/** Where the user goes after a send: nowhere, to a fresh draft, or to the next thread in the list. */
+export type SendMode = 'stay' | 'background' | 'next'
+
+export type ThreadManagerOptions = {
+  root: string
+  chat: ChatApi
+  store: ThreadsApi
+  onLimit: () => OnLimit
+  hasTitleModel: () => boolean
+  notice: (text: string) => void
+  /** The host forgot the chats, because another folder was opened. It can be behind the same path. */
+  onReleased: () => void
+  now?: () => number
+}
+
+export type ThreadManager = ReturnType<typeof createThreadManager>
+
+const EMPTY_STATE: ThreadsState = { ready: false, threads: [], live: {}, openId: null, sideId: null, undo: null }
+
+export function chatState(state: ThreadsState, thread: Thread): ChatState {
+  const { asks, answering, split, stopping } = state.live[thread.id] ?? NOT_LIVE
+  return {
+    items: thread.items,
+    asks,
+    answering,
+    split,
+    status: thread.running ? (stopping ? 'stopping' : 'running') : 'idle'
+  }
+}
+
+export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
+  return threadStatus(thread, state.live[thread.id]?.asks[0]?.type)
+}
+
+/** The threads of the list by section. Side chats belong to their parent, and an empty draft shows only while open. */
+export function threadSections(state: ThreadsState): Array<{ section: ThreadSection; threads: Thread[] }> {
+  const listed = state.threads.filter(
+    (thread) => thread.parentId === null && (thread.id === state.openId || !isEmptyDraft(thread))
+  )
+  return SECTIONS.map((section) => ({
+    section,
+    threads: listed.filter((thread) => threadSection(thread, statusOf(state, thread)) === section).sort(compareThreads)
+  }))
+}
+
+/** Holds the threads of one project. React only shows them, so a turn goes on when its thread is not on screen. */
+export function createThreadManager(options: ThreadManagerOptions) {
+  const { root, chat, store, notice } = options
+  const now = options.now ?? Date.now
+  const listeners = new Set<() => void>()
+  let state = EMPTY_STATE
+  let key: string | null = null
+  let disposed = false
+  let released = false
+  let saveFailed = false
+  let restore: (() => void) | null = null
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let undoTimer: ReturnType<typeof setTimeout> | undefined
+
+  function set(change: Partial<ThreadsState>): void {
+    if (disposed) {
+      return
+    }
+    const saves = change.threads !== undefined || change.openId !== undefined
+    state = { ...state, ...change }
+    if (saves && key !== null) {
+      // Text can stream in many small parts, so they are saved together.
+      saveTimer ??= setTimeout(save, SAVE_DELAY_MS)
+    }
+    for (const listener of [...listeners]) {
+      listener()
+    }
+  }
+
+  function snapshot(): ThreadStore {
+    return { version: THREADS_VERSION, openThreadId: state.openId, threads: state.threads }
+  }
+
+  function save(): void {
+    clearTimeout(saveTimer)
+    saveTimer = undefined
+    if (key === null) {
+      return
+    }
+    store.save(key, snapshot()).then(
+      () => {
+        saveFailed = false
+      },
+      () => {
+        if (!saveFailed) {
+          saveFailed = true
+          notice('The threads could not be saved. Carbonide tries again with the next change.')
+        }
+      }
+    )
+  }
+
+  function find(id: string | null): Thread | undefined {
+    return state.threads.find((thread) => thread.id === id)
+  }
+
+  function update(id: string, change: (thread: Thread) => Thread): void {
+    set({ threads: state.threads.map((thread) => (thread.id === id ? change(thread) : thread)) })
+  }
+
+  function setLive(id: string, change: Partial<Live>): void {
+    set({ live: { ...state.live, [id]: { ...(state.live[id] ?? NOT_LIVE), ...change } } })
+  }
+
+  function updateChat(id: string, change: (chat: ChatState) => ChatState, fields: Partial<Thread> = {}): void {
+    const thread = find(id)
+    if (!thread) {
+      return
+    }
+    const { items, status, asks, answering, split } = change(chatState(state, thread))
+    set({
+      threads: state.threads.map((entry) =>
+        entry.id === id ? { ...entry, items, running: status !== 'idle', ...fields } : entry
+      ),
+      live: { ...state.live, [id]: { asks, answering, split, stopping: status === 'stopping' } }
+    })
+  }
+
+  /** Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. */
+  function request(work: Promise<ChatResult>, refused: (error: string) => void, accepted: () => void = () => undefined): void {
+    work.then(
+      (result) => !disposed && (result.ok ? accepted() : refused(result.error)),
+      () => !disposed && refused('The host did not answer.')
+    )
+  }
+
+  function post(id: string, prompt: string, files: string[] = [], links: ThreadLink[] = []): boolean {
+    const thread = find(id)
+    if (!thread || thread.running || !prompt.trim()) {
+      return false
+    }
+    const { undelivered } = thread
+    const linked = links.flatMap((link) => find(link.id) ?? []).map(linkedThread)
+    // What is sent as new must not be in the history as well.
+    const history = [...thread.context, ...messagesOf(thread.items)].filter(
+      (message) => !undelivered.some(({ text }) => text === message.text)
+    )
+    const added: ChatMessage[] = [...undelivered, ...linked]
+    const first = isDraft(thread)
+    updateChat(
+      id,
+      (current) => ({
+        ...current,
+        status: 'running',
+        split: true,
+        items: [
+          ...current.items,
+          {
+            kind: 'user',
+            text: prompt,
+            ...(files.length > 0 ? { files } : {}),
+            ...(links.length > 0 ? { threads: links } : {})
+          }
+        ]
+      }),
+      {
+        title: thread.title || titleFrom(prompt),
+        draft: EMPTY_DRAFT,
+        activeAt: now(),
+        unread: false,
+        settledAt: null,
+        snoozedUntil: null,
+        archivedAt: null,
+        limit: null
+      }
+    )
+    request(
+      chat.send({
+        chatId: id,
+        root,
+        prompt,
+        ...(thread.provider ? { provider: thread.provider } : {}),
+        ...(thread.model ? { model: thread.model } : {}),
+        ...(thread.runId ? { runId: thread.runId } : {}),
+        ...(files.length > 0 ? { attachments: files.map(attachmentOf) } : {}),
+        ...(history.length > 0 ? { history } : {}),
+        ...(added.length > 0 ? { added } : {})
+      }),
+      (error) =>
+        // The end of the turn can arrive as an event first. It already said why.
+        updateChat(id, (current) =>
+          current.status === 'idle' ? current : { ...withItem(current, 'error', error), asks: [], status: 'idle' }
+        ),
+      () =>
+        update(id, (current) => ({
+          ...current,
+          undelivered: current.undelivered.filter((message) => !undelivered.includes(message))
+        }))
+    )
+    if (first && !thread.titleFixed) {
+      void writeTitle(id, prompt)
+    }
+    return true
+  }
+
+  /** Asks the title model, if the user set one up. Returns false when the title must come from the prompt. */
+  async function writeTitle(id: string, prompt: string): Promise<boolean> {
+    if (!options.hasTitleModel()) {
+      return false
+    }
+    const result = await store.title(prompt).catch(() => ({ ok: false as const, error: 'The title model did not answer.' }))
+    if (!result.ok) {
+      notice(result.error)
+      return false
+    }
+    update(id, (thread) => (thread.titleFixed ? thread : { ...thread, title: result.title }))
+    return true
+  }
+
+  function take({ chatId, event }: ChatEvent): void {
+    const thread = find(chatId)
+    if (!thread) {
+      return
+    }
+    if (event.type === 'chat.released') {
+      if (!released) {
+        released = true
+        options.onReleased()
+      }
+    } else if (event.type === 'chat.started') {
+      const { provider, runId, branch }: ChatStartedEvent = event
+      update(chatId, (current) => ({ ...current, provider, runId, branch }))
+    } else if (thread.running) {
+      // A turn that was stopped when the project was left can still send events after the user came back.
+      updateChat(chatId, (current) => applyChatEvent(current, event), changesFrom(thread, event))
+    }
+  }
+
+  /** What an event means for the place of its thread in the list. */
+  function changesFrom(thread: Thread, event: AdapterEvent): Partial<Thread> {
+    if (event.type === 'permission' || event.type === 'question') {
+      return { snoozedUntil: null, settledAt: null }
+    }
+    if (event.type !== 'session.ended') {
+      return {}
+    }
+    const seen = thread.id === state.openId || thread.id === state.sideId
+    const ended = { activeAt: now(), unread: thread.unread || (!seen && event.reason !== 'cancelled') }
+    if (event.reason !== 'error') {
+      return ended
+    }
+    if (!event.usageLimit) {
+      return { ...ended, snoozedUntil: null }
+    }
+    const resetsAt = event.usageLimit.resetsAt === null ? null : event.usageLimit.resetsAt * 1000
+    // Without a time there is nothing to wait for, so the user decides.
+    const action = resetsAt === null ? 'ask' : options.onLimit()
+    return {
+      ...ended,
+      limit: { resetsAt, resume: action === 'resume' },
+      snoozedUntil: action === 'snooze' ? resetsAt : null
+    }
+  }
+
+  function open(id: string): void {
+    const thread = find(id)
+    if (!thread) {
+      return
+    }
+    const main = find(thread.parentId) ?? thread
+    const side = main === thread ? null : thread
+    const kept = side ?? (find(state.sideId)?.parentId === main.id ? find(state.sideId) : null)
+    set({
+      openId: main.id,
+      sideId: kept?.id ?? null,
+      threads: state.threads
+        // An empty draft that nobody looks at has nothing to come back for.
+        .filter((entry) => entry.id === main.id || entry.id === kept?.id || !isEmptyDraft(entry))
+        .map((entry) => (entry.unread && (entry.id === main.id || entry.id === kept?.id) ? { ...entry, unread: false } : entry))
+    })
+  }
+
+  /** Opens an empty draft that keeps the agent of the open thread. */
+  function openDraft(): void {
+    const { provider = null, model = null } = find(state.openId) ?? {}
+    const empty = state.threads.find((thread) => thread.parentId === null && isEmptyDraft(thread))
+    const draft = empty ? { ...empty, provider, model } : newThread({ now: now(), provider, model })
+    set({ threads: [draft, ...state.threads.filter((thread) => thread.id !== draft.id)] })
+    open(draft.id)
+  }
+
+  function openNext(order: Thread[], id: string): void {
+    const at = order.findIndex((thread) => thread.id === id)
+    const next = [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0))].find((thread) => find(thread.id))
+    if (next) {
+      open(next.id)
+    } else {
+      openDraft()
+    }
+  }
+
+  /** Remembers how to undo the last action for a few seconds. */
+  function undoable(label: string, undo: () => void): void {
+    clearTimeout(undoTimer)
+    restore = undo
+    set({ undo: label })
+    undoTimer = setTimeout(() => {
+      restore = null
+      set({ undo: null })
+    }, UNDO_MS)
+  }
+
+  function place(
+    id: string,
+    label: string,
+    change: Partial<Pick<Thread, 'pinned' | 'settledAt' | 'snoozedUntil' | 'archivedAt'>>
+  ): void {
+    const thread = find(id)
+    if (!thread) {
+      return
+    }
+    const { pinned, settledAt, snoozedUntil, archivedAt } = thread
+    update(id, (current) => ({ ...current, ...change }))
+    undoable(label, () => update(id, (current) => ({ ...current, pinned, settledAt, snoozedUntil, archivedAt })))
+  }
+
+  function startSide(fromId: string, question: string, quote: string | null = null): void {
+    const from = find(fromId)
+    if (!from) {
+      return
+    }
+    const side = newThread({
+      now: now(),
+      parentId: from.parentId ?? from.id,
+      provider: from.provider,
+      model: from.model,
+      context: [...from.context, ...messagesOf(from.items)],
+      draft: { ...EMPTY_DRAFT, quote }
+    })
+    set({ threads: [...state.threads, side] })
+    open(side.id)
+    post(side.id, question)
+  }
+
+  function sweep(): void {
+    const time = now()
+    const swept = state.threads.map((thread) =>
+      sweepThread(thread, thread.running || (state.live[thread.id]?.asks.length ?? 0) > 0, time)
+    )
+    if (swept.some((thread, index) => thread !== state.threads[index])) {
+      set({ threads: swept })
+    }
+    for (const thread of swept) {
+      if (thread.limit?.resume && thread.limit.resetsAt !== null && thread.limit.resetsAt <= time) {
+        post(thread.id, RESUME_PROMPT)
+      }
+    }
+  }
+
+  function start(saved: ThreadStore): void {
+    const threads = saved.threads.map((thread) =>
+      thread.running
+        ? { ...thread, running: false, items: [...thread.items, { kind: 'note' as const, text: CUT_OFF }] }
+        : thread
+    )
+    set({ ready: true, threads })
+    const openThread = find(saved.openThreadId)
+    if (openThread) {
+      open(openThread.id)
+    } else {
+      openDraft()
+    }
+    sweep()
+  }
+
+  const unsubscribe = chat.onEvent(take)
+  const sweepTimer = setInterval(sweep, SWEEP_MS)
+  store.load(root).then(
+    (loaded) => {
+      if (disposed) {
+        return
+      }
+      key = loaded.writable ? loaded.key : null
+      loaded.notices.forEach(notice)
+      start(loaded.store)
+    },
+    (error: unknown) => {
+      if (!disposed) {
+        notice(`Saved threads could not be read, so changes to threads are not saved. ${error instanceof Error ? error.message : ''}`.trim())
+        start(EMPTY_THREAD_STORE)
+      }
+    }
+  )
+
+  return {
+    getState: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    open,
+    newThread: openDraft,
+
+    setDraft: (id: string, change: Partial<ThreadDraft>) =>
+      update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...change } })),
+
+    /** Opens the thread with the files in its message. */
+    attach: (id: string, files: string[]) => {
+      update(id, (thread) => ({
+        ...thread,
+        draft: { ...thread.draft, files: [...new Set([...thread.draft.files, ...files])] }
+      }))
+      open(id)
+    },
+
+    /** Sends the draft of a thread. With several targets, each one gets a thread of its own. */
+    send: (id: string, mode: SendMode = 'stay', targets: ThreadTarget[] = []): void => {
+      const thread = find(id)
+      if (!thread) {
+        return
+      }
+      const { draft } = thread
+      const question = draft.quote === null ? sideCommand(draft.text) : null
+      if (question !== null) {
+        update(id, (current) => ({ ...current, draft: EMPTY_DRAFT }))
+        startSide(id, question)
+        return
+      }
+      if (!draft.text.trim()) {
+        return
+      }
+      const [target] = targets
+      // Another vendor cannot go on with a session, so a thread that started keeps its own.
+      const changeable = thread.runId === null || thread.provider === target?.provider
+      const reuse = targets.length === 0 || (targets.length === 1 ? changeable : isDraft(thread))
+      if (reuse && thread.running) {
+        return
+      }
+      const order = threadSections(state).flatMap(({ section, threads }) =>
+        section === 'Pinned' || section === 'Active' ? threads : []
+      )
+      if (reuse && target) {
+        update(id, (current) => ({ ...current, ...target }))
+      }
+      const others = (reuse ? targets.slice(1) : targets).map((entry) => newThread({ now: now(), ...entry }))
+      set({
+        threads: [
+          ...others,
+          ...state.threads.map((entry) => (entry.id === id ? { ...entry, draft: EMPTY_DRAFT } : entry))
+        ]
+      })
+      const started = [...(reuse ? [id] : []), ...others.map((entry) => entry.id)]
+      for (const entry of started) {
+        post(entry, draftPrompt(draft), draft.files, draft.threads)
+      }
+      if (mode === 'background') {
+        openDraft()
+      } else if (mode === 'next') {
+        openNext(order, id)
+      } else if (started[0]) {
+        open(started[0])
+      }
+    },
+
+    stop: (id: string): void => {
+      const thread = find(id)
+      if (!thread?.running) {
+        return
+      }
+      setLive(id, { stopping: true })
+      request(chat.stop(id), (error) => {
+        // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
+        if (find(id)?.running && state.live[id]?.stopping) {
+          updateChat(id, (current) => ({ ...withItem(current, 'error', error), status: 'running' }))
+        }
+      })
+    },
+
+    answer: (id: string, { requestId }: ChatAsk, reply: ChatAnswer): void => {
+      const { answering } = state.live[id] ?? NOT_LIVE
+      if (answering.includes(requestId)) {
+        return
+      }
+      setLive(id, { answering: [...answering, requestId] })
+      const settled = (current: ChatState): ChatState => ({
+        ...current,
+        answering: current.answering.filter((entry) => entry !== requestId)
+      })
+      // The agent can ask before its start is confirmed, and the host refuses an answer until then. The request stays
+      // so the user can answer again.
+      request(
+        chat.answer({ chatId: id, requestId, ...reply }),
+        (error) => updateChat(id, (current) => withItem(settled(current), 'error', error)),
+        () =>
+          updateChat(id, (current) => ({
+            ...settled(current),
+            asks: current.asks.filter((entry) => entry.requestId !== requestId)
+          }))
+      )
+    },
+
+    rename: (id: string, title: string) => {
+      if (title.trim()) {
+        update(id, (thread) => ({ ...thread, title: title.trim(), titleFixed: true }))
+      }
+    },
+
+    regenerateTitle: async (id: string): Promise<void> => {
+      const prompts = (find(id)?.items ?? []).flatMap((item) => (item.kind === 'user' ? [item.text] : []))
+      const [first = '', last = first] = [prompts[0], prompts.at(-1)]
+      if (!first) {
+        return
+      }
+      update(id, (thread) => ({ ...thread, titleFixed: false }))
+      if (!(await writeTitle(id, prompts.join('\n\n')))) {
+        // The first prompt gives the same title again, so then the latest one is used.
+        update(id, (thread) => ({
+          ...thread,
+          title: thread.title === titleFrom(first) ? titleFrom(last) : titleFrom(first)
+        }))
+      }
+    },
+
+    pin: (id: string) => {
+      const last = Math.max(-1, ...state.threads.map((thread) => thread.pinned ?? -1))
+      place(id, 'Pinned', { pinned: last + 1, settledAt: null, snoozedUntil: null, archivedAt: null })
+    },
+    unpin: (id: string) => place(id, 'Unpinned', { pinned: null }),
+    settle: (id: string) => place(id, 'Settled', { settledAt: now(), snoozedUntil: null, pinned: null }),
+    snooze: (id: string, until: number) => {
+      if (until > now()) {
+        place(id, 'Snoozed', { snoozedUntil: until, settledAt: null })
+      }
+    },
+    archive: (id: string) => place(id, 'Archived', { archivedAt: now(), snoozedUntil: null, pinned: null }),
+    /** Back to the active threads. The week of inactivity starts again. */
+    reopen: (id: string) =>
+      update(id, (thread) => ({ ...thread, settledAt: null, snoozedUntil: null, archivedAt: null, activeAt: now() })),
+    setNeverSettle: (id: string, neverSettle: boolean) => update(id, (thread) => ({ ...thread, neverSettle })),
+
+    /** Puts a pinned thread before another one, or last. */
+    movePinned: (id: string, beforeId: string | null) => {
+      const order = state.threads.filter((thread) => thread.pinned !== null).sort(compareThreads).map((thread) => thread.id)
+      if (!order.includes(id) || id === beforeId) {
+        return
+      }
+      const rest = order.filter((entry) => entry !== id)
+      const at = beforeId === null ? rest.length : rest.indexOf(beforeId)
+      rest.splice(at < 0 ? rest.length : at, 0, id)
+      set({
+        threads: state.threads.map((thread) =>
+          thread.pinned === null ? thread : { ...thread, pinned: rest.indexOf(thread.id) }
+        )
+      })
+    },
+
+    discardDraft: (id: string) => {
+      const thread = find(id)
+      if (!thread || !isDraft(thread)) {
+        return
+      }
+      const wasOpen = state.openId === id
+      set({
+        threads: state.threads.filter((entry) => entry.id !== id),
+        ...(state.sideId === id ? { sideId: null } : {})
+      })
+      if (wasOpen) {
+        openDraft()
+      }
+      if (!isEmptyDraft(thread)) {
+        undoable('Draft discarded', () => {
+          set({ threads: [thread, ...state.threads] })
+          open(id)
+        })
+      }
+    },
+
+    undo: () => {
+      const run = restore
+      clearTimeout(undoTimer)
+      restore = null
+      set({ undo: null })
+      run?.()
+    },
+
+    startSide,
+    closeSide: () => {
+      const side = find(state.sideId)
+      set({
+        sideId: null,
+        ...(side && isEmptyDraft(side) ? { threads: state.threads.filter((thread) => thread !== side) } : {})
+      })
+    },
+    /** Adds the last reply of a side chat to its parent. The parent's agent gets it with the next message. */
+    addSideResult: (sideId: string) => {
+      const side = find(sideId)
+      const parent = find(side?.parentId ?? null)
+      const result = side?.items.filter((item) => item.kind === 'agent').at(-1)
+      if (!side || !parent || !result) {
+        return
+      }
+      updateChat(parent.id, (current) => withItem(current, 'side', result.text), {
+        undelivered: [...parent.undelivered, sideResult(result.text)],
+        activeAt: now(),
+        settledAt: null,
+        snoozedUntil: null,
+        archivedAt: null
+      })
+    },
+
+    /** Copies the conversation up to and including one reply into a new thread. */
+    fork: (id: string, itemIndex: number) => {
+      const thread = find(id)
+      if (!thread || thread.items[itemIndex]?.kind !== 'agent') {
+        return
+      }
+      const fork = newThread({
+        now: now(),
+        title: `${threadTitle(thread)} (fork)`,
+        provider: thread.provider,
+        model: thread.model,
+        branch: thread.branch,
+        context: thread.context,
+        items: thread.items.slice(0, itemIndex + 1)
+      })
+      set({ threads: [fork, ...state.threads] })
+      open(fork.id)
+    },
+
+    resume: (id: string) => post(id, RESUME_PROMPT),
+    setResumeAtReset: (id: string, resume: boolean) =>
+      update(id, (thread) => (thread.limit ? { ...thread, limit: { ...thread.limit, resume } } : thread)),
+
+    find,
+    reference: (id: string) => {
+      const thread = find(id)
+      return thread ? threadReference(thread) : ''
+    },
+    sweep,
+
+    /** Saves at once, for a window that is about to close. */
+    flush: () => {
+      if (key !== null && saveTimer !== undefined) {
+        clearTimeout(saveTimer)
+        saveTimer = undefined
+        store.flush(key, snapshot())
+      }
+    },
+
+    /** Leaves the project. No window could stop or answer its turns any more. */
+    dispose: () => {
+      for (const thread of state.threads.filter((entry) => entry.running)) {
+        chat.stop(thread.id).catch(() => undefined)
+        updateChat(thread.id, (current) => ({ ...withItem(current, 'note', LEFT_PROJECT), asks: [], status: 'idle' }))
+      }
+      if (saveTimer !== undefined) {
+        save()
+      }
+      clearTimeout(undoTimer)
+      clearInterval(sweepTimer)
+      unsubscribe()
+      disposed = true
+      listeners.clear()
+    }
+  }
+}

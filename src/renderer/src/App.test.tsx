@@ -1,7 +1,9 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { App } from './App'
 import { Galleries, shouldShowGalleries } from './Galleries'
+import { memoryStore } from './threads/rail.fixture'
 
 function stubApi(): void {
   window.carbonide = {
@@ -35,7 +37,8 @@ function stubApi(): void {
         theme: 'graphite',
         lastProjectPath: null,
         recentProjects: [],
-        windowBounds: null
+        windowBounds: null,
+        chat: DEFAULT_CHAT_PREFERENCES
       }),
       set: vi.fn()
     },
@@ -51,8 +54,11 @@ function stubApi(): void {
       send: vi.fn(),
       stop: vi.fn(),
       answer: vi.fn(),
+      agents: vi.fn(),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
+    threads: memoryStore(),
+    files: { pathOf: vi.fn() },
     app: {
       about: vi.fn()
     }

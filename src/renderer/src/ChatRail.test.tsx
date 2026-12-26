@@ -1,66 +1,12 @@
-import { act, render, screen, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
-import type { AdapterEvent } from '../../shared/adapters'
-import type { ChatApi, ChatEvent, ChatResult } from '../../shared/chat'
-import { useChat } from './chat'
-import { ChatInput, ChatTranscript } from './ChatRail'
-
-type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
-
-function Rail({ api, root }: { api: ChatApi; root: string | null }) {
-  const chat = useChat(api, root)
-  return (
-    <>
-      <ChatTranscript chat={chat} />
-      <ChatInput chat={chat} enabled={root !== null} />
-    </>
-  )
-}
-
-function setup(root: string | null = '/tmp/one') {
-  const listeners = new Set<(event: ChatEvent) => void>()
-  const api = {
-    send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
-    stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
-    answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
-    onEvent: (listener: (event: ChatEvent) => void) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    }
-  }
-  const view = render(<Rail api={api} root={root} />)
-  const user = userEvent.setup()
-  return {
-    api,
-    user,
-    release: (chatId: string) =>
-      act(() => {
-        for (const listener of [...listeners]) {
-          listener({ chatId, event: { type: 'chat.released' } })
-        }
-      }),
-    open: (next: string | null) => view.rerender(<Rail api={api} root={next} />),
-    send: async (text: string): Promise<string> => {
-      await user.type(screen.getByLabelText('Message'), text)
-      await user.click(screen.getByRole('button', { name: 'Send' }))
-      return api.send.mock.lastCall?.[0].chatId ?? ''
-    },
-    emit: (chatId: string, event: Unsent) =>
-      act(() => {
-        for (const listener of listeners) {
-          listener({ chatId, event: { ...event, sessionId: 's' } as AdapterEvent })
-        }
-      })
-  }
-}
-
-const log = (): HTMLElement => screen.getByRole('log', { name: 'Conversation' })
-const lines = (): Array<string | null> => [...log().querySelectorAll('p')].map((line) => line.textContent)
+import { act, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import type { ChatResult } from '../../shared/chat'
+import { EMPTY_THREAD_STORE } from '../../shared/threads'
+import { lines, setupRail as setup } from './threads/rail.fixture'
 
 describe('the chat rail', () => {
   it('sends a turn, shows the text as it streams, and can send again when it ends', async () => {
-    const { api, send, emit } = setup()
+    const { api, send, emit } = await setup()
     const chatId = await send('Explain the Pages node')
     expect(api.send).toHaveBeenCalledWith({ chatId, root: '/tmp/one', prompt: 'Explain the Pages node' })
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
@@ -77,7 +23,7 @@ describe('the chat rail', () => {
   })
 
   it('stops the turn and waits for it to end', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     await user.click(screen.getByRole('button', { name: 'Stop turn' }))
     expect(api.stop).toHaveBeenCalledWith(chatId)
@@ -88,7 +34,7 @@ describe('the chat rail', () => {
   })
 
   it('answers a permission request and a question', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
     const permission = screen.getByRole('region', { name: 'Permission request' })
@@ -109,7 +55,7 @@ describe('the chat rail', () => {
   })
 
   it('keeps a request until its answer is accepted, and sends one answer at a time', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     let settle: ((result: ChatResult) => void) | undefined
     api.answer.mockReturnValueOnce(
@@ -132,7 +78,7 @@ describe('the chat rail', () => {
   })
 
   it('disables a request card, and nothing else, until the host replies to its answer', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     let settle: ((result: ChatResult) => void) | undefined
     api.answer.mockReturnValueOnce(
@@ -159,7 +105,7 @@ describe('the chat rail', () => {
   })
 
   it.each([true, false])('enables a question again when its answer fails (several choices: %s)', async (multiSelect) => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     let fail: ((error: Error) => void) | undefined
     api.answer.mockReturnValueOnce(
@@ -190,7 +136,7 @@ describe('the chat rail', () => {
   })
 
   it('collects several choices before it answers, and sends a single choice at once', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     const options = ['Unit', 'E2E', 'Lint'].map((label) => ({ label, description: '' }))
     emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which checks?', options, multiSelect: true })
@@ -209,7 +155,7 @@ describe('the chat rail', () => {
   })
 
   it('takes an empty answer only for an optional question', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Name' })
     expect(screen.getByRole('button', { name: 'Answer' })).toBeDisabled()
@@ -220,7 +166,7 @@ describe('the chat rail', () => {
   })
 
   it('shows a plan written as text as a message of its own, and no progress updates', async () => {
-    const { send, emit } = setup()
+    const { send, emit } = await setup()
     const chatId = await send('Plan it')
     emit(chatId, { type: 'text', text: 'Here is the plan.' })
     emit(chatId, { type: 'plan', explanation: '1. Edit a.ts', steps: [] })
@@ -230,7 +176,7 @@ describe('the chat rail', () => {
   })
 
   it('shows why a turn was refused or failed', async () => {
-    const { api, send, emit } = setup()
+    const { api, send, emit } = await setup()
     api.send.mockResolvedValueOnce({ ok: false, error: 'No agent is ready.' })
     const chatId = await send('Work')
     expect(await screen.findByText('No agent is ready.')).toBeInTheDocument()
@@ -241,7 +187,7 @@ describe('the chat rail', () => {
   })
 
   it('ignores the events and the refusal of the previous project after a switch', async () => {
-    const { api, open, send, emit } = setup()
+    const { api, open, send, emit } = await setup()
     let refuse: ((result: ChatResult) => void) | undefined
     api.send.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -250,7 +196,7 @@ describe('the chat rail', () => {
     )
     const first = await send('Work')
     emit(first, { type: 'text', text: 'Old answer' })
-    open('/tmp/two')
+    await open('/tmp/two')
     expect(api.stop).toHaveBeenCalledExactlyOnceWith(first)
     expect(lines()).toEqual([])
     emit(first, { type: 'text', text: 'Late answer' })
@@ -264,27 +210,30 @@ describe('the chat rail', () => {
     expect(lines()).toEqual(['Hello'])
     expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
 
-    // Going back to the first project is a new chat too.
-    open('/tmp/one')
+    // The first project still has its thread, and its stopped turn adds nothing to it.
+    await open('/tmp/one')
     emit(first, { type: 'text', text: 'Late answer' })
-    expect(lines()).toEqual([])
+    emit(first, { type: 'session.ended', reason: 'cancelled' })
+    expect(lines()).toEqual(['Work', 'Old answer', 'Stopped, because the project was closed.'])
   })
 
-  it('starts an empty chat when the host forgot this one, also at the same path', async () => {
-    const { api, send, emit, release } = setup()
+  it('reads the threads again when the host forgot them, because the same path can lead to another folder', async () => {
+    const { api, store, send, emit, release } = await setup()
     const first = await send('Work')
     emit(first, { type: 'session.ended', reason: 'completed' })
-    release('another-chat')
+    await release('another-chat')
     expect(lines()).toEqual(['Work'])
-    release(first)
+    store.load.mockResolvedValueOnce({ key: 'other', store: EMPTY_THREAD_STORE, notices: [], writable: true })
+    await release(first)
+    expect(store.saved['/tmp/one']?.threads[0]?.items).toHaveLength(1)
     expect(lines()).toEqual([])
     expect(await send('Hello')).not.toBe(first)
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ root: '/tmp/one', prompt: 'Hello' }))
     expect(lines()).toEqual(['Hello'])
   })
 
-  it('takes no message while no project is open', () => {
-    setup(null)
+  it('takes no message while no project is open', async () => {
+    await setup(null)
     expect(screen.getByLabelText('Message')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })

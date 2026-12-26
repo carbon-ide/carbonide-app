@@ -1,0 +1,206 @@
+import { createEvent, fireEvent, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { lines, log, memoryStore, setupRail } from './rail.fixture'
+
+const list = () => within(screen.getByRole('navigation', { name: 'Threads' }))
+const section = (name: string) => within(list().getByRole('region', { name }))
+const openRow = (title: string) => list().getByRole('button', { name: new RegExp(`^${title}`) })
+
+type Rail = Awaited<ReturnType<typeof setupRail>>
+
+async function act(rail: Rail, title: string, action: string): Promise<void> {
+  await rail.user.click(list().getByRole('button', { name: `Actions for ${title}` }))
+  await rail.user.click(list().getByRole('button', { name: action }))
+}
+
+async function finished(rail: Rail, text: string, reply = 'Done.'): Promise<string> {
+  await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+  const id = await rail.send(text)
+  rail.emit(id, { type: 'text', text: reply })
+  rail.emit(id, { type: 'session.ended', reason: 'completed' })
+  return id
+}
+
+function drop(target: Element, dataTransfer: object): void {
+  const event = createEvent.drop(target)
+  Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+  fireEvent(target, event)
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('the thread list', () => {
+  it('pins, settles, snoozes, archives and finds threads, also after a restart', async () => {
+    const store = memoryStore()
+    const rail = await setupRail('/tmp/one', store)
+    for (const title of ['Alpha', 'Beta', 'Gamma', 'Delta']) {
+      await finished(rail, title, `The ${title} reply`)
+    }
+    await act(rail, 'Alpha', 'Pin')
+    await act(rail, 'Beta', 'Settle')
+    await act(rail, 'Delta', 'Archive')
+    await rail.user.click(list().getByRole('button', { name: 'Actions for Gamma' }))
+    await rail.user.click(list().getByRole('button', { name: 'Snooze…' }))
+    await rail.user.click(list().getByRole('button', { name: 'Until tomorrow' }))
+
+    const check = async ({ user }: Rail): Promise<void> => {
+      expect(section('Pinned').getByText('Alpha')).toBeInTheDocument()
+      expect(section('Settled').getByText('Beta')).toBeInTheDocument()
+      expect(section('Snoozed').getByText('Gamma')).toBeInTheDocument()
+      await user.type(screen.getByLabelText('Search threads'), 'delta reply')
+      expect(section('Archived').getByText('The Delta reply')).toBeInTheDocument()
+      expect(list().queryByText('Alpha')).not.toBeInTheDocument()
+    }
+    await check(rail)
+    rail.close()
+
+    const again = await setupRail('/tmp/one', memoryStore(store.saved))
+    expect(lines()).toEqual(['Delta', 'The Delta reply'])
+    await check(again)
+    await act(again, 'Delta', 'Reopen')
+    expect(section('Active').getByText('Delta')).toBeInTheDocument()
+  })
+
+  it('switches threads and undoes an action', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    await rail.user.click(openRow('Alpha'))
+    expect(lines()).toEqual(['Alpha', 'Done.'])
+    await act(rail, 'Beta', 'Settle')
+    await rail.user.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(section('Active').getByText('Beta')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+  })
+
+  it('takes files that are dropped on a row, and pinned threads in a new order', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    const moved = await finished(rail, 'Beta')
+    const row = (title: string) => openRow(title).closest('li')!
+    drop(row('Alpha'), { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' })
+    expect(lines()).toEqual(['Alpha', 'Done.'])
+    const id = await rail.send('Look')
+    expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'image', path: '/files/shot.png' }])
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+
+    await act(rail, 'Alpha', 'Pin')
+    await act(rail, 'Beta', 'Pin')
+    drop(row('Alpha'), { files: [], types: [], getData: () => moved })
+    const titles = section('Pinned')
+      .getAllByRole('button', { name: /^(Alpha|Beta)/ })
+      .map((button) => button.querySelector('.thread-list__title')?.textContent)
+    expect(titles).toEqual(['Beta', 'Alpha'])
+  })
+
+  it('can be resized and hidden', async () => {
+    const { user } = await setupRail()
+    const separator = screen.getByRole('separator', { name: 'Resize thread list' })
+    separator.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(separator).toHaveAttribute('aria-valuenow', '240')
+    expect(screen.getByRole('navigation', { name: 'Threads' })).toHaveStyle({ width: '240px' })
+    await user.click(screen.getByRole('button', { name: 'Hide thread list' }))
+    expect(screen.queryByRole('navigation', { name: 'Threads' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Show thread list' }))
+    expect(screen.getByRole('navigation', { name: 'Threads' })).toBeInTheDocument()
+  })
+})
+
+describe('the open thread', () => {
+  it('sends to several models at once', async () => {
+    const { api, user } = await setupRail()
+    await user.type(screen.getByLabelText('Message'), 'Compare')
+    await user.click(screen.getByRole('button', { name: /^Model:/ }))
+    expect(await screen.findByText('Cursor: Sign in with cursor-agent login.')).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: 'Claude · Opus' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Codex · GPT' }))
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(api.send.mock.calls.map(([request]) => request.model)).toEqual(['opus', 'gpt'])
+    expect(section('Working').getAllByText('Compare')).toHaveLength(2)
+  })
+
+  it('leaves a fresh draft open after a background start', async () => {
+    const { user } = await setupRail()
+    await user.type(screen.getByLabelText('Message'), 'Slow work')
+    await user.click(screen.getByRole('button', { name: 'Send in background' }))
+    expect(lines()).toEqual([])
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(section('Working').getByText('Slow work')).toBeInTheDocument()
+  })
+
+  it('opens a side chat about a selected passage, and adds its result on request', async () => {
+    const rail = await setupRail()
+    const { user } = rail
+    await finished(rail, 'Build it', 'Built with a cache.')
+    const reply = within(log()).getByText('Built with a cache.')
+    window.getSelection()?.selectAllChildren(reply)
+    fireEvent.mouseUp(reply)
+    await user.click(screen.getByRole('button', { name: 'Ask in side chat' }))
+    const side = within(screen.getByRole('region', { name: 'Side chat' }))
+    await user.type(side.getByLabelText('Side message'), 'Why?')
+    await user.click(side.getByRole('button', { name: 'Send' }))
+    const request = rail.api.send.mock.lastCall?.[0]
+    expect(request?.prompt).toBe('About this passage:\n> Built with a cache.\n\nWhy?')
+    rail.emit(request?.chatId ?? '', { type: 'text', text: 'It is faster.' })
+    rail.emit(request?.chatId ?? '', { type: 'session.ended', reason: 'completed' })
+    expect(lines()).toEqual(['Build it', 'Built with a cache.'])
+    expect(lines('Side conversation')).toContain('It is faster.')
+    await user.click(side.getByRole('button', { name: 'Add result to thread' }))
+    expect(lines()).toEqual(['Build it', 'Built with a cache.', 'It is faster.'])
+  })
+
+  it('forks from a reply', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'One', 'First')
+    await rail.send('Two')
+    rail.emit(id, { type: 'text', text: 'Second' })
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    await rail.user.click(screen.getAllByRole('button', { name: 'Fork from here' })[0]!)
+    expect(lines()).toEqual(['One', 'First'])
+    expect(section('Active').getByText('One (fork)')).toBeInTheDocument()
+  })
+
+  it('pastes a copied thread reference as a chip', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    const write = vi.spyOn(navigator.clipboard, 'writeText')
+    await rail.user.click(screen.getByRole('button', { name: 'Copy thread reference' }))
+    expect(write).toHaveBeenCalledOnce()
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    await rail.user.click(screen.getByLabelText('Message'))
+    await rail.user.paste()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+  })
+
+  it('moves through the turns', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'One')
+    await rail.send('Two')
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    await rail.user.click(screen.getByRole('button', { name: 'Previous turn' }))
+    expect(document.activeElement).toHaveTextContent('Two')
+    await rail.user.click(screen.getByRole('button', { name: 'Previous turn' }))
+    expect(document.activeElement).toHaveTextContent('One')
+    await rail.user.click(screen.getByRole('button', { name: 'Next turn' }))
+    expect(document.activeElement).toHaveTextContent('Two')
+  })
+
+  it('offers to go on after a usage limit', async () => {
+    const rail = await setupRail()
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usageLimit: { resetsAt } })
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    await rail.user.click(limit.getByRole('button', { name: 'Resume at reset' }))
+    expect(limit.getByRole('button', { name: 'Do not resume at reset' })).toBeInTheDocument()
+    await rail.user.click(limit.getByRole('button', { name: 'Snooze until reset' }))
+    expect(section('Snoozed').getByText('Work')).toBeInTheDocument()
+    await rail.user.click(limit.getByRole('button', { name: 'Resume' }))
+    expect(rail.api.send).toHaveBeenCalledTimes(2)
+    expect(section('Working').getByText('Work')).toBeInTheDocument()
+  })
+})

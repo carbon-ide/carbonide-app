@@ -1,0 +1,265 @@
+import { PROVIDER_LABELS, type ChatMessage } from '../../../shared/chat'
+import { EMPTY_DRAFT, type Thread, type ThreadDraft, type ThreadItem, type ThreadLink } from '../../../shared/threads'
+
+export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
+
+export const STATUS_LABELS: Record<ThreadStatus, string> = {
+  working: 'Working',
+  approval: 'Needs approval',
+  input: 'Needs input',
+  idle: 'Idle',
+  limited: 'Limited',
+  unread: 'Unread result'
+}
+
+export const SECTIONS = ['Pinned', 'Active', 'Working', 'Snoozed', 'Settled', 'Archived'] as const
+
+export type ThreadSection = (typeof SECTIONS)[number]
+
+export const SETTLE_AFTER_MS = 7 * 24 * 60 * 60 * 1000
+
+const MAX_TITLE_LENGTH = 60
+
+export function newThread(fields: Partial<Thread> & { now: number }): Thread {
+  const { now, ...rest } = fields
+  return {
+    id: crypto.randomUUID(),
+    title: '',
+    titleFixed: false,
+    provider: null,
+    model: null,
+    branch: null,
+    runId: null,
+    items: [],
+    context: [],
+    undelivered: [],
+    draft: EMPTY_DRAFT,
+    createdAt: now,
+    activeAt: now,
+    running: false,
+    unread: false,
+    pinned: null,
+    settledAt: null,
+    neverSettle: false,
+    snoozedUntil: null,
+    archivedAt: null,
+    limit: null,
+    parentId: null,
+    ...rest
+  }
+}
+
+/** Nothing was sent yet. */
+export function isDraft(thread: Thread): boolean {
+  return thread.items.length === 0
+}
+
+export function isEmptyDraft(thread: Thread): boolean {
+  const { text, quote, files, threads } = thread.draft
+  return isDraft(thread) && !text.trim() && quote === null && files.length === 0 && threads.length === 0
+}
+
+function shorten(text: string, length: number): string {
+  if (text.length <= length) {
+    return text
+  }
+  const cut = text.slice(0, length)
+  const space = cut.lastIndexOf(' ')
+  return `${(space > length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
+}
+
+/** A title from the first line of a prompt that has words in it. */
+export function titleFrom(prompt: string): string {
+  const line = prompt
+    .split('\n')
+    .map((entry) => entry.replace(/^[\s>#*`-]+/, '').replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim())
+    .find((entry) => /[\p{L}\p{N}]/u.test(entry))
+  if (!line) {
+    return 'New thread'
+  }
+  return shorten(line.charAt(0).toUpperCase() + line.slice(1), MAX_TITLE_LENGTH)
+}
+
+export function threadTitle(thread: Thread): string {
+  return thread.title || (thread.draft.text.trim() ? titleFrom(thread.draft.text) : 'New thread')
+}
+
+export function threadAgent(thread: Thread): string {
+  const provider = thread.provider ? PROVIDER_LABELS[thread.provider] : 'First agent that is ready'
+  return thread.model ? `${provider} · ${thread.model}` : provider
+}
+
+/** `ask` is the kind of the oldest request that waits for the user. */
+export function threadStatus(thread: Thread, ask?: 'permission' | 'question'): ThreadStatus {
+  if (ask) {
+    return ask === 'permission' ? 'approval' : 'input'
+  }
+  if (thread.running) {
+    return 'working'
+  }
+  if (thread.limit) {
+    return 'limited'
+  }
+  return thread.unread ? 'unread' : 'idle'
+}
+
+/** A thread that waits for the user is not at work, so it is listed with the active ones. */
+export function threadSection(thread: Thread, status: ThreadStatus): ThreadSection {
+  if (thread.archivedAt !== null) {
+    return 'Archived'
+  }
+  if (thread.snoozedUntil !== null) {
+    return 'Snoozed'
+  }
+  if (thread.settledAt !== null) {
+    return 'Settled'
+  }
+  if (thread.pinned !== null) {
+    return 'Pinned'
+  }
+  return status === 'working' ? 'Working' : 'Active'
+}
+
+/** The order inside a section: pinned threads as the user arranged them, the others with the newest first. */
+export function compareThreads(left: Thread, right: Thread): number {
+  if (left.pinned !== null && right.pinned !== null) {
+    return left.pinned - right.pinned
+  }
+  return right.activeAt - left.activeAt
+}
+
+function itemMatch(item: ThreadItem, needle: string): string | null {
+  const at = item.text.toLowerCase().indexOf(needle)
+  if (at < 0) {
+    return null
+  }
+  const start = Math.max(0, at - 20)
+  const text = item.text.slice(start, at + needle.length + 40).replace(/\s+/g, ' ')
+  return `${start > 0 ? '…' : ''}${text.trim()}`
+}
+
+/** Null when the thread does not match. `excerpt` is the message text that matched, if the title did not. */
+export function matchThread(thread: Thread, query: string): { excerpt: string | null } | null {
+  const needle = query.trim().toLowerCase()
+  if (!needle || threadTitle(thread).toLowerCase().includes(needle)) {
+    return { excerpt: null }
+  }
+  if (thread.branch?.toLowerCase().includes(needle)) {
+    return { excerpt: `Branch ${thread.branch}` }
+  }
+  for (const item of thread.items) {
+    const excerpt = item.kind === 'user' || item.kind === 'agent' || item.kind === 'side' ? itemMatch(item, needle) : null
+    if (excerpt) {
+      return { excerpt }
+    }
+  }
+  return null
+}
+
+export function snoozePresets(now: number): Array<{ label: string; until: number }> {
+  const morning = (days: number): number => {
+    const date = new Date(now)
+    date.setDate(date.getDate() + days)
+    date.setHours(9, 0, 0, 0)
+    return date.getTime()
+  }
+  const untilMonday = (8 - new Date(now).getDay()) % 7 || 7
+  return [
+    { label: 'For 1 hour', until: now + 60 * 60 * 1000 },
+    { label: 'For 3 hours', until: now + 3 * 60 * 60 * 1000 },
+    { label: 'Until tomorrow', until: morning(1) },
+    { label: 'Until next week', until: morning(untilMonday) }
+  ]
+}
+
+/** What time alone changes: a snooze that is over, and a thread that nobody used for a week. */
+export function sweepThread(thread: Thread, busy: boolean, now: number): Thread {
+  if (thread.snoozedUntil !== null) {
+    // The time since the last message does not settle a thread that comes back only now.
+    return thread.snoozedUntil <= now ? { ...thread, snoozedUntil: null, activeAt: now } : thread
+  }
+  const settles =
+    !busy &&
+    !isDraft(thread) &&
+    !thread.neverSettle &&
+    !thread.limit?.resume &&
+    thread.parentId === null &&
+    thread.pinned === null &&
+    thread.settledAt === null &&
+    thread.archivedAt === null &&
+    now - thread.activeAt >= SETTLE_AFTER_MS
+  return settles ? { ...thread, settledAt: now } : thread
+}
+
+/** The prompt of a draft. The passage it asks about comes first. */
+export function draftPrompt(draft: ThreadDraft): string {
+  const text = draft.text.trim()
+  if (draft.quote === null) {
+    return text
+  }
+  const quote = draft.quote
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n')
+  return `About this passage:\n${quote}\n\n${text}`
+}
+
+/** The messages of a transcript, for an agent that was not there. Notes and errors are for the user only. */
+export function messagesOf(items: ThreadItem[]): ChatMessage[] {
+  return items.flatMap((item): ChatMessage[] => {
+    if (item.kind === 'user') {
+      const files = (item.files ?? []).map((path) => `\nAttached file: ${path}`).join('')
+      const threads = (item.threads ?? []).map(({ title }) => `\nReferred to the thread "${title}"`).join('')
+      return [{ from: 'user', text: item.text + files + threads }]
+    }
+    if (item.kind === 'agent') {
+      return [{ from: 'agent', text: item.text }]
+    }
+    return item.kind === 'side' ? [sideResult(item.text)] : []
+  })
+}
+
+export function sideResult(text: string): ChatMessage {
+  return { from: 'context', text: `The user added this result of a side chat:\n${text}` }
+}
+
+/** Another thread that the user refers to, as text. */
+export function linkedThread(thread: Thread): ChatMessage {
+  const speakers = { user: 'User: ', agent: 'Agent: ', context: '' }
+  const messages = messagesOf(thread.items).map(({ from, text }) => speakers[from] + text)
+  return { from: 'context', text: `The user refers to the thread "${threadTitle(thread)}":\n${messages.join('\n\n')}` }
+}
+
+export function threadReference(thread: Thread): string {
+  return `[${threadTitle(thread).replace(/[[\]\\]/g, '')}](carbonide://thread/${thread.id})`
+}
+
+/** Takes the references to known threads out of a text. Any other text stays as it is. */
+export function takeReferences(
+  text: string,
+  find: (id: string) => Thread | undefined
+): { text: string; threads: ThreadLink[] } {
+  const threads: ThreadLink[] = []
+  const rest = text.replace(/\[[^[\]\n]*\]\(carbonide:\/\/thread\/([\w-]+)\)/g, (reference, id: string) => {
+    const thread = find(id)
+    if (!thread) {
+      return reference
+    }
+    threads.push({ id, title: threadTitle(thread) })
+    return ''
+  })
+  return { text: threads.length > 0 ? rest.trim() : text, threads }
+}
+
+/** The question of a `/side` or `/btw` message, which can be empty. Null for every other message. */
+export function sideCommand(text: string): string | null {
+  return /^\/(?:side|btw)(?:\s+([\s\S]*))?$/.exec(text.trim())?.map((part) => part ?? '')[1] ?? null
+}
+
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).at(-1) || path
+}
+
+export function attachmentOf(path: string): { kind: 'image' | 'file'; path: string } {
+  return { kind: /\.(png|jpe?g|gif|webp)$/i.test(path) ? 'image' : 'file', path }
+}

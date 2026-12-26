@@ -3,8 +3,10 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BriefSnapshot, GraphSnapshot } from '../../shared/ipc'
+import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
+import { lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
@@ -168,13 +170,15 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         theme: 'graphite',
         lastProjectPath: null,
         recentProjects: [],
-        windowBounds: null
+        windowBounds: null,
+        chat: DEFAULT_CHAT_PREFERENCES
       }),
       set: vi.fn().mockImplementation(async (patch) => ({
         theme: patch.theme ?? 'graphite',
         lastProjectPath: null,
         recentProjects: [],
-        windowBounds: null
+        windowBounds: null,
+        chat: patch.chat ?? DEFAULT_CHAT_PREFERENCES
       }))
     },
     agentRun: {
@@ -189,8 +193,11 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       send: vi.fn().mockResolvedValue({ ok: true }),
       stop: vi.fn().mockResolvedValue({ ok: true }),
       answer: vi.fn().mockResolvedValue({ ok: true }),
+      agents: vi.fn().mockResolvedValue([]),
       onEvent: vi.fn().mockReturnValue(() => undefined)
     },
+    threads: memoryStore(),
+    files: { pathOf: vi.fn().mockReturnValue(null) },
     app: {
       about: vi.fn()
     }
@@ -241,6 +248,27 @@ describe('ProductWindow', () => {
     )
   })
 
+  it('finds a thread by its message text in the command palette, and saves the chat settings', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+    await user.keyboard('{Control>}k{/Control}')
+    await user.keyboard('new thread{Enter}')
+    expect(lines()).toEqual([])
+    await user.keyboard('{Control>}k{/Control}')
+    await user.keyboard('pages node{Enter}')
+    expect(lines()).toEqual(['Explain the Pages node'])
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.type(screen.getByLabelText('Title model'), 'tiny')
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
+      chat: { ...DEFAULT_CHAT_PREFERENCES, titles: { ...DEFAULT_CHAT_PREFERENCES.titles, model: 'tiny' } }
+    })
+  })
+
   it('keeps the chat and its turn while the host cannot say what is open', async () => {
     const { emitHeartbeat } = stubApi()
     const user = userEvent.setup()
@@ -254,7 +282,7 @@ describe('ProductWindow', () => {
     await act(async () => emitHeartbeat(3))
     expect(unanswered).toHaveBeenCalled()
     expect(window.carbonide.chat.stop).not.toHaveBeenCalled()
-    expect(screen.getByText('Explain the Pages node')).toBeInTheDocument()
+    expect(lines()).toEqual(['Explain the Pages node'])
     expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
 
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
