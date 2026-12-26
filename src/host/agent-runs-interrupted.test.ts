@@ -512,14 +512,22 @@ describe('an interrupted accept', () => {
       expect(existsSync(join(dirname(run.cwd), 'outside.txt'))).toBe(true)
     })
 
-    /** A failed Accept of a run with a new folder that holds only a file ignored by its name. */
-    function prepareIgnoredFolder(): StartedRun & { project: string } {
-      const project = newProject({ 'a.txt': 'start\n', 'z-last.txt': 'start\n', '.gitignore': '*.log\n' }, { git: true })
+    /** A failed Accept of a run with a new folder that holds only an ignored file. By default its name is ignored. */
+    function prepareIgnoredFolder(ignored = 'logs/build.log'): StartedRun & { project: string } {
+      const rules = '*.log\ncoverage/\n'
+      const project = newProject({ 'a.txt': 'start\n', 'z-last.txt': 'start\n', '.gitignore': rules }, { git: true })
       const run = { ...startRun(project), project }
-      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n', 'logs/build.log': 'ignored\n' })
+      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n', [ignored]: 'ignored\n' })
       stopRun(run)
       failAt(run, 'z-last.txt')
       return run
+    }
+
+    function cloneAgain({ host, id, project }: StartedRun & { project: string }): void {
+      renameSync(project, `${project}-old`)
+      git(`${project}-old`, ['clone', '--no-hardlinks', `${project}-old`, project])
+      // The first Accept into a new folder only asks.
+      expect(host.accept(id, project).ok).toBe(false)
     }
 
     it.each([
@@ -531,10 +539,7 @@ describe('an interrupted accept', () => {
       const { project } = run
       writeFiles(run.cwd, { 'logs/notes.md': 'later\n' })
       if (cloned) {
-        renameSync(project, `${project}-old`)
-        git(`${project}-old`, ['clone', '--no-hardlinks', `${project}-old`, project])
-        // The first Accept into a new folder only asks.
-        expect(run.host.accept(run.id, project).ok).toBe(false)
+        cloneAgain(run)
       }
       const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
       if (next === 'Accept') {
@@ -545,6 +550,15 @@ describe('an interrupted accept', () => {
       expect(readFileSync(join(project, 'z-last.txt'), 'utf8')).toBe('agent\n')
       expect(existsSync(join(project, 'logs'))).toBe(false)
       expect(readFileSync(join(run.cwd, 'logs/notes.md'), 'utf8')).toBe('later\n')
+    })
+
+    it('says that the copy could not be compared after a new clone, when it has an ignored folder', () => {
+      // Git names only the folder here, so the review does not know the files in it.
+      const run = prepareIgnoredFolder('coverage/index.html')
+      cloneAgain(run)
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain('could not be compared with the review')
+      expect(existsSync(join(run.cwd, 'coverage/index.html'))).toBe(true)
     })
 
     it('removes the copy when a folder still holds only ignored files', () => {
