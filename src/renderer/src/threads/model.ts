@@ -68,9 +68,13 @@ function shorten(text: string, length: number): string {
   return `${(space > length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
 }
 
-/** A title from the first line of a prompt that has words in it. */
+const PASSAGE_INTRO = 'About this passage:'
+const PASSAGE = new RegExp(`^${PASSAGE_INTRO}\\n(?:>[^\\n]*\\n)+\\n`)
+
+/** A title from the first line of a prompt that has words in it. A passage before the question is left out. */
 export function titleFrom(prompt: string): string {
   const line = prompt
+    .replace(PASSAGE, '')
     .split('\n')
     .map((entry) => entry.replace(/^[\s>#*`-]+/, '').replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim())
     .find((entry) => /[\p{L}\p{N}]/u.test(entry))
@@ -201,7 +205,7 @@ export function draftPrompt(draft: ThreadDraft): string {
     .split('\n')
     .map((line) => `> ${line}`)
     .join('\n')
-  return `About this passage:\n${quote}\n\n${text}`
+  return `${PASSAGE_INTRO}\n${quote}\n\n${text}`
 }
 
 /** The messages of a transcript, for an agent that was not there. Notes and errors are for the user only. */

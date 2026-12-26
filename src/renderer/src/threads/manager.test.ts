@@ -318,6 +318,55 @@ describe('side chats and forks', () => {
     expect(get(parent).undelivered).toEqual([])
   })
 
+  it('takes the files and thread references of the message along', async () => {
+    const { manager, api, get, talk } = await setup()
+    const other = await talk('Pick a color', 'Blue.')
+    const id = await talk('Build it')
+    const draft = { files: ['/shot.png'], threads: [{ id: other, title: 'Pick a color' }] }
+    manager.setDraft(id, { ...draft, text: '/side What is wrong here?' })
+    manager.send(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: manager.getState().sideId,
+      attachments: [{ kind: 'image', path: '/shot.png' }],
+      added: [{ from: 'context', text: expect.stringContaining('Blue.') }]
+    })
+
+    manager.setDraft(id, { ...draft, text: '/side' })
+    manager.send(id)
+    expect(get(manager.getState().sideId ?? '').draft).toEqual({ ...draft, text: '', quote: null })
+  })
+
+  it('keeps an empty draft that has a side chat, and the side chat when the draft is discarded', async () => {
+    const { manager, get, section, talk, openId } = await setup()
+    const other = await talk('Other')
+    manager.newThread()
+    const draft = openId()
+    manager.setDraft(draft, { text: '/side How does routing work?' })
+    manager.send(draft)
+    const side = manager.getState().sideId ?? ''
+    manager.open(other)
+    expect(section(draft)).toBe('Active')
+    manager.newThread()
+    expect(openId()).not.toBe(draft)
+
+    manager.discardDraft(draft)
+    expect(manager.find(draft)).toBeUndefined()
+    expect(section(side)).toBe('Working')
+    manager.undo()
+    expect(get(side).parentId).toBe(draft)
+    expect(section(draft)).toBe('Active')
+  })
+
+  it('is named after the question, not after the passage', async () => {
+    const { manager, get, talk } = await setup()
+    const id = await talk('Build it', 'Built.')
+    manager.startSide(id, { quote: 'One\n\nTwo' })
+    const side = manager.getState().sideId ?? ''
+    manager.setDraft(side, { text: 'why this way?' })
+    manager.send(side)
+    expect(get(side).title).toBe('Why this way?')
+  })
+
   it('forks the conversation up to the chosen reply', async () => {
     const { manager, api, emit, get, talk, openId } = await setup()
     const id = await talk('One', 'First reply')
@@ -365,6 +414,20 @@ describe('usage limits', () => {
     await vi.advanceTimersByTimeAsync(20_000)
     expect(api.send).toHaveBeenCalledTimes(3)
     expect(status(id)).toBe('working')
+  })
+
+  it('keeps the message that the user is writing when it resumes', async () => {
+    const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    const id = await talk('Work', null)
+    const draft = { text: 'And then this', files: ['/a.png'] }
+    emit(id, limitAt(Date.now() + HOUR))
+    manager.setDraft(id, draft)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(get(id).draft).toMatchObject(draft)
+    emit(id, limitAt(Date.now() + HOUR))
+    manager.resume(id)
+    expect(get(id).draft).toMatchObject(draft)
   })
 
   it.each([

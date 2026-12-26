@@ -526,7 +526,7 @@ export function ThreadPane({
               // Keeps the selection until the click is handled.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                manager.startSide(thread.id, '', passage)
+                manager.startSide(thread.id, { quote: passage })
                 setPassage(null)
               }}
             >

@@ -95,10 +95,15 @@ export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
   return threadStatus(thread, state.live[thread.id]?.asks[0]?.type)
 }
 
-/** The threads of the list by section. Side chats belong to their parent, and an empty draft shows only while open. */
+/** An empty draft without side chats. A side chat can be reached only through its parent. */
+function isUnused(threads: Thread[], thread: Thread): boolean {
+  return isEmptyDraft(thread) && !threads.some((entry) => entry.parentId === thread.id && !isEmptyDraft(entry))
+}
+
+/** The threads of the list by section. Side chats belong to their parent, and an unused draft shows only while open. */
 export function threadSections(state: ThreadsState): Array<{ section: ThreadSection; threads: Thread[] }> {
   const listed = state.threads.filter(
-    (thread) => thread.parentId === null && (thread.id === state.openId || !isEmptyDraft(thread))
+    (thread) => thread.parentId === null && (thread.id === state.openId || !isUnused(state.threads, thread))
   )
   return SECTIONS.map((section) => ({
     section,
@@ -223,7 +228,6 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }),
       {
         title: thread.title || titleFrom(prompt),
-        draft: EMPTY_DRAFT,
         activeAt: now(),
         unread: false,
         settledAt: null,
@@ -332,8 +336,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       openId: main.id,
       sideId: kept?.id ?? null,
       threads: state.threads
-        // An empty draft that nobody looks at has nothing to come back for.
-        .filter((entry) => entry.id === main.id || entry.id === kept?.id || !isEmptyDraft(entry))
+        // An unused draft that nobody looks at has nothing to come back for.
+        .filter((entry) => entry.id === main.id || entry.id === kept?.id || !isUnused(state.threads, entry))
         .map((entry) => (entry.unread && (entry.id === main.id || entry.id === kept?.id) ? { ...entry, unread: false } : entry))
     })
   }
@@ -341,7 +345,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   /** Opens an empty draft that keeps the agent of the open thread. */
   function openDraft(): void {
     const { provider = null, model = null } = find(state.openId) ?? {}
-    const empty = state.threads.find((thread) => thread.parentId === null && isEmptyDraft(thread))
+    const empty = state.threads.find((thread) => thread.parentId === null && isUnused(state.threads, thread))
     const draft = empty ? { ...empty, provider, model } : newThread({ now: now(), provider, model })
     set({ threads: [draft, ...state.threads.filter((thread) => thread.id !== draft.id)] })
     open(draft.id)
@@ -382,22 +386,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
     undoable(label, () => update(id, (current) => ({ ...current, pinned, settledAt, snoozedUntil, archivedAt })))
   }
 
-  function startSide(fromId: string, question: string, quote: string | null = null): void {
+  /** Asks the question of the draft in a new side chat. Without a question, the draft waits there for one. */
+  function startSide(fromId: string, fields: Partial<ThreadDraft>): void {
     const from = find(fromId)
     if (!from) {
       return
     }
+    const draft = { ...EMPTY_DRAFT, ...fields }
+    const asks = draft.text.trim() !== ''
     const side = newThread({
       now: now(),
       parentId: from.parentId ?? from.id,
       provider: from.provider,
       model: from.model,
       context: [...from.context, ...messagesOf(from.items)],
-      draft: { ...EMPTY_DRAFT, quote }
+      draft: asks ? EMPTY_DRAFT : draft
     })
     set({ threads: [...state.threads, side] })
     open(side.id)
-    post(side.id, question)
+    if (asks) {
+      post(side.id, draftPrompt(draft), draft.files, draft.threads)
+    }
   }
 
   function sweep(): void {
@@ -483,7 +492,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const question = draft.quote === null ? sideCommand(draft.text) : null
       if (question !== null) {
         update(id, (current) => ({ ...current, draft: EMPTY_DRAFT }))
-        startSide(id, question)
+        startSide(id, { ...draft, text: question })
         return
       }
       if (!draft.text.trim()) {
@@ -620,16 +629,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       const wasOpen = state.openId === id
+      const used = !isUnused(state.threads, thread)
+      const sides = state.threads.filter((entry) => entry.parentId === id).map((entry) => entry.id)
+      const moveSides = (parentId: string | null): Thread[] =>
+        state.threads.map((entry) => (sides.includes(entry.id) ? { ...entry, parentId } : entry))
       set({
-        threads: state.threads.filter((entry) => entry.id !== id),
+        // The side chats have work of their own, so they stay as threads.
+        threads: moveSides(null).filter((entry) => entry.id !== id),
         ...(state.sideId === id ? { sideId: null } : {})
       })
       if (wasOpen) {
         openDraft()
       }
-      if (!isEmptyDraft(thread)) {
+      if (used) {
         undoable('Draft discarded', () => {
-          set({ threads: [thread, ...state.threads] })
+          set({ threads: [thread, ...moveSides(id)] })
           open(id)
         })
       }
