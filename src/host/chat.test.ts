@@ -24,6 +24,7 @@ import { createFakeAdapter } from './adapters/fake'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
+import { loadCompiledProject } from './compilers'
 import { createHostRuntime, type HostRuntimeOptions } from './runtime'
 
 const CHAT = 'chat-1'
@@ -415,6 +416,46 @@ describe('a chat turn', () => {
 
     await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
     expect(released()).toContainEqual({ chatId: CHAT, event: { type: 'chat.released' } })
+  })
+
+  it.skipIf(!canCreateSymlink()).each([
+    ['watch starts', 'watch', 1],
+    ['graph loads', 'load', 2]
+  ] as const)('finds no project open when the path is changed while its %s after a failed open', async (_name, step, loads) => {
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
+    symlinkSync(initGitProject('one'), link)
+    const elsewhere = initGitProject('two')
+    const seen = { watch: 0, load: 0 }
+    /** The first time is the open of the project, and the second is the return to it. */
+    const note = (current: 'watch' | 'load', path: string): void => {
+      if (path !== link) {
+        return
+      }
+      seen[current] += 1
+      if (current === step && seen[current] === 2) {
+        unlinkSync(link)
+        symlinkSync(elsewhere, link)
+      }
+    }
+    const options: HostRuntimeOptions = {
+      watch: (path) => {
+        note('watch', path)
+        return { ready: Promise.resolve(), failed: () => false, close: async () => undefined }
+      },
+      load: (path) => {
+        note('load', path)
+        return loadCompiledProject(path)
+      }
+    }
+    const { request } = await openChat([scripted(() => undefined)], options, link)
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: link })
+
+    const tooLate = { type: 'project.open', path: initGitProject('other'), deadline: 1 } as const
+    await expect(request(tooLate)).resolves.toMatchObject({ type: 'project.rejected' })
+    expect(realpathSync(link)).toBe(realpathSync(elsewhere))
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: null })
+    // A change during the watch start is found before the new folder is read.
+    expect(seen).toEqual({ watch: 2, load: loads })
   })
 })
 
