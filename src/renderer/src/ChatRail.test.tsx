@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { PERMISSION_MODES, PERMISSION_MODE_LABELS, type AdapterEvent } from '../../shared/adapters'
@@ -393,6 +393,29 @@ describe('the activity log', () => {
       expect(api.stop).not.toHaveBeenCalled()
       clock.mockReturnValue(now + 1000)
       await user.keyboard('{Escape}')
+      expect(api.stop).toHaveBeenCalledOnce()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('does not stop the turn while the Escape that closed a diff is still held', async () => {
+    const { api, user, send, emit } = setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
+    emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
+    await user.click(screen.getByRole('button', { name: /Edit a\.ts Done/ }))
+    await user.click(screen.getByRole('button', { name: 'Open diff' }))
+
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      clock.mockReturnValue(now + 1000)
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      expect(api.stop).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
       expect(api.stop).toHaveBeenCalledOnce()
     } finally {
       clock.mockRestore()
