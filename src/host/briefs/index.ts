@@ -96,11 +96,8 @@ type LostBrief = { target: BriefTarget; symbol: string | null; brief: Brief }
 /** The hashes are left out for files that are not code. */
 type Version = { id: string; hashes: SourceFileHashes | undefined }
 
-/**
- * `to` is the version of the file at `path` that the brief moves to. `waits` says that it replaces a line on
- * a name that existed before. Undoing the code change cannot undo that, so it waits for the cleanup delay.
- */
-type Move = { from: LostBrief; path: string; symbol: string | null; to: Version; waits: boolean }
+/** `to` is the version of the file at `path` that the brief moves to. */
+type Move = { from: LostBrief; path: string; symbol: string | null; to: Version }
 
 /** A file a brief can move to. `blocked` says that its brief file was left alone. */
 type OpenFile = Version & {
@@ -125,9 +122,6 @@ type GraphIndex = {
   unreadable: readonly string[]
 }
 
-/** `stored` has the briefs from when the graph was new. Later ones can be about code it does not have yet. */
-type PastGraph = { shown: Graph; graph: GraphIndex; stored: StoredBriefs }
-
 /** Shared by all projects of this host, so a snapshot of the previous project is always the older one. */
 let revision = 0
 
@@ -145,14 +139,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   /** Seen versions that are not hashed yet. Only a file above `HASH_TEXT_LIMIT` keeps its text here. */
   const unhashed = new Map<string, { path: string; id: string; text: string }>()
   let hashingSeen = false
-  /** When each brief without code was first seen that way. */
+  /** When each agent's brief without code was first seen that way. */
   const lostSince = new Map<string, number>()
   /** Where HEAD was when `lostSince` was last used. */
   let lostHead = ''
-  /** The graph of the newest pass that looked for lost briefs. */
-  let lastGraph: PastGraph | null = null
-  /** The graph from right before each brief lost its code. Null when no graph had that code. */
-  const graphBeforeLoss = new Map<string, PastGraph | null>()
   const hashes = new Map<string, SourceFileHashes>()
   let gitDir: string | null = null
   /** Null when git could not tell. */
@@ -316,9 +306,6 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     const now = Date.now()
     const lost = mayWrite ? findLost(stored, graph, readSource) : []
-    if (mayWrite) {
-      rememberGraph(lost, stored, graph, shown.graph)
-    }
     if (lost.length > 0) {
       const { moves, undecided } = await findMoves(lost, stored, graph, readSource, old)
       // Git or a load of the graph can start at any time, so look again right before writing.
@@ -335,10 +322,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
         const gone = new Set(findLost(stored, graph, readAgain).map(lostKey))
         const stillLost = lost.filter((item) => gone.has(lostKey(item)))
-        const ready = moves.filter(({ from, path, to, waits }) => {
-          if (waits && now - (lostSince.get(lostKey(from)) ?? now) < cleanupDelayMs) {
-            return false
-          }
+        const ready = moves.filter(({ from, path, to }) => {
           const place = readAgain(path)
           if (place.status === 'ok' && place.id === to.id) {
             return gone.has(lostKey(from))
@@ -347,7 +331,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
           return false
         })
         const moved = applyMoves(ready, undecided, notices)
-        const left = stillLost.filter((item) => !moved.has(item))
+        // A line that a person wrote is never deleted. It waits in its old place, however long that takes.
+        const left = stillLost.filter((item) => !moved.has(item) && !isHumanBrief(item.brief))
         removeOld(left, undecided, notices, now, returnCheck(graph, readAgain))
         stored = readAllBriefs(root)
       }
@@ -596,56 +581,6 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return lost
   }
 
-  /** Keeps what `findMoves` needs to tell a new place from a copy that was there next to the lost code. */
-  function rememberGraph(
-    lost: readonly LostBrief[],
-    stored: StoredBriefs,
-    graph: GraphIndex,
-    shown: Graph
-  ): void {
-    const keys = new Set(lost.map(lostKey))
-    for (const key of graphBeforeLoss.keys()) {
-      if (!keys.has(key)) {
-        graphBeforeLoss.delete(key)
-      }
-    }
-    for (const item of lost) {
-      const key = lostKey(item)
-      if (!graphBeforeLoss.has(key)) {
-        // A project can open after the code went, and a merge can bring a brief whose code is gone already.
-        const hadCode = lastGraph !== null && hasPlace(lastGraph.graph, targetName(item.target), item.symbol)
-        graphBeforeLoss.set(key, hadCode ? lastGraph : null)
-      }
-    }
-    if (lastGraph?.shown !== shown) {
-      lastGraph = { shown, graph, stored }
-    }
-  }
-
-  /**
-   * Whether a place is a copy that was there next to the lost code. The line it had then tells: one that was
-   * written for other code shows that the place took this code over, also when it did so before the loss.
-   * Null when there was no line, or when the code it was written for is not known.
-   */
-  function wasCopy(before: PastGraph, file: OpenFile, symbol: string | null, old: OldVersions): boolean | null {
-    if (!hasPlace(before.graph, file.path, symbol)) {
-      return false
-    }
-    const id = getBrief(storedDoc(before.stored, { kind: 'file', path: file.path }), symbol)?.inputHash
-    if (id === undefined) {
-      return null
-    }
-    if (id === file.id) {
-      return true
-    }
-    if (!isCode(file.path)) {
-      return false
-    }
-    const key = versionKey(file.path, id)
-    const hashes = old.committed.get(key) ?? knownHashes(key)
-    return hashes ? codeOf({ id, hashes }, symbol) === codeOf(file, symbol) : null
-  }
-
   /**
    * Tells whether the code of a lost brief may be back in a place that the graph does not have yet.
    * `findLost` just looked for the files of a group on disk, so a group needs no check. It must not get
@@ -697,16 +632,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    * could match, nothing moves. Same code means the source hash of the version the brief was written
    * for, which is found from the brief's own `inputHash`, in memory or as a git blob.
    *
-   * Agents describe renamed code under its new name right away. So when every match has a brief, a line
-   * that a person wrote still moves to the only new one with an agent's line, and replaces that line. A
-   * copy that was there next to the old code keeps its own line. A place whose line was written for other
-   * code is new as well, but its line is only replaced after the cleanup delay, so a quick undo changes
-   * nothing. When nothing shows which of the two it is, such as after a rename while the project was closed,
-   * both lines stay where they are.
+   * Agents describe renamed code under its new name right away. So for a line that a person wrote, places
+   * with an agent's line count too, and the line replaces the agent's. A person's line is never replaced
+   * and never deleted: without exactly one match it stays in its old place, and every pass looks again.
    *
    * Two limits are accepted on purpose, to keep this simple:
-   * - A brief may move to an identical copy without a brief that already existed, because its text still fits.
-   * - A brief whose code was moved and changed at the same time is removed after the cleanup delay.
+   * - A brief may move to an identical copy that already existed, because its text still fits.
+   * - An agent's brief whose code was moved and changed at the same time is removed after the cleanup delay.
    */
   async function findMoves(
     lost: readonly LostBrief[],
@@ -716,8 +648,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     old: OldVersions
   ): Promise<{ moves: Move[]; undecided: Set<LostBrief> }> {
     /**
-     * Briefs whose old code git failed to give, whose new place cannot be written now, or whose new
-     * place may be an older copy. That does not prove the code is gone, so they stay.
+     * Briefs whose old code git failed to give, or whose new place cannot be written now. That does
+     * not prove the code is gone, so they stay.
      */
     const undecided = new Set<LostBrief>()
     const fromFiles = lost.filter((item) => item.target.kind === 'file')
@@ -771,40 +703,31 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         }
       }
       const code = codeOf({ id, hashes }, from.symbol)
-      const placesIn = (kind: 'free' | 'byAgent'): Array<{ file: OpenFile; symbol: string | null }> =>
-        open.flatMap((file) =>
-          [...file[kind]]
-            .filter((symbol) => (symbol === null) === (from.symbol === null))
-            .filter((symbol) => code !== undefined && codeOf(file, symbol) === code)
-            .map((symbol) => ({ file, symbol }))
-        )
-      let places = placesIn('free')
-      const replaces = places.length === 0
-      const before = graphBeforeLoss.get(lostKey(from))
-      if (replaces && isHumanBrief(from.brief)) {
-        const described = placesIn('byAgent')
-        const copies = described.map(({ file, symbol }) => (before ? wasCopy(before, file, symbol, old) : null))
-        if (copies.includes(null)) {
-          undecided.add(from)
-        } else {
-          places = described.filter((_place, at) => !copies[at])
-        }
-      }
+      const isHuman = isHumanBrief(from.brief)
+      const places = open.flatMap((file) =>
+        [...file.free, ...(isHuman ? file.byAgent : [])]
+          .filter((symbol) => (symbol === null) === (from.symbol === null))
+          .filter((symbol) => code !== undefined && codeOf(file, symbol) === code)
+          .map((symbol) => ({ file, symbol }))
+      )
       const matches = places
         .filter(({ file }) => !file.blocked)
-        .map(({ file, symbol }): Move => {
-          const waits = replaces && !!before && hasPlace(before.graph, file.path, symbol)
-          return { from, path: file.path, symbol, to: file, waits }
-        })
+        .map(({ file, symbol }): Move => ({ from, path: file.path, symbol, to: file }))
       if (matches.length === 1) {
         moves.push(...matches)
       } else if (matches.length === 0 && places.length > 0) {
         undecided.add(from)
       }
     }
-    // Two briefs that fit the same place are as unclear as one brief that fits two.
+    // Two briefs that fit the same place are as unclear as one brief that fits two, but a person's line
+    // comes before an agent's.
     const byPlace = groupBy(moves, (move) => placeKey(move.path, move.symbol))
-    return { moves: [...byPlace.values()].flatMap((group) => (group.length === 1 ? group : [])), undecided }
+    const clear = [...byPlace.values()].flatMap((group) => {
+      const byPeople = group.filter(({ from }) => isHumanBrief(from.brief))
+      const first = byPeople.length > 0 ? byPeople : group
+      return first.length === 1 ? first : []
+    })
+    return { moves: clear, undecided }
   }
 
   /** A brief that could not be written to its new place is added to `undecided`, so a later pass tries again. */
@@ -842,6 +765,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return moved
   }
 
+  /** Only for briefs that an agent wrote. */
   function removeOld(
     lost: readonly LostBrief[],
     undecided: ReadonlySet<LostBrief>,
@@ -982,11 +906,6 @@ function indexGraph(graph: Graph, unreadable: readonly string[]): GraphIndex {
   }
   const groups = new Map([...groupMembers(graph)].map(([id, members]) => [id, groupInputHash(members)]))
   return { files, groups, unreadable }
-}
-
-function hasPlace(graph: GraphIndex, path: string, symbol: string | null): boolean {
-  const symbols = graph.files.get(path)
-  return symbols !== undefined && (symbol === null || symbols.has(symbol))
 }
 
 /** Reads each source file at most once, so one pass sees one version of it. */

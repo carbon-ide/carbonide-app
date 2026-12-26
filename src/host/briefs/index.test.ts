@@ -763,25 +763,84 @@ describe('moving briefs', () => {
     })
   }
 
-  it("replaces an agent's line on a name that existed only after the cleanup delay, so an undo changes nothing", async () => {
-    const { root, path, index } = await openDates(3000)
-    const before = read(root, briefFile(path))
-    put(root, path, DATES.after)
-    await index.reload()
-    expect(read(root, briefFile(path))).toBe(before)
-    put(root, path, DATES.before)
-    await index.reload()
-    expect(read(root, briefFile(path))).toBe(before)
-    expect(index.snapshot()?.briefs[`fn:${path}::formatDateV2:0`]).toEqual({ status: 'current', line: 'My date' })
-
-    put(root, path, DATES.after)
-    await index.reload()
-    // The timer of the index starts the pass that moves the line.
+  it("moves a person's line at once, so a second edit within the cleanup delay cannot lose it", async () => {
+    const { root, path, index } = await openDates(60000)
     const line = (): unknown => index.snapshot()?.briefs[`fn:${path}::formatDate:0`]
-    await waitFor(() => JSON.stringify(line()).includes('My date'))
+    put(root, path, DATES.after)
+    await index.reload()
     expect(line()).toEqual({ status: 'current', line: 'My date' })
     expect(read(root, briefFile(path))).not.toContain('formatDateV2')
-  }, 25_000)
+    put(root, path, dateCode('formatDate', 3))
+    await index.reload()
+    expect(line()).toEqual({ status: 'stale', line: 'My date' })
+  })
+
+  it("moves a person's line to code that was described before another file was saved", async () => {
+    const { root, path, index } = await openDates(0)
+    const doc = JSON.parse(read(root, briefFile(path)))
+    put(root, path, DATES.both)
+    await index.reload()
+    writeBriefs(root, path, { symbols: { formatDate: { line: 'Described again' } } })
+    Object.assign(doc.symbols, JSON.parse(read(root, briefFile(path))).symbols)
+    put(root, briefFile(path), JSON.stringify(doc))
+    put(root, 'app/page.tsx', 'export default function Page() { return null }\n')
+    await index.reload()
+    put(root, path, DATES.after)
+    await index.reload()
+    expect(index.snapshot()?.briefs[`fn:${path}::formatDate:0`]).toEqual({ status: 'current', line: 'My date' })
+  })
+
+  it("moves a person's line when its code returns to a place that still has an agent's old line for it", async () => {
+    const path = 'lib/date.ts'
+    const root = makeProject({ [path]: dateCode('formatDate', 1) })
+    writeBriefs(root, path, { symbols: { formatDate: { line: 'Agent date' } } })
+    const agent = JSON.parse(read(root, briefFile(path)))
+    put(root, path, `${dateCode('formatDate', 2)}\n${dateCode('formatDateLegacy', 1)}`)
+    writeBriefs(root, path, { symbols: { formatDateLegacy: { line: 'Legacy date' } } })
+    const both = JSON.parse(read(root, briefFile(path)))
+    Object.assign(both.symbols, agent.symbols)
+    both.symbols.formatDateLegacy.line = 'My date'
+    put(root, briefFile(path), JSON.stringify(both))
+    const index = await open(root, 0)
+    put(root, path, dateCode('formatDate', 1))
+    await index.reload()
+    expect(index.snapshot()?.briefs[`fn:${path}::formatDate:0`]).toEqual({ status: 'current', line: 'My date' })
+  })
+
+  it("gives a place to a person's line when a lost line of an agent fits it too", async () => {
+    const path = 'lib/date.ts'
+    const root = makeProject({ [path]: DATES.both })
+    writeBriefs(root, path, { symbols: { formatDate: { line: 'Agent date' }, formatDateV2: { line: 'New date' } } })
+    put(root, briefFile(path), read(root, briefFile(path)).replace('New date', 'My date'))
+    const index = await open(root, 0)
+    put(root, path, dateCode('format', 2))
+    await index.reload()
+    await index.refresh()
+    expect(index.snapshot()?.briefs[`fn:${path}::format:0`]).toEqual({ status: 'current', line: 'My date' })
+    expect(read(root, briefFile(path))).not.toContain('Agent date')
+  })
+
+  it("keeps a person's line in its old place while two places match, and moves it once one is left", async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, { symbols: { greet: { line: 'Says hi' } } })
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
+    const index = await open(root, 0)
+    rmSync(join(root, GREET_PATH))
+    put(root, 'lib/one.ts', GREET)
+    put(root, 'lib/two.ts', GREET)
+    // A place without a line and a place with an agent's line both count.
+    writeBriefs(root, 'lib/two.ts', { symbols: { greet: { line: 'Returns hi' } } })
+    await index.reload()
+    await index.refresh()
+    expect(read(root, briefFile(GREET_PATH))).toContain('My own words')
+    expect(index.status('fn:lib/one.ts::greet:0')).toBe('missing')
+    expect(index.snapshot()?.briefs['fn:lib/two.ts::greet:0']).toEqual({ status: 'current', line: 'Returns hi' })
+
+    rmSync(join(root, 'lib/one.ts'))
+    await index.reload()
+    expect(index.snapshot()?.briefs['fn:lib/two.ts::greet:0']).toEqual({ status: 'current', line: 'My own words' })
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+  })
 
   it("moves a person's line with a stylesheet that is renamed over a described one", async () => {
     const [oldStyle, newStyle] = ['app/page.css', 'app/new.css']
@@ -803,20 +862,17 @@ describe('moving briefs', () => {
     expect(existsSync(join(root, briefFile(newStyle)))).toBe(false)
   })
 
-  it("keeps a person's line when nothing shows which code the other place had before", async () => {
+  it("moves a person's line to a place that had other code and was first described with the new code", async () => {
     const [first, second] = ['lib/first.ts', 'lib/second.ts']
-    const one = (value: number): string => `export function one() {\n  return ${value}\n}\n`
-    const root = makeProject({ [first]: one(1), [second]: one(2) })
+    const root = makeProject({ [first]: dateCode('one', 1), [second]: dateCode('one', 2) })
     writeBriefs(root, first, { symbols: { one: { line: 'First' } } })
     put(root, briefFile(first), read(root, briefFile(first)).replace('First', 'My line'))
-    // The second file has no brief yet, so its version is not remembered.
     const index = await open(root, 0)
     renameSync(join(root, first), join(root, second))
     writeBriefs(root, second, { symbols: { one: { line: 'Returns one' } } })
     await index.reload()
-    await index.refresh()
-    expect(read(root, briefFile(first))).toContain('My line')
-    expect(read(root, briefFile(second))).toContain('Returns one')
+    expect(index.snapshot()?.briefs[`fn:${second}::one:0`]).toEqual({ status: 'current', line: 'My line' })
+    expect(existsSync(join(root, briefFile(first)))).toBe(false)
   })
 
   it('moves the briefs of a file that replaces another one and changes with it', async () => {
@@ -856,7 +912,7 @@ describe('moving briefs', () => {
     expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Says hi' })
   })
 
-  it("keeps a person's line that is merged in after its code was renamed and described again", async () => {
+  it("moves a person's line that is merged in after its code was renamed and described again", async () => {
     const root = makeProject()
     commitAll(root)
     git(root, 'switch', '-q', '-c', 'teammate')
@@ -872,8 +928,11 @@ describe('moving briefs', () => {
     await index.reload()
     await index.refresh()
     expect(index.snapshot()?.settled).toBe(true)
-    expect(read(root, briefFile(GREET_PATH))).toContain('Their own words')
-    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'Returns hi' })
+    expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({
+      status: 'current',
+      line: 'Their own words'
+    })
   })
 
   for (const ending of ['\n', '\r\n']) {
@@ -1071,7 +1130,7 @@ describe('moving briefs', () => {
   }
 
   for (const closed of [false, true]) {
-    it(`keeps an agent's line on a copy that was already there when the other copy goes${closed ? ' while closed' : ''}`, async () => {
+    it(`moves a person's line to a described copy that was already there when the other copy goes${closed ? ' while closed' : ''}`, async () => {
       const [modal, team] = ['app/@modal/default.tsx', 'app/@team/default.tsx']
       const empty = 'export default function Default() { return null }\n'
       const root = makeProject({ [modal]: empty, [team]: empty })
@@ -1092,30 +1151,11 @@ describe('moving briefs', () => {
       await index.refresh()
       expect(index.snapshot()?.briefs[`fn:${team}::Default:0`]).toEqual({
         status: 'current',
-        line: 'Shows no team panel'
+        line: 'Keeps the modal closed'
       })
-      // After a time while closed this could also be a rename, so the person's line is not thrown away.
-      expect(existsSync(join(root, briefFile(modal)))).toBe(closed)
+      expect(existsSync(join(root, briefFile(modal)))).toBe(false)
     })
   }
-
-  it("keeps an agent's line on an old copy when another function in its file changed too", async () => {
-    const [modal, team] = ['app/@modal/default.tsx', 'app/@team/default.tsx']
-    const empty = 'export default function Default() { return null }\n'
-    const helper = (value: number): string => `${empty}\nexport function helper() { return ${value} }\n`
-    const root = makeProject({ [modal]: empty, [team]: helper(1) })
-    writeBriefs(root, modal, { symbols: { Default: { line: 'Renders nothing' } } })
-    writeBriefs(root, team, { symbols: { Default: { line: 'Shows no team panel' } } })
-    commitAll(root)
-    put(root, briefFile(modal), read(root, briefFile(modal)).replace('Renders nothing', 'Keeps the modal closed'))
-    const index = await open(root, 0)
-    rmSync(join(root, modal))
-    put(root, team, helper(2))
-    await index.reload()
-    await index.refresh()
-    expect(index.snapshot()?.briefs[`fn:${team}::Default:0`]).toEqual({ status: 'current', line: 'Shows no team panel' })
-    expect(existsSync(join(root, briefFile(modal)))).toBe(false)
-  })
 
   it.skipIf(process.platform === 'win32')('leaves a brief with its file when the code returns while its move waits for git', async () => {
     const root = makeProject()
@@ -1216,6 +1256,36 @@ describe('removing briefs', () => {
     await index.reload()
     expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(true)
     await waitFor(() => !existsSync(join(root, briefFile(GREET_PATH))))
+  })
+
+  it("never removes a person's line, and shows it again when its code returns", async () => {
+    const blog = 'app/blog/page.tsx'
+    const page = 'export default function Blog() { return null }\n'
+    const root = makeProject({ [blog]: page })
+    const group = 'feat:pages:blog'
+    const groupFile = '.carbon/briefs/groups/feat/pages/blog.json'
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const first = await open(root, 0)
+    await first.save({ target: { kind: 'group', id: group }, drafts: { brief: { line: 'The blog' } } })
+    put(root, groupFile, read(root, groupFile).replace('The blog', 'My blog'))
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
+    rmSync(join(root, GREET_PATH))
+    rmSync(join(root, 'app/blog'), { recursive: true })
+    await first.reload()
+    await first.refresh()
+    expect(read(root, briefFile(GREET_PATH))).toContain('My own words')
+    expect(read(root, briefFile(GREET_PATH))).not.toContain('Says bye')
+    expect(read(root, groupFile)).toContain('My blog')
+    expect(first.snapshot()?.briefs[HI]).toBeUndefined()
+    first.close()
+
+    const second = await open(root, 0)
+    await second.refresh()
+    put(root, GREET_PATH, GREET)
+    put(root, blog, page)
+    await second.reload()
+    expect(second.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words' })
+    expect(second.snapshot()?.briefs[group]).toEqual({ status: 'current', line: 'My blog' })
   })
 
   it('keeps the brief of a file that comes back while git is asked', async (context) => {
