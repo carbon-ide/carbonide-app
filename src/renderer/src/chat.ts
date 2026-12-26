@@ -227,15 +227,20 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
   const skills = useRef(catalog.skills)
   skills.current = catalog.skills
   const loadingAgents = useRef(false)
-  const openRoot = useRef(root)
-  openRoot.current = root
+  /** Counts the reads of the catalog, so a slow one does not replace a newer one or reach another project. */
+  const catalogRead = useRef(0)
+
+  const resetCatalog = useCallback(() => {
+    catalogRead.current += 1
+    setCatalog(EMPTY_CATALOG)
+  }, [])
 
   useEffect(() => {
     setThreads([])
-    setCatalog(EMPTY_CATALOG)
+    resetCatalog()
     setIncoming([])
     history.current = []
-  }, [api, root])
+  }, [api, resetCatalog, root])
 
   useEffect(() => {
     const id = crypto.randomUUID()
@@ -249,7 +254,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
       }
       if (event.type === 'chat.released') {
         setThreads([])
-        setCatalog(EMPTY_CATALOG)
+        resetCatalog()
         setEpoch((count) => count + 1)
       } else {
         setState((current) => applyChatEvent(current, event))
@@ -262,7 +267,7 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
         api?.stop(id).catch(() => undefined)
       }
     }
-  }, [api, root, epoch])
+  }, [api, resetCatalog, root, epoch])
 
   /** Runs one request and gives its result to `refused` or `accepted`, unless the user has left this chat by then. */
   const request = useCallback(
@@ -617,9 +622,11 @@ export function useChat(api: ChatApi | undefined, root: string | null): Chat {
 
   const loadCatalog = useCallback(() => {
     if (api && root) {
+      catalogRead.current += 1
+      const read = catalogRead.current
       api.catalog(root).then(
         (found) => {
-          if (openRoot.current === root) {
+          if (read === catalogRead.current) {
             setCatalog(found)
           }
         },

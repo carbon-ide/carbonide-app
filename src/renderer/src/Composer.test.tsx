@@ -508,6 +508,20 @@ describe('pickers', () => {
     )
   })
 
+  it('keeps the newest catalog when an earlier read answers last', async () => {
+    const { api, user } = setup()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    api.catalog.mockResolvedValueOnce({ files: ['new.ts'], skills: [] })
+    await user.type(message(), '@')
+    await user.clear(message())
+    await user.type(message(), '@')
+    expect(await screen.findByRole('option', { name: /new\.ts/ })).toBeInTheDocument()
+    await act(async () => answer({ files: ['deleted.ts'], skills: [] }))
+    expect(screen.getByRole('option', { name: /new\.ts/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /deleted\.ts/ })).not.toBeInTheDocument()
+  })
+
   it('uses a skill that was named without the picker, in a message and in a steered one', async () => {
     const { api, user, begin } = setup()
     api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
