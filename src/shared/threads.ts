@@ -15,11 +15,27 @@ import {
   type ModelPreferences
 } from './chat'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { isCheckpointId } from './workspace'
 
 export const THREADS_VERSION = 1
 
 /** Points at another thread. The title is the one it had when the link was made. */
 export type ThreadLink = { id: string; title: string }
+
+/** The files of a run as they were before a message. */
+export type ThreadCheckpoint = { id: string; runId: string }
+
+/** What the user wrote about a line, or about a whole file. */
+export type ReviewComment = {
+  path: string
+  /** Null for the whole file. */
+  line: number | null
+  /** `old` is a line that the change removed. */
+  side: 'old' | 'new'
+  /** The line as the user saw it. */
+  code: string
+  text: string
+}
 
 export type ThreadText = {
   /** `side` is a result that the user added from a side chat. */
@@ -32,6 +48,10 @@ export type ThreadText = {
   linked?: ChatMessage[]
   /** A question that the agent asked during a turn, or the answer to it. It is neither a prompt nor a result. */
   asked?: true
+  /** Set on a message of the user, so the thread can go back to before it. */
+  checkpoint?: ThreadCheckpoint
+  /** The parts of the message, when it was more than the text that the user typed. */
+  draft?: ThreadDraft
 }
 
 export type ThreadTool = {
@@ -61,6 +81,8 @@ export type ThreadDraft = {
   threads: ThreadLink[]
   /** Plan texts of the agent that the message quotes. */
   citations?: string[]
+  /** Review comments on files, which go at the end of the message. */
+  comments?: ReviewComment[]
 }
 
 /** All times are Unix milliseconds. */
@@ -198,8 +220,8 @@ export function isDraft(thread: Thread): boolean {
 }
 
 export function isEmptyDraft(thread: Thread): boolean {
-  const { text, quote, files, threads, citations = [] } = thread.draft
-  const attached = files.length + threads.length + citations.length
+  const { text, quote, files, threads, citations = [], comments = [] } = thread.draft
+  const attached = files.length + threads.length + citations.length + comments.length
   return isDraft(thread) && !text.trim() && quote === null && attached === 0
 }
 
@@ -242,6 +264,21 @@ function isLinks(value: unknown): value is ThreadLink[] {
   )
 }
 
+function isThreadCheckpoint(value: unknown): value is ThreadCheckpoint {
+  return isRecord(value) && isCheckpointId(value.id) && typeof value.runId === 'string'
+}
+
+function isReviewComment(value: unknown): value is ReviewComment {
+  return (
+    isRecord(value) &&
+    typeof value.path === 'string' &&
+    (value.line === null || typeof value.line === 'number') &&
+    (value.side === 'old' || value.side === 'new') &&
+    typeof value.code === 'string' &&
+    typeof value.text === 'string'
+  )
+}
+
 function isThreadItem(value: unknown): value is ThreadItem {
   if (!isRecord(value)) {
     return false
@@ -267,7 +304,9 @@ function isThreadItem(value: unknown): value is ThreadItem {
     (value.files === undefined || isStrings(value.files)) &&
     (value.threads === undefined || isLinks(value.threads)) &&
     (value.linked === undefined || isChatMessages(value.linked)) &&
-    (value.asked === undefined || value.asked === true)
+    (value.asked === undefined || value.asked === true) &&
+    (value.checkpoint === undefined || isThreadCheckpoint(value.checkpoint)) &&
+    (value.draft === undefined || isThreadDraft(value.draft))
   )
 }
 
@@ -278,7 +317,8 @@ function isThreadDraft(value: unknown): value is ThreadDraft {
     isTextOrNull(value.quote) &&
     isStrings(value.files) &&
     isLinks(value.threads) &&
-    (value.citations === undefined || isStrings(value.citations))
+    (value.citations === undefined || isStrings(value.citations)) &&
+    (value.comments === undefined || (Array.isArray(value.comments) && value.comments.every(isReviewComment)))
   )
 }
 

@@ -2,6 +2,7 @@ import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoic
 import {
   EMPTY_DRAFT,
   isDraft,
+  type ReviewComment,
   type Thread,
   type ThreadDraft,
   type ThreadItem,
@@ -253,9 +254,30 @@ export function sweepThread(thread: Thread, busy: boolean, now: number): Thread 
   return settles ? { ...thread, settledAt: now } : thread
 }
 
-/** The prompt of a draft. The passage it asks about comes first, then the plans that it cites. */
+/** Where a comment belongs, for example `page.tsx:12`. */
+export function commentPlace({ path, line, side }: ReviewComment): string {
+  return line === null ? fileName(path) : `${fileName(path)}:${line}${side === 'old' ? ' (removed)' : ''}`
+}
+
+function commentText({ path, line, side, code, text }: ReviewComment): string {
+  const place =
+    line === null ? 'whole file' : side === 'old' ? `removed line, line ${line} before the change` : `line ${line}`
+  return [`\`${path}\`, ${place}:`, ...(line === null ? [] : [`> ${code}`]), text].join('\n')
+}
+
+/** There is something to send. A passage or a plan alone says nothing yet. */
+export function canSendDraft({ text, comments = [] }: ThreadDraft): boolean {
+  return text.trim().length > 0 || comments.length > 0
+}
+
+/**
+ * The prompt of a draft. The passage it asks about comes first, then the plans that it cites. The review comments follow
+ * the text.
+ */
 export function draftPrompt(draft: ThreadDraft): string {
-  const text = quoted(draft.citations ?? [], draft.text.trim())
+  const { comments = [] } = draft
+  const review = comments.length > 0 ? ['Review comments:', ...comments.map(commentText)] : []
+  const text = [quoted(draft.citations ?? [], draft.text.trim()).trimEnd(), ...review].filter(Boolean).join('\n\n')
   return draft.quote === null ? text : `${PASSAGE_INTRO}\n${quoted([draft.quote], text)}`
 }
 

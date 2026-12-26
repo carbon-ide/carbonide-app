@@ -6,6 +6,7 @@ import type { AdapterEvent } from '../../../shared/adapters'
 import type { ChatAgent, ChatApi, ChatEvent } from '../../../shared/chat'
 import {
   DEFAULT_CHAT_VIEW,
+  DEFAULT_DIFF_VIEW,
   type AgentRunSnapshot,
   type CarbonideApi,
   type ChatViewPreferences
@@ -106,7 +107,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
   }
 }
 
-type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files'>
+type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files' | 'workspace'>
 
 function Rail({
   api,
@@ -133,6 +134,7 @@ function Rail({
 }) {
   const [preferences, setPreferences] = useState(initial)
   const [view, setView] = useState(initialView)
+  const [diffView, setDiffView] = useState(DEFAULT_DIFF_VIEW)
   const open = useThreads(api, root, preferences, notice, options)
   onSave(preferences)
   return (
@@ -145,6 +147,8 @@ function Rail({
         savePreferences={setPreferences}
         view={view}
         onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
+        diffView={diffView}
+        onDiffViewChange={(change) => setDiffView((current) => ({ ...current, ...change }))}
         runs={runs}
         busyRunIds={[]}
         runErrors={runErrors}
@@ -188,13 +192,15 @@ export async function setupRail(
 ) {
   const user = userEvent.setup()
   const chat = fakeChat(options, agent)
+  const workspace = fakeWorkspace()
   const notice = vi.fn()
   const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
   let saved = initial
   const api: RailApi = {
     chat: chat.api,
     threads: store,
-    files: { pathOf: (file) => `/files/${file.name}` }
+    files: { pathOf: (file) => `/files/${file.name}` },
+    workspace
   }
   const rail = (shown: string | null) => (
     <Rail
@@ -217,6 +223,7 @@ export async function setupRail(
   await act(async () => undefined)
   return {
     api: chat.api,
+    workspace,
     store,
     user,
     notice,

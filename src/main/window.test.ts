@@ -30,7 +30,8 @@ describe('createMainWindowOptions', () => {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
-      webviewTag: false
+      webviewTag: false,
+      plugins: true
     })
   })
 

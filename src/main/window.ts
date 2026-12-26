@@ -35,7 +35,9 @@ export function createMainWindowOptions(
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
-      webviewTag: false
+      webviewTag: false,
+      // The PDF viewer of Chromium, for the file preview. No other plugin is left in it.
+      plugins: true
     }
   }
 

@@ -1,0 +1,260 @@
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import type { ReviewComment } from '../../../shared/threads'
+import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
+import { Button } from '../ui'
+import { CommentForm } from './CommentForm'
+import { ConflictPanel } from './ConflictPanel'
+import { fromEditor, hasCrlf, toEditor } from './lineEnds'
+import { preview } from './previews'
+import { useLoaded } from './useLoaded'
+
+const MAX_LINES = 2000
+
+/** A text that the user did not save yet. */
+export type FileDraft = {
+  text: string
+  /** The text that the user started from. */
+  before: string
+  /** The hash of that text. */
+  base: string
+  crlf: boolean
+}
+
+function Source({
+  path,
+  text,
+  line: wanted,
+  onComment
+}: {
+  path: string
+  text: string
+  /** The line to show first. */
+  line: number | null
+  onComment: (comment: ReviewComment) => void
+}): ReactElement {
+  const lines = useMemo(() => toEditor(text).replace(/\n$/, '').split('\n'), [text])
+  const [full, setFull] = useState(wanted !== null && wanted > MAX_LINES)
+  const [commenting, setCommenting] = useState<number | null>(null)
+  const body = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    body.current?.querySelector('.is-current')?.scrollIntoView?.({ block: 'center' })
+  }, [wanted])
+  const shown = full ? lines : lines.slice(0, MAX_LINES)
+  return (
+    <div className="diff__body" ref={body}>
+      {shown.map((code, index) => {
+        const number = index + 1
+        return (
+          <div key={number}>
+            <div className={number === wanted ? 'diff__cell is-current' : 'diff__cell'}>
+              <button
+                type="button"
+                className="diff__number"
+                aria-label={`Comment on line ${number} of ${path}`}
+                onClick={() => setCommenting(number)}
+              >
+                {number}
+              </button>
+              <code className="diff__text">{code}</code>
+            </div>
+            {commenting === number ? (
+              <CommentForm
+                place={`line ${number} of ${path}`}
+                onAdd={(comment) => onComment({ path, line: number, side: 'new', code, text: comment })}
+                onClose={() => setCommenting(null)}
+              />
+            ) : null}
+          </div>
+        )
+      })}
+      {shown.length < lines.length ? (
+        <Button size="small" kind="secondary" onClick={() => setFull(true)}>
+          {`Show ${lines.length - shown.length} more lines`}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+/** One file, to read, to comment on, and to correct when it belongs to the run. */
+export function FileView({
+  workspace,
+  runId,
+  path,
+  line,
+  version,
+  drafts,
+  onRename,
+  onSaved,
+  onComment
+}: {
+  workspace: WorkspaceApi
+  /** Null reads the open project. */
+  runId: string | null
+  path: string
+  line: number | null
+  /** Changes when the file can have changed. */
+  version: unknown
+  /** Keeps the texts that are not saved while another file or thread is open. */
+  drafts: Map<string, FileDraft>
+  /** The same file has another, shorter path. */
+  onRename: (path: string) => void
+  onSaved: () => void
+  onComment: (comment: ReviewComment) => void
+}): ReactElement {
+  const key = JSON.stringify([runId, path])
+  const [draft, setDraft] = useState(() => drafts.get(key) ?? null)
+  const [source, setSource] = useState(line !== null)
+  const [commenting, setCommenting] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const { value: result, reload } = useLoaded(() => workspace.read({ runId, path }), key, version)
+  const file = result?.ok ? result.file : null
+  const isMissing = result?.ok === false && result.missing === true
+
+  const changeDraft = (next: FileDraft | null): void => {
+    if (next) {
+      drafts.set(key, next)
+    } else {
+      drafts.delete(key)
+    }
+    setDraft(next)
+  }
+
+  useEffect(() => {
+    if (file && file.path !== path) {
+      onRename(file.path)
+    }
+  }, [file, onRename, path])
+
+  const current = file?.text === undefined ? null : toEditor(file.text)
+  const isChanged = draft !== null && draft.text !== draft.before
+  const isStale = draft !== null && file !== null && current !== null && file.hash !== draft.base
+  /** Nothing of the user would be lost, so the new text can take the place of the old one. */
+  const canFollow = isStale && (!isChanged || current === draft.text)
+  useEffect(() => {
+    if (canFollow && file?.text !== undefined && current !== null) {
+      changeDraft({ text: current, before: current, base: file.hash, crlf: hasCrlf(file.text) })
+    }
+  })
+
+  const conflict: EditConflict | null =
+    draft && isChanged && (isMissing || (isStale && !canFollow))
+      ? { path, mine: fromEditor(draft.text, draft.crlf), agent: file?.text ?? null, hash: file?.hash ?? null }
+      : null
+
+  /** Runs one change. A file that changed in the meantime is read again, which then shows both texts. */
+  const change = (work: Promise<{ ok: true } | { ok: false; error?: string }>): void => {
+    setBusy(true)
+    setError(null)
+    work
+      .then(
+        (done) => {
+          if (done.ok) {
+            changeDraft(null)
+            onSaved()
+          } else if (done.error) {
+            setError(done.error)
+          }
+        },
+        () => setError('The host did not answer.')
+      )
+      .finally(() => {
+        setBusy(false)
+        reload()
+      })
+  }
+  const save = (): void => {
+    if (draft && runId !== null && isChanged && !busy) {
+      change(workspace.save({ runId, path, text: fromEditor(draft.text, draft.crlf), base: draft.base }))
+    }
+  }
+
+  const shown = useMemo(() => (file ? preview(file) : null), [file])
+  const hasSource = current !== null
+
+  return (
+    <div className="review__view">
+      <div className="review__tools">
+        <strong className="review__path" title={path}>
+          {path}
+        </strong>
+        {shown && hasSource && !draft ? (
+          <Button size="small" kind="ghost" onClick={() => setSource(!source)}>
+            {source ? 'Show preview' : 'Show source'}
+          </Button>
+        ) : null}
+        {file ? (
+          <Button size="small" kind="ghost" onClick={() => setCommenting(true)}>
+            Comment on file
+          </Button>
+        ) : null}
+        {draft ? (
+          <>
+            <Button size="small" disabled={busy || !isChanged || conflict !== null} onClick={save}>
+              Save
+            </Button>
+            <Button size="small" kind="secondary" disabled={busy} onClick={() => changeDraft(null)}>
+              {isChanged ? 'Discard my edits' : 'Stop editing'}
+            </Button>
+          </>
+        ) : file?.editable && file.text !== undefined && current !== null ? (
+          <Button
+            size="small"
+            kind="secondary"
+            onClick={() =>
+              changeDraft({ text: current, before: current, base: file.hash, crlf: hasCrlf(file.text ?? '') })
+            }
+          >
+            Edit
+          </Button>
+        ) : null}
+      </div>
+      {commenting ? (
+        <CommentForm
+          place={path}
+          onAdd={(text) => onComment({ path, line: null, side: 'new', code: '', text })}
+          onClose={() => setCommenting(false)}
+        />
+      ) : null}
+      {error ? (
+        <p className="chat-rail__item chat-rail__item--error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {file?.note ? <p className="chat-rail__weak">{file.note}</p> : null}
+      {!result ? <p className="chat-rail__weak">Loading the file.</p> : null}
+      {result?.ok === false && !conflict ? (
+        <p className="chat-rail__item chat-rail__item--error" role="alert">
+          {result.error}
+        </p>
+      ) : null}
+      {conflict && runId !== null ? (
+        <ConflictPanel
+          conflict={conflict}
+          busy={busy}
+          onKeep={(keep, text) => change(workspace.resolve({ runId, path, keep, text, hash: conflict.hash }))}
+        />
+      ) : draft ? (
+        <textarea
+          className="review__input review__input--code review__editor"
+          aria-label={`Text of ${path}`}
+          spellCheck={false}
+          readOnly={busy}
+          value={draft.text}
+          onChange={(event) => changeDraft({ ...draft, text: event.target.value })}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+              event.preventDefault()
+              save()
+            }
+          }}
+        />
+      ) : shown && !(source && hasSource) ? (
+        shown
+      ) : file?.text !== undefined ? (
+        <Source path={path} text={file.text} line={line} onComment={onComment} />
+      ) : null}
+    </div>
+  )
+}

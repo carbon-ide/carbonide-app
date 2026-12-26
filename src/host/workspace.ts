@@ -199,7 +199,7 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       return { ok: false, error: run.locked }
     }
     const absolute = resolve(run.cwd, named)
-    const inside =toSlashes(relative(run.cwd, absolute))
+    const inside = toSlashes(relative(run.cwd, absolute))
     if (!inside || inside.startsWith('../') || inside === '..' || !isInside(run.cwd, dirname(absolute))) {
       return { ok: false, error: 'This file is outside the workspace, so it can only be read.' }
     }
