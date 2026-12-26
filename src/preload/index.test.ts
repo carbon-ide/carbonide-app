@@ -57,6 +57,15 @@ describe('exposeCarbonideApi', () => {
     )
   })
 
+  it('passes on that the question about a kept copy was shown', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const api = createCarbonideApi()
+
+    await api.agentRun.discard('run-1', true)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentRunDiscard, 'run-1', true)
+  })
+
   it('does not expose APIs outside an Electron preload process', async () => {
     const { contextBridge } = await import('electron')
 
