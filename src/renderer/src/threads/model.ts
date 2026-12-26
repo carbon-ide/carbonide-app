@@ -1,6 +1,7 @@
 import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
 import {
   EMPTY_DRAFT,
+  isDraft,
   type Thread,
   type ThreadDraft,
   type ThreadItem,
@@ -74,9 +75,12 @@ export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
   return { ...thread, provider, model, effort, serviceTier }
 }
 
-/** An unused draft as a new thread, so the preferences decide about its model and its permission mode again. */
+/**
+ * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. One that was
+ * a side chat does not keep the conversation of its parent.
+ */
 export function renewDraft(thread: Thread): Thread {
-  return { ...withChoice(thread, null), mode: undefined }
+  return { ...withChoice(thread, null), mode: undefined, context: [] }
 }
 
 /** A message that started a turn. */
@@ -108,17 +112,6 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
 export function canResumeAtReset({ limit, provider }: Thread): boolean {
   return limit !== null && (limit.provider ?? null) === provider
-}
-
-/** Nothing was sent yet. */
-export function isDraft(thread: Thread): boolean {
-  return thread.items.length === 0
-}
-
-export function isEmptyDraft(thread: Thread): boolean {
-  const { text, quote, files, threads, citations = [] } = thread.draft
-  const attached = files.length + threads.length + citations.length
-  return isDraft(thread) && !text.trim() && quote === null && attached === 0
 }
 
 function shorten(text: string, length: number): string {

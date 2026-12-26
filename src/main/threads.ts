@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import {
   EMPTY_THREAD_STORE,
   THREADS_VERSION,
+  isEmptyDraft,
   isThread,
   isThreadsIndex,
   type Thread,
@@ -79,10 +80,14 @@ export function readProjectThreads(userDataDir: string, projectRoot: string): Th
     threads.sort((left, right) => right.createdAt - left.createdAt)
   }
   const loaded = new Set(threads.map((thread) => thread.id))
-  // A side chat can be reached only through its parent, so one that lost its parent becomes a thread of its own.
-  const reachable = threads.map((thread) =>
-    thread.parentId === null || loaded.has(thread.parentId) ? thread : { ...thread, parentId: null }
-  )
+  // A side chat can be reached only through its parent, so one that lost its parent becomes a thread of its own. An
+  // unused one is left out, because it would pass as a new thread and still have the parent's conversation.
+  const reachable = threads.flatMap((thread): Thread[] => {
+    if (thread.parentId === null || loaded.has(thread.parentId)) {
+      return [thread]
+    }
+    return isEmptyDraft(thread) ? [] : [{ ...thread, parentId: null }]
+  })
   return {
     key,
     store: { version: THREADS_VERSION, openThreadId: index?.openThreadId ?? null, threads: reachable },

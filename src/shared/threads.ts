@@ -192,6 +192,17 @@ export const EMPTY_DRAFT: ThreadDraft = { text: '', quote: null, files: [], thre
 
 export const EMPTY_THREAD_STORE: ThreadStore = { version: THREADS_VERSION, openThreadId: null, threads: [] }
 
+/** Nothing was sent yet. */
+export function isDraft(thread: Thread): boolean {
+  return thread.items.length === 0
+}
+
+export function isEmptyDraft(thread: Thread): boolean {
+  const { text, quote, files, threads, citations = [] } = thread.draft
+  const attached = files.length + threads.length + citations.length
+  return isDraft(thread) && !text.trim() && quote === null && attached === 0
+}
+
 const TEXT_KINDS: readonly unknown[] = [
   'user',
   'agent',

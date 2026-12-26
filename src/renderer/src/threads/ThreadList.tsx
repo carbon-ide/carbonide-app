@@ -1,11 +1,10 @@
 import { useState, type DragEvent, type ReactElement } from 'react'
-import type { Thread } from '../../../shared/threads'
+import { isDraft, type Thread } from '../../../shared/threads'
 import { Button, Checkbox, Field, IconButton, SearchField } from '../ui'
 import { CaretDownIcon, CaretRightIcon, PlusIcon } from '../ui/icons/Icon'
 import { hasBusySide, sideStatusOf, statusOf, threadSections, type ThreadManager, type ThreadsState } from './manager'
 import {
   STATUS_LABELS,
-  isDraft,
   matchThread,
   snoozePresets,
   threadAgent,

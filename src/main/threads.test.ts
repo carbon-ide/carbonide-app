@@ -124,6 +124,17 @@ describe('project threads', () => {
     expect(load().store.threads).toEqual([OTHER, { ...side, parentId: null }, otherSide])
   })
 
+  it('leaves out an unused side chat whose parent was not loaded, but not one with a draft', () => {
+    const { dir, key, folder, load } = saved()
+    const context: Thread['context'] = [{ from: 'user', text: 'Rename the page' }]
+    const unused: Thread = { ...THREAD, id: 'side-1', items: [], context, parentId: THREAD.id }
+    const drafted: Thread = { ...unused, id: 'side-2', draft: { ...EMPTY_DRAFT, text: 'Why?' } }
+    writeProjectThreads(dir, key, change([THREAD.id, OTHER.id, unused.id, drafted.id], [unused, drafted]))
+    expect(load().store.threads).toEqual([THREAD, OTHER, unused, drafted])
+    rmSync(threadFilePath(folder, THREAD.id))
+    expect(load().store.threads).toEqual([OTHER, { ...drafted, parentId: null }])
+  })
+
   it.each(['{nope', JSON.stringify(change([THREAD.id, THREAD.id], []).index)])(
     'still finds the threads when the index is damaged: %s',
     (text) => {
