@@ -97,10 +97,15 @@ describe('createHostRuntime', () => {
     emit('chat-2', { type: 'session.ended', sessionId: 'chat-2-s', reason: 'completed' })
     emit('chat-1', { type: 'nonsense', sessionId: 'chat-1-s' })
     emit('chat-2', { type: 'chat.released' })
-    expect(events.slice(3)).toEqual([{ chatId: 'chat-2', event: { type: 'chat.released' } }])
+    emit('chat-1', { type: 'chat.turn' })
+    emit('chat-1', { type: 'chat.turn', turnId: 'turn-1' })
+    expect(events.slice(3)).toEqual([
+      { chatId: 'chat-2', event: { type: 'chat.released' } },
+      { chatId: 'chat-1', event: { type: 'chat.turn', turnId: 'turn-1' } }
+    ])
 
     child.emit('exit', 1)
-    expect(events.slice(4)).toEqual([
+    expect(events.slice(5)).toEqual([
       { chatId: 'chat-1', event: expect.objectContaining({ type: 'session.ended', reason: 'error' }) },
       { chatId: 'chat-1', event: expect.objectContaining({ type: 'warning' }) }
     ])
