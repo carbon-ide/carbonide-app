@@ -529,6 +529,26 @@ describe('usage limits', () => {
     expect(get(id).limit).toEqual({ resetsAt: reset, resume: false })
   })
 
+  it('keeps the choice for one thread while the same limit holds, but not for the next limit', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work', null)
+    emit(id, limitAt(reset))
+    manager.setResumeAtReset(id, true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    emit(id, limitAt(reset))
+    expect(get(id).limit?.resume).toBe(true)
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+
+    emit(id, limitAt(Date.now() + HOUR))
+    expect(get(id).limit?.resume).toBe(false)
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps the message that the user is writing when it resumes', async () => {
     const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
     const id = await talk('Work', null)

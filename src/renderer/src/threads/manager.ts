@@ -127,6 +127,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const { root, chat, store, notice } = options
   const now = options.now ?? Date.now
   const listeners = new Set<() => void>()
+  /** The threads whose current turn is a resume at the reset. */
+  const resumedAtReset = new Set<string>()
   let state = EMPTY_STATE
   let key: string | null = null
   let disposed = false
@@ -222,6 +224,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!thread || thread.running || !prompt.trim()) {
       return false
     }
+    resumedAtReset.delete(id)
     const { undelivered } = thread
     const linked = links.flatMap((link) => find(link.id) ?? []).map(linkedThread)
     // What is sent as new must not be in the history as well.
@@ -343,7 +346,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     // Without a time, or with one that is long over, there is nothing to wait for, so the user decides. A thread that the
     // user is done with must not go on by itself.
     const waits = reported !== null && now() - reported <= LIMIT_GIVE_UP_MS && !isDone(thread)
-    const action = waits ? options.onLimit() : 'ask'
+    // A limit that still holds after its reset is the one that the thread already waited for, so that choice stays.
+    const stillHolds = resumedAtReset.has(thread.id) && reported !== null && reported <= now()
+    const action = !waits ? 'ask' : stillHolds ? 'resume' : options.onLimit()
     const resetsAt =
       action !== 'ask' && reported !== null && reported <= now() ? now() + LIMIT_RETRY_MS : reported
     return {
@@ -460,7 +465,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     for (const thread of swept) {
       if (thread.limit?.resume && thread.limit.resetsAt !== null && thread.limit.resetsAt <= time) {
-        post(thread.id, RESUME_PROMPT)
+        if (post(thread.id, RESUME_PROMPT)) {
+          resumedAtReset.add(thread.id)
+        }
       }
     }
   }
