@@ -365,6 +365,7 @@ export function isAdapterHostRequest(value: unknown): value is Extract<
       typeof request.sessionId === 'string' &&
       request.sessionId.length > 0 &&
       typeof request.prompt === 'string' &&
+      (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
       isAdapterTurnOptions(request)
     )
   }

@@ -108,6 +108,8 @@ export type AdapterStartRequest = AdapterTurnOptions & {
 export type AdapterResumeRequest = AdapterTurnOptions & {
   sessionId: string
   prompt: string
+  /** For this turn and the later ones. Without it the session keeps its mode. */
+  permissionMode?: PermissionMode
 }
 
 /** What going back to a checkpoint did to the files. */
@@ -150,20 +152,42 @@ export type SubagentStatus = (typeof SUBAGENT_STATUSES)[number]
 
 export type PermissionDecision = 'allow' | 'deny'
 
+const TOOL_RESULTS = ['completed', 'error'] as const
+
+export type ToolResult = (typeof TOOL_RESULTS)[number]
+
+/** Set when a turn ended because the account has no usage left. The time is in Unix seconds, or null when unknown. */
+export type AdapterUsagePause = { resetsAt: number | null }
+
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
   | { type: 'text'; sessionId: string; text: string }
+  /** What the model thinks before it answers. It streams like `text`, and only some vendors send it. */
+  | { type: 'reasoning'; sessionId: string; text: string }
   /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
   | { type: 'warning'; sessionId: string; message: string }
   | {
       type: 'tool'
       sessionId: string
-      /** A later event with the same id replaces this one. Absent when the adapter reports a call once. */
+      /** A later event with the same id replaces this one. Absent when the adapter reports a call without its result. */
       callId?: string
       name: string
       target: string | null
       /** The subagent that made the call, when the vendor names it. */
       subagentId?: string
+    }
+  /** More output of a call that still runs. */
+  | { type: 'tool.output'; sessionId: string; callId: string; text: string }
+  | {
+      type: 'tool.ended'
+      sessionId: string
+      callId: string
+      status: ToolResult
+      /** The whole output. It replaces what `tool.output` sent. Absent when there is nothing to add to that. */
+      output?: string
+      exitCode?: number
+      /** What the call changed in files, as a unified diff. */
+      diff?: string
     }
   | {
       type: 'subagent'
@@ -179,6 +203,8 @@ export type AdapterEvent =
       requestId: string
       tool: string
       detail: string
+      /** The name of the subagent that asks. Absent when the main agent asks, or when the vendor does not say. */
+      subagent?: string
     }
   | {
       type: 'question'
@@ -190,6 +216,10 @@ export type AdapterEvent =
       secret?: boolean
       /** An empty answer leaves the question out. Every other question needs one. */
       optional?: boolean
+      /** The answer is free text, so it can also name files for the agent to read. */
+      files?: boolean
+      /** Questions with the same id are answered together. */
+      setId?: string
     }
   /** The vendor withdrew a permission request or question, or a cancel dropped it. It no longer takes an answer. */
   | { type: 'request.resolved'; sessionId: string; requestId: string }
@@ -201,7 +231,13 @@ export type AdapterEvent =
   | { type: 'checkpoint'; sessionId: string; checkpointId: string }
   /** `trigger` is absent when the vendor does not say what started it. */
   | { type: 'compacted'; sessionId: string; trigger?: 'manual' | 'auto' }
-  | { type: 'session.ended'; sessionId: string; reason: 'completed' | 'cancelled' | 'error'; error?: string }
+  | {
+      type: 'session.ended'
+      sessionId: string
+      reason: 'completed' | 'cancelled' | 'error'
+      error?: string
+      usagePause?: AdapterUsagePause
+    }
 
 export const EMPTY_CAPABILITIES: AdapterCapabilities = {
   permissionModes: [],
@@ -279,7 +315,7 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /** Also takes a Windows network path, such as `\\server\share\shot.png`. */
-function isAbsoluteAttachmentPath(value: unknown): boolean {
+export function isAbsoluteAttachmentPath(value: unknown): value is string {
   return isAbsoluteAdapterCwd(value) || (typeof value === 'string' && /^\\\\[^\\/]+[\\/][^\\/]+/.test(value))
 }
 
@@ -438,8 +474,20 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (event.type === 'session.started') {
     return isAdapterProvider(event.provider) && typeof event.cwd === 'string' && event.cwd.length > 0
   }
-  if (event.type === 'text') {
+  if (event.type === 'text' || event.type === 'reasoning') {
     return typeof event.text === 'string'
+  }
+  if (event.type === 'tool.output') {
+    return isNonEmptyString(event.callId) && typeof event.text === 'string'
+  }
+  if (event.type === 'tool.ended') {
+    return (
+      isNonEmptyString(event.callId) &&
+      TOOL_RESULTS.includes(event.status) &&
+      (event.output === undefined || typeof event.output === 'string') &&
+      (event.exitCode === undefined || typeof event.exitCode === 'number') &&
+      (event.diff === undefined || typeof event.diff === 'string')
+    )
   }
   if (event.type === 'warning') {
     return typeof event.message === 'string'
@@ -465,7 +513,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       typeof event.requestId === 'string' &&
       event.requestId.length > 0 &&
       typeof event.tool === 'string' &&
-      typeof event.detail === 'string'
+      typeof event.detail === 'string' &&
+      (event.subagent === undefined || typeof event.subagent === 'string')
     )
   }
   if (event.type === 'question') {
@@ -480,7 +529,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
           ))) &&
       (event.multiSelect === undefined || typeof event.multiSelect === 'boolean') &&
       (event.secret === undefined || typeof event.secret === 'boolean') &&
-      (event.optional === undefined || typeof event.optional === 'boolean')
+      (event.optional === undefined || typeof event.optional === 'boolean') &&
+      (event.files === undefined || typeof event.files === 'boolean') &&
+      (event.setId === undefined || typeof event.setId === 'string')
     )
   }
   if (event.type === 'request.resolved') {
@@ -526,7 +577,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (event.type === 'session.ended') {
     return (
       (event.reason === 'completed' || event.reason === 'cancelled' || event.reason === 'error') &&
-      (event.error === undefined || typeof event.error === 'string')
+      (event.error === undefined || typeof event.error === 'string') &&
+      (event.usagePause === undefined || (!!event.usagePause && isNullableNumber(event.usagePause.resetsAt)))
     )
   }
   return false
