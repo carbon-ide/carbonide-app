@@ -80,7 +80,8 @@ export function ProductWindow(): ReactElement {
   const [graphError, setGraphError] = useState<string | null>(null)
   const [graphLoading, setGraphLoading] = useState(false)
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
-  const listedRunIds = useRef<string[]>([])
+  /** The runs of the last list, to notice when a run is settled or leaves. */
+  const listedRuns = useRef<AgentRunSnapshot[]>([])
   /** Why the last action on a run failed, by run. */
   const [runErrors, setRunErrors] = useState<Record<string, string>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
@@ -324,7 +325,7 @@ export function ProductWindow(): ReactElement {
       .catch(() => undefined)
     void refreshProject()
     void api.agentRun.list().then((list) => {
-      listedRunIds.current = list.runs.map((run) => run.id)
+      listedRuns.current = list.runs
       setAgentRuns(list.runs)
     })
 
@@ -349,13 +350,17 @@ export function ProductWindow(): ReactElement {
     })
     const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
-      const listed = list.runs.map((run) => run.id)
-      const gone = listedRunIds.current.filter((id) => !listed.includes(id))
-      listedRunIds.current = listed
+      const finished = listedRuns.current
+        .filter((before) => {
+          const now = list.runs.find((run) => run.id === before.id)
+          return !now || (!before.settled && now.settled)
+        })
+        .map((run) => run.id)
+      listedRuns.current = list.runs
       setAgentRuns(list.runs)
-      // An error can say what the next click deletes, so it stays until an action on the same run or until the run leaves.
-      // One that arrives after its run left also stays, because nothing else says what happened to that run.
-      setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !gone.includes(id))))
+      // An error can say what the next click deletes, so it stays until an action on the same run, or until the run is
+      // settled or leaves, also when the host finished it after a restart. One that arrives after that stays.
+      setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !finished.includes(id))))
       // The next Remove copy deletes the edits, so its question stays for as long as the copy is kept.
       setCopyQuestions((current) =>
         Object.fromEntries(
@@ -459,9 +464,12 @@ export function ProductWindow(): ReactElement {
     [api, pushLine, reportLayoutNotices]
   )
 
+  const clearRunError = (runId: string): void =>
+    setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
+
   const runAction = (runId: string, action: 'stop' | 'accept' | 'discard', copyQuestionShown = false): void => {
     setBusyRunIds((current) => (current.includes(runId) ? current : [...current, runId]))
-    setRunErrors((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== runId)))
+    clearRunError(runId)
     const work = action === 'discard' ? api?.agentRun.discard(runId, copyQuestionShown) : api?.agentRun[action](runId)
     void work
       ?.then((result) => {
@@ -469,9 +477,11 @@ export function ProductWindow(): ReactElement {
           setCopyQuestions((current) => ({ ...current, [runId]: result.error }))
           return
         }
-        if (!result.ok) {
-          setRunErrors((current) => ({ ...current, [runId]: result.error }))
+        if (result.ok) {
+          clearRunError(runId)
+          return
         }
+        setRunErrors((current) => ({ ...current, [runId]: result.error }))
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }

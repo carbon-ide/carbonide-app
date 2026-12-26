@@ -1584,6 +1584,43 @@ describe('ProductWindow', () => {
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
+    it('drops an accept error once the host finished the run after a restart', async () => {
+      const publish = await showRuns([run])
+      const error = 'The edits could not all be applied. Discard deletes these backups too.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      expect(await within(review).findByText(error)).toBeInTheDocument()
+
+      // The run stays listed because it has backups.
+      publish([{ ...run, settled: 'accepted', backups: ['a.txt'], changed: [], changes: [] }])
+      expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('keeps an error that arrives after its run was settled', async () => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The edits were applied, but the isolated copy could not be removed.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      const settled = { ...run, settled: 'accepted' as const, copyLeft: true, changed: [], changes: [] }
+      publish([settled])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      publish([settled])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+
+      // The next action succeeds.
+      await userEvent.click(within(review).getByRole('button', { name: 'Remove copy' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
     it('lists a run whose project folder is gone, so it can be discarded', async () => {
       await showRuns([{ ...run, projectRoot: '/tmp/gone', canonicalRoot: '/tmp/gone', projectMissing: true }])
       const review = await screen.findByRole('region', { name: 'Agent run review' })
