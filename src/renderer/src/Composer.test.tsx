@@ -809,6 +809,28 @@ describe('follow-ups', () => {
     expect(api.steer).toHaveBeenCalledOnce()
   })
 
+  it('pauses the queue when a compaction is refused, but still sends what the user sends now', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    await begin()
+    end()
+    let refuse: (result: ChatResult) => void = () => undefined
+    api.control.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)))
+    await user.type(message(), '/compact{Enter}')
+    await user.type(message(), 'A{Enter}')
+    await user.type(message(), 'B{Enter}')
+    await act(async () => refuse({ ok: false, error: 'Nothing to compact.' }))
+    expect(lines()).toContain('Nothing to compact.')
+    expect(waiting()).toEqual(['A', 'B'])
+    expect(button('Resume')).toBeInTheDocument()
+    expect(sent(api)).toEqual(['Work'])
+
+    await sendNow(user, 'B')
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'B']))
+    end()
+    await user.click(button('Resume'))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'B', 'A']))
+  })
+
   /** Sends A now, and its start is refused. B still waits in the queue. */
   const failStart = async ({ api, user, begin, end }: ReturnType<typeof setup>) => {
     await begin()

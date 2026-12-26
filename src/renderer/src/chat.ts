@@ -30,6 +30,7 @@ import {
   markSending,
   markUrgent,
   refuseTurn,
+  refuseWork,
   removeFile,
   sendsUrgent,
   startTurn,
@@ -979,7 +980,7 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
     }
     // The end arrives as `session.ended`, like the end of a turn.
     updateState(id, (current) => startWork(current))
-    control(id, { type: 'compact' }, (current) => ({ ...current, status: 'idle', outcome: 'error' }))
+    control(id, { type: 'compact' }, refuseWork)
   }, [control, note, updateState])
 
   const setGoal = useCallback<Chat['setGoal']>(

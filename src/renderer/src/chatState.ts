@@ -256,6 +256,11 @@ function pausedAfter(state: ChatState): boolean {
   return state.urgent.length > 0 && state.status === 'stopping' ? state.paused : true
 }
 
+/** The host refused work without a message, such as compacting. The queue waits as it does after a failed turn. */
+export function refuseWork(state: ChatState): ChatState {
+  return { ...state, status: 'idle', outcome: 'error', paused: pausedAfter(state) }
+}
+
 /** The agent works from now on. Without a request, nothing can be sent again when that fails. */
 export function startWork(state: ChatState, request: ChatRequest | null = null): ChatState {
   return {
