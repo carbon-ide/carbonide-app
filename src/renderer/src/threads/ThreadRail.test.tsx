@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
+import type { AgentRunSnapshot } from '../../../shared/ipc'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
 
 const list = () => within(screen.getByRole('navigation', { name: 'Threads' }))
@@ -111,6 +112,40 @@ describe('the thread list', () => {
     expect(screen.queryByRole('navigation', { name: 'Threads' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Show thread list' }))
     expect(screen.getByRole('navigation', { name: 'Threads' })).toBeInTheDocument()
+  })
+})
+
+describe('the runs to review', () => {
+  const run = (id: string): AgentRunSnapshot => ({
+    id,
+    projectRoot: '/tmp/one',
+    cwd: `/runs/${id}`,
+    isolation: 'worktree',
+    warning: null,
+    status: 'review',
+    changed: [],
+    changes: [],
+    canonicalRoot: '/tmp/one',
+    settled: null,
+    copyLeft: false,
+    backups: [],
+    projectMissing: false
+  })
+  const shown = () => screen.getAllByText(/^Isolated copy: /).map((line) => line.textContent?.split('/').at(-1))
+
+  it('are not those of threads elsewhere, until the project closes and no other thread can be opened', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { runs: ['a', 'b', 'side', 'none'].map(run) })
+    const start = (chatId: string, runId: string) =>
+      rail.publish({ chatId, event: { type: 'chat.started', runId, provider: 'claude', branch: null } })
+    start(await finished(rail, 'Alpha'), 'a')
+    start(await finished(rail, 'Beta'), 'b')
+    expect(shown()).toEqual(['b', 'side', 'none'])
+    start(await rail.send('/side Why?'), 'side')
+    expect(shown()).toEqual(['b', 'none', 'side'])
+
+    // The side chat is still on screen, so its run is not listed twice.
+    await rail.open(null)
+    expect(shown()).toEqual(['a', 'b', 'none', 'side'])
   })
 })
 

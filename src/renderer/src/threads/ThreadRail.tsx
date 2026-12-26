@@ -130,7 +130,12 @@ export function ThreadRail({
     />
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
-  const elsewhere = new Set(state?.threads.flatMap((entry) => (entry !== thread && entry.runId ? [entry.runId] : [])))
+  // Without a manager no other thread can be opened, so only the side chat on screen still shows its own run.
+  const elsewhere = new Set(
+    state?.threads.flatMap((entry) =>
+      entry !== thread && entry.runId && (manager || entry === side) ? [entry.runId] : []
+    )
+  )
   const pane = {
     manager,
     state,

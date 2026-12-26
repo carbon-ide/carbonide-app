@@ -4,7 +4,12 @@ import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import type { AdapterEvent } from '../../../shared/adapters'
 import type { ChatAgent, ChatApi, ChatEvent } from '../../../shared/chat'
-import { DEFAULT_CHAT_VIEW, type CarbonideApi, type ChatViewPreferences } from '../../../shared/ipc'
+import {
+  DEFAULT_CHAT_VIEW,
+  type AgentRunSnapshot,
+  type CarbonideApi,
+  type ChatViewPreferences
+} from '../../../shared/ipc'
 import {
   DEFAULT_CHAT_PREFERENCES,
   EMPTY_THREAD_STORE,
@@ -84,6 +89,7 @@ function Rail({
   initial,
   initialView,
   options,
+  runs,
   onSave
 }: {
   api: RailApi
@@ -92,6 +98,7 @@ function Rail({
   initial: ChatPreferences
   initialView: ChatViewPreferences
   options: ThreadsOptions
+  runs: AgentRunSnapshot[]
   onSave: (preferences: ChatPreferences) => void
 }) {
   const [preferences, setPreferences] = useState(initial)
@@ -108,7 +115,7 @@ function Rail({
         savePreferences={setPreferences}
         view={view}
         onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
-        runs={[]}
+        runs={runs}
         busyRunIds={[]}
         runError={null}
         onRunAction={() => undefined}
@@ -127,12 +134,13 @@ export type RailOptions = ThreadsOptions & {
   /** The agent that the host names. */
   agent?: ChatAgent
   view?: Partial<ChatViewPreferences>
+  runs?: AgentRunSnapshot[]
 }
 
 export async function setupRail(
   root: string | null = '/tmp/one',
   store = memoryStore(),
-  { options, preferences, agent, view: viewPreferences, ...threadsOptions }: RailOptions = {}
+  { options, preferences, agent, view: viewPreferences, runs = [], ...threadsOptions }: RailOptions = {}
 ) {
   const user = userEvent.setup()
   const chat = fakeChat(options, agent)
@@ -152,6 +160,7 @@ export async function setupRail(
       initial={initial}
       initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
       options={threadsOptions}
+      runs={runs}
       onSave={(next) => {
         saved = next
       }}
