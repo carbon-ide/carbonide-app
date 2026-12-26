@@ -1242,6 +1242,16 @@ function copyFolder(record: RunRecord): string {
   return record.worktreeRoot ?? record.cwd
 }
 
+/** Only a missing entry shows that the copy is gone. After any other error it can still hold edits. */
+function lookUpCopy(record: RunRecord): 'present' | 'gone' | 'unknown' {
+  try {
+    lstatSync(copyFolder(record))
+    return 'present'
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unknown'
+  }
+}
+
 /** True when git cannot read the copy any more, so only the lists from the review are left. */
 function isStaleCopy(record: RunRecord): boolean {
   return record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
@@ -1274,8 +1284,9 @@ function skipUnreviewedIgnored(record: RunRecord, reviewed: Record<string, strin
 
 /** An unfinished Accept applies only what was reviewed. Edits made after that would be deleted with the copy. */
 function reasonToKeepCopy(record: RunRecord): RunRecord['keptCopy'] {
-  if (!pathPresent(copyFolder(record))) {
-    return null
+  const found = lookUpCopy(record)
+  if (found !== 'present') {
+    return found === 'gone' ? null : 'unchecked'
   }
   try {
     const reviewed = record.reviewSnapshot ?? {}
@@ -1297,7 +1308,7 @@ function reasonToKeepCopy(record: RunRecord): RunRecord['keptCopy'] {
 
 /** Says why the copy is kept and where it is, or returns null when it can be removed. */
 function keptCopyText(record: RunRecord): string | null {
-  const isKept = record.settled === 'accepted' && record.keptCopy && pathPresent(copyFolder(record))
+  const isKept = record.settled === 'accepted' && record.keptCopy && lookUpCopy(record) !== 'gone'
   return isKept && record.keptCopy ? `${KEPT_COPY[record.keptCopy]} It is in ${copyFolder(record)}.` : null
 }
 

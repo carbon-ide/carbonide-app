@@ -626,6 +626,42 @@ describe('an interrupted accept', () => {
       expect(existsSync(join(run.runsDir, run.id))).toBe(false)
     })
 
+    it('keeps the copy at the next launch when looking it up fails with another error than a missing folder', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'last.txt': 'later\n' })
+      const copy = readTree(run.cwd)
+      finishAndKeep(run, 'Accept')
+      failRead(run.cwd)
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      expect(host.list()).toMatchObject([{ settled: 'accepted', copyKept: true }])
+      expect(host.discard(run.id)).toMatchObject({ ok: false, asksAboutCopy: true })
+      disk.resolve = null
+      expect(readTree(run.cwd)).toEqual(copy)
+    })
+
+    it('keeps the copy when only the first lookup after the edits were applied fails', () => {
+      const run = prepareHalfApplied()
+      let applied = false
+      disk.before = (path, operation) => {
+        applied ||= operation === 'renameSync' && path === join(run.project, 'last.txt')
+      }
+      let failed = false
+      disk.resolve = (path) => {
+        if (applied && !failed && path === run.cwd) {
+          failed = true
+          throw Object.assign(new Error('EIO: i/o error, lstat'), { code: 'EIO' })
+        }
+        return path
+      }
+      const accepted = run.host.accept(run.id, run.project)
+      disk.before = null
+      disk.resolve = null
+      expect(failed).toBe(true)
+      expect(accepted).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain('could not be compared with the review')
+      expect(existsSync(run.cwd)).toBe(true)
+    })
+
     it('does not list the run any more when the user deleted the copy', () => {
       const run = prepareHalfApplied()
       writeFiles(run.cwd, { 'last.txt': 'later\n' })
