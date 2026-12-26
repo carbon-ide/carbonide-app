@@ -577,6 +577,19 @@ describe('permission modes', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'full-access' }))
   })
 
+  it('warns that a Cursor team can turn off the review of Auto', async () => {
+    const agent: ChatAgent = { ...FAKE_AGENT, provider: 'cursor', label: 'Cursor' }
+    const { user, unmount } = setup('/tmp/one', { agent, defaultMode: 'auto' })
+    expect(await screen.findByText(/without review or a prompt/)).toBeInTheDocument()
+    await choose(user, 'Permissions for Cursor', 'Supervised')
+    expect(screen.queryByText(/without review or a prompt/)).not.toBeInTheDocument()
+    unmount()
+
+    setup('/tmp/one', { agent: FAKE_AGENT, defaultMode: 'auto' })
+    expect(await picker()).toHaveTextContent('Auto')
+    expect(screen.queryByText(/without review or a prompt/)).not.toBeInTheDocument()
+  })
+
   it('falls back to Supervised, and asks the user when that is missing too', async () => {
     const agent: ChatAgent = { ...FAKE_AGENT, permissionModes: ['supervised', 'auto'] }
     const { unmount } = setup('/tmp/one', { agent, defaultMode: 'full-access' })

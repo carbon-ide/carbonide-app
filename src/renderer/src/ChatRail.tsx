@@ -8,7 +8,7 @@ import {
   type ToolDisplay
 } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
-import { permissionModeOptions, type Chat } from './chat'
+import { modeCaution, permissionModeOptions, type Chat } from './chat'
 import type { ChatAsk, ChatText } from './chatState'
 import { ChatPlan, ChatReasoning, ChatToolGroup } from './ChatActivity'
 import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
@@ -342,6 +342,7 @@ export function ChatInput({ chat, enabled }: { chat: Chat; enabled: boolean }): 
   const declining = approval !== undefined && answering.includes(approval.requestId)
   const written = enabled && text.trim().length > 0
   const ready = written && (approval ? !declining : status === 'idle' && mode !== null)
+  const caution = enabled && agent ? modeCaution(agent, mode) : null
   useEscapeToStop(status === 'running', chat.stop)
 
   const submit = (): void => {
@@ -427,6 +428,7 @@ export function ChatInput({ chat, enabled }: { chat: Chat; enabled: boolean }): 
           }}
         />
       ) : null}
+      {caution ? <p className="chat-rail__weak">{caution}</p> : null}
     </div>
   )
 }

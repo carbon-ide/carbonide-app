@@ -16,7 +16,7 @@ import {
   type ThemeName
 } from '../../shared/ipc'
 import logoMark from './assets/logo-mark.svg'
-import { effectiveMode, permissionModeOptions, useChat } from './chat'
+import { effectiveMode, modeCaution, permissionModeOptions, useChat } from './chat'
 import { ChatAnnouncer, ChatInput, ChatTranscript } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
 import {
@@ -379,6 +379,9 @@ export function ProductWindow(): ReactElement {
   const defaultMode = (projectRoot && settings.permissionModes[projectRoot]) || 'supervised'
   const chat = useChat(api?.chat, projectRoot, { defaultMode, reopen: openRecent })
 
+  const defaultCaution =
+    projectRoot && chat.agent ? modeCaution(chat.agent, effectiveMode(defaultMode, chat.agent)) : null
+
   const saveSettings = (patch: SettingsPatch): void => {
     void api?.settings.set(patch).then(setSettings)
   }
@@ -693,6 +696,7 @@ export function ProductWindow(): ReactElement {
               }}
             />
           ) : null}
+          {defaultCaution ? <p className="chat-rail__weak">{defaultCaution}</p> : null}
           <Checkbox
             checked={settings.chat.announceMessages}
             onChange={(event) => saveSettings({ chat: { announceMessages: event.target.checked } })}

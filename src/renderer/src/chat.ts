@@ -70,6 +70,14 @@ export function permissionModeOptions(agent: ChatAgent): Array<{ value: Permissi
   }))
 }
 
+/** What the user must know before choosing a mode that the agent's own service can weaken. */
+export function modeCaution(agent: ChatAgent, mode: PermissionMode | null): string | null {
+  // The Cursor SDK does not report the team's setting, so the rail cannot know whether it applies.
+  return agent.provider === 'cursor' && mode === 'auto'
+    ? 'If your Cursor team turned Auto-review off, Auto can run everything without review or a prompt. Choose Supervised if you need to be asked.'
+    : null
+}
+
 function quoted(citations: string[], text: string): string {
   const quotes = citations.map((citation) =>
     citation
