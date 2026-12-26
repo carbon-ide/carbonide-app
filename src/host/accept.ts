@@ -245,10 +245,17 @@ function isSafePath(path: unknown): path is string {
   return typeof path === 'string' && path.length > 0 && !isAbsolute(path) && !path.split(/[\\/]/).includes('..')
 }
 
+/**
+ * The states whose last saved record and progress file both have their names on the disk. A progress file that exists does
+ * not show that: it stays when the flush of a new record fails, and the app can stop before that flush.
+ */
+const flushedStates = new WeakSet<AcceptState>()
+
 export function saveAcceptState(runDir: string, state: AcceptState): void {
   const progress = randomUUID()
   replaceJson(join(runDir, ACCEPT_STATE_NAME), { ...state, progress })
   state.progress = progress
+  flushedStates.delete(state)
   try {
     // A power cut can still bring back the earlier record, which needs these lines. So they stay when this flush fails.
     flushFolder(runDir)
@@ -572,12 +579,12 @@ function findAgentEdit(run: AcceptRun, file: PlannedFile, current: ProjectFile):
 
 /** This is on the disk before the project file changes, so it throws when that is not certain. */
 function saveWriting(run: AcceptRun, state: AcceptState, file: PlannedFile): void {
-  const log = join(run.runDir, ACCEPT_PROGRESS_NAME)
-  const isNew = !existsSync(log)
   saveProgress(run, state, file)
-  flushFile(log)
-  if (isNew) {
+  flushFile(join(run.runDir, ACCEPT_PROGRESS_NAME))
+  if (!flushedStates.has(state)) {
+    // Without this a power cut can bring back an earlier record, which ignores the new line.
     flushFolder(run.runDir)
+    flushedStates.add(state)
   }
 }
 

@@ -116,6 +116,59 @@ describe('the saved record of an accept', () => {
   })
 
   // Only Linux can say which file or folder a descriptor belongs to.
+  it.runIf(process.platform === 'linux').each(['in the same app', 'after a restart'])(
+    'changes no project file while the flush of the record fails, %s',
+    (when) => {
+      const run = prepare({ 'a.txt': 'a\n', 'b.txt': 'b\n' }, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+      const runDir = join(run.runsDir, run.id)
+      const record = join(runDir, 'accept.json')
+      const log = join(runDir, 'accept-progress.jsonl')
+      const target = join(run.project, 'b.txt')
+      // The record that a power cut would leave behind.
+      let durable = ''
+      let stopped = false
+      let failFlushes = true
+      const changes: boolean[] = []
+      disk.before = (path, operation) => {
+        if (operation === 'fsyncSync' && readlinkSync(`/proc/self/fd/${path}`) === runDir) {
+          if (stopped && failFlushes) {
+            throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
+          }
+          durable = existsSync(record) ? readFileSync(record, 'utf8') : ''
+        } else if (operation === 'renameSync' && path === target) {
+          if (!stopped) {
+            stopped = true
+            throw new Error('EPERM: operation not permitted, rename')
+          }
+          const line = readFileSync(log, 'utf8').split('\n').filter(Boolean).at(-1) ?? ''
+          changes.push((JSON.parse(line) as AcceptState).progress === (JSON.parse(durable) as AcceptState).progress)
+        }
+      }
+      // The record that names the problem cannot be flushed, so the progress file stays.
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: false })
+      expect(existsSync(log)).toBe(true)
+
+      let host = run.host
+      if (when === 'after a restart') {
+        // The first list tries to finish the Accept.
+        host = createAgentRunHost({ runsDir: run.runsDir })
+        expect(host.list()).toMatchObject([{ settled: null }])
+      } else {
+        const failed = host.accept(run.id, run.project)
+        expect(failed.ok ? '' : failed.error).toContain('EIO')
+      }
+      expect(changes).toEqual([])
+      expect(readFileSync(target, 'utf8')).toBe('b\n')
+
+      failFlushes = false
+      expect(host.accept(run.id, run.project)).toMatchObject({ ok: true })
+      disk.before = null
+      expect(changes).toEqual([true])
+      expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    }
+  )
+
+  // Only Linux can say which file or folder a descriptor belongs to.
   it.runIf(process.platform === 'linux')('is on the disk after the files it depends on', () => {
     const run = prepare({ 'lib/old/gone.txt': 'start\n' }, { 'lib/a.txt': 'agent\n', 'new/deep/b.txt': 'agent\n' })
     const copies = join(run.runsDir, run.id, 'accept-agent')
